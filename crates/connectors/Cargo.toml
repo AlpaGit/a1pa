@@ -1,0 +1,49 @@
+[package]
+name = "connectors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "alpaa_connectors"
+
+[dependencies]
+core = { path = "../core" }
+# Images go to the APIs and to Claude Code as base64.
+base64 = "0.22"
+# When a usage limit lifts, read from the CLIs' words ("resets 3am", "try again at Nov 9th,
+# 8:30 PM") in the machine's time zone. Already in the workspace (engine), same features.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures = "0.3"
+# An image an API would refuse is made smaller before it is sent (sides, pixels, bytes), and a
+# type the APIs lack is converted. Already in the tree through GPUI (MIT/Apache-2.0, same
+# version), so nothing new is built; only the formats read and written here.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+# The machine's time zone by name, to tell a reset written in another zone ("resets 3am
+# (Europe/Paris)"). Already in the tree through chrono's clock.
+iana-time-zone = "0.1"
+# HTTP for the API connectors: rustls with ring (already in the workspace; aws-lc would need
+# cmake and NASM on Windows), streamed bodies for SSE, HTTP/2 so dozens of concurrent calls
+# share a connection, the system proxy so a proxied machine works with no setting.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2", "system-proxy"] }
+serde = { version = "1", features = ["derive"] }
+# preserve_order: model output (tool inputs, thinking blocks) goes back byte-for-byte in the
+# order it came, which keeps a tool loop's prefix stable. Already on in the workspace build.
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+# The account's Codex config, read for the MCP servers a chat turns off. Already in the
+# workspace (engine), same version.
+toml = "0.9"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "process", "io-util", "fs"] }
+tokio-util = "0.7"
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "test-util"] }
+
+# Drives the CLI connectors against a fake CLI: the test binary runs itself in that role, so it
+# needs its own `main`.
+[[test]]
+name = "cli"
+harness = false

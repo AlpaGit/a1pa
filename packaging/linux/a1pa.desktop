@@ -1,0 +1,18 @@
+# The launcher entry of a1pa on Linux, for an installer: this file goes to
+# share/applications/a1pa.desktop, the icons beside it (tools/logo.sh) to share/icons/hicolor.
+# Its name is the window's app id ("a1pa"), which Wayland compositors match it by; X11 desktops
+# match the window's WM_CLASS against StartupWMClass.
+[Desktop Entry]
+Type=Application
+Name=a1pa
+GenericName=AI chat
+GenericName[fr]=Chat IA
+Comment=An AI chat whose memory never forgets
+Comment[fr]=Un chat IA dont la mémoire n'oublie jamais
+Exec=a1pa
+Icon=a1pa
+Terminal=false
+Categories=Utility;
+Keywords=AI;chat;assistant;agent;
+Keywords[fr]=IA;chat;assistant;agent;
+StartupWMClass=a1pa

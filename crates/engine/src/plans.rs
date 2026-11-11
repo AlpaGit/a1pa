@@ -1,0 +1,341 @@
+//! The accounts' plan windows, read at rest (docs/CONNECTORS.md §3). An account tells them with
+//! its calls: after each (a ChatGPT account, through Codex's app server) or during its turns (a
+//! Claude account's rate limit events). Idle, nothing would. So once the app asks
+//! (`Engine::read_plans`, after its window is shown: never on the way to it), each account is
+//! read again at its own pace (`cadence`): one short CLI, no model called. What it reads goes
+//! to the usage book, which the picker's gauge, the settings and the automatic switch go by. A
+//! read that fails leaves what was read before on show, until the next one says more.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use alpaa_connectors::Offer;
+use alpaa_core::Event;
+
+use crate::config::ConnectorConfig;
+use crate::connect::{PlanLimits, PlanReader};
+use crate::conversations::now_ms;
+use crate::{Engine, Inner};
+
+pub(crate) mod cadence;
+
+/// How often the accounts are looked at, for those due a read.
+const LOOK: Duration = Duration::from_secs(60);
+
+impl Engine {
+    /// From now on, reads the accounts' plan windows at rest with `reader` (the app passes
+    /// `connect::plan_reader()` once its window is shown): `check_accounts` reads them after
+    /// the sign-in check, then each is read again at its pace (`cadence`), a few per pass.
+    /// Asked again, it changes nothing. Never blocks.
+    pub fn read_plans(&self, reader: PlanReader) {
+        if self.inner.plans.set(reader).is_err() {
+            return;
+        }
+        let weak = Arc::downgrade(&self.inner);
+        self.inner.rt.spawn(async move {
+            let start = tokio::time::Instant::now() + LOOK;
+            let mut tick = tokio::time::interval_at(start, LOOK);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                for c in inner.due_accounts(None) {
+                    // Its own floor: a minute while it climbs toward its line.
+                    let every = cadence::floor_of(&inner.cadence.kept(&c.id));
+                    // Shared with the read, which outlives this pass.
+                    let reading = Arc::clone(&inner);
+                    inner
+                        .rt
+                        .spawn(async move { reading.read_plan(&c, every).await });
+                }
+            }
+        });
+    }
+
+    /// The Usage page is in view: an account whose windows were not told for `cadence::FLOOR`
+    /// is read now (one short CLI each, two at a time, no model called), so what it shows is
+    /// fresh. Never blocks.
+    pub fn read_usage(&self) {
+        for c in self.inner.accounts() {
+            // Shared with the read, which outlives this call.
+            let inner = Arc::clone(&self.inner);
+            self.inner
+                .rt
+                .spawn(async move { inner.read_plan(&c, cadence::FLOOR).await });
+        }
+    }
+
+    /// What an account offers (who it is signed in as, its models and their efforts, its CLI's
+    /// commands), as last read at rest since the start, or an API key's models as its provider
+    /// last listed them (`key_models`); None before a read, or for a connector that tells none.
+    pub fn offer(&self, connector: &str) -> Option<Arc<Offer>> {
+        self.inner.usage.lock().offered(connector)
+    }
+}
+
+impl Inner {
+    fn accounts(&self) -> Vec<ConnectorConfig> {
+        self.config
+            .read()
+            .connectors
+            .iter()
+            .filter(|c| c.kind.is_account())
+            .cloned()
+            .collect()
+    }
+
+    /// The accounts due a read now (`cadence`): those of a pass, a few at most, the most
+    /// overdue first; with `only`, that account alone, if it is due.
+    pub(crate) fn due_accounts(&self, only: Option<&str>) -> Vec<ConnectorConfig> {
+        let now = now_ms();
+        let on_battery = crate::power::on_battery();
+        let (accounts, rotation): (Vec<ConnectorConfig>, Vec<String>) = {
+            let cfg = self.config.read();
+            // Copied: the accounts read below, a few, once a pass.
+            let accounts = cfg
+                .connectors
+                .iter()
+                .filter(|c| c.kind.is_account() && only.is_none_or(|id| c.id == id))
+                .cloned()
+                .collect();
+            // Owned: the ids the switch may move to, a few, once a pass.
+            let rotation = match cfg.switch.enabled {
+                true => crate::chat::switch_list(&cfg)
+                    .into_iter()
+                    .filter(|id| !cfg.switch.out.iter().any(|o| o == id))
+                    .map(str::to_string)
+                    .collect(),
+                false => Vec::new(),
+            };
+            (accounts, rotation)
+        };
+        let reachable =
+            |c: &ConnectorConfig| self.links.lock().get(&c.id).is_none_or(|l| l.reachable());
+        // Taken before the book's lock: the limits are locked on their own.
+        let limited: Vec<Option<i64>> = accounts.iter().map(|c| self.limited(&c.id)).collect();
+        // An account at work in the switch's list near a line (or whose windows say nothing):
+        // a move may come, so the others are read at the floor.
+        let near = {
+            let cfg = self.config.read();
+            let usage = self.usage.lock();
+            rotation.iter().any(|id| {
+                let k = self.cadence.kept(id);
+                let at_work = k.called.is_some_and(|t| now - t < 30 * 60_000);
+                at_work
+                    && usage.get(id).is_none_or(|u| {
+                        // The windows a read tells, live, told within the hour.
+                        let mut live = u.windows.iter().filter(|(n, w)| {
+                            crate::usage::read_tells(n)
+                                && w.resets_at.is_none_or(|r| r > now)
+                                && now - w.seen_at < cadence::STALE_MS
+                        });
+                        let mut any = false;
+                        let close = live.any(|(n, w)| {
+                            any = true;
+                            w.used >= crate::chat::switch_line(&cfg, id, n) - cadence::NEAR
+                        });
+                        close || !any
+                    })
+            })
+        };
+        let weighed: Vec<cadence::Account> = {
+            let usage = self.usage.lock();
+            accounts
+                .iter()
+                .zip(&limited)
+                .map(|(c, held)| {
+                    let u = usage.get(&c.id);
+                    cadence::Account {
+                        kept: self.cadence.kept(&c.id),
+                        told: u.and_then(|u| u.oldest_seen(now)),
+                        rotation: rotation.contains(&c.id),
+                        spent_until: held.or_else(|| u.and_then(|u| u.spent_reset(None, now))),
+                        near,
+                    }
+                })
+                .collect()
+        };
+        let due = cadence::pass(
+            accounts.iter().zip(&weighed).filter(|(c, _)| reachable(c)),
+            now,
+            on_battery,
+        );
+        // Copied: each read keeps its account's settings.
+        due.into_iter().cloned().collect()
+    }
+
+    /// Reads an account's plan windows, unless one was told within `every` (zero: read now),
+    /// the account is signed out, or no reader was given.
+    pub(crate) async fn read_plan(self: &Arc<Self>, c: &ConnectorConfig, every: Duration) {
+        // A scenario's accounts read nothing: their windows are the ones it seeded.
+        if self.pretend.get().is_some() {
+            return;
+        }
+        let Some(reader) = self.plans.get().cloned() else {
+            return;
+        };
+        if !c.kind.is_account() || self.links.lock().get(&c.id).is_some_and(|l| !l.reachable()) {
+            return;
+        }
+        // Its CLI is started with the user's login shell's environment.
+        crate::login_env::ready().await;
+        let every_ms = i64::try_from(every.as_millis()).unwrap_or(i64::MAX);
+        let now = now_ms();
+        let (told, offered) = {
+            let usage = self.usage.lock();
+            // The oldest of the windows a read tells: one a call told lately says nothing of
+            // the others.
+            let told = usage.get(&c.id).and_then(|u| u.oldest_seen(now));
+            (told, usage.offered(&c.id).is_some())
+        };
+        // What the account offers (its models) is kept in memory only: read once a run even
+        // when its windows were told lately.
+        if offered && told.is_some_and(|at| now - at < every_ms) {
+            return;
+        }
+        // Whoever asks (a pass, a limit, the switch, the Usage page): never within `every` of a
+        // read that worked, nor before the wait failed ones call for.
+        if !self.cadence.may_read(&c.id, now, every_ms) {
+            return;
+        }
+        // Two reads at a time, whoever asks (`cadence`).
+        let _turn = self.cadence.reading.acquire().await.ok();
+        match reader(c, &self.paths, every).await {
+            Some(Ok(limits)) => {
+                let now = now_ms();
+                let seen = self.seen_by(&c.id, &limits, now);
+                let prev = self.cadence.kept(&c.id).interval;
+                let planned = cadence::plan(prev, &seen, now, cadence::jitter());
+                self.cadence.tried(&c.id, now, Some(planned));
+                self.record_plan(&c.id, limits);
+                // An account the switch may move to, read with room: a turn that waits on a
+                // limit looks again (it may go there now).
+                let weighed = {
+                    let cfg = self.config.read();
+                    cfg.switch.enabled && crate::chat::switch_list(&cfg).contains(&c.id.as_str())
+                };
+                if weighed && !seen.spent {
+                    self.resume_limited();
+                }
+            }
+            // A read that fails says nothing of the account: never signed out for it (an
+            // expired session is the CLI's to refresh at its next call), its last figures
+            // kept, its next read later (`cadence`).
+            Some(Err(why)) => {
+                self.cadence.tried(&c.id, now_ms(), None);
+                tracing::debug!("connector {}: the plan windows: {why}", c.id);
+            }
+            None => {}
+        }
+    }
+
+    /// What a read of `connector` saw against the usage book before it (`cadence::plan`): its
+    /// fullest window then and now, whether one climbed toward its line, used up, and resets.
+    fn seen_by(&self, connector: &str, limits: &PlanLimits, now: i64) -> cadence::Seen {
+        let at_work = self
+            .cadence
+            .kept(connector)
+            .called
+            .is_some_and(|t| now - t < 30 * 60_000);
+        let cfg = self.config.read();
+        let usage = self.usage.lock();
+        let before = usage.get(connector);
+        let was = |name: &str| {
+            before
+                .and_then(|u| u.windows.get(name))
+                .filter(|w| w.resets_at.is_none_or(|r| r > now))
+                .map(|w| w.used)
+        };
+        // The account's own windows (every model's): a model's own at its limit sets aside that
+        // model, never the pace of the whole account.
+        let every_model = |n: &str| crate::usage::read_tells(n) && crate::usage::scope(n).is_none();
+        let mut seen = cadence::Seen {
+            active: at_work,
+            before: before.and_then(|u| {
+                u.windows
+                    .iter()
+                    .filter(|(n, w)| every_model(n) && w.resets_at.is_none_or(|r| r > now))
+                    .map(|(_, w)| w.used)
+                    .reduce(f32::max)
+            }),
+            ..cadence::Seen::default()
+        };
+        for w in &limits.windows {
+            let Event::Window {
+                name,
+                used,
+                resets_in,
+            } = w
+            else {
+                continue;
+            };
+            if !every_model(name) {
+                continue;
+            }
+            let resets_at = resets_in.map(|s| now.saturating_add(s as i64 * 1000));
+            seen.after = Some(seen.after.map_or(*used, |a| a.max(*used)));
+            let line = crate::chat::switch_line(&cfg, connector, name);
+            let rose = was(name).is_some_and(|b| used - b + cadence::EPS >= cadence::MOVED);
+            if rose && *used + cadence::EPS >= line - cadence::NEAR {
+                seen.climbing = true;
+            }
+            if *used >= 1.0 {
+                seen.spent = true;
+                seen.spent_reset = seen.spent_reset.max(resets_at);
+            }
+            if let Some(r) = resets_at.filter(|r| *r > now) {
+                seen.next_reset = Some(seen.next_reset.map_or(r, |n| n.min(r)));
+            }
+        }
+        seen
+    }
+
+    /// What a read says, to the usage book: who the account is and what it offers, the windows
+    /// (they say more than what a limit's message said), the plan, and when a connector at its
+    /// limit is back: their reset, or now if those that held it show room.
+    pub(crate) fn record_plan(self: &Arc<Self>, connector: &str, limits: PlanLimits) {
+        {
+            let mut usage = self.usage.lock();
+            // The offer first: another account behind the connector starts from nothing,
+            // then gets what was just read of it.
+            let another = match limits.offer {
+                Some(offer) => usage.offer(connector, offer),
+                // A CLI that tells no offer: read all the same this run (`read_plan`).
+                None if usage.offered(connector).is_none() => {
+                    usage.offer(connector, Offer::default())
+                }
+                None => false,
+            };
+            if another {
+                tracing::info!("connector {connector}: another account signed in");
+            }
+            for w in limits.windows {
+                if let Event::Window {
+                    name,
+                    used,
+                    resets_in,
+                } = w
+                {
+                    usage.window_read(connector, &name, used, resets_in);
+                }
+            }
+            if let Some(plan) = limits.plan {
+                usage.plan(connector, plan);
+            }
+            if let Some(count) = limits.resets {
+                usage.resets(connector, count);
+            }
+        }
+        self.save_usage();
+        self.relimit(connector);
+        self.emit_connectors();
+    }
+}
+
+#[cfg(test)]
+mod offer_tests;
+
+#[cfg(test)]
+pub(crate) mod tests;

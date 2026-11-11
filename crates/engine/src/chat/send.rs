@@ -1,0 +1,461 @@
+//! The user's messages: logged in the order they were sent, one conversation at a time, then
+//! taken by the running call or queued for the next one. What can't be logged, or what a stop
+//! takes back before any model got it, goes back to the conversation's draft (AGENTS.md §3:
+//! what the user typed is never lost).
+
+use std::sync::Arc;
+
+use alpaa_core::{Kind, Pick};
+use alpaa_memory::Memory;
+
+use super::{Chat, Range, kick};
+use crate::conversations::{Out, Queued, Sending, now_ms, title_from};
+use crate::drafts::put_before;
+use crate::{EngineEvent, Failure, FailureKind, Inner};
+
+impl Inner {
+    /// Queues the user's message behind the earlier ones of its conversation: one task per
+    /// conversation logs them, in order. On its way from now on (`Meta::sending`): a crash before
+    /// it is logged sends it at the next start.
+    /// `from`: the client's call that sent it (None: the host's own window).
+    pub(crate) fn post(self: &Arc<Self>, id: &str, out: Out, from: Option<(u64, u64)>) {
+        self.post_also(id, out, from, Vec::new());
+    }
+
+    /// `post`, the message going to the models of `also` too, each on a branch (`fan`).
+    pub(crate) fn post_also(
+        self: &Arc<Self>,
+        id: &str,
+        out: Out,
+        from: Option<(u64, u64)>,
+        also: Vec<Pick>,
+    ) {
+        // Sent now while a cut turn's approvals were asked again (a message sent otherwise waits
+        // behind them in the queue): they go, the turn stays cut, said before this message.
+        let chat = self.chats.lock().get(id).cloned();
+        if let Some(chat) = chat {
+            crate::resume::withdraw(self, &chat, true);
+        }
+        let mut convs = self.convs.lock();
+        convs.update(id, |m| {
+            // Allocated: the meta keeps its own copy, the lane takes `out`.
+            m.sending.push(Sending {
+                at: None,
+                out: out.clone(),
+                from,
+            })
+        });
+        // Into its lane in the same hold as its receipt: a queue released meanwhile (a turn's
+        // end, on another thread) never overtakes it, nor it the queue (`release_queue`).
+        self.lane(id, out, also);
+        drop(convs);
+    }
+
+    /// A message already on its way (`Meta::sending`), behind the others of its lane, with the
+    /// other models it goes to.
+    pub(crate) fn lane(self: &Arc<Self>, id: &str, out: Out, also: Vec<Pick>) {
+        let first = {
+            let mut lanes = self.lanes.lock();
+            let lane = lanes.entry(id.to_string()).or_default();
+            lane.push_back((out, also));
+            lane.len() == 1
+        };
+        if first {
+            // Shared with the lane's task, which outlives this call; the id copied for it.
+            let (inner, id) = (Arc::clone(self), id.to_string());
+            self.rt.spawn(async move { inner.drain_lane(&id).await });
+        }
+    }
+
+    /// Logs a conversation's queued messages; a message stays first in its lane until it is
+    /// logged, so the lane's length says whether this task runs.
+    async fn drain_lane(self: &Arc<Self>, id: &str) {
+        loop {
+            let next = self.lanes.lock().get(id).and_then(|l| l.front().cloned());
+            let Some((out, also)) = next else {
+                return;
+            };
+            if !send(self, id, out, also).await {
+                // The engine lets the folder go (`leave`): the lane's messages go to the front of
+                // the queue on disk, in order (they were sent before anything queued meanwhile),
+                // and the next engine sends them.
+                // Their other models stay with this run: the next engine sends them to the
+                // conversation's model alone.
+                let rest: Vec<Out> = self
+                    .lanes
+                    .lock()
+                    .remove(id)
+                    .map(|l| l.into_iter().map(|(out, _)| out).collect())
+                    .unwrap_or_default();
+                // One write: on their way no more, queued instead. Only the lane's own entries go
+                // (not reached yet); one an earlier run left stays for the next engine to settle.
+                self.convs.lock().update(id, |m| {
+                    // Each with the call that sent it (`chat::again`); as many as the lane held.
+                    let mut queued = Vec::with_capacity(rest.len());
+                    for out in rest {
+                        let from = sent_by(m, &out);
+                        arrived(m, None, &out);
+                        queued.push(Queued::sent_by(out, from));
+                    }
+                    m.queue.splice(0..0, queued);
+                });
+                self.emit_conversations();
+                return;
+            }
+            let mut lanes = self.lanes.lock();
+            let done = lanes.get_mut(id).is_none_or(|l| {
+                l.pop_front();
+                l.is_empty()
+            });
+            if done {
+                lanes.remove(id);
+                drop(lanes);
+                // A message queued while these were logged waits for a turn's end; if none runs
+                // now (a message that could not be logged, a turn already over), it goes now.
+                if !self.at_work(id) {
+                    self.release_queue(id);
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// The user's message: logged, then taken by the running call or the next one. If it can't be
+/// logged, it goes back to the draft, and the failure is shown. False: not logged, the engine
+/// lets the folder go (its lane goes to the queue).
+async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
+    let chat = inner.chat(id).await;
+    if inner.leaving() {
+        return false;
+    }
+    let mut at = None;
+    let logged = match chat {
+        Some(chat) => {
+            // Where it goes, on disk for good before it goes there: a crash, of the app or of
+            // the machine, between the two finds it in the journal or not, and acts once
+            // (`unsent`).
+            let count = chat.mem.count();
+            at = Some(count);
+            inner.convs.lock().update(id, |m| {
+                if let Some(s) = m
+                    .sending
+                    .iter_mut()
+                    .find(|s| s.at.is_none() && s.out == out)
+                {
+                    s.at = Some(count);
+                }
+            });
+            let saver = Arc::clone(&inner.saver);
+            // Owned: the blocking task that syncs it outlives the lock.
+            let meta = inner.convs.lock().dir(id).join("meta.json");
+            let _ = tokio::task::spawn_blocking(move || {
+                saver.flush_path(&meta);
+                // Not only in the system's cache: a machine that stops still has it.
+                if let Err(e) = crate::saver::sync(&meta) {
+                    tracing::warn!("{}: {e}", meta.display());
+                }
+            })
+            .await;
+            let msg = crate::attach::message(inner, &out);
+            chat.mem
+                .push(vec![msg])
+                .map(|roots| (chat, roots))
+                .map_err(|e| e.to_string())
+        }
+        None if inner.shared.is_elsewhere(id) => {
+            // Another a1pa process holds it: the message waits in its queue, kept on disk, and
+            // goes from whichever process holds it, or opens it next. One write: on its way no
+            // more, queued instead.
+            inner.convs.lock().update(id, |m| {
+                let from = sent_by(m, &out);
+                arrived(m, None, &out);
+                m.queue.push(Queued::sent_by(out, from));
+            });
+            inner.emit_conversations();
+            inner.open_when_free(id);
+            return true;
+        }
+        None => Err("the conversation could not be opened".to_string()),
+    };
+    let (chat, roots) = match logged {
+        Ok(x) => x,
+        Err(e) => {
+            tracing::error!("conversation {id}: the user's message was not logged: {e}");
+            // Back in the draft first: a crash between the two writes then sends it again
+            // rather than losing it. Copied: the draft takes one, the other finds its entry.
+            give_back(inner, id, vec![out.clone()]);
+            inner.convs.lock().update(id, |m| {
+                arrived(m, at, &out);
+            });
+            inner.emit(EngineEvent::Failure {
+                id: id.to_string(),
+                failure: Failure {
+                    kind: FailureKind::Disk,
+                    text: e.to_string(),
+                    connector: None,
+                },
+            });
+            return true;
+        }
+    };
+    let Some(first) = roots.first().map(|r| r.i) else {
+        return true;
+    };
+    let end = roots.last().map_or(first, |r| r.i + 1);
+    // Sent to other models too: each answers it on a branch cut right after it (`fan`).
+    inner.fan_out(id, also, end);
+    inner.convs.lock().update(id, |m| {
+        if m.title.is_empty() {
+            // Files alone: the first one's name.
+            m.title = match (out.text.trim().is_empty(), out.files.first()) {
+                (true, Some(f)) => title_from(&f.name),
+                _ => title_from(&out.text),
+            };
+        }
+        m.updated = now_ms();
+        // Written in again: back in the list, out of the snoozed and the settled.
+        m.snoozed = None;
+        m.settled = false;
+        // Its activity is now: the moment it was brought back counts no more.
+        m.back = None;
+    });
+    // A blocked goal is back at work; a met one is gone.
+    inner.goal_user_wrote(id);
+    // What the user wrote takes the place of the next step's chip (`questions`).
+    inner.questions_user_wrote(id, &out.text);
+    // Copied: a stop gives the message back as it was sent, its files as files, until a model
+    // gets it (`ChatState::outs`); the receipt below takes the other.
+    let kept = out.clone();
+    // The receipt goes once the journal holds the message for good (it flushes by batches): a
+    // machine that stops before finds it there, or the receipt, never neither.
+    let flushed = chat.mem.flushed();
+    // Shared with the wait, which outlives this call; the id copied for it, the message moved.
+    let (waiting, id_owned) = (Arc::clone(inner), id.to_string());
+    inner.rt.spawn(async move {
+        flushed.await;
+        waiting.convs.lock().update(&id_owned, |m| {
+            // Logged: a client's call that sent it, asked again here, runs no more.
+            if let Some(from) = arrived(m, at, &out) {
+                waiting.logged_calls.lock().add(from);
+            }
+        });
+    });
+    inner.emit_conversations();
+    inner.emit(EngineEvent::Logged {
+        id: id.to_string(),
+        roots,
+    });
+    take(inner, &chat, (first, end), kept);
+    true
+}
+
+/// The client's call that sent `out`, on its way and not reached yet (None: the host's own).
+fn sent_by(m: &crate::conversations::Meta, out: &Out) -> Option<(u64, u64)> {
+    m.sending
+        .iter()
+        .find(|s| s.at.is_none() && s.out == *out)
+        .and_then(|s| s.from)
+}
+
+/// `out`, which was on its way to `at` (None: not reached yet), is on its way no more; the
+/// client's call that sent it, if one did.
+fn arrived(m: &mut crate::conversations::Meta, at: Option<u64>, out: &Out) -> Option<(u64, u64)> {
+    let k = m
+        .sending
+        .iter()
+        .position(|s| s.out == *out && (s.at == at || s.at.is_none()))?;
+    m.sending.remove(k).from
+}
+
+impl Inner {
+    /// What a run that stopped (a crash) left on its way to `id`'s journal: those the journal
+    /// holds are done, the others go again, in order, once. `mem`: its journal.
+    pub(crate) fn unsent(&self, id: &str, mem: &Memory) -> Vec<Out> {
+        // Those this run posted since are on their way here, behind them.
+        let left = self.waits.take_sending(id);
+        if left == 0 {
+            return Vec::new();
+        }
+        let mut unsent = Vec::new();
+        self.convs.lock().update(id, |m| {
+            let left = left.min(m.sending.len());
+            let ours = m.sending.split_off(left);
+            for s in std::mem::take(&mut m.sending) {
+                if s.at.is_some_and(|at| {
+                    logged_since(mem, at, &crate::attach::logged(&self.files, &s.out))
+                }) {
+                    // Logged: a client's call that sent it, asked again here, runs no more.
+                    if let Some(from) = s.from {
+                        self.logged_calls.lock().add(from);
+                    }
+                    continue;
+                }
+                // Allocated: the lane takes one copy, the meta keeps the other.
+                unsent.push(s.out.clone());
+                m.sending.push(Sending {
+                    at: None,
+                    out: s.out,
+                    from: s.from,
+                });
+            }
+            m.sending.extend(ours);
+        });
+        if !unsent.is_empty() {
+            tracing::info!("conversation {id}: {} messages sent again", unsent.len());
+        }
+        unsent
+    }
+}
+
+/// Whether `text` was logged from `at` on: the first message of the user there is it, whole
+/// (one lane logs them, one at a time, in order; a call's entries may come between).
+fn logged_since(mem: &Memory, at: u64, text: &str) -> bool {
+    let count = mem.count();
+    for i in at..count {
+        let Some(r) = mem.message(i) else {
+            return false;
+        };
+        if r.kind != Kind::User || r.imported {
+            continue;
+        }
+        let mut end = i + 1;
+        while end < count && mem.message(end - 1).is_some_and(|p| p.more) {
+            end += 1;
+        }
+        // Its pages joined (a few at most, read once at a start after a crash).
+        return mem.say(i, end).0 == text;
+    }
+    false
+}
+
+/// A message logged: to the running call if nothing waits before it and it goes whole beside
+/// the call's view, else to the next call, which asks even a model at its usage limit, once (a
+/// refused request costs nothing). A new message also ends the replay of what a model refused:
+/// the conversation moved on.
+fn take(inner: &Arc<Inner>, chat: &Arc<Chat>, msg: Range, out: Out) {
+    // Read before the chat's lock: the conversations' lock is taken before it elsewhere, and
+    // the message's images are read from disk. Only what a running call may take now.
+    // Its own statement: the chat's lock is let go before the conversations' is taken. Made
+    // for the running call's model, which may not be the conversation's (the switch chose it),
+    // and for that call only (`calls`).
+    let (running, mut reader, call) = {
+        let st = chat.st.lock();
+        (st.inbox.is_some(), st.reader, st.calls)
+    };
+    let fits = || {
+        if reader.tools {
+            let sent = crate::attach::sent(&inner.files, &chat.mem, &[msg]);
+            chat.mem.whole_sent(msg.0, &sent) == msg.0
+        } else {
+            chat.mem.whole(msg.0) == msg.0
+        }
+    };
+    // A message with PDFs its model reads waits for the next call: the room of the running one
+    // was measured without them, and a refusal could not go again once the call acted.
+    let say = (running && fits())
+        .then(|| {
+            let (text, images) = chat.mem.say(msg.0, msg.1);
+            crate::attach::for_model(&inner.files, text, &images, &mut reader)
+        })
+        .filter(|say| !say.imgs.iter().any(|i| i.mime == alpaa_core::PDF));
+    let mut st = chat.st.lock();
+    st.refused.clear();
+    if let Some(say) = say
+        && st.wait.is_empty()
+        && st.calls == call
+        && let Some(inbox) = &st.inbox
+        && inbox.send(say).is_ok()
+    {
+        st.sent.push(msg);
+        // A stop before the model takes it gives it back as sent, files as files.
+        st.outs.push((msg.0, out));
+        drop(st);
+        // The cards of the call waiting on the user take it as their answer: declined, the
+        // message after (docs/CONNECTORS.md §6.3). In its inbox first, so the connector finds it.
+        for (approval, decision) in inner.approvals.answer_by_message(&chat.id, false) {
+            inner.emit(EngineEvent::Approved {
+                // Copied into the event, which crosses to the interfaces.
+                id: chat.id.clone(),
+                approval,
+                decision,
+            });
+        }
+        return;
+    }
+    st.wait.push(msg);
+    st.outs.push((msg.0, out));
+    st.anyway = true;
+    drop(st);
+    kick(inner, chat);
+}
+
+/// Messages no model got: their text and files back in the draft, before what it holds; as the
+/// user sent them, else (found waiting at a start) as the journal holds them.
+pub(super) fn to_draft(inner: &Arc<Inner>, chat: &Chat, ranges: Vec<Range>) {
+    if ranges.is_empty() {
+        return;
+    }
+    // Only the user's own words go back: a report of the goal's reviewer waiting to go (a work
+    // message) is no draft's, however it came to wait (a restart, a host that left).
+    let ranges: Vec<Range> = ranges
+        .into_iter()
+        .filter(|&(a, _)| chat.mem.message(a).is_none_or(|r| r.kind == Kind::User))
+        .collect();
+    // Allocated: the messages as sent, taken out of the state in one lock.
+    let mut kept: Vec<Option<Out>> = {
+        let mut st = chat.st.lock();
+        ranges
+            .iter()
+            .map(|&(a, _)| {
+                let k = st.outs.iter().position(|(at, _)| *at == a)?;
+                Some(st.outs.swap_remove(k).1)
+            })
+            .collect()
+    };
+    // Allocated: one message each, handed to the draft.
+    let outs = ranges
+        .iter()
+        .zip(kept.iter_mut())
+        .map(|(&(a, b), kept)| {
+            kept.take().unwrap_or_else(|| {
+                let (text, images) = chat.mem.say(a, b);
+                Out {
+                    text,
+                    files: crate::attach::back(&inner.files, &images),
+                }
+            })
+        })
+        .collect();
+    give_back(inner, &chat.id, outs);
+}
+
+/// Messages back in a conversation's draft, before what it holds: their texts joined, their
+/// files before its files. The app puts the text back in the composer (`EngineEvent::Draft`);
+/// the files show from the meta.
+pub(super) fn give_back(inner: &Arc<Inner>, id: &str, outs: Vec<Out>) {
+    let mut texts = Vec::new();
+    let mut files = Vec::new();
+    for out in outs {
+        if !out.text.is_empty() {
+            texts.push(out.text);
+        }
+        files.extend(out.files);
+    }
+    let text = texts.join("\n\n");
+    inner.convs.lock().update(id, |m| {
+        if !text.is_empty() {
+            m.draft = put_before(&text, &m.draft);
+        }
+        if !files.is_empty() {
+            // Those already there stay where they are; the others come first.
+            files.retain(|f| !m.files.iter().any(|g| g.id == f.id));
+            files.append(&mut m.files);
+            m.files = std::mem::take(&mut files);
+        }
+    });
+    if !text.is_empty() {
+        inner.draft_back(id, text);
+    }
+    inner.emit_conversations();
+}

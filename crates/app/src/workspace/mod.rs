@@ -1,0 +1,665 @@
+//! The window: the conversations on the left, the page in the middle, the git panel on the right,
+//! overlays above (AGENTS.md §3: at rest, three things: the list, the conversation, the
+//! composer).
+
+mod bindings;
+mod call_back;
+mod chrome;
+mod diff_page;
+pub(crate) use chrome::{MovesWindow, decorations_asked, frame, window_buttons};
+mod hints;
+mod import_open;
+mod keys;
+mod nav;
+mod notice;
+#[cfg(test)]
+mod notice_tests;
+mod notice_undo;
+mod notice_view;
+mod overlays;
+mod pages;
+mod pane_drop;
+mod pane_tabs;
+mod pane_view;
+mod panes;
+mod phone_entry;
+pub(crate) use phone_entry::asking_card;
+mod pins;
+mod press;
+mod preview;
+mod preview_text;
+mod project_menu;
+mod rename;
+mod reset;
+mod rest;
+mod row_menu;
+mod selection;
+mod side_foot;
+mod side_keys;
+mod side_marks;
+mod side_order;
+mod side_project;
+mod side_rows;
+mod side_section;
+mod side_spend;
+mod sidebar;
+mod slash;
+mod stash;
+mod tasks;
+mod titlebar;
+mod track;
+mod undoable;
+mod view;
+mod zones;
+
+use std::time::{Duration, Instant};
+
+use alpaa_ui::{TextArea, size};
+use gpui::{
+    App, AppContext, Context, Entity, FocusHandle, Focusable, ListAlignment, ListState,
+    Subscription, Window, px,
+};
+
+use crate::composer::Composer;
+use crate::git_panel::{DiffEvent, DiffView, GitPanel, GitPanelEvent};
+use crate::inspector::Inspector;
+use crate::model::{Change, Model};
+use crate::palette::Palette;
+use crate::phone::{PhoneEvent, PhonePage};
+use crate::settings::{Settings, SettingsEvent};
+use crate::spend::{Spend, SpendEvent};
+use crate::strings as s;
+use crate::thread::ThreadView;
+use crate::trash::{TrashEvent, TrashView};
+use notice::{Notice, Undoable};
+use sidebar::SideRow;
+
+/// The accounts are looked at again on coming back to the window, at most this often.
+const ACCOUNTS_EVERY: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Thread,
+    Settings,
+    Memory,
+    Trash,
+    /// "Connect a phone": its QR code's token lives as long as the page shows (`view`).
+    Phone,
+    /// What was consumed, day by day over the year (`spend`).
+    Analytics,
+    /// What each account and key has left (`spend`).
+    Usage,
+    /// A changed file's lines, beside the git panel (`diff_page`).
+    Diff,
+}
+
+pub struct Workspace {
+    model: Entity<Model>,
+    /// The active pane's thread and composer: what the window's keys, menus and pages act on.
+    thread: Entity<ThreadView>,
+    composer: Entity<Composer>,
+    /// Every pane's views, in the panes' order (`panes`), and the active one's key.
+    panes: Vec<panes::PaneViews>,
+    composer_key: u64,
+    /// A conversation dragged from the list, while its chip lives: the drop places show.
+    conv_drag: Option<gpui::WeakEntity<pane_drop::DraggedConversation>>,
+    /// The panes show as tabs (too small side by side), and the window's size they are laid
+    /// out for (`pane_view`).
+    tabs: bool,
+    viewport: gpui::Size<gpui::Pixels>,
+    /// The pane that was the active one before a press made another one so (`pane_pressed`).
+    pressed_from: Option<u64>,
+    settings: Entity<Settings>,
+    inspector: Entity<Inspector>,
+    trash: Entity<TrashView>,
+    phone: Entity<PhonePage>,
+    /// The Analytics and Usage pages, opened from the foot of the list.
+    spend: Entity<Spend>,
+    /// The pairing is open in the engine: it follows the page shown and the foot's phone row
+    /// (`view`, `phone_entry`).
+    pairing: bool,
+    /// The foot's small QR code, encoded once per address (`phone_entry`).
+    phone_code: Option<crate::phone::Modules>,
+    /// The user clicked the foot's blurred code: it shows live from now on (`phone_entry`).
+    phone_reveal: bool,
+    /// Closes the pairing a moment after its code stopped showing (`view::PAIRING_LINGERS`).
+    _pairing_close: Option<gpui::Task<()>>,
+    git: Entity<GitPanel>,
+    /// The work lists' panel, in the git panel's place when it is open (`worklist_panel`).
+    worklist: Entity<crate::worklist_panel::WorklistPanel>,
+    /// A changed file's lines, as `git diff` shows them (`Page::Diff`).
+    diff: Entity<DiffView>,
+    palette: Option<Entity<Palette>>,
+    /// A side question beside the conversation shown, while its dialog is open, and what it tells
+    /// (dropped with it).
+    side: Option<(Entity<crate::side_chat::SideChatView>, gpui::Subscription)>,
+    /// What was typed in a side question's field and not asked, by conversation, while its
+    /// dialog is closed (`close_side`).
+    side_typed: std::collections::HashMap<String, String>,
+    /// "Import conversations", while its dialog is open, and what it tells (`import_open`).
+    import_pick: Option<(Entity<crate::import_pick::ImportPick>, gpui::Subscription)>,
+    page: Page,
+    /// The pages other than the conversation take the focus, so Escape closes them.
+    page_focus: FocusHandle,
+    /// An image opened whole takes the focus (Escape closes it), and gives it back after.
+    preview: preview::Preview,
+    /// The conversation list in a wide window, and in a narrow one: they are remembered apart,
+    /// so a window made narrow folds the list away and a wide one brings it back.
+    sidebar: bool,
+    sidebar_narrow: bool,
+    /// The window is narrower than `size::NARROW_WINDOW` (kept as it is resized): which of the
+    /// two choices of the list holds, for what follows it outside a frame (the foot's code).
+    narrow: bool,
+    side_rows: Vec<SideRow>,
+    side_list: ListState,
+    /// The list is under the pointer: it holds its order until the pointer leaves.
+    side_held: bool,
+    /// The conversations of the list under which something calls the user in a track
+    /// (`side_rows::risen`): their row's mark says so. Made again when the list or a turn changes.
+    side_risen: std::collections::HashSet<String>,
+    /// Each conversation that lives in a track, and the conversation of the list it shows under
+    /// (`Tracks::top`): a child shown marks that row. Made with `side_risen`.
+    side_tops: std::collections::HashMap<String, String>,
+    /// The list as one tab stop, and the row its keyboard cursor is on (`SideRow::stop`: a
+    /// family's root, a section's or a project's own key).
+    side_focus: FocusHandle,
+    side_cursor: Option<String>,
+    /// The sections the user folded or unfolded (else as each starts); and the conversation shown
+    /// when the list was last made (one opened from elsewhere unfolds what hides it).
+    side_open: std::collections::HashMap<alpaa_engine::sections::Section, bool>,
+    listed_current: Option<String>,
+    /// A conversation's menu, open on its row.
+    row_menu: Option<row_menu::RowMenu>,
+    notice: Option<Notice>,
+    /// Where the notice shows on each page, and the one that went, drawn leaving.
+    notice_place: notice_view::NoticePlace,
+    /// Cmd/Ctrl+Z undoes the action the notice tells, even from a field, until the user types
+    /// in one (AGENTS.md §3: undo rather than confirm).
+    undo_armed: bool,
+    /// Cmd/Ctrl+Z undoes once per press.
+    undo_key: notice::OncePerPress,
+    /// How many changes of the user's keys file applied, as last followed (`follow_keys`).
+    keys_told: u64,
+    /// The conversations shown before and after (Alt+Left, Alt+Right).
+    history: nav::History,
+    /// The conversation shown last from the Analytics' ranking: going back from it shows the
+    /// page again (`nav`).
+    from_analytics: Option<String>,
+    /// The zones F6 goes through, and the focus each had.
+    zones: zones::Zones,
+    /// Cmd/Ctrl held alone: the shortcut hints show once this ends.
+    _hint_hold: Option<gpui::Task<()>>,
+    /// The title asked again, until it comes (`regenerate_title`).
+    _retitle: Option<gpui::Task<()>>,
+    /// When the user's git actions began: what typing counts against for their notices.
+    git_starts: notice::GitStarts,
+    /// When the accounts were last looked at on coming back to the window.
+    accounts_checked: Option<Instant>,
+    /// The window is the user's (active, so shown): a notice's time runs only then.
+    window_active: bool,
+    /// The list's mark of a conversation at work, a step at a time, and what moves it on
+    /// while one is (`side_marks`).
+    side_pulse: u32,
+    _side_pulse: Option<gpui::Task<()>>,
+    /// Draws the list again at midnight, when "Today" becomes "Yesterday": no tick meanwhile.
+    _midnight: gpui::Task<()>,
+    /// The conversation being renamed, and the field in place of its title.
+    renaming: Option<(String, Entity<TextArea>, Vec<Subscription>)>,
+    /// A project of the list renamed in place (`project_menu`): its key, its name's field.
+    project_rename: Option<(std::path::PathBuf, Entity<TextArea>, Vec<Subscription>)>,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = cx.new(|cx| Settings::new(model.clone(), window, cx));
+        let inspector = cx.new(|cx| Inspector::new(model.clone(), cx));
+        let trash = cx.new(|cx| TrashView::new(model.clone(), cx));
+        let phone = cx.new(|cx| PhonePage::new(model.clone(), cx));
+        let spend = cx.new(|cx| Spend::new(model.clone(), cx));
+        let git_open = model.read(cx).engine.config().git_panel;
+        let git = cx.new(|cx| GitPanel::new(model.clone(), git_open, window, cx));
+        let worklist =
+            cx.new(|cx| crate::worklist_panel::WorklistPanel::new(model.clone(), window, cx));
+        let diff = cx.new(|cx| DiffView::new(model.clone(), cx));
+        // A handle to the window's own view, for its observer (which keeps only a weak one).
+        let me = cx.entity();
+        let side_focus = cx.focus_handle().tab_stop(true);
+        // Each pane's views, as the panes were left (`panes`); the window's `thread` and
+        // `composer` are the active one's.
+        // Allocated: the panes' keys and views, four at most, once as the window opens (the
+        // keys copied out: making a pane's views borrows the app).
+        let keys: Vec<u64> = model.read(cx).panes.slots().iter().map(|s| s.key).collect();
+        let active_key = model.read(cx).panes.active_key();
+        let mut pane_views: Vec<panes::PaneViews> = keys
+            .into_iter()
+            .map(|key| panes::make_pane(&model, key, window, cx))
+            .collect();
+        if pane_views.is_empty() {
+            pane_views.push(panes::make_pane(&model, active_key, window, cx));
+        }
+        let at = pane_views
+            .iter()
+            .position(|p| p.key == active_key)
+            .unwrap_or(0);
+        // INVARIANT: `pane_views` holds one pane at least (made so just above), `at` is one of
+        // its places. Shared: the window's handles on the active pane's views.
+        let (thread, composer) = (
+            pane_views[at].thread.clone(),
+            pane_views[at].composer.clone(),
+        );
+        let active_key = pane_views[at].key;
+        let subs = vec![
+            cx.subscribe_in(
+                &settings,
+                window,
+                |this: &mut Workspace, _, ev: &SettingsEvent, window, cx| match ev {
+                    SettingsEvent::Close => this.show(Page::Thread, window, cx),
+                    SettingsEvent::Remove(id) => this.remove_connector(id, cx),
+                    SettingsEvent::UndoImport => this.undo_import(cx),
+                    SettingsEvent::RemovePhone(key) => this.remove_phone(key, cx),
+                    SettingsEvent::RemovePreset(name) => this.remove_preset(name, cx),
+                    SettingsEvent::RemoveSchedule(id) => this.remove_schedule(id, cx),
+                    SettingsEvent::Open(id) => {
+                        this.select(id, window, cx);
+                        this.show(Page::Thread, window, cx);
+                    }
+                    SettingsEvent::Started(title) => this.started_task(title, cx),
+                    SettingsEvent::RemoveModel { connector, model } => {
+                        this.remove_server_model(connector, model, cx)
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &spend,
+                window,
+                |this: &mut Workspace, _, ev: &SpendEvent, window, cx| match ev {
+                    SpendEvent::Close => this.show(Page::Thread, window, cx),
+                    SpendEvent::Open(id) => {
+                        this.select(id, window, cx);
+                        this.show(Page::Thread, window, cx);
+                        // Alt+Left goes back to the page, as it was.
+                        // Owned: kept until another conversation shows.
+                        this.from_analytics = Some(id.clone());
+                    }
+                    SpendEvent::UseReset(id) => this.ask_reset(id.clone(), cx),
+                    SpendEvent::AddConnector => this.show_setting(
+                        alpaa_engine::setting_list::Setting::Connectors,
+                        window,
+                        cx,
+                    ),
+                },
+            ),
+            cx.subscribe_in(
+                &trash,
+                window,
+                |this: &mut Workspace, _, ev: &TrashEvent, window, cx| match ev {
+                    TrashEvent::Restored(id) => this.select(id, window, cx),
+                },
+            ),
+            cx.subscribe_in(
+                &phone,
+                window,
+                |this: &mut Workspace, _, ev: &PhoneEvent, window, cx| match ev {
+                    PhoneEvent::Close => this.show(Page::Thread, window, cx),
+                    PhoneEvent::Another => this.follow_pairing(cx),
+                },
+            ),
+            // Streamed text redraws only the reply being written: the window redraws for the rest.
+            cx.subscribe_in(
+                &model,
+                window,
+                |this: &mut Workspace, _, ch: &Change, window, cx| match ch {
+                    // The imports' progress redraws the settings only.
+                    Change::Stream(_)
+                    | Change::Memory(_)
+                    | Change::Context(_)
+                    | Change::Older(_)
+                    | Change::Import => {}
+                    // A pane opened, closed or made active: the views follow.
+                    Change::Panes => this.follow_panes(window, cx),
+                    Change::List => {
+                        this.relist(cx);
+                        cx.notify();
+                    }
+                    Change::Git(folder) => {
+                        this.follow_git(folder, cx);
+                        cx.notify();
+                    }
+                    // A track's children tidied, a child detached: offered back, like every
+                    // undoable action, by the one path the palette takes too.
+                    // Copied: the notice's Undo keeps them.
+                    Change::Tidy { parent } => this.tidy_children_of(parent.clone(), cx),
+                    Change::Detach { id } => this.detach_child(id.clone(), cx),
+                    Change::StopWake { id, name } => this.stop_wake(id, name, cx),
+                    // A folder left the list, from the chip, the "+" menu or the git panel:
+                    // offered back, like every undoable action (5 s, Cmd/Ctrl+Z).
+                    Change::Unlinked {
+                        id,
+                        before,
+                        gone,
+                        by,
+                    } => {
+                        let name = crate::git_panel::folder_name(gone);
+                        let text = match by {
+                            Some(new) => s::folder_replaced()
+                                .replace("{name}", &name)
+                                .replace("{new}", &crate::git_panel::folder_name(new)),
+                            None => s::git_folder_removed().replace("{name}", &name),
+                        };
+                        // Copied: the notice keeps them for its Undo.
+                        let undo = Undoable::Folder {
+                            conversation: id.clone(),
+                            before: before.clone(),
+                            folder: gone.clone(),
+                            by: by.clone(),
+                        };
+                        this.notify(&text, Some(undo), cx);
+                    }
+                    // A gesture on the rooms: said, offered back when it changed one.
+                    Change::Room { said, undo } => {
+                        // Copied: the notice keeps what it puts back.
+                        let undo = undo.clone().map(Undoable::Room);
+                        this.notify(said, undo, cx);
+                    }
+                    // "Always" on an answer: the rule written, offered back (or why none was).
+                    Change::Always { said, rule } => {
+                        // Copied: the notice keeps the rule for its Undo.
+                        let undo = rule.clone().map(Undoable::Always);
+                        this.notify(said, undo, cx);
+                    }
+                    // The files of an optimizing work put back: offered back the other way.
+                    Change::Optimized { id, undone } => {
+                        let text = alpaa_engine::optimize::said::undone(undone);
+                        // Copied: the notice keeps it for its Undo.
+                        let undo = Undoable::Optimize {
+                            conversation: id.clone(),
+                        };
+                        this.notify(&text, Some(undo), cx);
+                    }
+                    // A review comment taken out: offered back, like every undoable action.
+                    Change::CommentGone { id, at, comment } => {
+                        // Copied: the notice keeps the comment for its Undo.
+                        let undo = Undoable::Comment {
+                            conversation: id.clone(),
+                            at: *at,
+                            comment: comment.clone(),
+                        };
+                        this.notify(s::comment_removed(), Some(undo), cx);
+                    }
+                    // A goal cleared or replaced: offered back, like every undoable action.
+                    Change::GoalGone { id, goal, replaced } => {
+                        use alpaa_engine::goal::said;
+                        let text = match (*replaced, goal.by) {
+                            (false, _) => said::goal_cleared(),
+                            // The user's goal: the agent took its place.
+                            (true, alpaa_engine::goal::By::User)
+                                if this.model.read(cx).meta(id).is_some_and(|m| {
+                                    m.goal
+                                        .as_ref()
+                                        .is_some_and(|g| g.by == alpaa_engine::goal::By::Agent)
+                                }) =>
+                            {
+                                said::goal_by_agent_changed()
+                            }
+                            (true, _) => said::goal_replaced(),
+                        };
+                        // Copied: the notice keeps the goal for its Undo.
+                        let undo = Undoable::Goal {
+                            conversation: id.clone(),
+                            goal: goal.clone(),
+                        };
+                        this.notify(text, Some(undo), cx);
+                    }
+                    Change::Phones => {
+                        this.follow_phones(cx);
+                        cx.notify();
+                    }
+                    // An item of a work list verified: said calmly, nothing to undo.
+                    Change::WorklistDone(text) => this.notify(text, None, cx),
+                    Change::ResetSpent { connector, said } => this.reset_said(connector, said, cx),
+                    Change::CallBack { id, moment } => this.call_back(id, *moment, window, cx),
+                    // A turn began or ended somewhere: the list's mark at work follows.
+                    Change::Thread(_) => {
+                        this.follow_side_pulse(cx);
+                        this.follow_risen(cx);
+                        cx.notify();
+                    }
+                    _ => cx.notify(),
+                },
+            ),
+            cx.subscribe_in(
+                &git,
+                window,
+                |this: &mut Workspace, _, ev: &GitPanelEvent, window, cx| match ev {
+                    GitPanelEvent::Close => this.close_git(window, cx),
+                    // Copied: the view keeps them while the lines show.
+                    GitPanelEvent::Diff {
+                        folder,
+                        path,
+                        against,
+                    } => this.show_diff(folder.clone(), path.clone(), against.clone(), window, cx),
+                    GitPanelEvent::Undoable { text, folder, undo } => {
+                        let undo = Undoable::Git {
+                            folder: folder.clone(),
+                            op: undo.clone(),
+                        };
+                        // It comes when the action ends, maybe while the user types elsewhere.
+                        this.notify_after_git(text, Some(undo), folder, cx);
+                    }
+                    GitPanelEvent::Undone(op) => this.withdraw_git_undo(op, cx),
+                    GitPanelEvent::Refused { text, folder } => {
+                        this.notify_after_git(text, None, folder, cx)
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &worklist,
+                window,
+                |this: &mut Workspace, _, ev: &crate::worklist_panel::WorklistEvent, window, cx| {
+                    use crate::worklist_panel::WorklistEvent;
+                    match ev {
+                        WorklistEvent::Close => {
+                            this.set_worklist(false, cx);
+                            // Never on what is no longer drawn.
+                            this.composer.read(cx).focus(window, cx);
+                        }
+                        WorklistEvent::Open(id) => {
+                            this.select(id, window, cx);
+                            this.show(Page::Thread, window, cx);
+                        }
+                        WorklistEvent::Notice { text, undo } => {
+                            // Copied: the notice keeps what its Undo applies.
+                            let undo = undo
+                                .clone()
+                                .map(|(list, edits)| Undoable::Worklist { list, edits });
+                            this.notify(text, undo, cx);
+                        }
+                    }
+                },
+            ),
+            // Back to the window, the repository may have moved meanwhile (a commit in a terminal).
+            cx.subscribe_in(
+                &diff,
+                window,
+                |this: &mut Workspace, _, ev: &DiffEvent, window, cx| match ev {
+                    DiffEvent::Close => this.show(Page::Thread, window, cx),
+                    // A comment's field closed: the page's keys again.
+                    DiffEvent::Unfocus => {
+                        if this.page == Page::Diff {
+                            window.focus(&this.page_focus);
+                        }
+                    }
+                },
+            ),
+            // Whatever changes the page notifies the window: the git panel's mark and the lines'
+            // reading follow it (`diff_page`), and the panes' room (the list, the git panel).
+            cx.observe(&me, |this: &mut Workspace, _, cx| {
+                this.follow_diff(cx);
+                this.follow_tabs(cx);
+            }),
+            // The user's keys file left lines out: said once, with the file a click away.
+            cx.observe_global::<crate::user_keys::UserKeys>(|this: &mut Workspace, cx| {
+                this.follow_keys(cx)
+            }),
+            cx.observe_window_activation(window, |this: &mut Workspace, window, cx| {
+                let active = window.is_window_active();
+                this.window_active = active;
+                // Back in front: the system's notification left for the user goes (`call_back`),
+                // and the user's keys apply as they were saved meanwhile.
+                if active {
+                    crate::notify::withdraw();
+                    crate::user_keys::look(cx);
+                }
+                // The foot's phone code lives only while the window is shown and active.
+                this.follow_pairing(cx);
+                // Back to the window: the conversation shown is seen (`side_marks`).
+                this.follow_looking(cx);
+                // A key held while the window went away may never be seen let go.
+                this.undo_key.release();
+                if !active {
+                    this.hints_off(window, cx);
+                    this.composer.update(cx, |c, cx| c.set_inverted(false, cx));
+                }
+                this.notice_seen(active, cx);
+                this.git.update(cx, |g, cx| g.set_active(active, cx));
+                // Back to the window, an account may have been signed in or out meanwhile
+                // (docs/CONNECTORS.md §5.2): looked at again, at most once a minute.
+                if active
+                    && this
+                        .accounts_checked
+                        .is_none_or(|t| t.elapsed() >= ACCOUNTS_EVERY)
+                {
+                    this.accounts_checked = Some(Instant::now());
+                    this.model.read(cx).engine.check_accounts();
+                    // And, while none is set up, the CLIs installed or signed in meanwhile;
+                    // and the folders a CLI worked in meanwhile.
+                    this.model.update(cx, |m, cx| {
+                        m.look_for_clis(cx);
+                        m.look_for_worked(cx);
+                    });
+                }
+            }),
+            Workspace::watch_edits(cx),
+            // A window made narrow or wide again shows the list as that width last had it: the
+            // foot's code follows.
+            cx.observe_window_bounds(window, |this: &mut Workspace, window, cx| {
+                // The panes' room follows the window: tabs below their least size.
+                this.viewport = window.viewport_size();
+                this.follow_tabs(cx);
+                let narrow = window.viewport_size().width < size::NARROW_WINDOW;
+                if narrow != this.narrow {
+                    this.narrow = narrow;
+                }
+                // Narrow or wide, short or tall: the foot's code shows or not (`phone_entry`).
+                this.follow_pairing(cx);
+            }),
+            cx.on_focus(&side_focus, window, |this: &mut Workspace, _, cx| {
+                this.side_focus_in(cx)
+            }),
+            cx.on_blur(&side_focus, window, |_: &mut Workspace, _, cx| cx.notify()),
+            // Where the user reads, kept for the next run (before the engine writes its files).
+            // Any keystroke, a shortcut's too (bindings take theirs before key listeners).
+            cx.observe_keystrokes(|this: &mut Workspace, _, window, cx| this.hints_off(window, cx)),
+            cx.on_app_quit(|this: &mut Workspace, cx| {
+                for p in &this.panes {
+                    p.thread.update(cx, |t, cx| t.keep_place(cx));
+                }
+                async {}
+            }),
+        ];
+        let mut this = Workspace {
+            model,
+            thread,
+            composer,
+            panes: pane_views,
+            composer_key: active_key,
+            conv_drag: None,
+            tabs: false,
+            viewport: window.viewport_size(),
+            pressed_from: None,
+            settings,
+            inspector,
+            trash,
+            phone,
+            spend,
+            pairing: false,
+            phone_code: None,
+            phone_reveal: false,
+            _pairing_close: None,
+            git,
+            worklist,
+            diff,
+            palette: None,
+            side: None,
+            side_typed: Default::default(),
+            import_pick: None,
+            page: Page::Thread,
+            page_focus: cx.focus_handle(),
+            preview: preview::Preview::new(cx),
+            sidebar: true,
+            sidebar_narrow: false,
+            narrow: window.viewport_size().width < size::NARROW_WINDOW,
+            side_rows: Vec::new(),
+            side_list: ListState::new(0, ListAlignment::Top, px(400.)),
+            side_held: false,
+            side_risen: Default::default(),
+            side_tops: Default::default(),
+            side_focus,
+            side_cursor: None,
+            side_open: Default::default(),
+            listed_current: None,
+            row_menu: None,
+            notice: None,
+            notice_place: Default::default(),
+            undo_armed: false,
+            undo_key: notice::OncePerPress::default(),
+            keys_told: 0,
+            history: nav::History::default(),
+            from_analytics: None,
+            zones: zones::Zones::new(cx),
+            _hint_hold: None,
+            _retitle: None,
+            git_starts: notice::GitStarts::default(),
+            // The engine looks at them once the window shows.
+            accounts_checked: Some(Instant::now()),
+            window_active: window.is_window_active(),
+            side_pulse: 0,
+            _side_pulse: None,
+            _midnight: side_order::redraw_at_midnight(cx),
+            renaming: None,
+            project_rename: None,
+            focus: cx.focus_handle(),
+            _subs: subs,
+        };
+        this.relist(cx);
+        this.hear_clicks(window, cx);
+        // Focus given before the first frame does not stick: give it after.
+        cx.on_next_frame(window, |this, window, cx| {
+            this.composer.read(cx).focus(window, cx);
+            // The window as it starts: whether the user looks at the conversation shown.
+            this.follow_looking(cx);
+            // The account CLIs and the folders worked in, once the first frame is on its way,
+            // never before (AGENTS.md §8).
+            this.model.update(cx, |m, cx| {
+                m.look_for_clis(cx);
+                m.look_for_worked(cx);
+            });
+            // The version installed did not start and this is the one before: said once,
+            // calmly (AGENTS.md §3.9: repaired first, then explained).
+            if alpaa_engine::versions::put_back() {
+                this.notify(alpaa_engine::versions::put_back_said(), None, cx);
+            }
+            // The user's keys file, read before this window followed it.
+            this.follow_keys(cx);
+        });
+        this
+    }
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}

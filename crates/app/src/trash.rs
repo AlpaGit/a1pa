@@ -1,0 +1,164 @@
+//! The trash: conversations deleted, ready to come back (AGENTS.md §3: nothing is irreversible,
+//! a deleted conversation goes to a trash it can be restored from).
+
+use alpaa_ui::{
+    ActiveTheme, Button, ButtonVariant, OneLine, StyledExt, TextSize, radius, size, space,
+};
+use gpui::{
+    Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
+};
+
+use crate::family::Family;
+use crate::model::{Change, Model};
+use crate::strings as s;
+
+pub enum TrashEvent {
+    /// A conversation came back: it is shown.
+    Restored(String),
+}
+
+pub struct TrashView {
+    model: Entity<Model>,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<TrashEvent> for TrashView {}
+
+impl TrashView {
+    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+        let subs = vec![cx.subscribe(&model, |_, _, ch: &Change, cx| {
+            if matches!(ch, Change::List) {
+                cx.notify();
+            }
+        })];
+        TrashView { model, _subs: subs }
+    }
+
+    /// The trashed conversations by family, most recently deleted first.
+    fn trashed(&self, cx: &Context<Self>) -> Vec<Family> {
+        let model = self.model.read(cx);
+        // A child sits under its parent here only when they went to the trash at the same
+        // instant (and come back together); one trashed on its own before is listed by itself.
+        // Borrowed: when each conversation went to the trash, indexed once per drawing.
+        let trashed_at: std::collections::HashMap<&str, Option<i64>> = model
+            .list
+            .iter()
+            .map(|m| (m.id.as_str(), m.trashed))
+            .collect();
+        let with_parent = |m: &alpaa_engine::conversations::Meta| {
+            m.launched_by
+                .as_deref()
+                .and_then(|p| trashed_at.get(p))
+                .is_some_and(|t| *t == m.trashed)
+        };
+        let list: Vec<_> = model
+            .list
+            .iter()
+            .filter(|m| m.trashed.is_some())
+            .map(|m| {
+                // Copied: the families are made from metas set as if out of the trash.
+                let mut m = m.clone();
+                if !with_parent(&m) {
+                    m.launched_by = None;
+                }
+                // A family is listed whole: its members are trashed together.
+                m.trashed = None;
+                m
+            })
+            .collect();
+        let mut families = crate::family::families(&list);
+        let when = |f: &Family| {
+            self.model
+                .read(cx)
+                .meta(&f.latest.id)
+                .and_then(|m| m.trashed)
+                .unwrap_or(0)
+        };
+        families.sort_by_key(|f| std::cmp::Reverse(when(f)));
+        families
+    }
+
+    fn restore(&mut self, family: &Family, cx: &mut Context<Self>) {
+        let engine = self.model.read(cx).engine.clone();
+        for id in &family.members {
+            engine.restore(id);
+        }
+        cx.emit(TrashEvent::Restored(family.latest.id.clone()));
+    }
+}
+
+impl Render for TrashView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let families = self.trashed(cx);
+        div().id("trash").size_full().overflow_y_scroll().child(
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .px(space::S6)
+                .py(space::S8)
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(size::PAGE_NARROW)
+                        .flex()
+                        .flex_col()
+                        .gap(space::S2)
+                        .child(
+                            div()
+                                .pb(space::S4)
+                                .text_scale(TextSize::Xl)
+                                .text_color(theme.text)
+                                .child(s::trash()),
+                        )
+                        .when(families.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_scale(TextSize::Md)
+                                    .text_color(theme.text_muted)
+                                    .child(s::trash_empty()),
+                            )
+                        })
+                        .children(families.into_iter().map(|f| {
+                            let title = if f.latest.title.is_empty() {
+                                s::untitled().to_string()
+                            } else {
+                                f.latest.title.clone()
+                            };
+                            let root = f.root.clone();
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::S3)
+                                .px(space::S4)
+                                .py(space::S2)
+                                .rounded(radius::MD)
+                                .bg(theme.bg_surface)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_scale(TextSize::Md)
+                                        .text_color(theme.text)
+                                        .child(OneLine::new(title)),
+                                )
+                                .child(
+                                    Button::new(
+                                        SharedString::from(format!("restore-{root}")),
+                                        s::restore(),
+                                    )
+                                    .variant(ButtonVariant::Secondary)
+                                    .small()
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.restore(&f, cx)),
+                                    ),
+                                )
+                        })),
+                ),
+        )
+    }
+}

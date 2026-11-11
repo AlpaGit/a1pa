@@ -1,0 +1,402 @@
+//! What a turn's tool calls did, said in one calm line ("4 files read, 2 files changed,
+//! 1 command"), the same in every interface. Read from the calls as they are logged
+//! (docs/CONNECTORS.md §6.6: `tool`, the CLI's own name and its JSON input, then its result in an
+//! `echo`): a call counts once its result is logged; one still without its result is said to be
+//! running, never counted as done. No number is guessed: a file counts once however often it
+//! is read, and a call this module does not know counts as another tool.
+
+use std::collections::VecDeque;
+use std::sync::OnceLock;
+
+use serde_json::Value;
+
+pub mod said;
+pub mod unfold;
+
+/// What one call does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// Reads a file.
+    Read(String),
+    /// Changes these files (writes, edits, a patch).
+    Change(Vec<String>),
+    /// Runs a command.
+    Command(String),
+    /// Searches the files (a pattern, a glob).
+    Search(String),
+    /// Looks something up on the web (a query, a page).
+    Web(String),
+    /// Opens the conversation's memory (`zoom`, `date`).
+    Memory,
+    /// Hands a task to a subagent.
+    Agent(String),
+    /// Starts another conversation on a task (its title), or writes to one (the words), or
+    /// reads, lists or stops them (`subchats`).
+    Chat(Chats, String),
+    /// Anything else, by the tool's name.
+    Other(String),
+}
+
+/// The act of a call as logged: `Name {json}`.
+pub fn act(call: &str) -> Act {
+    let (name, raw) = match call.find(|c: char| c.is_whitespace() || c == '{') {
+        Some(at) => (&call[..at], call[at..].trim_start()),
+        None => (call, ""),
+    };
+    let json: Option<Value> = serde_json::from_str(raw).ok();
+    // The field a call names its target by; owned, the act outlives the logged text. A call
+    // cut into pages has only its head here: its target, which comes first, is read from the
+    // text itself. A call without it names nothing (an empty target is said as such).
+    let field = |k: &str| match &json {
+        Some(v) => v[k].as_str().unwrap_or_default().to_string(),
+        None => head_field(raw, k).unwrap_or_default(),
+    };
+    match name {
+        "Read" => Act::Read(field("file_path")),
+        "Write" | "Edit" | "MultiEdit" => Act::Change(vec![field("file_path")]),
+        "NotebookEdit" => Act::Change(vec![field("notebook_path")]),
+        "Bash" | "PowerShell" | "commandExecution" => Act::Command(field("command")),
+        "Grep" | "Glob" => Act::Search(field("pattern")),
+        "WebSearch" | "webSearch" => Act::Web(field("query")),
+        "WebFetch" => Act::Web(field("url")),
+        "Task" | "Agent" => Act::Agent(field("description")),
+        // Each file of the patch, as Codex lists them; a patch cut into pages names its files
+        // in its head, each a `"path"` before its diff.
+        "fileChange" => Act::Change(match &json {
+            Some(v) => v["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["path"].as_str())
+                .map(str::to_string)
+                .collect(),
+            None => head_fields(raw, "path"),
+        }),
+        // What an agent of the Agent Client Protocol's call does, by the protocol's own word
+        // for it (`acp::update`): its target in its input, else in the files it names.
+        // Its command as a line, or as words (joined as a shell line would show them).
+        "execute" => Act::Command(match json.as_ref().map(|v| &v["command"]) {
+            Some(Value::Array(words)) => {
+                // Borrowed words, joined once into the line shown.
+                let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
+                words.join(" ")
+            }
+            _ => field("command"),
+        }),
+        "read" => Act::Read(paths(&json).into_iter().next().unwrap_or_default()),
+        "edit" | "delete" | "move" => Act::Change(paths(&json)),
+        "search" => Act::Search(field("pattern")),
+        "fetch" => Act::Web(field("url")),
+        crate::subchats::prompt::START => Act::Chat(Chats::Start, field("title")),
+        crate::subchats::prompt::MESSAGE => Act::Chat(Chats::Write, field("text")),
+        crate::rooms::prompt::POST => Act::Chat(Chats::Post, field("text")),
+        crate::rooms::prompt::READ | crate::rooms::prompt::MEMBERS => {
+            Act::Chat(Chats::Look, name.to_string())
+        }
+        crate::subchats::prompt::READ
+        | crate::subchats::prompt::LIST
+        | crate::subchats::prompt::STOP
+        | crate::subchats::prompt::MODELS => Act::Chat(Chats::Look, name.to_string()),
+        _ if is_memory_tool(name) => Act::Memory,
+        // The name is kept to say which tool it was.
+        _ => Act::Other(name.to_string()),
+    }
+}
+
+/// What a call does with other conversations. Copied: a tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chats {
+    /// Starts one.
+    Start,
+    /// Writes to one.
+    Write,
+    /// Posts in its room (`rooms`).
+    Post,
+    /// Reads, lists or stops them, or lists the models they can run on.
+    Look,
+}
+
+/// The files an agent's call names: its `path`, else its `paths` (owned: the act outlives the
+/// logged text).
+fn paths(json: &Option<Value>) -> Vec<String> {
+    let Some(v) = json else {
+        return Vec::new();
+    };
+    match v["path"].as_str() {
+        Some(p) => vec![p.to_string()],
+        None => v["paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.as_str().map(str::to_string))
+            .collect(),
+    }
+}
+
+/// The string field `key` of a JSON object cut short: what follows `"key":"`, up to its
+/// closing quote, unescaped. None: not there, or cut before its end.
+fn head_field(text: &str, key: &str) -> Option<String> {
+    // The quoted key, to find it (a short string, once per cut call).
+    let quoted = format!("\"{key}\"");
+    let after = &text[text.find(&quoted)? + quoted.len()..];
+    let after = after
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
+    let mut escaped = false;
+    for (at, c) in after.char_indices() {
+        match c {
+            '\\' if !escaped => escaped = true,
+            '"' if !escaped => {
+                // As a JSON string, to undo its escapes (`\\` in a Windows path).
+                return serde_json::from_str(&format!("\"{}\"", &after[..at])).ok();
+            }
+            _ => escaped = false,
+        }
+    }
+    None
+}
+
+/// Every whole string field `key` of a JSON text cut short, in order.
+fn head_fields(text: &str, key: &str) -> Vec<String> {
+    // The quoted key, to find each one (a short string, once per cut call).
+    let quoted = format!("\"{key}\"");
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(&quoted) {
+        // From this key on: the first field found there is this one.
+        if let Some(value) = head_field(&rest[at..], key) {
+            found.push(value);
+        }
+        rest = &rest[at + quoted.len()..];
+    }
+    found
+}
+
+/// Whether a turn's last steps are at work: their calls without a result run (else they were
+/// cut short). The same rule for every interface.
+pub fn live(turn: Option<&crate::TurnState>) -> bool {
+    matches!(
+        turn,
+        Some(crate::TurnState::Running | crate::TurnState::Settling)
+    )
+}
+
+/// Whether `name` is one of the memory's own tools, as the model calls them.
+pub fn is_memory_tool(name: &str) -> bool {
+    // Their names, listed once: the tools never change while the app runs.
+    static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+    NAMES
+        .get_or_init(|| crate::tools::specs().into_iter().map(|s| s.name).collect())
+        .iter()
+        .any(|n| n == name)
+}
+
+/// What the calls of a turn did so far.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Activity {
+    /// The files read and changed, each once: the counts say files, not calls. Kept while the
+    /// turn's calls come in, to know a file already counted.
+    read: Vec<String>,
+    changed: Vec<String>,
+    pub commands: usize,
+    pub searches: usize,
+    pub web: usize,
+    pub memory: usize,
+    pub agents: usize,
+    /// Conversations started, and messages written to others (`subchats`).
+    pub started: usize,
+    pub wrote: usize,
+    /// Posts in the conversation's room (`rooms`).
+    pub posted: usize,
+    pub other: usize,
+    /// Changes refused or failed (their result an `error:`): they changed no file.
+    pub refused: usize,
+    /// The calls whose result has not come yet, the oldest first (a CLI may call several at
+    /// once, and their results come in that order).
+    pending: VecDeque<Act>,
+}
+
+impl Activity {
+    /// A call logged (its `tool` message): running until its result comes.
+    pub fn call(&mut self, text: &str) {
+        self.pending.push_back(act(text));
+    }
+
+    /// A result logged (an `echo`, its first page): the oldest call running is done. A change
+    /// refused or failed (`error:`) changed no file.
+    pub fn result(&mut self, text: &str) {
+        let Some(done) = self.pending.pop_front() else {
+            return;
+        };
+        if matches!(done, Act::Change(_)) && !crate::changes::went_through(text) {
+            self.refused += 1;
+            return;
+        }
+        let note = |set: &mut Vec<String>, path: String| {
+            if !set.contains(&path) {
+                set.push(path);
+            }
+        };
+        match done {
+            Act::Read(path) => note(&mut self.read, path),
+            Act::Change(paths) => paths.into_iter().for_each(|p| note(&mut self.changed, p)),
+            Act::Command(_) => self.commands += 1,
+            Act::Search(_) => self.searches += 1,
+            Act::Web(_) => self.web += 1,
+            Act::Memory => self.memory += 1,
+            Act::Agent(_) => self.agents += 1,
+            Act::Chat(Chats::Start, _) => self.started += 1,
+            Act::Chat(Chats::Write, _) => self.wrote += 1,
+            Act::Chat(Chats::Post, _) => self.posted += 1,
+            Act::Chat(Chats::Look, _) | Act::Other(_) => self.other += 1,
+        }
+    }
+
+    pub fn files_read(&self) -> usize {
+        self.read.len()
+    }
+
+    pub fn files_changed(&self) -> usize {
+        self.changed.len()
+    }
+
+    /// The calls still waiting for their result.
+    pub fn running(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Whether every call opened the memory, and nothing else: the memory's own quiet line.
+    pub fn only_memory(&self) -> bool {
+        self.memory > 0
+            && self.running() == 0
+            && self.files_read() + self.files_changed() == 0
+            && self.commands
+                + self.searches
+                + self.web
+                + self.agents
+                + self.started
+                + self.wrote
+                + self.posted
+                + self.other
+                + self.refused
+                == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turn(calls: &[(&str, bool)]) -> Activity {
+        let mut a = Activity::default();
+        for (call, done) in calls {
+            a.call(call);
+            if *done {
+                a.result("ok");
+            }
+        }
+        a
+    }
+
+    #[test]
+    fn a_coding_turn_says_files_and_commands_never_more_than_done() {
+        let a = turn(&[
+            (r#"Read {"file_path":"src/a.rs"}"#, true),
+            (r#"Read {"file_path":"src/b.rs"}"#, true),
+            (r#"Read {"file_path":"src/a.rs"}"#, true),
+            (
+                r#"Edit {"file_path":"src/a.rs","old_string":"x","new_string":"y"}"#,
+                true,
+            ),
+            (
+                r#"fileChange {"changes":[{"path":"src/a.rs"},{"path":"src/c.rs"}]}"#,
+                true,
+            ),
+            (r#"Bash {"command":"cargo test"}"#, true),
+            (
+                r#"commandExecution {"command":"git status","cwd":"."}"#,
+                true,
+            ),
+            (r#"Grep {"pattern":"fn main"}"#, true),
+            (r#"zoom {"id":3}"#, true),
+            (r#"mcp__docs__lookup {"q":"x"}"#, true),
+            (r#"Bash {"command":"cargo build"}"#, false),
+        ]);
+        assert_eq!(
+            (a.files_read(), a.files_changed()),
+            (2, 2),
+            "files, each once"
+        );
+        assert_eq!(a.commands, 2, "the command still running is not done");
+        assert_eq!((a.searches, a.memory, a.other), (1, 1, 1));
+        assert_eq!(a.running(), 1);
+        assert!(!a.only_memory());
+    }
+
+    /// An agent of the Agent Client Protocol logs its calls by the protocol's words for them.
+    #[test]
+    fn an_agents_calls_are_read_by_their_kind() {
+        let a = turn(&[
+            (r#"read {"title":"Read a.rs","paths":["/d/a.rs"]}"#, true),
+            (r#"read {"path":"/d/a.rs"}"#, true),
+            (
+                r#"edit {"title":"Write","paths":["/d/a.rs","/d/b.rs"]}"#,
+                true,
+            ),
+            (r#"execute {"title":"Tests","command":"cargo test"}"#, true),
+            (r#"search {"pattern":"fn main"}"#, true),
+            (r#"fetch {"url":"https://example.com"}"#, true),
+            (r#"think {"title":"Plan"}"#, true),
+        ]);
+        assert_eq!((a.files_read(), a.files_changed()), (1, 2));
+        assert_eq!((a.commands, a.searches, a.other), (1, 1, 1));
+        // A command given as words reads as its line.
+        assert_eq!(
+            act(r#"execute {"command":["cargo","test"]}"#),
+            Act::Command("cargo test".into())
+        );
+    }
+
+    #[test]
+    fn results_close_calls_made_together_in_order() {
+        let mut a = Activity::default();
+        a.call(r#"Read {"file_path":"a"}"#);
+        a.call(r#"Bash {"command":"ls"}"#);
+        a.result("ok");
+        assert_eq!((a.files_read(), a.commands, a.running()), (1, 0, 1));
+        a.result("ok");
+        a.result("ok");
+        assert_eq!(
+            (a.commands, a.running()),
+            (1, 0),
+            "a stray result changes nothing"
+        );
+    }
+
+    /// The line and the diff agree: a refused edit changed nothing, and a patch cut into pages
+    /// still names its files.
+    #[test]
+    fn a_refused_change_changes_nothing_and_a_cut_patch_names_its_files() {
+        let mut a = Activity::default();
+        a.call(r#"Edit {"file_path":"a.rs","old_string":"x","new_string":"y"}"#);
+        a.result("error: User declined tool execution.");
+        assert_eq!(a.files_changed(), 0);
+        let cut = r#"fileChange {"changes":[{"path":"a.rs","kind":{"type":"update"},"diff":"@@ x"},{"path":"b.rs","kind":{"type":"add"},"diff":"long"#;
+        assert_eq!(act(cut), Act::Change(vec!["a.rs".into(), "b.rs".into()]));
+    }
+
+    #[test]
+    fn a_call_cut_into_pages_still_says_its_file() {
+        let head = r#"Write {"file_path":"C:\\work\\big.rs","content":"fn main() { let"#;
+        assert_eq!(act(head), Act::Change(vec![r"C:\work\big.rs".to_string()]));
+    }
+
+    #[test]
+    fn the_memory_alone_keeps_its_own_line() {
+        let a = turn(&[(r#"zoom {"id":1}"#, true), ("date {}", true)]);
+        assert!(a.only_memory());
+        assert_eq!(a.memory, 2);
+    }
+}

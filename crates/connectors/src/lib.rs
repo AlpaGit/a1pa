@@ -1,0 +1,119 @@
+//! Connectors: one `Provider` per way of reaching a model (docs/CONNECTORS.md).
+//!
+//! - [`AnthropicApi`] and [`OpenAiApi`] run our own agent loop over the Messages and Responses
+//!   APIs: streamed, tools run
+//!   through [`alpaa_core::ToolHost::call`], messages sent mid-call follow the next tool results,
+//!   passing failures asked again `TRIES` times, cache marks mapped per provider, and single
+//!   flight per cached prefix ([`Flights`], docs/MEMORY.md §6). Each reads its key's model list
+//!   at rest (`read_models`), which then tells what a model the catalog does not know can do.
+//! - [`ServerApi`] runs the same loop against a server of the user's own: Chat Completions,
+//!   Responses or Messages, at its own base URL, with its own headers and model settings.
+//! - [`ClaudeCodeCli`] and [`CodexCli`] drive the official, unmodified CLIs of a signed-in
+//!   account: a fresh session per call, our system prompt, our tools only through the local MCP
+//!   server, an environment stripped of API keys, one config dir per account, and a single
+//!   flight of authentication per account ([`AuthGate`], docs/CONNECTORS.md §5.1).
+//!
+//! Failures are sorted into [`alpaa_core::Stop`]: `Auth` (never retried like an outage),
+//! `Limit` (a usage limit or exhausted credit), `Down` (the provider or network, after
+//! retries), `Fail` (the model's answer failed: its input's doing), `Lost` (stopped). A request
+//! the provider rejects for good fails a turn and only delays a compaction (`classify`).
+//!
+//! No GPUI, no storage. Everything runs on the engine's tokio runtime.
+
+mod acp;
+mod agent;
+mod anthropic;
+mod classify;
+mod cli;
+mod fetch;
+mod flight;
+mod gate;
+mod images;
+mod limits;
+mod listed;
+pub mod mcp_client;
+mod models;
+mod openai;
+mod opencode;
+mod pi;
+mod platform;
+mod price;
+mod reset;
+mod server;
+mod sse;
+
+pub use acp::{
+    AcpAgent, AcpConfig, AgentFacts, AgentModel, AgentProfile, DEFAULT as AGENT_DEFAULT_MODEL,
+    ReadFailure, read_agent, sign_in as sign_in_agent,
+};
+pub use anthropic::AnthropicApi;
+pub use classify::too_long;
+pub use cli::answer::{Answer, version_answer};
+pub use cli::claude::ClaudeCodeCli;
+pub use cli::codex::CodexCli;
+pub use cli::codex_limits::{ResetOutcome, ResetSpent};
+pub use cli::manifest;
+pub use cli::manifest::{Cli, Manifest, Update, Version};
+pub use cli::offer::{Offer, OfferedCommand, OfferedModel, OfferedSpeed};
+pub use cli::plan::PlanLimits;
+pub use cli::{
+    AccountStatus, CliConfig, HOOK_ARG, HOOK_DIR, INSIDE, LoginCommand, OUTSIDE, Shell as CliShell,
+};
+pub use fetch::{fetch, fetch_each};
+pub use flight::{Flight, Flights, Prefix, WAIT as FLIGHT_WAIT};
+pub use gate::AuthGate;
+pub use listed::ListFailure;
+pub use models::{ANTHROPIC, CLAUDE_CODE, CODEX, EFFORTS, Model, OPENAI};
+pub use openai::OpenAiApi;
+pub use opencode::{OpenCodeAgent, read_opencode};
+pub use pi::{PiAgent, read_pi};
+pub use platform::program as find_program;
+pub use platform::{
+    env_var, guard_process, login_env, release_process, set_login_env, vars_os as env_vars,
+};
+pub use price::{Rate, cost, rate, speed_times};
+pub use server::{
+    CacheStyle, KeyCheck, ListedModel, Protocol, ServerApi, ServerConfig, ServerModel,
+    UNKNOWN_CONTEXT, check_key, list_models,
+};
+
+/// An API connector's settings, as the user entered them.
+#[derive(Clone)]
+pub struct ApiConfig {
+    /// The API key, used only for this connector (never read from the environment).
+    pub key: String,
+    /// The API's root, up to and including its version (`https://api.anthropic.com/v1`);
+    /// `None`: the provider's own. Lets a compatible endpoint, or a test server, stand in.
+    pub base_url: Option<String>,
+}
+
+impl ApiConfig {
+    pub fn new(key: impl Into<String>) -> ApiConfig {
+        ApiConfig {
+            key: key.into(),
+            base_url: None,
+        }
+    }
+
+    pub fn with_base_url(mut self, url: impl Into<String>) -> ApiConfig {
+        self.base_url = Some(url.into());
+        self
+    }
+}
+
+/// The key never reaches a log.
+impl std::fmt::Debug for ApiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApiConfig")
+            .field("key", &"<hidden>")
+            .field("base_url", &self.base_url)
+            .finish()
+    }
+}
+
+/// What a connector could not even set up.
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectorError {
+    #[error("{0} was not found: install it, or set its path in this connector's settings")]
+    Missing(&'static str),
+}

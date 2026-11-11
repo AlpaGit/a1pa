@@ -1,0 +1,205 @@
+//! A process and everything it started, ended at once (Windows): what `taskkill /T /F` does,
+//! without starting a program for it (taskkill took from 650 to 800 ms here, and a stop must
+//! be at once).
+
+use std::ffi::c_void;
+
+type Handle = *mut c_void;
+
+/// `TH32CS_SNAPPROCESS`.
+const SNAP_PROCESSES: u32 = 0x0000_0002;
+/// `PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION`.
+const ACCESS: u32 = 0x0001 | 0x1000;
+/// `INVALID_HANDLE_VALUE`.
+const INVALID: isize = -1;
+/// How many times the process list is read at most: each look after the first catches what
+/// the tree started while the one before was being ended.
+const LOOKS: usize = 3;
+
+/// `PROCESSENTRY32W`.
+#[repr(C)]
+struct Entry {
+    size: u32,
+    usage: u32,
+    pid: u32,
+    heap: usize,
+    module: u32,
+    threads: u32,
+    parent: u32,
+    priority: i32,
+    flags: u32,
+    exe: [u16; 260],
+}
+
+/// `FILETIME`.
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
+    fn Process32FirstW(snapshot: Handle, entry: *mut Entry) -> i32;
+    fn Process32NextW(snapshot: Handle, entry: *mut Entry) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn GetProcessTimes(
+        process: Handle,
+        created: *mut FileTime,
+        exited: *mut FileTime,
+        kernel: *mut FileTime,
+        user: *mut FileTime,
+    ) -> i32;
+    fn TerminateProcess(process: Handle, code: u32) -> i32;
+    fn GetSystemTimeAsFileTime(now: *mut FileTime);
+    fn CloseHandle(handle: Handle) -> i32;
+}
+
+/// A process opened to be ended: while its handle is open, its id names no other process.
+struct Opened {
+    handle: Handle,
+    created: u64,
+}
+
+impl Opened {
+    fn open(pid: u32) -> Option<Opened> {
+        // SAFETY: a plain call; a process gone or out of reach gives a null handle.
+        let handle = unsafe { OpenProcess(ACCESS, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let mut t = [FileTime::default(); 4];
+        let [created, exited, kernel, user] = &mut t;
+        // SAFETY: `handle` is live (opened above, closed on drop) and each pointer is to a
+        // FILETIME of ours that outlives the call.
+        let ok = unsafe { GetProcessTimes(handle, created, exited, kernel, user) };
+        let opened = Opened {
+            handle,
+            created: (u64::from(t[0].high) << 32) | u64::from(t[0].low),
+        };
+        (ok != 0).then_some(opened)
+    }
+
+    fn end(&self) {
+        // SAFETY: `handle` is live and was opened with PROCESS_TERMINATE.
+        unsafe { TerminateProcess(self.handle, 1) };
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        // SAFETY: `handle` was opened by `open` and is closed only here.
+        unsafe { CloseHandle(self.handle) };
+    }
+}
+
+/// The system's time now, as process start times count it.
+fn now() -> u64 {
+    let mut t = FileTime::default();
+    // SAFETY: the pointer is to a FILETIME of ours that outlives the call.
+    unsafe { GetSystemTimeAsFileTime(&mut t) };
+    (u64::from(t.high) << 32) | u64::from(t.low)
+}
+
+/// Every process now running, with its parent's id. A list the system does not give: none.
+fn processes() -> Vec<(u32, u32)> {
+    // SAFETY: a plain call; its handle is checked, then closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(SNAP_PROCESSES, 0) };
+    if snapshot.is_null() || snapshot as isize == INVALID {
+        return Vec::new();
+    }
+    // SAFETY: an all-zero PROCESSENTRY32W is a valid value (integers and an array of them).
+    let mut entry: Entry = unsafe { std::mem::zeroed() };
+    entry.size = size_of::<Entry>() as u32;
+    // The pairs, a few hundred: each pass walks them for every process it ends.
+    let mut all = Vec::with_capacity(512);
+    // SAFETY: `snapshot` is live and `entry` is a PROCESSENTRY32W of ours, its size set.
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+    while more {
+        all.push((entry.pid, entry.parent));
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: `snapshot` is live and closed only here.
+    unsafe { CloseHandle(snapshot) };
+    all
+}
+
+/// Ends `root` and every process it started, theirs too. A process is taken as a child only if
+/// it started after its parent did and before the list was read: an id a dead process left may
+/// name a process since, even between the list and its opening. `root` first, so it starts
+/// nothing more; another look catches what the tree started meanwhile.
+pub(super) fn kill(root: u32) {
+    let Some(first) = Opened::open(root) else {
+        return;
+    };
+    first.end();
+    // Each process ended, held open to the end (its id stays its own): a CLI's tree, a handful.
+    let mut ended: Vec<(u32, Opened)> = vec![(root, first)];
+    for _ in 0..LOOKS {
+        let listed = now();
+        let all = processes();
+        let before = ended.len();
+        let mut i = 0;
+        while i < ended.len() {
+            let (parent, born) = (ended[i].0, ended[i].1.created);
+            i += 1;
+            for &(pid, _) in all.iter().filter(|&&(_, p)| p == parent) {
+                if ended.iter().any(|(seen, _)| *seen == pid) {
+                    continue;
+                }
+                let Some(child) = Opened::open(pid) else {
+                    continue;
+                };
+                if child.created < born || child.created > listed {
+                    continue;
+                }
+                child.end();
+                ended.push((pid, child));
+            }
+        }
+        if ended.len() == before {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+    /// A CLI's tree ends with it, down to the grandchild that still holds its output.
+    #[tokio::test]
+    async fn a_tree_ends_with_its_first_process() {
+        let mut cmd = crate::platform::command(std::path::Path::new("cmd.exe"));
+        // As typed: cmd reads its own quoting.
+        cmd.raw_arg("/C cmd /C \"echo grandchild & ping -n 30 127.0.0.1 >NUL\"");
+        let mut child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        // The bounds are only reached if something is broken.
+        tokio::time::timeout(Duration::from_secs(20), out.read_line(&mut line))
+            .await
+            .expect("the grandchild starts")
+            .unwrap();
+        assert!(line.contains("grandchild"), "{line}");
+        crate::platform::kill(&mut child).await;
+        let mut rest = Vec::new();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), out.read_to_end(&mut rest))
+                .await
+                .is_ok(),
+            "a process of the tree still holds its output"
+        );
+    }
+}

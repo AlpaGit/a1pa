@@ -1,0 +1,13 @@
+# Windows: link with the LLD that ships with Rust (rust-lld) instead of link.exe; it still uses the
+# MSVC and Windows SDK libraries that tools/cargo.ps1 puts in the environment. A one-line change
+# relinks every test binary above it, and LLD does that a third faster. Scoped to the MSVC target:
+# macOS and Linux keep their default linker. Measured in AGENTS.md (Décisions).
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+
+# The dictation engine (crates/engine/Cargo.toml) never tuned to the machine that builds it: a
+# build runs on every processor of its platform. x86-64 Windows and Linux choose their processor
+# module as they run (and turn this off themselves); macOS sets its own floor; this is for arm64
+# Windows and Linux, built for the arm64 baseline. A value set in the environment wins.
+[env]
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF"

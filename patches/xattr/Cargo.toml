@@ -1,0 +1,20 @@
+# xattr 0.2.3 (MIT or Apache-2.0, by Steven Allen), unchanged but for its ENOATTR on Linux
+# (src/sys/mod.rs). GPUI 0.2.2 reaches it on Unix through gpui_http_client and zed-async-tar,
+# which asks for xattr 0.2; the published 0.2.3 no longer builds against libc 0.2.187 and later,
+# which removed the ENOATTR alias on Linux. Patched in the workspace's Cargo.toml; it can go once
+# GPUI no longer asks for xattr 0.2.
+[package]
+name = "xattr"
+version = "0.2.3"
+authors = ["Steven Allen <steven@stebalien.com>"]
+description = "unix extended filesystem attributes"
+license = "MIT/Apache-2.0"
+repository = "https://github.com/Stebalien/xattr"
+publish = false
+
+[dependencies]
+libc = "0.2"
+
+[features]
+default = ["unsupported"]
+unsupported = []

@@ -1,0 +1,30 @@
+[package]
+name = "memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "alpaa_memory"
+
+[dependencies]
+core = { path = "../core" }
+# Checksums framing every record and frame (docs/STORAGE.md §3.2): hardware-accelerated CRC-32C.
+crc32c = "0.6"
+# Sealed segments are zstd frames (docs/STORAGE.md §3.3).
+zstd = "0.13"
+futures = "0.3"
+# Local dates for the date tool (docs/MEMORY.md §7.1).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tokio-util = "0.7"
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "test-util"] }
+tempfile = "3"

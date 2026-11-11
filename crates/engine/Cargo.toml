@@ -1,0 +1,77 @@
+[package]
+name = "engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "alpaa_engine"
+
+[dependencies]
+core = { path = "../core" }
+# The real connectors behind `connect::factory()` (AGENTS.md §6: engine depends on connectors).
+connectors = { path = "../connectors" }
+memory = { path = "../memory" }
+git = { path = "../git" }
+# The phone (docs/MOBILE.md): its end-to-end relay endpoint, the same handshake on the local
+# network route, and the request head read by hand for the web app's files (AGENTS.md §6:
+# engine depends on relay, the clients' library).
+relay = { path = "../relay" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Files joined to messages (src/files.rs): their bytes travel as base64 to the host's front ends,
+# and the store addresses them by SHA-256 (docs/STORAGE.md §3.6). Both already in the tree, at
+# these versions (connectors, relay).
+base64 = "0.22"
+sha2 = "0.10"
+# A copied bitmap (Windows' CF_DIB) is kept as a PNG, losslessly (src/clip), and a kept image is
+# made small for a phone's thumbnail (src/joined.rs). Already in the tree (GPUI, connectors), with
+# the features those already build.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+# The per-user config and data folders (AGENTS.md §5).
+directories = "6"
+# Imports (docs/MEMORY.md §9): the deflated `conversations.json` of a ChatGPT or Claude export's
+# zip. Already in the build (MIT/Apache-2.0); its pure-Rust backend.
+flate2 = "1"
+futures = "0.3"
+parking_lot = "0.12"
+# The pairing QR code (docs/MOBILE.md §4), for the window's tile and the terminal's blocks alike:
+# the reference QR encoder by Project Nayuki, MIT, one file, no dependency.
+qrcodegen = "1.8"
+# The search index of message text (AGENTS.md §5: derived indexes in SQLite, FTS5): bundled, so
+# every platform gets the same SQLite with FTS5 built in.
+rusqlite = { version = "0.39", default-features = false, features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
+tokio-util = "0.7"
+# The config file (AGENTS.md §5).
+toml = "0.9"
+# Imports: Codex's archived sessions are zstd-compressed (the same crate the memory uses).
+zstd = "0.13"
+tracing = "0.1"
+# Dictation (src/dictation): the transcription engine of the speech models dictation runs
+# (transcribe.cpp, MIT, by the authors of the models' GGUF files; built from C++ by CMake), and the
+# machine's microphone (cpal, Apache-2.0, RustAudio: WASAPI, CoreAudio, ALSA). Decided in
+# AGENTS.md (Décisions, 2026-11-09).
+transcribe-cpp = "=0.4.1"
+cpal = "0.18"
+# The editor open beside a1pa (src/editor): its IDE extension serves MCP over a WebSocket on
+# 127.0.0.1, read once per gesture, blocking, off the UI thread. Already in the tree at this
+# version (MIT/Apache-2.0, through tokio-tungstenite in relay), with the same feature.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+# x86-64 Windows and Linux: the engine's processor code as modules, one per instruction set
+# (from the x86-64 baseline to AVX-512 and AMX), the one fitted to the machine chosen as it runs:
+# a build runs on any x86-64 processor, at its best speed. Its libraries sit next to the binary
+# (build.rs for Linux; the engine's own build on Windows), and on Windows only the dictation's
+# worker loads them (crates/app/build.rs, crates/tui/build.rs). Elsewhere it is built in, for the
+# platform's baseline processor (GGML_NATIVE off, .cargo/config.toml).
+[target.'cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))'.dependencies]
+transcribe-cpp = { version = "=0.4.1", features = ["dynamic-backends"] }
+
+[dev-dependencies]
+tempfile = "3"
+# A simulated clock for the tests that wait (AGENTS.md §9: no real waits).
+tokio = { version = "1", features = ["test-util"] }

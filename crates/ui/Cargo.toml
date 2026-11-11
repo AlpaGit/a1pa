@@ -1,0 +1,38 @@
+[package]
+name = "ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "alpaa_ui"
+
+[dependencies]
+gpui.workspace = true
+# Markdown parser mandated by AGENTS.md §5. MIT, maintained by the pulldown-cmark org, no other
+# Markdown crate in the workspace. Default features (`html`, `getopts`) only serve HTML output and
+# the CLI binary, so they are off.
+pulldown-cmark = { version = "0.13", default-features = false }
+# Grapheme clusters and word boundaries for caret movement and word selection in `TextArea`.
+# MIT/Apache-2.0, maintained by unicode-rs; GPUI's own input example relies on it too.
+unicode-segmentation = "1.12"
+# Code blocks' coloring (AGENTS.md §3, "Blocs de code"): grammars read off the window's thread.
+# MIT, maintained (trishume and contributors), none of its themes (the theme's tokens draw it), and
+# none of its own grammars: two-face brings a larger set in their place. Its regular expressions
+# by Oniguruma (onig, MIT; the C library, BSD-2-Clause, built by the C compiler every build has
+# already): the pure Rust engine reads fewer grammars (PowerShell and JSX among those it cannot).
+syntect = { version = "5.3", default-features = false, features = ["regex-onig"] }
+# The grammars of the code blocks: the set the `bat` tool keeps up to date (about 200 languages,
+# TOML, PowerShell, Dockerfile, TypeScript, Kotlin, Swift, GraphQL, Zig, Nix and Elixir among the
+# ones syntect's own set lacks), as one built set of about 1 MB in the binary, in place of the
+# smaller one it replaces. MIT or Apache-2.0, maintained. Its themes are not used.
+two-face = { version = "0.5.2", default-features = false, features = ["syntect-onig"] }
+
+# The gallery opens a window: on Linux it needs GPUI's X11 and Wayland backends, as the app does.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui = { workspace = true, features = ["x11", "wayland"] }
+
+[[example]]
+name = "gallery"
+path = "examples/gallery.rs"

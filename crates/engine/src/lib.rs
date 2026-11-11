@@ -1,0 +1,934 @@
+//! a1pa's engine: conversations, turns, connectors, usage (AGENTS.md §6).
+//!
+//! It runs on its own tokio runtime. The UI calls `Engine`'s methods and reads `EngineEvent`s
+//! from one channel. The methods never block the caller: state changes in RAM at once, work and
+//! files go to the runtime.
+
+pub mod activity;
+pub mod adding;
+pub mod agents;
+mod approvals;
+mod attach;
+pub mod background;
+mod branch;
+pub mod changes;
+mod chat;
+pub mod cleanup;
+pub mod clip;
+pub mod clis;
+mod coding;
+mod commit_msg;
+mod compactor;
+pub mod config;
+pub mod connect;
+pub mod context;
+pub mod conversations;
+pub mod demo;
+pub mod detect;
+mod diagnostic;
+pub mod dictation;
+mod drafts;
+pub mod editor;
+pub mod effort;
+mod events;
+mod fan;
+pub mod feedback;
+pub mod files;
+pub mod fold;
+pub mod forge;
+pub mod fresh;
+pub mod git;
+pub mod goal;
+pub mod hook;
+pub mod host;
+pub mod import;
+pub mod instance;
+pub mod jobs;
+mod joined;
+pub mod key_models;
+pub mod keys;
+pub mod lang;
+mod leave;
+mod limits;
+pub mod login_env;
+pub mod logs;
+pub mod marks;
+pub mod mcp;
+pub mod motion;
+pub mod notify;
+pub mod optimize;
+pub mod outside;
+pub mod own_git;
+pub mod own_models;
+pub mod palette;
+pub mod panes;
+pub mod phone;
+pub mod picks;
+pub mod pins;
+mod plans;
+pub mod plus;
+mod power;
+pub mod presets;
+pub mod prices;
+pub mod profile;
+pub mod projects;
+pub mod providers;
+pub mod questions;
+pub mod reading;
+mod reads;
+pub mod recent;
+pub mod resets;
+pub mod resolve;
+mod rest;
+pub mod resume;
+mod review;
+pub mod rooms;
+pub mod rotation;
+mod saver;
+pub mod schedules;
+pub mod search;
+pub mod sections;
+pub mod sent_files;
+pub mod servers;
+pub mod setting_list;
+mod settings;
+mod shared;
+pub mod shell;
+pub mod side;
+pub mod skills;
+pub mod slash;
+pub mod smart;
+mod snooze;
+pub mod speed;
+pub mod stash;
+pub mod stream;
+pub mod subchats;
+pub mod suggest;
+mod sync;
+pub mod tally;
+pub mod timing;
+pub mod titles;
+pub mod tools;
+pub mod unseen;
+pub mod usage;
+pub mod user_mcp;
+pub mod versions;
+pub mod waiting;
+mod waits;
+pub mod wake;
+pub mod words;
+pub mod worklists;
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use alpaa_core::{Pick, Provider, Usage};
+use alpaa_memory::prompt::{self, Features};
+use parking_lot::{Mutex, RwLock};
+use tokio::runtime::{Handle, Runtime};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+pub use alpaa_memory::{Root, Snapshot};
+pub use approvals::tests_without_card_guard;
+use chat::Chat;
+pub use chat::{Began, LINE, Strategy, TurnState, switch_list};
+use config::{Config, ConnectorConfig, Paths};
+use conversations::{Conversations, Meta};
+use drafts::{LOCAL, Writer};
+pub use events::{ConnectorView, EngineEvent, Failure, FailureKind, Link};
+use saver::Saver;
+pub use saver::tests_without_disk_flush;
+use usage::UsageBook;
+
+/// Builds a connector's provider from its config (the app passes `connect::factory(..)`; tests
+/// and demos pass fakes).
+pub type Factory = Arc<dyn Fn(&ConnectorConfig, &Paths) -> Option<Arc<dyn Provider>> + Send + Sync>;
+/// A request's cost in micro-USD.
+pub type Pricer = Arc<dyn Fn(&Pick, &Usage) -> u64 + Send + Sync>;
+
+pub struct Options {
+    pub paths: Paths,
+    pub factory: Factory,
+    pub pricer: Pricer,
+    pub features: Features,
+}
+
+pub(crate) struct Inner {
+    pub paths: Paths,
+    pub config: RwLock<Config>,
+    pub providers: RwLock<HashMap<String, Arc<dyn Provider>>>,
+    pub factory: Factory,
+    pub pricer: Pricer,
+    pub features: Features,
+    pub convs: Mutex<Conversations>,
+    pub chats: Mutex<HashMap<String, Arc<Chat>>>,
+    /// One opening at a time per conversation: the others wait and find it open.
+    pub opening: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Per conversation, the user's messages not logged yet, in the order sent, each with the
+    /// other models it goes to (`fan`).
+    pub lanes: Mutex<HashMap<String, VecDeque<fan::Laned>>>,
+    /// Per conversation, the branches its last message went to on other models (`fan`): a stop
+    /// stops them too.
+    pub fanned: Mutex<HashMap<String, Vec<String>>>,
+    /// Per conversation, the words of the command of its CLI the user sent last, until a turn
+    /// sends it to the CLI as typed (`Engine::command_next`).
+    pub cli_commands: Mutex<HashMap<String, slash::CliCommand>>,
+    /// The clients' calls whose messages were logged, by this run or by an earlier one whose
+    /// receipts it read at the start (`chat::again`): sent again here, they run no more.
+    pub logged_calls: Mutex<chat::again::LoggedCalls>,
+    /// The files joined to messages, for every conversation (`files`).
+    pub files: files::Store,
+    pub usage: Mutex<UsageBook>,
+    /// What every call consumed, day by day (`tally`).
+    pub tally: Arc<tally::Tally>,
+    /// The clock of each turn at work, which counts the agents' time into the tally (`timing`).
+    pub clocks: timing::Clocks,
+    pub links: Mutex<HashMap<String, Link>>,
+    /// Connectors at a usage limit (of their account, or of some of their models), by id.
+    pub limits: Mutex<HashMap<String, limits::Held>>,
+    pub saver: Arc<Saver>,
+    pub events: events::Outlet,
+    pub rt: Handle,
+    /// The local MCP server.
+    pub mcp: mcp::Server,
+    pub git: git::GitLocks,
+    /// Maintenance at rest: how long a conversation stays idle first, and the bytes from which
+    /// its active segments are closed to be sealed.
+    pub maintenance: Mutex<(std::time::Duration, u64)>,
+    /// The index of what was said, for the palette's search.
+    pub search: Arc<search::Search>,
+    /// What reads an account's plan windows at rest, once the app asks for them
+    /// (`Engine::read_plans`): none in tests, which never start a real CLI.
+    pub plans: std::sync::OnceLock<connect::PlanReader>,
+    /// What reads an API key's model list at rest, once the app asks for it
+    /// (`Engine::read_models`): none in tests, which never ask a real provider.
+    pub models: std::sync::OnceLock<key_models::ModelReader>,
+    /// The lists the keys' providers last gave, kept across restarts (`key_models`).
+    pub(crate) key_lists: key_models::Lists,
+    /// How often each account's windows are read at rest (`plans::cadence`), in memory.
+    pub cadence: plans::cadence::Cadence,
+    /// What each linked folder holds, for the skills' conditions (`skills`), in memory.
+    pub skill_facts: skills::engine::FolderFacts,
+    /// What reads the commands an account's CLI announces in a conversation's folders, once the
+    /// app gives it (`Engine::read_commands`), and what they read (`slash::folders`).
+    pub commands: std::sync::OnceLock<connect::CommandReader>,
+    pub folder_commands: Mutex<slash::folders::Folders>,
+    /// What spends a ChatGPT account's banked resets, once the app gives it, and the attempts
+    /// not answered yet (`resets`).
+    pub resets: resets::Resets,
+    /// The machine a scenario pretends to run on (`demo::seed`): set, no account CLI of the
+    /// user's starts and no server of the machine is probed (`demo::machine`).
+    pub pretend: std::sync::OnceLock<demo::machine::Machine>,
+    /// What this process knows of the files another process may write too (`shared`).
+    pub shared: shared::Shared,
+    /// Conversations from other apps (`Engine::import`).
+    pub import: import::Importer,
+    /// Where the user was reading each conversation (`Engine::reading`).
+    pub reading: reading::Reading,
+    /// The window's panes as they were left (`Engine::panes_kept`).
+    pub(crate) panes: panes::PaneBook,
+    /// The list's projects: each folder's, and what the user said of them (`Engine::projects`).
+    pub projects: projects::ProjectBook,
+    /// Itself, for work started on a borrow that outlives the call (the search of a folder's
+    /// project, `projects`); set once, right after it is made.
+    pub me: std::sync::OnceLock<std::sync::Weak<Inner>>,
+    /// What the disk's maintenance did since the start (`Engine::cleanup_report`).
+    pub cleanup: Mutex<cleanup::CleanupReport>,
+    /// The draft as each front end last had it (`drafts`).
+    pub drafts: drafts::Bases,
+    /// The drafts put aside (`Engine::stash`).
+    pub stash: stash::Stash,
+    /// What conversations' coding agents wait on the user for (`approvals`).
+    pub approvals: Arc<approvals::Approvals>,
+    /// The work conversations' coding agents run in the background (`jobs`).
+    pub(crate) jobs: jobs::Jobs,
+    /// What each conversation was in the middle of when an earlier engine stopped (`waits`).
+    pub waits: waits::Waits,
+    /// The account CLIs whose version a1pa cannot work with (`clis`).
+    pub clis: clis::Clis,
+    /// The side questions being answered, by conversation, to stop them (`side`).
+    pub sides: side::Sides,
+    /// The briefs of fresh starts being written (`fresh`).
+    pub briefs: fresh::Briefs,
+    /// The engine lets its data folder go (`leave`).
+    pub leaving: AtomicBool,
+    /// What clients asked, by call, so a call asked twice runs once (`host`).
+    pub calls: host::Calls,
+    /// The phones: who gets in, and their routes while this process hosts (`phone`).
+    pub phones: phone::Phones,
+    /// Servers' model lists being read, or that failed (`servers`).
+    pub servers: servers::Listings,
+    /// a1pa's own Git Bash, where the machine has none (`own_git`).
+    pub git_bash: own_git::Keeper,
+    /// The wake-up of the soonest snooze to end (`snooze`).
+    pub snooze: snooze::Alarm,
+    /// The wake-up of the soonest of the conversations' own wake-ups (`wake`).
+    pub wakes: wake::Alarm,
+    /// The CLIs' calls that wait on their questions to the user (`questions`).
+    pub questions: questions::Waiters,
+    /// The scheduled tasks, and the alarm of the soonest run (`schedules`).
+    pub schedules: schedules::Book,
+    /// Held from taking the list of conversations to telling it (`emit_conversations`): lists
+    /// told from two threads go in the order they were taken, the last never older.
+    pub listing: Mutex<()>,
+    /// When the turn at work in each conversation began (`chat::Began`). Locked last: taken
+    /// while a conversation's state is held, never the other way.
+    pub began: Mutex<HashMap<String, chat::Began>>,
+    /// Conversations that launch conversations: their mail and reports (`subchats`).
+    pub subchats: subchats::Book,
+    /// Per conversation whose turn's queue sent another one at once, where the turn to review
+    /// began (`review`): one review for both, once it rests. In memory only.
+    pub reviews: Mutex<HashMap<String, u64>>,
+    /// The files optimizing works may change, kept so they can be put back (`optimize`).
+    pub(crate) optimized: optimize::Kept,
+    /// What the instruction files weighed as first measured, to see one grow fast (`optimize`).
+    pub(crate) instruction_sizes: optimize::Sizes,
+    /// The bytes a token of each model, learned on its counts this run (`context`).
+    pub(crate) rates: context::Rates,
+    /// The work lists, and the work a1pa leads on them (`worklists`).
+    pub(crate) worklists: worklists::Book,
+}
+
+/// The engine. Its methods never block the caller.
+pub struct Engine {
+    pub(crate) inner: Arc<Inner>,
+    _rt: Option<Arc<Runtime>>,
+}
+
+impl Engine {
+    /// Starts the engine on a runtime of its own. One runs per data folder: the front end that
+    /// starts it hosts the others (`host`).
+    pub fn start(options: Options) -> std::io::Result<(Engine, UnboundedReceiver<EngineEvent>)> {
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .thread_name("alpaa-engine")
+                .enable_all()
+                .build()?,
+        );
+        let (engine, rx) = Engine::start_on(rt.handle().clone(), options);
+        Ok((
+            Engine {
+                _rt: Some(rt),
+                ..engine
+            },
+            rx,
+        ))
+    }
+
+    /// Starts the engine on an existing runtime (tests). Reads its files at once: the settings,
+    /// the list of conversations, the usage (small files, before any window shows).
+    pub fn start_on(rt: Handle, options: Options) -> (Engine, UnboundedReceiver<EngineEvent>) {
+        let (tx, rx) = unbounded_channel();
+        let saver = Saver::new(rt.clone());
+        let config = Config::load(&options.paths.config);
+        let convs = Conversations::load(&options.paths.conversations(), saver.clone());
+        let usage = UsageBook::load(&options.paths.usage());
+        let tally = tally::Tally::load(&options.paths.data, rt.clone());
+        let search = search::Search::new(&options.paths.data);
+        let phones = phone::Phones::new(&options.paths.data);
+        let importer = import::Importer::new(&options.paths.data);
+        let reading = reading::Reading::load(&options.paths.data, saver.clone());
+        // Shared: the lists' file is written by the one saver.
+        let key_lists = key_models::Lists::load(&options.paths.data, Arc::clone(&saver));
+        // Shared: the layout's file is written by the one saver.
+        let panes = panes::PaneBook::load(&options.paths.data, Arc::clone(&saver));
+        let projects = projects::ProjectBook::load(&options.paths.data, saver.clone());
+        // Shared: the tasks' file is written by the one saver.
+        let schedules = schedules::Book::load(&options.paths.data, Arc::clone(&saver));
+        let stash = stash::Stash::load(&options.paths.data, saver.clone());
+        let waiting = waits::Waits::load(&options.paths.data);
+        let store = files::Store::new(&options.paths.data);
+        let optimized = optimize::Kept::new(&options.paths.data);
+        let worklists = worklists::Book::load(&options.paths.data);
+        let (pricer, priced) = prices::with_user_prices(options.pricer);
+        let inner = Arc::new(Inner {
+            paths: options.paths,
+            config: RwLock::new(config),
+            providers: RwLock::new(HashMap::new()),
+            factory: options.factory,
+            pricer,
+            features: options.features,
+            convs: Mutex::new(convs),
+            chats: Mutex::new(HashMap::new()),
+            opening: Mutex::new(HashMap::new()),
+            lanes: Mutex::new(HashMap::new()),
+            fanned: Mutex::new(HashMap::new()),
+            cli_commands: Mutex::new(HashMap::new()),
+            logged_calls: Mutex::new(chat::again::LoggedCalls::default()),
+            files: store,
+            usage: Mutex::new(usage),
+            tally,
+            clocks: timing::Clocks::default(),
+            links: Mutex::new(HashMap::new()),
+            limits: Mutex::new(HashMap::new()),
+            saver,
+            events: events::Outlet::new(tx),
+            rt,
+            mcp: mcp::Server::default(),
+            git: git::GitLocks::default(),
+            maintenance: Mutex::new((rest::REST, rest::ROLL)),
+            search,
+            plans: std::sync::OnceLock::new(),
+            models: std::sync::OnceLock::new(),
+            key_lists,
+            cadence: plans::cadence::Cadence::default(),
+            skill_facts: Default::default(),
+            commands: std::sync::OnceLock::new(),
+            folder_commands: Mutex::new(slash::folders::Folders::default()),
+            resets: resets::Resets::default(),
+            // A scenario's engine pretends its machine whichever front end starts it (a terminal
+            // taking over from a scenario's window too): no CLI of the user's ever starts for it.
+            pretend: match std::env::var_os("A1PA_SCENARIO").filter(|s| !s.is_empty()) {
+                Some(_) => std::sync::OnceLock::from(demo::machine::Machine::from_env()),
+                None => std::sync::OnceLock::new(),
+            },
+            shared: shared::Shared::new(),
+            import: importer,
+            reading,
+            panes,
+            projects,
+            me: std::sync::OnceLock::new(),
+            cleanup: Mutex::new(cleanup::CleanupReport::default()),
+            drafts: drafts::Bases::default(),
+            stash,
+            approvals: Arc::default(),
+            jobs: jobs::Jobs::default(),
+            waits: waiting,
+            clis: clis::Clis::load(),
+            sides: side::Sides::default(),
+            briefs: fresh::Briefs::default(),
+            leaving: AtomicBool::new(false),
+            calls: host::Calls::default(),
+            phones,
+            servers: Default::default(),
+            git_bash: Default::default(),
+            snooze: Default::default(),
+            wakes: Default::default(),
+            questions: Default::default(),
+            schedules,
+            listing: Mutex::new(()),
+            began: Mutex::new(HashMap::new()),
+            subchats: Default::default(),
+            reviews: Default::default(),
+            optimized,
+            instruction_sizes: optimize::Sizes::default(),
+            rates: context::Rates::default(),
+            worklists,
+        });
+        let _ = priced.set(Arc::downgrade(&inner));
+        let _ = inner.me.set(Arc::downgrade(&inner));
+        // a1pa's own Git Bash settled, then Git Bash looked for once before the connectors are
+        // built (renames and a few file checks, at the start, before any window shows).
+        own_git::settle_at_start(&inner);
+        agents::fetched::tidy(&inner);
+        inner.look_for_bash();
+        inner.share_files();
+        inner.rebuild_providers();
+        // What the keys' providers last listed, before any turn resumes on one of their models.
+        inner.restore_key_models();
+        search::Search::start(&inner);
+        // The sets of skills an earlier run's agents loaded, away before any turn resumes (no
+        // agent of a1pa's runs yet): each is written again on its first use. A few folders.
+        skills::prune(&inner.paths.data);
+        inner.resume_queues();
+        // An import cut short goes on (one engine, so one importer, per data folder).
+        import::resume(&inner);
+        // What a crash left half written beside the files, away (off the start's path). Copied:
+        // the store is a folder's path, which the blocking task owns.
+        let files = inner.files.clone();
+        inner.rt.spawn_blocking(move || files.sweep());
+        // The copies of optimizing works: the old ones away, the others known (off the start's
+        // path). Shared with the blocking task.
+        let optimizing = Arc::clone(&inner);
+        inner.rt.spawn_blocking(move || optimizing.optimized.load());
+        // The month's days gone by, for a key's spending this month: read off the start's path,
+        // then told. Shared with the blocking task.
+        let reader = Arc::clone(&inner);
+        inner.rt.spawn_blocking(move || {
+            reader.tally.read_month();
+            reader.emit_connectors();
+        });
+        let engine = Engine { inner, _rt: None };
+        engine.inner.emit_conversations();
+        engine.inner.emit_connectors();
+        // The tasks told, and the soonest run armed (one missed while a1pa was closed runs now).
+        engine.inner.emit_schedules();
+        // The work lists told, and those that ran led on.
+        engine.inner.emit_worklists();
+        worklists::foreman::pump_all(&engine.inner);
+        (engine, rx)
+    }
+
+    pub fn paths(&self) -> &Paths {
+        &self.inner.paths
+    }
+
+    pub fn conversations(&self) -> Vec<Meta> {
+        self.inner.convs.lock().list()
+    }
+
+    /// A new conversation, on the default pick (or the last one used).
+    pub fn create(&self) -> Meta {
+        self.create_in(Vec::new())
+    }
+
+    /// A new conversation tied to folders (those of the conversation the user was in).
+    pub fn create_in(&self, folders: Vec<std::path::PathBuf>) -> Meta {
+        let pick = self.inner.pick_in(&folders);
+        let meta = self
+            .inner
+            .convs
+            .lock()
+            .create(pick, None, String::new(), folders);
+        self.inner.emit_conversations();
+        meta
+    }
+
+    /// A new conversation under the id a client gave it, as it showed it at once (`Front`),
+    /// tied to `folders`; nothing new if it exists already.
+    pub(crate) fn create_as(&self, id: String, folders: Vec<std::path::PathBuf>) -> Meta {
+        let pick = self.inner.pick_in(&folders);
+        let meta = self.inner.convs.lock().create_as(id, pick, folders);
+        self.inner.emit_conversations();
+        meta
+    }
+
+    /// The user's message, logged in the order sent, then answered. While a turn runs, it waits
+    /// in the queue, shown and editable, and goes when the turn ends; else it goes now, after
+    /// what was queued (while the conversation waits to ask again, it goes with what waited, and
+    /// is tried once at once, even at a usage limit). The draft it was typed in is empty from
+    /// now on (the composer just cleared it), but for what another front end typed (`drafts`).
+    pub fn send(&self, id: &str, text: String) {
+        self.send_out(id, conversations::Out::text(text));
+    }
+
+    /// `send`, with files joined (`files`): they leave the draft's files.
+    pub fn send_out(&self, id: &str, out: conversations::Out) {
+        self.send_as(LOCAL, id, out, None);
+    }
+
+    /// `from`: the client's call that sends it (None: the host's own window).
+    pub(crate) fn send_as(
+        &self,
+        w: Writer,
+        id: &str,
+        out: conversations::Out,
+        from: Option<(u64, u64)>,
+    ) {
+        self.inner.subchats.unhold(id);
+        self.inner.run_taken(id);
+        self.inner.sent_draft(w, id);
+        // A CLI's question its call waits on takes the message as the user's words (`questions`).
+        if self.inner.answer_by_message(id, &out) {
+            return;
+        }
+        self.inner.sent_files(id, &out.files);
+        self.inner.send_or_queue(id, out, from, Vec::new());
+    }
+
+    /// `send_as` (`now`: `send_now_as`) for a client's call `from`, which may be sent again:
+    /// nothing more if its message already reached the conversation (`chat::again`).
+    pub(crate) fn send_again_as(
+        &self,
+        w: Writer,
+        id: &str,
+        out: conversations::Out,
+        from: (u64, u64),
+        now: bool,
+    ) {
+        if self.inner.reached(id, from) {
+            tracing::info!("conversation {id}: a message sent again had already reached it");
+            self.inner.sent_draft(w, id);
+            return;
+        }
+        if now {
+            self.send_now_as(w, id, out, Some(from));
+        } else {
+            self.send_as(w, id, out, Some(from));
+        }
+    }
+
+    /// The user's message, now, even while a turn runs: that call takes it between two tool
+    /// calls, else the next one does.
+    pub fn send_now(&self, id: &str, text: String) {
+        self.send_now_out(id, conversations::Out::text(text));
+    }
+
+    pub fn send_now_out(&self, id: &str, out: conversations::Out) {
+        self.send_now_as(LOCAL, id, out, None);
+    }
+
+    pub(crate) fn send_now_as(
+        &self,
+        w: Writer,
+        id: &str,
+        out: conversations::Out,
+        from: Option<(u64, u64)>,
+    ) {
+        self.inner.subchats.unhold(id);
+        self.inner.run_taken(id);
+        self.inner.sent_draft(w, id);
+        self.inner.sent_files(id, &out.files);
+        self.inner.post(id, out, from);
+    }
+
+    /// The queued message of id `q` (`Queued::id`), sent now (as `send_now`); nothing if it
+    /// already left, so a second click sends nothing more.
+    pub fn send_queued(&self, id: &str, q: u64) {
+        self.inner.send_queued(id, q);
+    }
+
+    /// The queued message of id `q`, taken back out of the queue (to edit it); None if it
+    /// already left.
+    pub fn unqueue(&self, id: &str, q: u64) -> Option<conversations::Out> {
+        self.inner.unqueue(id, q)
+    }
+
+    /// Stops everything the conversation does, at once: its turn, its wake-up to ask again.
+    /// What no model got goes back to its draft.
+    pub fn stop(&self, id: &str) {
+        // Reports reaching it from now on wait for the user's next message (`subchats`).
+        self.inner.subchats.hold(id);
+        let chat = self.inner.chats.lock().get(id).cloned();
+        if let Some(chat) = chat {
+            chat::stop(&self.inner, &chat);
+        }
+        // Its last message's answers on other models too (`fan`): one Stop stops what it sent.
+        for branch in self.inner.take_fanned(id) {
+            let chat = self.inner.chats.lock().get(&branch).cloned();
+            if let Some(chat) = chat {
+                chat::stop(&self.inner, &chat);
+            }
+        }
+        // a1pa's reviewers of its turns (`review`): the review stops with it.
+        for reviewer in self.inner.reviewers_of(id) {
+            self.stop(&reviewer);
+        }
+    }
+
+    /// Answers the messages waiting, if any (after a reconnection, a switch, a retry).
+    pub fn resume(&self, id: &str) {
+        let inner = self.inner.clone();
+        let id = id.to_string();
+        self.inner.rt.spawn(async move {
+            if let Some(chat) = inner.chat(&id).await {
+                chat::kick(&inner, &chat);
+            }
+        });
+    }
+
+    pub fn rename(&self, id: &str, title: String) {
+        self.inner.convs.lock().update(id, |m| m.title = title);
+        self.inner.emit_conversations();
+    }
+
+    /// Keeps what the user typed, never lost (AGENTS.md §3), nor what another front end typed
+    /// in the same conversation meanwhile (`drafts`).
+    pub fn set_draft(&self, id: &str, draft: String) {
+        self.inner.save_draft(LOCAL, id, draft);
+    }
+
+    /// Keeps the message being edited in the window, as typed so far (its first id, words and
+    /// files), so a crash or a quit never loses it; None: no edit any more (sent as a branch, or
+    /// left). Only the meta changes: no front end shows another's edit, so nothing is told.
+    pub fn set_edit(&self, id: &str, edit: Option<conversations::Edit>) {
+        let mut convs = self.inner.convs.lock();
+        if convs.get(id).is_some_and(|m| m.edit != edit) {
+            convs.update(id, |m| m.edit = edit);
+        }
+    }
+
+    /// What the conversation runs on; new conversations take it too. A message a model refused
+    /// is asked again on it, and what waited on the old one goes.
+    pub fn set_pick(&self, id: &str, pick: Pick) {
+        // One of a key's models chosen: a key refused its list is read again (`models_touched`).
+        self.inner.key_touched(&pick.connector);
+        if let Some(from) = self.inner.pick_of(id) {
+            self.inner
+                .mark_pick(id, &from, &pick, self.inner.user_pick_why(id));
+        }
+        // Chosen by hand: it wins over a project tied before it (`to_project`).
+        self.inner.convs.lock().update(id, |m| {
+            m.pick = Some(pick.clone());
+            m.to_project = false;
+            m.by_hand = true;
+        });
+        self.inner.set_config_quiet(|c| c.default_pick = Some(pick));
+        self.inner.emit_conversations();
+        let (inner, id) = (self.inner.clone(), id.to_string());
+        self.inner.rt.spawn(async move { inner.picked(&id) });
+    }
+
+    /// To the trash (restorable: AGENTS.md §3, nothing is irreversible). Everything it was doing
+    /// stops, its wake-ups too.
+    /// The children it started go with it, at the same instant (`subchats`), but those shown in
+    /// a pane, which stay.
+    pub fn trash(&self, id: &str) {
+        let with = self.inner.trash_with(id);
+        let at = conversations::now_ms();
+        {
+            let mut convs = self.inner.convs.lock();
+            for c in std::iter::once(id).chain(with.iter().map(String::as_str)) {
+                convs.update(c, |m| m.trashed = Some(at));
+            }
+        }
+        self.stop(id);
+        for c in &with {
+            self.stop(c);
+        }
+        self.inner.emit_conversations();
+        // The items they held go back to the work lists: another chat takes them on.
+        worklists::foreman::trashed(
+            &self.inner,
+            std::iter::once(id).chain(with.iter().map(String::as_str)),
+        );
+    }
+
+    /// The children that went to the trash with it come back with it (Undo gives back all).
+    pub fn restore(&self, id: &str) {
+        let at = self.inner.convs.lock().get(id).and_then(|m| m.trashed);
+        let with = match at {
+            Some(_) => self.inner.descendants(id),
+            None => Vec::new(),
+        };
+        // Borrowed: the ids restored, for the mail they kept in the trash.
+        let mut back = vec![id];
+        {
+            let mut convs = self.inner.convs.lock();
+            convs.update(id, |m| m.trashed = None);
+            for c in &with {
+                if convs.get(c).is_some_and(|m| m.trashed == at) {
+                    convs.update(c, |m| m.trashed = None);
+                    back.push(c.as_str());
+                }
+            }
+        }
+        self.inner.emit_conversations();
+        // Stopped by the trash, not by the user: their mail starts turns again.
+        for c in &back {
+            self.inner.subchats.unhold(c);
+        }
+        self.inner.restored(&back);
+        // A work list it coordinates goes on.
+        worklists::foreman::pump_coordinated(&self.inner, id);
+    }
+
+    /// A branch of `id` cut before message `at`; with `text`, the user's edited message goes on
+    /// it, else the last user message before `at` is answered anew (regenerate). The branch is
+    /// known before this returns: whoever opens it first (the app showing it, the edited message)
+    /// forks it from its parent, the others wait for that.
+    pub fn branch(&self, id: &str, at: u64, text: Option<String>) -> Option<Meta> {
+        self.branch_as(LOCAL, id, at, text.map(Edited::Words))
+    }
+
+    /// A branch of `id` cut before message `at`, with the user's edited message on it: its words
+    /// and its files as the edit held them (a file taken out of the edit is not on the branch).
+    pub fn branch_edit(&self, id: &str, at: u64, out: conversations::Out) -> Option<Meta> {
+        self.branch_as(LOCAL, id, at, Some(Edited::Out(out)))
+    }
+
+    /// `branch`, for front end `w`: the branch's opening is told to it alone.
+    pub(crate) fn branch_as(
+        &self,
+        w: Writer,
+        id: &str,
+        at: u64,
+        edit: Option<Edited>,
+    ) -> Option<Meta> {
+        self.inner.branch_on(Some(w), id, at, edit, None)
+    }
+}
+
+/// What an edit puts on a branch.
+pub(crate) enum Edited {
+    /// Its words: the message's images stay with it (a front end that edits the words alone).
+    Words(String),
+    /// Its words and its files, as the window's edit held them.
+    Out(conversations::Out),
+}
+
+/// What a new conversation runs on, with settings `c`: the last pick, else the first connector
+/// on its default model (a client shows a new conversation with it at once, `host::Front`).
+pub(crate) fn new_pick(c: &Config) -> Option<Pick> {
+    c.default_pick.clone().or_else(|| {
+        c.connectors.first().map(|k| Pick {
+            connector: k.id.clone(),
+            model: connect::default_model(k),
+            effort: None,
+            speed: None,
+        })
+    })
+}
+
+impl Inner {
+    /// Whether conversation `id` began with the tools of wake-ups and scheduled tasks
+    /// (`Meta::prompt`): one that began before keeps its tools.
+    pub(crate) fn timed_tools(&self, id: &str) -> bool {
+        self.convs
+            .lock()
+            .get(id)
+            .is_some_and(|m| m.prompt >= conversations::TIMED_TOOLS)
+    }
+
+    /// Whether conversation `id`'s turns in a1pa's own loop (an API's) take the `ask` tool: one
+    /// that began with it (`Meta::prompt`); one that began before keeps its tools. A CLI gets it
+    /// from the local MCP server in every conversation.
+    pub(crate) fn ask_tool_offered(&self, id: &str) -> bool {
+        self.convs
+            .lock()
+            .get(id)
+            .is_some_and(|m| m.prompt >= conversations::ASK_TOOL)
+    }
+
+    /// Whether conversation `id`'s turns in a1pa's own loop (an API's) take the room's tools: one
+    /// that began with them (`Meta::prompt`); one that began before keeps its tools. A CLI gets
+    /// them from the local MCP server in every conversation.
+    pub(crate) fn room_tools_offered(&self, id: &str) -> bool {
+        self.convs
+            .lock()
+            .get(id)
+            .is_some_and(|m| m.prompt >= conversations::ROOM_TOOLS)
+    }
+
+    /// Whether conversation `id`'s turns in a1pa's own loop (an API's) take the work lists'
+    /// tools: one that began with them (`Meta::prompt`); one that began before keeps its tools.
+    /// A CLI gets them from the local MCP server in every conversation.
+    pub(crate) fn worklist_tools_offered(&self, id: &str) -> bool {
+        self.convs
+            .lock()
+            .get(id)
+            .is_some_and(|m| m.prompt >= conversations::WORKLIST_TOOLS)
+    }
+
+    /// Whether conversation `id`'s turns in a1pa's own loop (an API's) take the tools of the
+    /// user's MCP servers: one that began with them (`Meta::prompt`); one that began before keeps
+    /// its tools. A CLI keeps its own servers.
+    pub(crate) fn user_mcp_offered(&self, id: &str) -> bool {
+        self.convs
+            .lock()
+            .get(id)
+            .is_some_and(|m| m.prompt >= conversations::MCP_TOOLS)
+    }
+
+    /// The system prompt of conversation `id`, turns and compactions alike: the one it began
+    /// with (`Meta::prompt`), the sub-agents paragraph in it from version 1 on.
+    pub(crate) fn system(&self, id: &str) -> Arc<str> {
+        let began = self.convs.lock().get(id).map_or(0, |m| m.prompt);
+        let features = prompt::Features {
+            agents: self.features.agents || began >= 1,
+            ..self.features
+        };
+        prompt::system(features, &self.config.read().rules).into()
+    }
+
+    /// What a new conversation runs on: the last pick, else the first connector on its default
+    /// model; a last pick whose model its connector no longer offers (a key whose provider
+    /// stopped listing it) moves to the model that stands for it there, else to its default.
+    pub(crate) fn default_pick(&self) -> Option<Pick> {
+        let cfg = self.config.read();
+        let pick = new_pick(&cfg)?;
+        Some(self.offered_pick(&cfg, pick))
+    }
+
+    /// `pick` as its connector offers it now: itself, or, on a model it no longer offers (a key
+    /// whose provider stopped listing it), the one that stands for it there, else its default
+    /// (`Offering::default_model`).
+    pub(crate) fn offered_pick(&self, cfg: &Config, pick: Pick) -> Pick {
+        let Some(c) = cfg.connector(&pick.connector) else {
+            return pick;
+        };
+        // Shared out of the usage book: what the connector was told it offers.
+        let offer = self.usage.lock().offered(&pick.connector);
+        let o = connect::Offering::with_offer(c, offer.as_deref());
+        if o.offers(&pick.model) {
+            return pick;
+        }
+        // Owned: the pick names its model (one short id).
+        let Some(model) = connect::equivalent(o, &pick.model, o)
+            .or_else(|| o.default_model())
+            .map(str::to_string)
+        else {
+            return pick;
+        };
+        Pick {
+            effort: pick.effort.filter(|e| o.takes_effort(&model, e)),
+            speed: pick.speed.filter(|s| o.takes_speed(&model, s)),
+            connector: pick.connector,
+            model,
+        }
+    }
+
+    /// What a new conversation in `folders` runs on: the last pick, moved to the account tied
+    /// to their project when one is (`projects`), on the model that stands for it there.
+    pub(crate) fn pick_in(&self, folders: &[std::path::PathBuf]) -> Option<Pick> {
+        let base = self.default_pick();
+        let cfg = self.config.read();
+        let Some(account) = folders
+            .first()
+            .and_then(|f| self.projects.account_of(f))
+            .filter(|a| cfg.connector(a).is_some())
+        else {
+            return base;
+        };
+        match base {
+            Some(p) => chat::switch::moved(self, &cfg, &p, &account).or(Some(p)),
+            None => {
+                let c = cfg.connector(&account)?;
+                // Shared out of the usage book: what the account was told it offers.
+                let offer = self.usage.lock().offered(&account);
+                let model = connect::Offering::with_offer(c, offer.as_deref())
+                    .default_model()
+                    .map(str::to_string)?;
+                Some(Pick {
+                    connector: account,
+                    model,
+                    effort: None,
+                    speed: None,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn provider(&self, connector: &str) -> Option<Arc<dyn Provider>> {
+        self.providers.read().get(connector).cloned()
+    }
+
+    pub(crate) fn rebuild_providers(&self) {
+        let cfg = self.config.read().clone();
+        // The accounts' coding agents take the shell the settings say (`shell`).
+        shell::set_choice(cfg.agent_shell);
+        let mut map = HashMap::new();
+        // Built while the login shell's environment is read: their calls wait for it.
+        let gated = login_env::pending();
+        for c in &cfg.connectors {
+            if let Some(p) = (self.factory)(c, &self.paths) {
+                let p: Arc<dyn Provider> = match gated {
+                    true => Arc::new(login_env::Gated(p)),
+                    false => p,
+                };
+                map.insert(c.id.clone(), p);
+            }
+        }
+        *self.providers.write() = map;
+    }
+
+    pub(crate) fn emit_conversations(&self) {
+        let told = self.listing.lock();
+        let list = self.convs.lock().list();
+        // A folder linked for the first time: its project is found, then told.
+        self.find_projects(&list);
+        let soonest = snooze::soonest(&list);
+        let wakes = wake::soonest(&list, |id| !self.shared.is_elsewhere(id));
+        // A task whose conversation that scheduled it came back from the trash runs again.
+        let tasks = self.soonest_task(&list);
+        self.emit(EngineEvent::Conversations(list));
+        drop(told);
+        // A snooze set, woken or gone: the wake-up follows the soonest, armed once this list is
+        // told: one due at once tells its own list after this one. The same for wake-ups.
+        self.arm_soonest(soonest);
+        self.arm_wakes(wakes);
+        self.arm_schedules(tasks);
+    }
+}

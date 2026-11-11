@@ -1,0 +1,515 @@
+//! Claude Code in a conversation's folders: its permission mode, its prompts through the control
+//! protocol.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use alpaa_connectors::ClaudeCodeCli;
+use alpaa_core::{ANSWERED, Decision, JobKind, Kind, Mode, Need, Say, Stop};
+use serde_json::Value;
+
+use super::{Coding, after, ask_in, bitmap, clean, folders, has, recorded, same, stop_once_asked};
+use crate::fake_cli::work::{COMMAND, PRINTED};
+use crate::{call, config, entries, sign_in};
+
+pub async fn in_folders() {
+    let cfg = config("claude-work");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    for (mode, name) in [
+        (Mode::Plan, "plan"),
+        (Mode::Supervised, "default"),
+        (Mode::Edits, "acceptEdits"),
+        (Mode::Auto, "auto"),
+        (Mode::Full, "bypassPermissions"),
+    ] {
+        let tools = Coding::new(&dirs, mode, Some(Decision::Allow));
+        let mut ask = ask_in("opus", "hello", &tools);
+        // With a picture once: it goes in the message, made a type the API takes.
+        let pictured = mode == Mode::Full;
+        if pictured {
+            ask.imgs = vec![bitmap()];
+        }
+        // At the fast speed once: its settings say so, the other calls say normal.
+        let fast = mode == Mode::Edits;
+        if fast {
+            ask.pick.speed = Some(alpaa_core::FAST.into());
+        }
+        let (end, _) = call(&p, ask, |_, _| {}).await;
+        assert!(end.ok, "{mode:?}: {end:?}");
+        if pictured {
+            let content = recorded(&cfg.config_dir, "message.json");
+            let types: Vec<&str> = content
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|b| b["type"] == "image")
+                .filter_map(|b| b["source"]["media_type"].as_str())
+                .collect();
+            assert_eq!(types, ["image/png"], "{content}");
+        }
+        let got = recorded(&cfg.config_dir, "work.json");
+        let args = &got["args"];
+        assert_eq!(after(args, "--permission-mode"), Some(name));
+        let settings: Value = after(args, "--settings")
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        assert_eq!(settings["fastMode"], fast, "{mode:?}: {settings}");
+        assert_eq!(
+            has(args, "--allow-dangerously-skip-permissions"),
+            mode == Mode::Full
+        );
+        assert!(
+            same(got["cwd"].as_str().unwrap_or_default(), &dirs[0]),
+            "it works in the first folder: {got}"
+        );
+        assert_eq!(
+            after(args, "--add-dir"),
+            Some(dirs[1].display().to_string().as_str()),
+            "the other beside it"
+        );
+        assert!(!has(args, "--tools"), "its own tools");
+        assert!(!has(args, "--strict-mcp-config"), "the user's MCP servers");
+        assert!(!has(args, "--setting-sources"), "the user's settings");
+        assert_eq!(
+            got["claude_ai"],
+            Value::Null,
+            "the user's claude.ai connectors"
+        );
+        assert!(tools.asked().is_empty(), "nothing asked");
+    }
+    clean(&dirs, &cfg);
+}
+
+pub async fn granted() {
+    let cfg = config("claude-work-granted");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-granted");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Supervised, Some(Decision::Allow));
+    let (end, events) = call(&p, ask_in("opus", "approve", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(
+        entries(&events),
+        vec![
+            (Kind::Tool, format!(r#"Bash {{"command":"{COMMAND}"}}"#)),
+            (Kind::Echo, PRINTED.to_string()),
+            (Kind::Agent, "reply 1".to_string()),
+        ],
+        "the call, then its result, as they arrive"
+    );
+    let asked = tools.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].need, Need::Command);
+    assert_eq!(asked[0].tool, "Bash");
+    assert_eq!(asked[0].what, COMMAND);
+    assert_eq!(asked[0].why.as_deref(), Some("Bash needs approval"));
+    clean(&dirs, &cfg);
+}
+
+/// A coding agent keeps its own tools, ToolSearch among them, which defers every MCP tool unless
+/// its server says otherwise: a1pa's few tools (the memory's zoom, the goal, the skills) must be
+/// seen with their descriptions on every turn. Seen live: "make an internal goal" never reached
+/// the goal tool, known to the model by its name alone.
+pub async fn upfront() {
+    let cfg = config("claude-work-upfront");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-upfront");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Full, None);
+    let (end, _) = call(&p, ask_in("opus", "a1pa tools", &tools), |_, _| {}).await;
+    assert_eq!(end.text, "mcp__a1pa__goal loaded", "{end:?}");
+    clean(&dirs, &cfg);
+}
+
+pub async fn denied() {
+    let cfg = config("claude-work-denied");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-denied");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Edits, Some(Decision::Deny));
+    let (end, events) = call(&p, ask_in("opus", "approve", &tools), |_, _| {}).await;
+    assert!(end.ok, "the agent goes on: {end:?}");
+    assert_eq!(
+        entries(&events)[1],
+        (
+            Kind::Echo,
+            "error: User declined tool execution.".to_string()
+        )
+    );
+    clean(&dirs, &cfg);
+}
+
+/// A message sent while the card waits answers it: declined with the fixed words, the turn stopped
+/// at once, then the message goes on in the same session as the user's next words (Claude Code
+/// takes a message only once its turn ends). Its result is logged in a1pa's words, whatever
+/// Claude Code put there.
+pub async fn answered() {
+    let cfg = config("claude-work-answered");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-answered");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Supervised, Some(Decision::Answered));
+    let (end, events) = call(&p, ask_in("opus", "approve", &tools), |inbox, _| {
+        inbox
+            .send(Say::text("keep the logs"))
+            .expect("the inbox is open");
+    })
+    .await;
+    assert!(end.ok, "{end:?}");
+    assert!(end.left.is_empty(), "the call took it");
+    assert_eq!(end.text, "reply 2", "the message answered in the same call");
+    assert_eq!(
+        entries(&events)[1..],
+        [
+            (Kind::Echo, format!("error: {ANSWERED}")),
+            (Kind::Agent, "reply 1".to_string()),
+            (Kind::Agent, "reply 2".to_string()),
+        ]
+    );
+    clean(&dirs, &cfg);
+}
+
+pub async fn withdrawn() {
+    let cfg = config("claude-work-withdrawn");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-withdrawn");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Supervised, None);
+    let (end, _) = call(&p, ask_in("opus", "withdraw", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(tools.asked()[0].need, Need::Edit);
+    assert!(tools.gone(), "what showed it went away");
+    clean(&dirs, &cfg);
+}
+
+pub async fn stop() {
+    let cfg = config("claude-work-stop");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-stop");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Supervised, None);
+    let started = std::time::Instant::now();
+    // The approvals' record, shared with the task that stops the call.
+    let asking = Arc::clone(&tools);
+    let (end, _) = call(&p, ask_in("opus", "approve-hang", &tools), |_, stop| {
+        stop_once_asked(stop, asking)
+    })
+    .await;
+    assert_eq!(end.stop, Some(Stop::Lost), "{end:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(tools.asked().len(), 1);
+    assert!(tools.gone(), "the approval is withdrawn");
+    clean(&dirs, &cfg);
+}
+
+pub async fn two() {
+    let cfg = config("claude-work-two");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-two");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    // The user answers the command a moment later, and never the edit Claude Code takes back.
+    let tools = Coding::slow(
+        &dirs,
+        Mode::Supervised,
+        Some(Decision::Allow),
+        Duration::from_millis(500),
+        Some("Edit"),
+    );
+    let (end, _) = call(&p, ask_in("opus", "two", &tools), |_, _| {}).await;
+    assert!(end.ok, "the command's answer came: {end:?}");
+    let asked: Vec<String> = tools.asked().into_iter().map(|a| a.tool).collect();
+    assert_eq!(
+        asked,
+        ["Bash", "Edit"],
+        "the edit delivered twice, asked once"
+    );
+    assert!(tools.gone(), "the edit taken back went away");
+    clean(&dirs, &cfg);
+}
+
+pub async fn auto() {
+    let cfg = config("claude-work-auto");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-auto");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    // A user who never answers: in Auto, nobody is asked.
+    let tools = Coding::new(&dirs, Mode::Auto, None);
+    let (end, events) = call(&p, ask_in("opus", "approve", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert!(tools.asked().is_empty(), "approved on its own: no card");
+    assert_eq!(entries(&events)[1], (Kind::Echo, PRINTED.to_string()));
+    clean(&dirs, &cfg);
+}
+
+pub async fn removal() {
+    let cfg = config("claude-work-removal");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-removal");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Full, None);
+    let (end, _) = call(&p, ask_in("opus", "remove", &tools), |_, _| {}).await;
+    assert!(end.ok, "its own check is approved, never asked: {end:?}");
+    assert!(tools.asked().is_empty());
+    let tools = Coding::new(&dirs, Mode::Full, Some(Decision::Allow));
+    let (end, _) = call(&p, ask_in("opus", "ruled", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(tools.asked().len(), 1, "an ask rule of the user's is asked");
+    clean(&dirs, &cfg);
+}
+
+/// Full access refused (a file in the account's dir tells the fake why): the call runs again
+/// in Auto, and the conversation is told.
+async fn full_refused(name: &str, why: &str) {
+    let cfg = config(&format!("claude-work-{name}"));
+    sign_in(&cfg.config_dir, "claude.ai");
+    std::fs::write(cfg.config_dir.join(why), "").expect("its flag");
+    let dirs = folders(&format!("claude-{name}"));
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Full, None);
+    let (end, _) = call(&p, ask_in("opus", "hello", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(end.text, "reply 1");
+    assert_eq!(
+        tools.ran(),
+        [Mode::Auto],
+        "the conversation switches to Auto"
+    );
+    let got = recorded(&cfg.config_dir, "work.json");
+    assert_eq!(after(&got["args"], "--permission-mode"), Some("auto"));
+    assert!(!has(&got["args"], "--allow-dangerously-skip-permissions"));
+    clean(&dirs, &cfg);
+}
+
+pub async fn no_bypass() {
+    full_refused("no-bypass", "no-bypass").await;
+}
+
+pub async fn root() {
+    full_refused("root", "root").await;
+}
+
+/// Auto refused (a setting, the model): Claude Code would fall back to the user's `defaultMode`
+/// (`dontAsk`, refusing everything without a word); the call runs again in Manual, explicitly,
+/// and its prompts come to the user as cards. The conversation keeps its mode.
+pub async fn no_auto() {
+    let cfg = config("claude-work-no-auto");
+    sign_in(&cfg.config_dir, "claude.ai");
+    std::fs::write(cfg.config_dir.join("no-auto"), "").expect("its flag");
+    let dirs = folders("claude-no-auto");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Auto, Some(Decision::Allow));
+    let (end, events) = call(&p, ask_in("opus", "approve", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    let got = recorded(&cfg.config_dir, "work.json");
+    assert_eq!(after(&got["args"], "--permission-mode"), Some("default"));
+    assert_eq!(tools.asked().len(), 1, "asked as a card, not approved");
+    assert!(tools.ran().is_empty(), "the conversation keeps Auto");
+    assert_eq!(entries(&events)[1], (Kind::Echo, PRINTED.to_string()));
+    // Full access and Auto both refused: Auto, said, then Manual.
+    std::fs::write(cfg.config_dir.join("no-bypass"), "").expect("its flag");
+    let tools = Coding::new(&dirs, Mode::Full, Some(Decision::Allow));
+    let (end, _) = call(&p, ask_in("opus", "approve", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(tools.ran(), [Mode::Auto]);
+    let got = recorded(&cfg.config_dir, "work.json");
+    assert_eq!(after(&got["args"], "--permission-mode"), Some("default"));
+    assert_eq!(tools.asked().len(), 1);
+    clean(&dirs, &cfg);
+}
+
+/// The call's blocks go to Claude Code as blocks, the view's mark with them; the last one is
+/// left to Claude Code, which marks it.
+pub async fn marked() {
+    let cfg = config("claude-work-marked");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-marked");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Full, None);
+    let mut a = ask_in("opus", "hello", &tools);
+    a.blocks = vec![
+        alpaa_core::Block::new("<chat>\n", false),
+        alpaa_core::Block::new("0+1|a\n1+1|b\n2+1|c\n3+1|d\n", true),
+        alpaa_core::Block::new("</chat>\n", false),
+        alpaa_core::Block::new("Turn: the user's new message:\n\nhello", true),
+    ];
+    let (end, _) = call(&p, a, |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    let got = recorded(&cfg.config_dir, "message.json");
+    let blocks = got.as_array().cloned().unwrap_or_default();
+    assert_eq!(blocks.len(), 4);
+    let marks: Vec<bool> = blocks
+        .iter()
+        .map(|b| b.get("cache_control").is_some())
+        .collect();
+    assert_eq!(marks, [false, true, false, false]);
+    assert_eq!(blocks[1]["cache_control"]["type"], "ephemeral");
+    let env = recorded(&cfg.config_dir, "work.json");
+    assert_eq!(env["cache_5m"], "1", "entries of 5 minutes");
+    assert_eq!(
+        env["capabilities"], "-mid_conv_system",
+        "its context before our text"
+    );
+    clean(&dirs, &cfg);
+}
+
+/// A folder that can't be opened (a drive not there yet): an outage, asked again later, and
+/// Claude Code is not run.
+pub async fn gone() {
+    let cfg = config("claude-work-gone");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-gone");
+    if let Some(root) = dirs[0].parent() {
+        let _ = std::fs::remove_dir_all(root);
+    }
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Full, None);
+    let (end, _) = call(&p, ask_in("opus", "hello", &tools), |_, _| {}).await;
+    assert_eq!(end.stop, Some(Stop::Down), "{end:?}");
+    assert!(end.text.contains("cannot be opened"), "{}", end.text);
+    assert!(!cfg.config_dir.join("work.json").exists(), "not run");
+    clean(&dirs, &cfg);
+}
+
+/// AskUserQuestion is no approval: even in Auto, where Claude Code's prompts are approved on
+/// their own, it goes to the user, and its answers reach the tool, by the question's text and the
+/// label as the model wrote it.
+pub async fn question() {
+    let cfg = config("claude-work-question");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-question");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Auto, None);
+    let (end, events) = call(&p, ask_in("opus", "question", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    let asked = tools.questioned();
+    assert_eq!(asked.len(), 1, "asked of the user");
+    assert_eq!(asked[0].questions[0].choices[1].label, "SQLite");
+    assert!(tools.asked().is_empty(), "no approval card");
+    assert_eq!(
+        entries(&events)[1],
+        (
+            Kind::Echo,
+            r#"{"Which database?":"SQLite (Recommended)"}"#.to_string()
+        )
+    );
+    clean(&dirs, &cfg);
+}
+
+/// Waits until `done` holds (10 s at most: a machine under load).
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "never: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A command left running when the turn ends: the turn ends at once, its process stays with the
+/// work, told with a way to read its output (escape sequences gone) and to stop it. Stopped, it
+/// leaves the set, its process goes, and nothing is reported.
+pub async fn background_stopped() {
+    let cfg = config("claude-work-bg");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-bg");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Full, None);
+    let start = std::time::Instant::now();
+    let (end, _) = call(&p, ask_in("opus", "background", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(end.text, "started");
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "the turn waited on its work"
+    );
+    let (sets, control) = tools.jobs();
+    let live = sets.last().expect("the work told");
+    let shown: Vec<(&str, JobKind, &str)> = live
+        .iter()
+        .map(|j| (j.id.as_str(), j.kind, j.what.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [("b1", JobKind::Command, "npm run dev")],
+        "its housekeeping left out"
+    );
+    let control = control.expect("a control");
+    assert_eq!(
+        control.output("b1").await.as_deref(),
+        Some("all 3 tests passed\nready on :3000\n")
+    );
+    control.stop("b1");
+    until("the work gone", || {
+        tools.jobs().0.last().is_some_and(|s| s.is_empty())
+    })
+    .await;
+    assert!(tools.reports().is_empty(), "a stop is no report");
+    clean(&dirs, &cfg);
+}
+
+/// Work that ends by itself after its turn: reported once, with its summary, the end of its
+/// output and where the whole of it is, and its process goes before a turn of its own.
+pub async fn background_ends() {
+    let cfg = config("claude-work-bg-ends");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-bg-ends");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Full, None);
+    let (end, _) = call(&p, ask_in("opus", "background ends", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    until("its report", || !tools.reports().is_empty()).await;
+    let reports = tools.reports();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let r = &reports[0];
+    assert!(
+        r.starts_with(
+            "[Background] A command you left running in the background when your turn ended \
+             finished: npm test."
+        ),
+        "{r}"
+    );
+    for part in ["Tests passed", "all 3 tests passed", "C:/tmp/b1.output"] {
+        assert!(r.contains(part), "{part} in {r}");
+    }
+    assert!(tools.jobs().0.last().is_some_and(|s| s.is_empty()));
+    clean(&dirs, &cfg);
+}
+
+/// Two commands left running, the tests ending first: their report comes at once, while the dev
+/// server runs on, even though the set that no longer has them came before their notification;
+/// a turn Claude Code then begins on its own is interrupted, never its process killed (its work
+/// still told and stoppable after it).
+pub async fn background_two() {
+    let cfg = config("claude-work-bg-two");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-bg-two");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Full, None);
+    let (end, _) = call(&p, ask_in("opus", "background two", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    until("the tests' report", || !tools.reports().is_empty()).await;
+    let r = &tools.reports()[0];
+    assert!(
+        r.contains("finished: cargo test.") && r.contains("test result: ok"),
+        "{r}"
+    );
+    let ids = |s: &[alpaa_core::Job]| s.iter().map(|j| j.id.clone()).collect::<Vec<_>>();
+    until("the work told after the interrupt", || {
+        tools
+            .jobs()
+            .0
+            .last()
+            .is_some_and(|s| ids(s) == ["b1", "b3"])
+    })
+    .await;
+    let control = tools.jobs().1.expect("a control");
+    control.stop("b1");
+    control.stop("b3");
+    until("the work gone", || {
+        tools.jobs().0.last().is_some_and(|s| s.is_empty())
+    })
+    .await;
+    assert_eq!(tools.reports().len(), 1, "a stop is no report");
+    clean(&dirs, &cfg);
+}

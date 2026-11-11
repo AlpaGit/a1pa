@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# Third-party crates patched below: dependencies, not a1pa's own code.
+exclude = ["patches"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "windows-manifest"] }
+
+# GPUI reaches xattr 0.2 on Unix (gpui_http_client, zed-async-tar), and the published 0.2.3 no
+# longer builds against current libc on Linux: the same crate, with its one Linux constant fixed
+# (patches/xattr/Cargo.toml). Windows never builds it.
+# TEMP: the patch and its copy go once GPUI no longer asks for xattr 0.2 (waits on: a newer GPUI).
+[patch.crates-io]
+xattr = { path = "patches/xattr" }
+
+# Line tables only: backtraces keep file and line, and the debug files shrink to a fraction of
+# full debug info (the build folder had grown past 200 GB, most of it .pdb files).
+# Not incremental: a one-line change rebuilds faster without it, and its cache was a third of the
+# build folder. Checks (clippy, check) stay incremental through tools/cargo.ps1, where it helps.
+# Measured in AGENTS.md (Décisions).
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+# Dependencies optimized, so that GPUI stays smooth in dev; without debug info.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,4 @@
+# Rust files end their lines with LF on every platform: a script that rewrites a file in text
+# mode on Windows turns it into CRLF, and `cargo fmt --all` brings it back (tools/sweep.ps1 checks
+# every other text file).
+newline_style = "Unix"

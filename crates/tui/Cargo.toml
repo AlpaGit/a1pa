@@ -1,0 +1,40 @@
+[package]
+name = "tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "alpaa_tui"
+
+[[bin]]
+name = "a1pa-tui"
+path = "src/main.rs"
+
+[dependencies]
+core = { path = "../core" }
+engine = { path = "../engine" }
+# The terminal front end (AGENTS.md §6: tui depends on engine and core). ratatui: MIT, the
+# maintained successor of tui-rs, immediate-mode widgets drawn into a buffer (so every screen is
+# testable with its TestBackend). Default features off: no calendar widget, no macros.
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
+# Raw mode, the alternate screen, keys, mouse and paste: MIT, maintained, the backend ratatui
+# drives (the same 0.29 it builds on, so there is one copy).
+crossterm = "0.29"
+# Already in the workspace (ui): Markdown as AGENTS.md §5 mandates, cells and graphemes.
+pulldown-cmark = { version = "0.13", default-features = false }
+unicode-width = "0.2"
+unicode-segmentation = "1.12"
+# Already in the workspace: local dates for the list's groups.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tracing = "0.1"
+
+# The exe's icon on Windows (build.rs), as the window's: embed-resource, already in the tree as
+# GPUI's build dependency (crates/app/Cargo.toml). Built only on a Windows host.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0"
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"

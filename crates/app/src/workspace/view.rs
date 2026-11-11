@@ -1,0 +1,257 @@
+//! The window drawn: the list on the left, the page in the middle (the thread and the composer,
+//! or another page), the git panel on the right, the notice at the page's bottom right
+//! (`notice_view`), the palette above.
+
+use alpaa_ui::{ActiveTheme, FocusNavigation, radius, size, space};
+use gpui::{
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Window, div, prelude::FluentBuilder,
+};
+
+use super::{Page, Workspace};
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::frames::begin();
+        let theme = cx.theme().clone();
+        let sidebar = self.sidebar_shown(window);
+        let narrow = window.viewport_size().width < size::NARROW_WINDOW;
+        // The work lists' panel takes the git panel's place while it is open (one at a time).
+        let work_open = self.worklist.read(cx).is_open();
+        let git_open = self.git.read(cx).is_open() || work_open;
+        // The git panel given the focus by F6 (itself, not one of its controls) says so too.
+        let git_ring = self.zones.git.is_focused(window) && alpaa_ui::focus_visible(cx);
+        let ring = |cx: &gpui::App| {
+            div()
+                .absolute()
+                .top(space::S2)
+                .bottom(space::S2)
+                .left(space::S2)
+                .right(space::S2)
+                .child(alpaa_ui::focus::focus_ring(radius::LG, cx))
+        };
+        let page: gpui::AnyElement = match self.page {
+            // The panes side by side, one as it always was (`panes`).
+            Page::Thread => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.render_panes(git_open && narrow, window, cx))
+                .into_any_element(),
+            // The other pages hold the focus, in an overlay context: Escape closes them. The
+            // notice's band at the foot, when the page has one, is theirs too.
+            other => div()
+                .id("page")
+                .key_context(if other == Page::Diff {
+                    "Overlay DiffView"
+                } else {
+                    "Overlay"
+                })
+                .track_focus(&self.page_focus)
+                .map(|d| match other {
+                    Page::Diff => self.diff_keys(d, cx),
+                    _ => d,
+                })
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(div().flex_1().min_h_0().map(|d| match other {
+                    Page::Settings => d.child(self.settings.clone()),
+                    Page::Memory => d.child(self.inspector.clone()),
+                    Page::Phone => d.child(self.phone.clone()),
+                    Page::Analytics | Page::Usage => d.child(self.spend.clone()),
+                    Page::Diff => d.child(self.diff.clone()),
+                    _ => d.child(self.trash.clone()),
+                }))
+                // The lines of a file already keep left of the git panel (below).
+                .children(self.render_notice_foot(
+                    git_open && narrow && other != Page::Diff && {
+                        let list = if sidebar { size::SIDEBAR } else { gpui::px(0.) };
+                        super::notice_view::beside_git(window.viewport_size().width - list)
+                    },
+                    cx,
+                ))
+                .into_any_element(),
+        };
+        // An approval waits in the conversation shown: its keys answer it from anywhere.
+        let asking = self.model.read(cx).asking();
+        let context = match (self.undo_armed, asking) {
+            (false, false) => "Workspace",
+            (true, false) => "Workspace Undoable",
+            (false, true) => "Workspace Asking",
+            (true, true) => "Workspace Undoable Asking",
+        };
+        let root = div()
+            .id("workspace")
+            .key_context(context)
+            .track_focus(&self.focus);
+        let content = self
+            .bind_actions(root, cx)
+            .focus_navigation()
+            .size_full()
+            .relative()
+            .flex()
+            .bg(theme.bg_app)
+            .text_color(theme.text)
+            .font_family(theme.font_ui.clone())
+            // First laid down: what the notice reads is the last frame's (`crate::clear`).
+            .child(crate::clear::begin())
+            .when(self.types_into_composer(), |d| {
+                d.children(self.composer_input(window, cx))
+            })
+            .when(sidebar, |d| d.child(self.render_sidebar(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_titlebar(sidebar, window, cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    // A file's lines go with the panel they are opened from: in a
+                                    // narrow window, where the panel lies over the page, they
+                                    // take what it leaves (its buttons never under it).
+                                    .when(git_open && narrow && self.page == Page::Diff, |d| {
+                                        d.pr(size::SIDE_PANEL)
+                                    })
+                                    .child(page),
+                            )
+                            // Beside the conversation; in a narrow window, over it.
+                            .when(git_open && !narrow, |d| {
+                                d.child(
+                                    div()
+                                        .relative()
+                                        .h_full()
+                                        .flex_none()
+                                        .track_focus(&self.zones.git)
+                                        .map(|d| match work_open {
+                                            true => d.child(self.worklist.clone()),
+                                            false => d.child(self.git.clone()),
+                                        })
+                                        .when(git_ring, |d| d.child(ring(cx))),
+                                )
+                            })
+                            .when(git_open && narrow, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .right_0()
+                                        .shadow(theme.floating_shadow())
+                                        .track_focus(&self.zones.git)
+                                        .map(|d| match work_open {
+                                            true => d.child(self.worklist.clone()),
+                                            false => d.child(self.git.clone()),
+                                        })
+                                        .when(git_ring, |d| d.child(ring(cx))),
+                                )
+                            }),
+                    ),
+            )
+            .when_some(self.palette.clone(), |d, p| d.child(p))
+            // A share of the dialog for this frame.
+            .when_some(self.side.as_ref().map(|(s, _)| s.clone()), |d, s| {
+                d.child(s)
+            })
+            // A share of the import's dialog for this frame.
+            .when_some(self.import_pick.as_ref().map(|(p, _)| p.clone()), |d, p| {
+                d.child(p)
+            })
+            .children(self.render_floating_asking(cx))
+            .children(self.render_preview(window, cx))
+            // Last: its paint ends the frame's time (`A1PA_FRAMES` only).
+            .children(crate::frames::end())
+            .into_any_element();
+        // Where the window decorates itself, a frame around it holds its shadow and its edges.
+        super::chrome::frame(window, cx, content)
+    }
+}
+
+/// How long the code outlives its showing: a window left for a moment and come back to keeps its
+/// code (and the local route its socket), rather than a new token each time.
+const PAIRING_LINGERS: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl Workspace {
+    /// Whether the code shows now: the phone's page asks for one, or the foot's row shows it live
+    /// in a window the user looks at.
+    fn pairing_shown(&self, cx: &App) -> bool {
+        // Hidden while a1pa works behind it: no one sees a code, none lives.
+        if crate::background::away() {
+            return false;
+        }
+        // A capture's window is never activated: it stands for one the user looks at.
+        let looked_at = self.window_active || crate::screen::capture();
+        let page = self.page == Page::Phone && self.phone.read(cx).wants_code();
+        page || (looked_at && self.phone_foot(cx).row == Some(true))
+    }
+
+    /// The pairing's token lives as long as its page shows, or the foot's phone row in a window
+    /// shown and active, and `PAIRING_LINGERS` after: called wherever these change (a page, a
+    /// conversation chosen, a rename, the list folded, the window's activation, the phones), never
+    /// from a frame (`render` changes nothing). The engine only spawns: nothing waits here.
+    pub(super) fn follow_pairing(&mut self, cx: &mut Context<Self>) {
+        let shown = self.pairing_shown(cx);
+        if shown {
+            self._pairing_close = None;
+        }
+        if shown == self.pairing {
+            return;
+        }
+        if shown {
+            self.pairing = true;
+            self.model.read(cx).engine.open_pairing();
+            return;
+        }
+        if self._pairing_close.is_some() {
+            return;
+        }
+        self._pairing_close = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAIRING_LINGERS).await;
+            let _ = this.update(cx, |this, cx| {
+                this._pairing_close = None;
+                if this.pairing && !this.pairing_shown(cx) {
+                    this.pairing = false;
+                    this.model.read(cx).engine.close_pairing();
+                }
+            });
+        }));
+    }
+
+    /// The card of a phone waiting for the user's answer, while the list that holds it is
+    /// folded: floating at the window's top left, under the title bar, where it covers only the
+    /// thread (at its foot, a narrow window's composer would be under it).
+    pub(super) fn render_floating_asking(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.list_open() {
+            return None;
+        }
+        let card = self.render_phone_asking(cx)?;
+        let theme = cx.theme();
+        Some(
+            div()
+                .absolute()
+                .left(space::S4)
+                .top(size::TITLEBAR + space::S2)
+                .w(size::SIDEBAR)
+                .rounded(radius::LG)
+                .shadow(theme.floating_shadow())
+                .child(card)
+                .into_any_element(),
+        )
+    }
+}

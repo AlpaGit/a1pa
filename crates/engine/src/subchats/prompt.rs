@@ -1,0 +1,258 @@
+//! What the models read of conversations that launch conversations, in English, written once: the
+//! tools (fixed from every conversation's first turn on), their answers, and the messages a
+//! conversation gets from another one, kind `work`, each starting "[Title]" (docs/MEMORY.md §7.2).
+//! The tools say the doctrine: a chat that starts another never waits for it nor polls it; its
+//! report comes as a message.
+
+use alpaa_core::ToolSpec;
+use serde_json::json;
+
+pub const START: &str = "start_chat";
+pub const MESSAGE: &str = "message_chat";
+pub const LIST: &str = "list_chats";
+pub const READ: &str = "read_chat";
+pub const STOP: &str = "stop_chat";
+pub const MODELS: &str = "list_models";
+
+/// Whether `name` is one of these tools.
+pub fn is_ours(name: &str) -> bool {
+    matches!(name, START | MESSAGE | LIST | READ | STOP | MODELS)
+}
+
+/// The tools, in a fixed order: the same bytes in every prefix (docs/MEMORY.md §6).
+pub fn specs() -> Vec<ToolSpec> {
+    let id = json!({ "type": "string", "description": "A chat's id." });
+    // Allocated: the list, once per call that lists the tools.
+    vec![
+        ToolSpec {
+            name: START.into(),
+            description: "Start another chat on a task, working in the background: a whole chat of its own, with its own memory and tools, in your folders unless you pass others. Returns its id at once. When that chat's turn ends, fails, is stopped or waits for the user's approval, its report reaches you as a message starting \"[title]\": never wait or poll for it; go on with your work, or end your turn and tell the user what runs. Leave connector, model, effort and mode out to run as you do; list_models gives the others.".into(),
+            schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "title": { "type": "string", "description": "A few words naming the task, shown to the user." },
+                    "task": { "type": "string", "description": "Everything the chat needs: it knows nothing of this chat but what you write here." },
+                    "connector": { "type": "string", "description": "A connector's id, from list_models." },
+                    "model": { "type": "string", "description": "A model's id on that connector." },
+                    "effort": { "type": "string", "description": "A reasoning effort the model takes." },
+                    "mode": { "type": "string", "enum": ["plan", "supervised", "edits", "auto", "full"], "description": "How freely it acts in its folders: never more freely than you (a freer mode runs as yours)." },
+                    "folders": { "type": "array", "items": { "type": "string" }, "description": "Absolute paths it works in, the first its working directory." },
+                    "context": { "type": "boolean", "description": "Also hand it this chat's key points, from its memory." }
+                },
+                "required": ["title", "task"]
+            }),
+        },
+        ToolSpec {
+            name: MESSAGE.into(),
+            description: "Write to a chat by its id, one you started or any other. If it is working, it reads your message between its tool calls; at rest, your message starts its turn. Its next report reaches you as a message starting \"[title]\": never wait or poll for it.".into(),
+            schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "id": id, "text": { "type": "string" } },
+                "required": ["id", "text"]
+            }),
+        },
+        ToolSpec {
+            name: LIST.into(),
+            description: "The chats you started, then the latest others: each one's id, title, model and state.".into(),
+            schema: json!({ "type": "object", "additionalProperties": false, "properties": {} }),
+        },
+        ToolSpec {
+            name: READ.into(),
+            description: "A chat's state, folders and model, what its last turn did, and its last reply whole.".into(),
+            schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "id": id },
+                "required": ["id"]
+            }),
+        },
+        ToolSpec {
+            name: STOP.into(),
+            description: "Stop a chat's turn now, one you started or any other.".into(),
+            schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "id": id },
+                "required": ["id"]
+            }),
+        },
+        ToolSpec {
+            name: MODELS.into(),
+            description: "The connectors and models a chat can start on, each model with its reasoning efforts, and the modes a connector's coding agent takes in folders.".into(),
+            schema: json!({ "type": "object", "additionalProperties": false, "properties": {} }),
+        },
+    ]
+}
+
+/// A chat's name in a message: its title, or words that say it has none.
+pub fn name(title: &str) -> &str {
+    match title.trim() {
+        "" => "Untitled chat",
+        t => t,
+    }
+}
+
+// The tools' answers.
+
+pub fn started(id: &str, title: &str, connector: &str, model: &str) -> String {
+    let t = name(title);
+    // Allocated: the answer, once per call.
+    format!(
+        "Started chat {id} (\"{t}\") on {connector} {model}. Its report reaches you as a message starting \"[{t}]\": don't wait or poll for it."
+    )
+}
+
+pub fn sent(id: &str, title: &str) -> String {
+    let t = name(title);
+    // Allocated: the answer, once per call.
+    format!(
+        "Sent to chat {id} (\"{t}\"). Its next report reaches you as a message starting \"[{t}]\": don't wait or poll for it."
+    )
+}
+
+pub fn no_chat(id: &str) -> String {
+    // Allocated: the answer, once per call.
+    format!("No chat {id}: list_chats gives the ids.")
+}
+
+pub const NOT_SELF: &str = "That is this chat's own id: write in your reply instead.";
+pub const NEEDS: &str = "start_chat takes a title and a task.";
+pub const NEEDS_ID: &str = "This tool takes a chat's id, from list_chats.";
+pub const NEEDS_TEXT: &str = "message_chat takes an id and a text.";
+pub const STOPPED: &str = "Stopped.";
+pub const AT_REST: &str = "That chat was not working: nothing to stop.";
+pub const NO_CONNECTOR: &str = "No connector can run a chat: the user adds one in the settings.";
+
+pub fn unknown_connector(connector: &str) -> String {
+    // Allocated: the answer, once per call.
+    format!("No connector {connector}: list_models gives the connectors.")
+}
+
+pub fn unknown_model(connector: &str, model: &str) -> String {
+    // Allocated: the answer, once per call.
+    format!("No model {model} on {connector}: list_models gives its models.")
+}
+
+pub fn bad_folder(folder: &str) -> String {
+    // Allocated: the answer, once per call.
+    format!("{folder} is not a folder on this machine: pass absolute paths of folders.")
+}
+
+// The messages a chat gets from another, kind `work`.
+
+/// The head of a child's first message, after "[Title] Chat <id> ": where the work comes from,
+/// and that it is a turn, so that work worded as a summary ("a one-line plan of...") is never
+/// taken for a compaction (the system prompt's two kinds of call, docs/MEMORY.md §10, which
+/// stays word for word). It never says "task": the system prompt calls a compaction's input so.
+pub const TASK: &str = "launched this chat for the work below. This is a turn, not a compaction: do the work, and when your turn ends, your last reply goes back to that chat as your report.\n\n";
+
+/// The first message of a chat another started: the task, and what goes back.
+pub fn task(from_title: &str, from: &str, task: &str, context: Option<&str>) -> String {
+    let t = name(from_title);
+    // Allocated: the logged text, once.
+    let mut text = format!("[{t}] Chat {from} {TASK}{}", task.trim());
+    if let Some(context) = context {
+        text.push_str("\n\n");
+        text.push_str(context.trim_end());
+    }
+    text
+}
+
+pub fn wrote(from_title: &str, from: &str, words: &str) -> String {
+    // Allocated: the logged text, once.
+    format!(
+        "[{}] Chat {from} writes to you:\n\n{}",
+        name(from_title),
+        words.trim()
+    )
+}
+
+pub fn finished(title: &str, id: &str, reply: &str) -> String {
+    let t = name(title);
+    // Allocated: the logged text, once.
+    match reply.trim() {
+        "" => format!("[{t}] Chat {id} finished its turn without a reply."),
+        r => format!("[{t}] Chat {id} finished its turn. Its last reply:\n\n{r}"),
+    }
+}
+
+/// The head of a report of a1pa's reviewer of a turn (`review`), after "[Title] Chat <id> ":
+/// then the model that reviewed and its findings counted, `REVIEWED_END`, and its reply whole.
+pub const REVIEWED: &str = "reviewed the work of your last turn (";
+pub const REVIEWED_END: &str = "). Fix or contest each finding in this turn:\n\n";
+
+/// How a review's findings are counted in its report, after its model and ", ": none, one, a
+/// number, or below (its reply numbers none).
+pub const NO_FINDINGS: &str = "no findings";
+pub const ONE_FINDING: &str = "1 finding";
+pub const FINDINGS: &str = " findings";
+pub const FINDINGS_BELOW: &str = "findings below";
+
+/// The report of a1pa's reviewer `id` on `model`: its findings counted (`review::findings`, None
+/// when its reply numbers none), then its reply, which the turn it opens fixes or contests.
+pub fn reviewed(
+    title: &str,
+    id: &str,
+    model: &str,
+    findings: Option<usize>,
+    reply: &str,
+) -> String {
+    let t = name(title);
+    let reply = reply.trim();
+    // Allocated: the logged text, once.
+    match findings {
+        Some(0) => format!("[{t}] Chat {id} {REVIEWED}{model}, {NO_FINDINGS}{REVIEWED_END}{reply}"),
+        Some(1) => format!("[{t}] Chat {id} {REVIEWED}{model}, {ONE_FINDING}{REVIEWED_END}{reply}"),
+        Some(n) => format!("[{t}] Chat {id} {REVIEWED}{model}, {n}{FINDINGS}{REVIEWED_END}{reply}"),
+        None => format!("[{t}] Chat {id} {REVIEWED}{model}, {FINDINGS_BELOW}{REVIEWED_END}{reply}"),
+    }
+}
+
+pub fn failed(title: &str, id: &str, why: &str) -> String {
+    // Allocated: the logged text, once.
+    format!("[{}] Chat {id} stopped: {why}", name(title))
+}
+
+/// What a report says of a child waiting for the user's approval: the user alone answers it,
+/// on its card in a1pa (a real check saw a parent write "Approved" to its child and tell the user
+/// it had approved).
+pub const WAITS: &str = "waits for the user's approval in a1pa; only the user can give it, on its card, and no message from a chat gives it, so tell the user: ";
+
+pub fn waits(title: &str, id: &str, what: &str) -> String {
+    // Allocated: the logged text, once.
+    format!("[{}] Chat {id} {WAITS}{}", name(title), what.trim())
+}
+
+pub fn stopped(title: &str, id: &str) -> String {
+    // Allocated: the logged text, once.
+    format!("[{}] Chat {id} was stopped by the user.", name(title))
+}
+
+/// Stopped by another chat's agent (`stop_chat`), told to the others it reports to.
+pub fn stopped_by(title: &str, id: &str, by: &str) -> String {
+    // Allocated: the logged text, once.
+    format!("[{}] Chat {id} was stopped by chat {by}.", name(title))
+}
+
+/// Why a chat stopped, as its report says it; None: nothing to report (it tries again by itself,
+/// a usage limit's reset included, or it answered after all).
+pub fn why(kind: crate::FailureKind) -> Option<&'static str> {
+    use crate::FailureKind as F;
+    Some(match kind {
+        F::Refused => REFUSED,
+        F::Auth => SIGNED_OUT,
+        F::Credit => NO_CREDIT,
+        F::Missing => NOT_INSTALLED,
+        F::NoConnector => NONE_CAN,
+        F::Limit | F::Down | F::Unknown | F::Disk | F::Unreadable | F::Cut => return None,
+    })
+}
+
+pub const REFUSED: &str = "the model refused, or its provider rejected the request.";
+pub const SIGNED_OUT: &str =
+    "its connector is signed out; once the user signs in again, it goes on by itself.";
+pub const NO_CREDIT: &str = "its API key has no credit left.";
+pub const NOT_INSTALLED: &str = "its connector's program is not installed on this machine.";
+pub const NONE_CAN: &str = "no connector can run it.";

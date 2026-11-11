@@ -1,0 +1,306 @@
+//! The pages of the window and the panels beside them: which one shows, the git panel opened
+//! or closed, the list shown or folded, the settings opened on one of their sections; and the
+//! last import undone.
+
+use gpui::{Context, Window};
+
+use super::notice::Undoable;
+use super::{Page, Workspace};
+use crate::spend::Which;
+use crate::strings as s;
+
+impl Workspace {
+    /// Opens or closes the git panel, and remembers it.
+    pub(super) fn set_git(&mut self, open: bool, cx: &mut Context<Self>) {
+        // One panel at a time in that place: the work lists' gives way.
+        if open {
+            self.worklist.update(cx, |w, cx| w.set_open(false, cx));
+        }
+        self.git.update(cx, |g, cx| g.set_open(open, cx));
+        self.model
+            .read(cx)
+            .engine
+            .set_config(|c| c.git_panel = open);
+        cx.notify();
+    }
+
+    /// Opens or closes the work lists' panel, in the git panel's place (it closes).
+    pub(super) fn set_worklist(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open && self.git.read(cx).is_open() {
+            self.set_git(false, cx);
+        }
+        self.worklist.update(cx, |w, cx| w.set_open(open, cx));
+        cx.notify();
+    }
+
+    pub(super) fn toggle_worklist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.worklist.read(cx).is_open();
+        self.set_worklist(open, cx);
+        if open {
+            // Opened from the keyboard: its items take the keys.
+            self.worklist.update(cx, |w, cx| w.focus_items(window, cx));
+        } else {
+            // Closed: the focus goes back to the composer, never to what is no longer drawn.
+            self.composer.read(cx).focus(window, cx);
+        }
+    }
+
+    /// Work list `id` shown in the panel, opened (the palette's entry of a list); None: a new list
+    /// of the project shown, its title field focused.
+    pub(super) fn show_worklist(
+        &mut self,
+        id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_worklist(true, cx);
+        self.worklist.update(cx, |w, cx| match id {
+            Some(id) => {
+                w.show_list(id, cx);
+                w.focus_items(window, cx);
+            }
+            None => w.new_list(window, cx),
+        });
+    }
+
+    /// A gesture of the palette's on a work list: run or pause it (from the conversation shown,
+    /// as its panel's button does), export it or import one through the panel's file dialog.
+    pub(super) fn worklist_do(
+        &mut self,
+        does: crate::palette::WorklistDo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::palette::WorklistDo;
+        match does {
+            WorklistDo::Run(list, on) => {
+                let model = self.model.read(cx);
+                // Copied: the conversation it runs from, past the model's borrow.
+                let from = model.current.clone();
+                model.engine.worklist_run(&list, on, from);
+            }
+            WorklistDo::Export(list) => {
+                self.show_worklist(Some(list), window, cx);
+                self.worklist.update(cx, |w, cx| w.export(cx));
+            }
+            WorklistDo::Import => {
+                self.set_worklist(true, cx);
+                self.worklist.update(cx, |w, cx| w.import(cx));
+            }
+        }
+    }
+
+    pub(super) fn toggle_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.git.read(cx).is_open() {
+            self.close_git(window, cx);
+        } else {
+            self.set_git(true, cx);
+        }
+    }
+
+    /// Closes the git panel; a file's lines opened from it go with it, back to the conversation.
+    pub(super) fn close_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_git(false, cx);
+        if self.page == Page::Diff {
+            self.show(Page::Thread, window, cx);
+        }
+    }
+
+    pub(super) fn sidebar_shown(&self, _window: &Window) -> bool {
+        self.list_open()
+    }
+
+    pub(super) fn set_sidebar(&mut self, show: bool, _window: &Window, cx: &mut Context<Self>) {
+        if self.narrow {
+            self.sidebar_narrow = show;
+        } else {
+            self.sidebar = show;
+        }
+        // The foot's phone row shows with the list: its code too.
+        self.follow_pairing(cx);
+        cx.notify();
+    }
+
+    pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        // Another page: the side question above the conversation closes (kept in the engine),
+        // and so does the import's dialog.
+        self.close_side(cx);
+        self.close_import();
+        self.page = if self.page == page && page != Page::Thread {
+            Page::Thread
+        } else {
+            page
+        };
+        self.notice_place
+            .page_shown(self.page, self.notice.is_some());
+        self.notice_seen(self.window_active, cx);
+        if self.page == Page::Phone {
+            self.phone.update(cx, |p, cx| p.opened(cx));
+        }
+        if self.page == Page::Memory {
+            self.inspector.update(cx, |i, cx| i.shown(cx));
+        }
+        self.follow_pairing(cx);
+        self.follow_looking(cx);
+        if self.page == Page::Thread {
+            self.composer.read(cx).focus(window, cx);
+        } else {
+            window.focus(&self.page_focus);
+        }
+        // What this computer holds to import may have changed since the settings were last open.
+        if self.page == Page::Settings {
+            self.model.read(cx).engine.import_scan();
+        }
+        // The provider rows look at the machine while the settings show them.
+        let shown = self.page == Page::Settings;
+        self.settings.update(cx, |s, cx| s.shown(shown, cx));
+        let spent = match self.page {
+            Page::Analytics => Some(Which::Analytics),
+            Page::Usage => Some(Which::Usage),
+            _ => None,
+        };
+        self.spend.update(cx, |s, cx| s.shown(spent, cx));
+        cx.notify();
+    }
+
+    /// The settings, on a setting's section (the palette's "Settings: ...").
+    pub(super) fn show_setting(
+        &mut self,
+        setting: alpaa_engine::setting_list::Setting,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Settings {
+            self.show(Page::Settings, window, cx);
+        }
+        self.settings
+            .update(cx, |s, cx| s.reveal(setting, window, cx));
+    }
+
+    /// The settings, a server being added from `preset` (the palette's "Add a server").
+    pub(super) fn show_server(
+        &mut self,
+        preset: Option<&'static alpaa_engine::servers::Preset>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Settings {
+            self.show(Page::Settings, window, cx);
+        }
+        self.settings.update(cx, |s, cx| {
+            s.reveal(alpaa_engine::setting_list::Setting::Connectors, window, cx);
+            s.open_server(preset, window, cx);
+        });
+    }
+
+    /// The settings, at the connectors, an agent added from `preset` and being read there.
+    pub(super) fn show_agent(
+        &mut self,
+        preset: &'static alpaa_engine::agents::Preset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Settings {
+            self.show(Page::Settings, window, cx);
+        }
+        self.settings.update(cx, |s, cx| {
+            s.reveal(alpaa_engine::setting_list::Setting::Connectors, window, cx);
+            s.add_agent(Some(preset), cx);
+        });
+    }
+
+    /// The settings, at the "Other agent" row opened, the ACP registry read in it (the
+    /// palette's "Agents of the ACP registry").
+    pub(super) fn show_registry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Settings {
+            self.show(Page::Settings, window, cx);
+        }
+        // The row opened is brought into view by its opening.
+        self.settings.update(cx, |s, cx| {
+            s.open_row(
+                &alpaa_engine::providers::ProviderId::OwnAgent(None),
+                window,
+                cx,
+            );
+            s.read_registry(cx);
+        });
+    }
+
+    /// The settings, at the connectors, a provider's row opened (the welcome's rows).
+    pub(super) fn show_provider(
+        &mut self,
+        id: &alpaa_engine::providers::ProviderId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Settings {
+            self.show(Page::Settings, window, cx);
+        }
+        self.settings.update(cx, |s, cx| {
+            s.reveal(alpaa_engine::setting_list::Setting::Connectors, window, cx);
+            s.open_row(id, window, cx);
+        });
+    }
+
+    /// The settings, at connector `id`'s provider row opened, what a1pa sees of its program
+    /// shown and read again (the palette's "Program diagnostic").
+    pub(super) fn show_diagnostic(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let provider = self
+            .model
+            .read(cx)
+            .connectors
+            .iter()
+            .find(|v| v.config.id == id)
+            .map(|v| alpaa_engine::providers::provider_of(&v.config));
+        let Some(provider) = provider else {
+            return;
+        };
+        self.show_provider(&provider, window, cx);
+        self.settings.update(cx, |s, cx| s.diagnose(id, cx));
+    }
+
+    /// The settings, at the import of everything (the palette's "Settings: Import
+    /// conversations").
+    pub(super) fn show_import_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Settings {
+            self.show(Page::Settings, window, cx);
+        }
+        self.settings.update(cx, |s, cx| s.reveal_import(cx));
+    }
+
+    /// Undoes the last import: what it made goes to the trash at once, and the notice can bring
+    /// it back (AGENTS.md §3: undo rather than confirm).
+    pub(super) fn undo_import(&mut self, cx: &mut Context<Self>) {
+        let engine = self.model.read(cx).engine.clone();
+        let ids = engine.import_undo();
+        if ids.is_empty() {
+            return;
+        }
+        let next = self
+            .model
+            .read(cx)
+            .families()
+            .into_iter()
+            .find(|f| f.members.iter().all(|m| !ids.contains(m)))
+            .map(|f| f.latest.id);
+        // The panes that showed them close; the last one shows the next conversation.
+        let panes = self
+            .model
+            .update(cx, |m, cx| m.went(&ids, next.as_deref(), cx));
+        let text = match ids.len() {
+            1 => s::import_trashed_one().to_string(),
+            n => s::import_trashed_many().replace("{n}", &n.to_string()),
+        };
+        let undo = Undoable::Trash {
+            ids,
+            shown: None,
+            panes,
+        };
+        self.notify(&text, Some(undo), cx);
+    }
+}

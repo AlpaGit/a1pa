@@ -1,0 +1,54 @@
+# a1pa-relay as a systemd service (docs/MOBILE.md, section 8.9).
+# Installed by install.sh to /etc/systemd/system/a1pa-relay.service; settings in /etc/a1pa-relay.env.
+
+[Unit]
+Description=a1pa relay (end-to-end encrypted phone relay; reads and stores nothing)
+After=network-online.target
+Wants=network-online.target
+# Never give up restarting it.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/a1pa-relay.env
+ExecStart=/usr/local/bin/a1pa-relay
+Restart=on-failure
+RestartSec=2
+
+# A dedicated user created for the service, and nothing to write anywhere: the relay keeps no
+# file, no state, no cache.
+DynamicUser=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+# Room for many sockets, and never the whole VM.
+LimitNOFILE=65536
+MemoryMax=768M
+
+# Logs to the journal: no content, and at the default level no address nor session id.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=a1pa-relay
+
+[Install]
+WantedBy=multi-user.target

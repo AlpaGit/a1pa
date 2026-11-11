@@ -1,0 +1,219 @@
+//! A call's process: the agent started in the conversation's first folder (a chat: a steady
+//! empty one), its lines read until the call ends, all of it bounded as the other CLIs' calls
+//! are (silence, exit, error output), and a stop that ends it at once.
+
+use std::process::Stdio;
+
+use alpaa_core::{Ask, Decision, End, Event, Say, Stop};
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use super::AcpConfig;
+use super::call::{Call, Outcome, Tag};
+use crate::agent::send::fail;
+use crate::agent::wire::Halt;
+use crate::classify::{self, Class};
+use crate::cli::process::{DRAIN, Errors, IDLE, ended_with, fatal, finish, writer};
+use crate::cli::{missing_folder, steady};
+use crate::platform;
+
+/// What the call waited on gave.
+enum Got {
+    Line(std::io::Result<Option<String>>),
+    Stop,
+    Exited,
+    Answer(Tag, Decision),
+    Say(Say),
+    Late,
+}
+
+fn lost() -> End {
+    End::failed(Stop::Lost, "Stopped.")
+}
+
+fn log_cut(
+    events: &UnboundedSender<Event>,
+    seen: &[(alpaa_core::Kind, String)],
+    why: &str,
+    halt: Halt,
+) {
+    for (kind, text) in fail(why, seen, halt).entries {
+        let _ = events.send(Event::Entry { kind, text });
+    }
+}
+
+pub(super) async fn turn(
+    agent: &AcpConfig,
+    ask: &Ask,
+    events: &UnboundedSender<Event>,
+    inbox: &mut UnboundedReceiver<Say>,
+    stop: &CancellationToken,
+) -> End {
+    // Not installed, or not where its settings say: only the user can act.
+    let Some(bin) = agent.program() else {
+        // Owned: the end names the program, which each front end says in its own language.
+        return End::failed(Stop::Missing, agent.command.clone());
+    };
+    let work = ask.tools.as_ref().and_then(|t| t.work());
+    if let Some(work) = &work
+        && let Some(why) = missing_folder(work).await
+    {
+        return End::failed(Stop::Down, why);
+    }
+    // A chat works in a folder of its own that never changes: the agent may name its folder in
+    // what it puts before our text, and a folder per call would change every prefix.
+    let cwd = match &work {
+        Some(w) => w.cwd().to_path_buf(),
+        None => match steady("acp").await {
+            Ok(dir) => dir,
+            Err(e) => return End::failed(Stop::Down, format!("Could not prepare the agent: {e}")),
+        },
+    };
+    let mut cmd = platform::command(&bin);
+    cmd.args(&agent.args)
+        .envs(agent.env.iter().map(|(k, v)| (k, v)))
+        .current_dir(&cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let why = format!("Could not start {}: {e}", agent.name);
+            return End::failed(classify::rejected(ask), why);
+        }
+    };
+    platform::guard(&child);
+    let (Some(stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        platform::kill(&mut child).await;
+        return End::failed(Stop::Down, "The agent started without its pipes.");
+    };
+    let errors = Errors::read(stderr);
+    let (input, mut writing) = writer(stdin);
+    let mut call = Call::new(ask, cwd, input, events);
+    call.start();
+    let mut lines = BufReader::new(stdout).lines();
+    let mut broken: Option<String> = None;
+    // Lines off the protocol: counted, never kept (see below).
+    let mut stray = 0u32;
+    let mut exited: Option<Instant> = None;
+    while call.outcome.is_none() {
+        let until = exited.map_or_else(|| Instant::now() + IDLE, |at| at + DRAIN);
+        // An agent waiting on the user is not stuck, however long they take.
+        let timed = exited.is_some() || !call.asking.waiting();
+        let busy = call.asking.busy();
+        let got = tokio::select! {
+            l = lines.next_line() => Got::Line(l),
+            _ = stop.cancelled() => Got::Stop,
+            _ = child.wait(), if exited.is_none() => Got::Exited,
+            Some((_, tag, decision)) = call.asking.next(), if busy => Got::Answer(tag, decision),
+            Some(say) = inbox.recv() => Got::Say(say),
+            _ = tokio::time::sleep_until(until), if timed => Got::Late,
+        };
+        let line = match got {
+            Got::Line(line) => line,
+            Got::Stop => break,
+            Got::Exited => {
+                exited = Some(Instant::now());
+                continue;
+            }
+            Got::Answer(tag, decision) => {
+                call.answer(tag, decision);
+                continue;
+            }
+            Got::Say(say) => {
+                call.hand(say);
+                continue;
+            }
+            Got::Late => {
+                if exited.is_none() {
+                    let minutes = IDLE.as_secs() / 60;
+                    broken = Some(format!("The agent was silent for {minutes} minutes."));
+                }
+                break;
+            }
+        };
+        let line = match line {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(e) => {
+                broken = Some(format!("Could not read the agent: {e}"));
+                break;
+            }
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            // Its own logs, when it writes some there: not the protocol. They may quote the
+            // conversation, which never goes above `trace` (AGENTS.md §5): only their count does.
+            stray += 1;
+            tracing::trace!("acp: {}", classify::clip(&line, 200));
+            continue;
+        };
+        call.on(&msg);
+    }
+    if stray > 0 {
+        tracing::debug!("acp: {stray} lines off the protocol");
+    }
+    if stop.is_cancelled() {
+        // The agent is told (its waiting permissions answered, the prompt cancelled), what was
+        // said written within a moment, then its tree ends: nothing it started outlives a stop.
+        call.cancel();
+        call.hang_up();
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(200), &mut writing).await;
+    }
+    writing.abort();
+    drop(lines);
+    if stop.is_cancelled() || broken.is_some() {
+        platform::kill(&mut child).await;
+    }
+    if stop.is_cancelled() {
+        log_cut(events, call.updates.seen(), "stopped", Halt::Lost);
+        let mut end = lost();
+        end.left = call.left();
+        return end;
+    }
+    // Its input closed, the agent ends its session and exits; what it started for the user (a
+    // dev server) lives on, as with the other coding agents.
+    let answered = matches!(call.outcome, Some(Outcome::Done(_))) && broken.is_none();
+    let (code, errors) = finish(&mut child, errors, stop, answered).await;
+    let mut end = match (call.outcome.take(), broken) {
+        (Some(Outcome::Done(text)), None) => End::ok(text),
+        (Some(Outcome::Lost), None) => lost(),
+        (outcome, broken) => {
+            let (class, told) = match outcome {
+                Some(Outcome::Failed(class, why)) => (Some(class), why),
+                _ => (None, String::new()),
+            };
+            let broken = broken.unwrap_or_default();
+            // Its error output may quote the conversation: its size only, above `trace`.
+            tracing::debug!("acp: no answer, {} bytes of error output", errors.len());
+            tracing::trace!("acp: {errors}");
+            let why = [broken.as_str(), told.as_str(), fatal(&errors)]
+                .into_iter()
+                .find(|t| !t.trim().is_empty())
+                .map_or_else(|| ended_with(&agent.name, code), str::to_string);
+            let said = format!("{broken}\n{told}\n{errors}");
+            // An outage the call told, or nothing it could tell, yields to the words.
+            let class = class
+                .filter(|c| !matches!(c, Class::Down | Class::Unknown))
+                .or_else(|| classify::words(&said))
+                .or(class)
+                .unwrap_or(Class::Unknown);
+            log_cut(events, call.updates.seen(), &why, Halt::Down);
+            End::failed(classify::stop(class, ask), why)
+        }
+    };
+    end.left = call.left();
+    inbox.close();
+    while let Ok(say) = inbox.try_recv() {
+        end.left.push(say);
+    }
+    end
+}

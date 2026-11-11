@@ -1,0 +1,376 @@
+//! The memory's tools, as models call them (docs/MEMORY.md §7.1): `zoom` and `date` with
+//! Smart-Compact on, `recall` with it off (§9 bis).
+
+use alpaa_core::{
+    Answer, Approval, BoxFuture, Decision, JobControl, Mode, Native, Past, Questions, Say,
+    ToolHost, ToolSpec, Work, repair_input,
+};
+use std::sync::Arc;
+
+use alpaa_memory::Memory;
+use serde_json::{Value, json};
+
+/// `zoom` and `date` over one conversation's memory.
+pub struct MemoryTools {
+    pub mem: Memory,
+    /// The local MCP server serving these tools, for connectors running their own loop.
+    pub mcp: Option<String>,
+    /// For a CLI connector: the conversation's folders and mode, its approvals, its cache key
+    /// (docs/CONNECTORS.md §6). None: our tools only.
+    pub(crate) coding: Option<crate::coding::Coding>,
+    /// Smart-Compact off: the agent's own session or the chat as messages, and the recall tool
+    /// in place of zoom and date. None: Smart-Compact on.
+    pub(crate) off: Option<std::sync::Arc<crate::chat::native::Off>>,
+    /// The model reads images: a message zoomed whole comes with its own. Otherwise the zoom's
+    /// text names them.
+    pub(crate) seen: bool,
+    /// Where the files a message names are kept: a zoom or a recall names them where they are on
+    /// this machine, as the turn's own messages do, and a zoom's images are read there.
+    pub(crate) files: crate::files::Store,
+    /// The agent's own profile the conversation chose on the turn's connector (`profile`).
+    pub(crate) profile: Option<String>,
+    /// The `goal` tool, on its conversation: in our loop, for a model that takes tools (a CLI
+    /// gets it from the local MCP server). None: not offered here.
+    pub(crate) goal: Option<(std::sync::Arc<crate::Inner>, String)>,
+    /// a1pa's own tools in our loop, on its conversation, for a model with tools: `skill`, and
+    /// those that start, write to, read and stop other conversations (`subchats`). A CLI gets
+    /// them from the local MCP server. None: not offered here.
+    pub(crate) ours: Option<(std::sync::Arc<crate::Inner>, String)>,
+}
+
+/// The tools of a turn: zoom and date with Smart-Compact on (`compacts`), recall with it off.
+pub fn specs_for(compacts: bool) -> Vec<ToolSpec> {
+    if compacts {
+        specs()
+    } else {
+        // Allocated: a list of one, as the tools are listed.
+        vec![crate::chat::native::recall::spec()]
+    }
+}
+
+pub fn specs() -> Vec<ToolSpec> {
+    let int = json!({ "type": "integer" });
+    vec![
+        ToolSpec {
+            name: "zoom".into(),
+            description: "Open the line id+n of the view into the two lines of n/2 under it; n = 1 gives the message whole. A long text comes in pages from character at, saying where to go on.".into(),
+            schema: json!({
+                "type": "object",
+                "properties": { "id": int, "n": int, "at": int },
+                "required": ["id"],
+            }),
+        },
+        ToolSpec {
+            name: "date".into(),
+            description: "The date and time of message id.".into(),
+            schema: json!({ "type": "object", "properties": { "id": int }, "required": ["id"] }),
+        },
+    ]
+}
+
+fn num(v: &Value, key: &str, default: u64) -> Option<u64> {
+    match v.get(key) {
+        None | Some(Value::Null) => Some(default),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64)),
+        Some(Value::String(s)) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Runs a tool: answers its text (a misuse answers how to call it, never an error the model
+/// can't act on). An input in the wrong shape is mended against the tool's schema first (the
+/// local MCP server's calls come here unmended).
+/// What a memory tool answers, the files its messages name where they are on this machine
+/// (`files::Store::expand`): the same for our loop and for the local MCP server.
+pub(crate) fn answer(
+    mem: &Memory,
+    files: &crate::files::Store,
+    name: &str,
+    input: &Value,
+) -> String {
+    let text = run(mem, name, input);
+    match files.expand(&text) {
+        std::borrow::Cow::Owned(here) => here,
+        std::borrow::Cow::Borrowed(_) => text,
+    }
+}
+
+pub fn run(mem: &Memory, name: &str, input: &Value) -> String {
+    let spec = match name {
+        crate::chat::native::recall::NAME => Some(crate::chat::native::recall::spec()),
+        _ => specs().into_iter().find(|s| s.name == name),
+    };
+    let input = &match spec {
+        Some(spec) => repair_input(input.clone(), &spec.schema),
+        None => input.clone(),
+    };
+    match name {
+        "zoom" => match (
+            num(input, "id", u64::MAX),
+            num(input, "n", 1),
+            num(input, "at", 0),
+        ) {
+            (Some(id), Some(n), Some(at)) if id != u64::MAX => mem.zoom(id, n, at as usize),
+            _ => "zoom takes an integer id, and optionally n (a power of 2) and at.".into(),
+        },
+        "date" => match num(input, "id", u64::MAX) {
+            Some(id) if id != u64::MAX => mem.date(id),
+            _ => "date takes an integer id.".into(),
+        },
+        crate::chat::native::recall::NAME => match num(input, "id", 0) {
+            Some(id) => crate::chat::native::recall::recall(mem, id),
+            None => "recall takes an integer id.".into(),
+        },
+        other => format!("No tool {other}: the tools are zoom and date, or recall."),
+    }
+}
+
+/// A message zoomed whole (`n` 1, its first page): its images, as many as one request takes
+/// (docs/MEMORY.md §7.1: "gives message id whole, with its images").
+fn zoomed_images(mem: &Memory, store: &crate::files::Store, input: &Value) -> Vec<alpaa_core::Img> {
+    let (Some(id), Some(1), Some(0)) = (
+        num(input, "id", u64::MAX),
+        num(input, "n", 1),
+        num(input, "at", 0),
+    ) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    let mut i = id;
+    while let Some(r) = mem.message(i) {
+        ids.extend(r.images);
+        if !r.more {
+            break;
+        }
+        i += 1;
+    }
+    ids.truncate(alpaa_memory::PICS);
+    crate::attach::images(store, &ids)
+}
+
+impl ToolHost for MemoryTools {
+    fn specs(&self) -> Vec<ToolSpec> {
+        let mut specs = specs_for(self.off.is_none());
+        if self.goal.is_some() {
+            specs.push(crate::goal::prompt::spec());
+        }
+        if let Some((inner, id)) = &self.ours {
+            specs.push(crate::skills::turn::spec());
+            specs.extend(crate::subchats::prompt::specs());
+            // Only for a conversation that began with them: one that began before keeps its tools.
+            if inner.timed_tools(id) {
+                specs.extend(crate::wake::prompt::specs());
+                specs.extend(crate::schedules::prompt::specs());
+            }
+            if inner.ask_tool_offered(id) {
+                specs.push(crate::questions::prompt::spec());
+            }
+            if inner.room_tools_offered(id) {
+                specs.extend(crate::rooms::prompt::specs());
+            }
+            if inner.worklist_tools_offered(id) {
+                specs.extend(crate::worklists::prompt::specs());
+            }
+            if inner.user_mcp_offered(id) {
+                specs.extend(crate::user_mcp::specs());
+            }
+        }
+        specs
+    }
+
+    fn call(&self, name: String, input: Value) -> BoxFuture<'static, Say> {
+        if let Some((inner, id)) = &self.goal
+            && name == crate::goal::prompt::NAME
+        {
+            let text = inner.goal_tool(id, &input);
+            return Box::pin(async move {
+                Say {
+                    text,
+                    imgs: Vec::new(),
+                }
+            });
+        }
+        if let Some((inner, id)) = &self.ours
+            && crate::subchats::prompt::is_ours(&name)
+        {
+            // Shared with the answer, which opens conversations; the id copied for it.
+            let (inner, id) = (std::sync::Arc::clone(inner), id.clone());
+            return Box::pin(async move {
+                Say {
+                    text: inner.subchat_tool(&id, &name, &input).await,
+                    imgs: Vec::new(),
+                }
+            });
+        }
+        if let Some((inner, id)) = &self.ours
+            && inner.timed_tools(id)
+            && (crate::wake::prompt::is_ours(&name) || crate::schedules::prompt::is_ours(&name))
+        {
+            let text = match crate::wake::prompt::is_ours(&name) {
+                true => inner.wake_tool(id, &name, &input),
+                false => inner.schedule_tool(id, &name, &input),
+            };
+            return Box::pin(async move {
+                Say {
+                    text,
+                    imgs: Vec::new(),
+                }
+            });
+        }
+        if let Some((inner, id)) = &self.ours
+            && name == crate::questions::prompt::NAME
+            && inner.ask_tool_offered(id)
+        {
+            let text = inner.ask_tool(id, &input);
+            return Box::pin(async move {
+                Say {
+                    text,
+                    imgs: Vec::new(),
+                }
+            });
+        }
+        if let Some((inner, id)) = &self.ours
+            && crate::rooms::prompt::is_ours(&name)
+            && inner.room_tools_offered(id)
+        {
+            // Shared with the answer, which opens the room; the id copied for it.
+            let (inner, id) = (std::sync::Arc::clone(inner), id.clone());
+            return Box::pin(async move {
+                Say {
+                    text: inner.room_tool(&id, &name, &input).await,
+                    imgs: Vec::new(),
+                }
+            });
+        }
+        if let Some((inner, id)) = &self.ours
+            && crate::worklists::prompt::is_ours(&name)
+            && inner.worklist_tools_offered(id)
+        {
+            // Shared with the answer, which may read the caller's journal; the id copied for it.
+            let (inner, id) = (std::sync::Arc::clone(inner), id.clone());
+            return Box::pin(async move {
+                Say {
+                    text: inner.worklist_tool(&id, &name, &input).await,
+                    imgs: Vec::new(),
+                }
+            });
+        }
+        if let Some((inner, id)) = &self.ours
+            && crate::user_mcp::is_ours(&name)
+            && inner.user_mcp_offered(id)
+        {
+            // Copied out of the locks: the servers are read off them, during the call.
+            let own = inner.config.read().mcp.clone();
+            let folders = inner
+                .convs
+                .lock()
+                .get(id)
+                .map(|m| m.folders.clone())
+                .unwrap_or_default();
+            // Plan where a coding agent's mode applies (a conversation in folders), as the
+            // reviewer and the goal's judge read it.
+            let read_only = inner.work_of(id).is_some_and(|w| w.mode == Mode::Plan);
+            let seen = self.seen;
+            return Box::pin(async move {
+                let here = crate::user_mcp::here(own, folders, read_only, seen).await;
+                crate::user_mcp::run(here, &name, &input).await
+            });
+        }
+        if let Some((inner, id)) = &self.ours
+            && name == crate::skills::turn::NAME
+        {
+            // Shared with the answer, read off the async runtime; the id copied for it.
+            let (inner, id) = (std::sync::Arc::clone(inner), id.clone());
+            return Box::pin(async move {
+                Say {
+                    text: inner.skill_tool(&id, input).await,
+                    imgs: Vec::new(),
+                }
+            });
+        }
+        let text = answer(&self.mem, &self.files, &name, &input);
+        let imgs = if self.seen && name == "zoom" {
+            zoomed_images(&self.mem, &self.files, &input)
+        } else {
+            Vec::new()
+        };
+        Box::pin(async move { Say { text, imgs } })
+    }
+
+    fn mcp_url(&self) -> Option<String> {
+        self.mcp.clone()
+    }
+
+    fn work(&self) -> Option<Work> {
+        self.coding.as_ref()?.work.clone()
+    }
+
+    fn approve(&self, approval: Approval) -> BoxFuture<'static, Decision> {
+        match &self.coding {
+            Some(coding) => coding.approve(approval),
+            None => Box::pin(async { Decision::Deny }),
+        }
+    }
+
+    fn ask_user(&self, questions: Questions) -> BoxFuture<'static, Option<Vec<Answer>>> {
+        let host = match (&self.coding, &self.ours) {
+            (Some(c), _) => Some((&c.inner, &c.id)),
+            (None, Some((inner, id))) => Some((inner, id)),
+            (None, None) => None,
+        };
+        match host {
+            Some((inner, id)) => inner.ask_cli(id, questions),
+            None => Box::pin(async { None }),
+        }
+    }
+
+    fn ran_in(&self, mode: Mode) {
+        if let Some(c) = &self.coding
+            && let Some(work) = &c.work
+        {
+            c.inner.ran_in(&c.id, work.mode, mode);
+        }
+    }
+
+    fn conversation(&self) -> Option<String> {
+        self.coding.as_ref().map(|c| c.key.clone())
+    }
+
+    fn native(&self) -> Option<Native> {
+        // Cloned: the connector owns what it is handed.
+        self.off.as_ref()?.native.clone()
+    }
+
+    fn session(&self, id: Option<String>) {
+        if let Some(off) = &self.off {
+            *off.told.lock() = Some(id);
+        }
+    }
+
+    fn past(&self) -> Vec<Past> {
+        // Cloned: the connector owns the messages it sends; one call asks once.
+        self.off
+            .as_ref()
+            .map(|o| o.past.clone())
+            .unwrap_or_default()
+    }
+
+    fn profile(&self) -> Option<String> {
+        // Cloned: the connector owns what it is handed (a short id, once per call).
+        self.profile.clone()
+    }
+
+    fn jobs(&self, source: u64, jobs: Vec<alpaa_core::Job>, control: Arc<dyn JobControl>) {
+        if let Some(c) = &self.coding {
+            c.inner.jobs_told(&c.id, source, jobs, control);
+        }
+    }
+
+    fn job_ended(&self, report: String) {
+        if let Some(c) = &self.coding {
+            c.inner.post_mail(&c.id, report);
+        }
+    }
+}

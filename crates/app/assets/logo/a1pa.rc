@@ -1,0 +1,3 @@
+// The exes' icon, made by tools/logo.sh: resource 1, the group Explorer shows first and the one
+// GPUI loads for its window class (taskbar, Alt+Tab).
+1 ICON "a1pa.ico"

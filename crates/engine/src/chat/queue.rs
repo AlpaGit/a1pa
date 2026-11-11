@@ -1,0 +1,244 @@
+//! The user's messages held while a turn is at work (AGENTS.md §3, "File"): shown above the
+//! composer, each one can be taken back to edit or sent at once, and the rest go on their own
+//! when the turn ends. They live in the conversation's meta, so a crash loses none: a queue an
+//! earlier run left goes as soon as its conversation opens again. A queued message is not
+//! logged: the memory only sees it once it goes, like any message sent.
+//!
+//! The app names a queued message by its id, never by its place: once the head has left, a
+//! click on a row still acts on that row's message, and a second click finds nothing to do.
+
+use std::sync::Arc;
+
+use alpaa_core::Pick;
+
+use super::send::give_back;
+use crate::Inner;
+use crate::conversations::{Out, Queued, Sending};
+
+impl Inner {
+    /// Whether the conversation is at work: a turn running, messages being logged, or the
+    /// approvals of a turn cut by a restart asked again (a message waits behind them, as behind
+    /// the call that asked them, unless they take it as their answer: `send_or_queue`). One that
+    /// waits to ask again (an outage, a usage limit) is not: a message sent then goes at once,
+    /// with what waited, and is tried at once (`call`).
+    pub(crate) fn at_work(&self, id: &str) -> bool {
+        if self.lanes.lock().get(id).is_some_and(|l| !l.is_empty()) {
+            return true;
+        }
+        let chat = self.chats.lock().get(id).cloned();
+        chat.is_some_and(|c| {
+            let st = c.st.lock();
+            st.busy || st.asking.is_some()
+        })
+    }
+
+    /// The user's message: queued behind the turn at work, else sent after what was queued.
+    ///
+    /// Checked and queued in one step, under the list's lock: the end of a turn (or of the
+    /// messages being logged) sends the queue only once it has ended, through that lock. So a
+    /// message is either queued before that and goes with the queue, or finds the conversation
+    /// at rest and goes here; it never stays queued with nothing coming to send it.
+    /// `also`: the other models it goes to, each on a branch (`fan`).
+    pub(crate) fn send_or_queue(
+        self: &Arc<Self>,
+        id: &str,
+        out: Out,
+        from: Option<(u64, u64)>,
+        also: Vec<Pick>,
+    ) {
+        let elsewhere = self.shared.is_elsewhere(id);
+        // A card that waits on the user takes the message as its answer (docs/CONNECTORS.md
+        // §6.3): it goes to the running call now, never behind the card in the queue.
+        if !elsewhere && self.approvals.take_message(id) {
+            self.post_also(id, out, from, also);
+            return;
+        }
+        let at_rest = {
+            let mut convs = self.convs.lock();
+            // At work, or held by another process: it waits in the queue.
+            if self.at_work(id) || elsewhere {
+                convs.update(id, |m| {
+                    m.queue.push(Queued {
+                        also,
+                        ..Queued::sent_by(out, from)
+                    })
+                });
+                None
+            } else {
+                Some((out, also))
+            }
+        };
+        if elsewhere {
+            self.open_when_free(id);
+        }
+        match at_rest {
+            None => self.emit_conversations(),
+            Some((out, also)) => {
+                self.release_queue(id);
+                self.post_also(id, out, from, also);
+            }
+        }
+    }
+
+    /// Sends what was queued, in order: the turn ended, the user sends again, or the
+    /// conversation opens with a queue an earlier run left.
+    pub(crate) fn release_queue(self: &Arc<Self>, id: &str) {
+        // Held by another a1pa process: the queue waits for it (or for this one to open it).
+        // Letting the folder go: the next engine sends it.
+        if self.shared.is_elsewhere(id) || self.leaving() {
+            return;
+        }
+        // The answers to the agent's questions given meanwhile go too (`questions`).
+        if self
+            .convs
+            .lock()
+            .get(id)
+            .is_some_and(|m| !m.questions.is_empty())
+        {
+            self.settle(id);
+        }
+        // Queued no more and on their way, in one write: a crash never finds them in neither.
+        let mut outs: Vec<(Out, Vec<Pick>)> = Vec::new();
+        {
+            let mut convs = self.convs.lock();
+            if convs.get(id).is_none_or(|m| m.queue.is_empty()) {
+                return;
+            }
+            convs.update(id, |m| {
+                for mut q in std::mem::take(&mut m.queue) {
+                    let from = q.from;
+                    let also = std::mem::take(&mut q.also);
+                    let out = q.out();
+                    // Allocated: the lane takes one copy, the meta keeps the other.
+                    outs.push((out.clone(), also));
+                    m.sending.push(Sending {
+                        at: None,
+                        out,
+                        from,
+                    });
+                }
+            });
+            // Into the lane in the same hold: a message sent meanwhile on another thread
+            // (`post`) goes after them, as it was sent after them.
+            for (out, also) in outs {
+                self.lane(id, out, also);
+            }
+        }
+        self.emit_conversations();
+    }
+
+    /// The conversations whose queue an earlier run left (it closed, or crashed, during a turn),
+    /// or messages waiting for their answer (`waits`): each one opens, and opening sends its
+    /// queue and asks what waited, as that run would have.
+    pub(crate) fn resume_queues(self: &Arc<Self>) {
+        let mut queued: Vec<String> = self
+            .convs
+            .lock()
+            .list()
+            .into_iter()
+            .filter(|m| {
+                // A goal left on goes on too, as a cut turn does.
+                let goal_on = m
+                    .goal
+                    .as_ref()
+                    .is_some_and(|g| g.state == crate::goal::GoalState::On);
+                m.trashed.is_none()
+                    && (goal_on
+                        || !(m.queue.is_empty() && m.sending.is_empty() && m.mail.is_empty()))
+            })
+            .map(|m| {
+                if !m.sending.is_empty() {
+                    self.waits.sending_left(&m.id, m.sending.len());
+                }
+                m.id
+            })
+            .collect();
+        for id in self.waits.ids() {
+            // In the trash, it waits there: asked again once restored and opened.
+            let trashed = self
+                .convs
+                .lock()
+                .get(&id)
+                .is_some_and(|m| m.trashed.is_some());
+            if !trashed && !queued.contains(&id) {
+                queued.push(id);
+            }
+        }
+        for id in queued {
+            // Shared with the task that opens it.
+            let inner = Arc::clone(self);
+            self.rt.spawn(async move {
+                let _ = inner.chat(&id).await;
+            });
+        }
+    }
+
+    /// Queued message `q`, sent now: the running call takes it between two tool calls, else
+    /// the next one does. Nothing if it already left.
+    pub(crate) fn send_queued(self: &Arc<Self>, id: &str, q: u64) {
+        // Queued no more and on their way, in one write.
+        let mut sent = None;
+        {
+            let mut convs = self.convs.lock();
+            let Some(at) = convs
+                .get(id)
+                .and_then(|m| m.queue.iter().position(|m| m.id == q))
+            else {
+                return;
+            };
+            convs.update(id, |m| {
+                let mut q = m.queue.remove(at);
+                let from = q.from;
+                let also = std::mem::take(&mut q.also);
+                let out = q.out();
+                // Allocated: the lane takes one copy, the meta keeps the other.
+                m.sending.push(Sending {
+                    at: None,
+                    out: out.clone(),
+                    from,
+                });
+                sent = Some((out, also));
+            });
+        }
+        self.emit_conversations();
+        if let Some((out, also)) = sent {
+            self.lane(id, out, also);
+        }
+    }
+
+    /// Queued message `q` taken back, to edit it; None if it already left (sent, or taken
+    /// back by an earlier click).
+    pub(crate) fn unqueue(&self, id: &str, q: u64) -> Option<Out> {
+        let taken = {
+            let mut convs = self.convs.lock();
+            let at = convs.get(id)?.queue.iter().position(|m| m.id == q)?;
+            let mut taken = None;
+            convs.update(id, |m| taken = Some(m.queue.remove(at).out()));
+            taken
+        };
+        self.emit_conversations();
+        taken
+    }
+
+    /// A stop gives the queue back to the draft, like everything no model got.
+    pub(crate) fn queue_to_draft(self: &Arc<Self>, id: &str) {
+        let queued = self.take_queue(id);
+        if !queued.is_empty() {
+            give_back(self, id, queued.into_iter().map(Queued::out).collect());
+        }
+    }
+
+    fn take_queue(&self, id: &str) -> Vec<Queued> {
+        let queued = {
+            let mut convs = self.convs.lock();
+            if convs.get(id).is_none_or(|m| m.queue.is_empty()) {
+                return Vec::new();
+            }
+            let mut queued = Vec::new();
+            convs.update(id, |m| queued = std::mem::take(&mut m.queue));
+            queued
+        };
+        self.emit_conversations();
+        queued
+    }
+}

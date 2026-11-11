@@ -1,0 +1,58 @@
+[package]
+name = "relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "alpaa_relay"
+
+[[bin]]
+name = "a1pa-relay"
+path = "src/bin/a1pa-relay/main.rs"
+
+# The phone relay (docs/MOBILE.md §3.1, §8): the server binary and the end-to-end client
+# library the engine will use. No internal crate (AGENTS.md §6).
+[dependencies]
+# Keys, tokens and session ids in the pairing offer, URL-safe. Already in the workspace.
+base64 = "0.22"
+# XSalsa20-Poly1305, the NaCl `secretbox` that tweetnacl and libsodium.js speak byte for byte
+# (tag first). RustCrypto, MIT/Apache-2.0. Pure Rust; no getrandom, no rand_core.
+crypto_secretbox = { version = "0.1", default-features = false, features = ["alloc", "salsa20"] }
+# Split a WebSocket into its reading and writing halves. Already in the workspace.
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# Key pairs, ephemerals, tokens and connection ids from the OS. Already in the workspace.
+getrandom = "0.3"
+# The relay reads the request head itself (health, routes, limits) before the upgrade. Already
+# in the workspace (hyper, tungstenite).
+httparse = "1"
+# wss:// to the relay (feature `tls`): rustls with ring and the webpki roots, as reqwest already
+# builds them here (no aws-lc, no cmake). The relay server itself needs none of it.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
+# The relay's few control notices (JSON). Already in the workspace.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# SHA-512: the handshake's key derivation and the session id; SHA-256: the web app's bundles
+# (their manifest and id, Subresource Integrity). Already in the workspace.
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util", "signal"] }
+# WebSocket on tokio, both ends (server and clients): MIT, maintained by snapview, the most used
+# Rust WebSocket stack. Only its handshake: TCP and TLS are opened here.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# CancellationToken, already in the workspace.
+tokio-util = "0.7"
+tracing = "0.1"
+# X25519 with persistent secrets (the PC's and the phone's static keys): dalek-cryptography,
+# BSD-3-Clause, pure Rust. Low-order points are refused through `was_contributory`.
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
+# Wipes derived keys from memory when dropped. Already in the workspace.
+zeroize = "1"
+
+[features]
+default = ["tls"]
+# wss:// in the clients. The relay binary is built without it (no C compiler needed, no ring).
+tls = ["dep:rustls", "dep:tokio-rustls", "dep:webpki-roots"]

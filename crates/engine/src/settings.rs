@@ -1,0 +1,264 @@
+//! The settings and connectors, as the app changes them: in RAM at once, written off the
+//! caller's thread. A connector added or changed (a new key, a new account) starts afresh: what
+//! was known of its link and its limit is void, and what waited in the queues goes to it
+//! (docs/CONNECTORS.md §4 and §5).
+
+use std::sync::Arc;
+
+use alpaa_core::{Mode, Provider};
+
+use crate::config::{Config, ConnectorConfig, ConnectorKind};
+use crate::{ConnectorView, Engine, EngineEvent, Inner, Link};
+
+impl Engine {
+    pub fn config(&self) -> Config {
+        self.inner.config.read().clone()
+    }
+
+    /// Whether the agents' questions take their recommended choice on their own, as the
+    /// settings say (`questions`): read without copying the settings, once per frame drawn.
+    pub fn auto_answers_setting(&self) -> bool {
+        self.inner.config.read().auto_answers()
+    }
+
+    /// How a thread shows its turns (`fold`), read in place: a thread asks at each change it
+    /// syncs, and the whole settings would be copied for one tag.
+    pub fn thread_view(&self) -> crate::fold::ThreadView {
+        self.inner.config.read().thread_view()
+    }
+
+    /// Changes the settings; they are written off the caller's thread.
+    pub fn set_config(&self, f: impl FnOnce(&mut Config)) {
+        self.inner.set_config(f);
+    }
+
+    /// Whether the user hid the foot row `entry` of the window's list, read in place (the
+    /// window asks at each frame: the whole settings would be copied for nothing).
+    pub fn entry_hidden(&self, entry: &str) -> bool {
+        self.inner.config.read().entry_hidden(entry)
+    }
+
+    /// Whether the system's notifications are on, read in place (the whole settings would be
+    /// copied for one flag).
+    pub fn notifications(&self) -> bool {
+        self.inner.config.read().notifications()
+    }
+
+    /// Hides the foot row `entry`, or shows it again.
+    pub fn hide_entry(&self, entry: &str, on: bool) {
+        self.set_config(|c| {
+            c.hidden_entries.retain(|e| e != entry);
+            if on {
+                // Owned: kept in the settings.
+                c.hidden_entries.push(entry.to_string());
+            }
+        });
+    }
+
+    pub fn connectors(&self) -> Vec<ConnectorView> {
+        self.inner.connector_views()
+    }
+
+    /// Adds a connector, or replaces the one of its id. A server with no models yet has its
+    /// list read from it at once.
+    pub fn add_connector(&self, c: ConnectorConfig) {
+        // An agent not read yet tells what it offers at once too.
+        let unlisted = match c.kind {
+            ConnectorKind::Server => c.server.as_ref().is_none_or(|s| s.models.is_empty()),
+            ConnectorKind::Agent => c.agent.as_ref().is_none_or(|a| a.images.is_none()),
+            _ => false,
+        };
+        // Kept to read its list once it is in the settings.
+        let id = c.id.clone();
+        self.set_config(|cfg| {
+            cfg.connectors.retain(|x| x.id != c.id);
+            cfg.connectors.push(c);
+        });
+        if unlisted {
+            self.refresh_models(&id);
+        }
+    }
+
+    /// The terminal's colors, its own setting (the window does not show it).
+    pub fn set_tui_theme(&self, theme: crate::config::TuiTheme) {
+        self.set_config(|c| {
+            c.tui.theme = theme;
+            c.unknown.forget_tui_theme();
+        });
+    }
+
+    /// The signature color, for every interface; the default is not written.
+    pub fn set_signature(&self, signature: crate::palette::Signature) {
+        self.set_config(|c| {
+            c.signature = (signature != crate::palette::Signature::default()).then_some(signature)
+        });
+    }
+
+    pub fn remove_connector(&self, id: &str) {
+        self.set_config(|cfg| {
+            cfg.connectors.retain(|x| x.id != id);
+            // Its id may be given again to a new connector: nothing the user chose for this one
+            // in the automatic switch passes to it.
+            let s = &mut cfg.switch;
+            s.order.retain(|x| x != id);
+            s.out.retain(|x| x != id);
+            s.paid.retain(|x| x != id);
+            s.window.remove(id);
+            s.daily_micros.remove(id);
+        });
+        // Nor a project tied to it.
+        self.untie_projects(id);
+        // A program being fetched for it stops.
+        crate::agents::fetched::stop(id);
+        // A model list read for it says nothing of a later connector of its id.
+        self.inner.servers.lock().remove(id);
+        // Its id may be given again to a new connector: who it was and what it offered go
+        // (what it spent stays counted).
+        self.inner.usage.lock().forget_account(id);
+        self.inner.key_lists.set(id, None);
+    }
+
+    /// Marks a connector connected again (after its login) and answers what waits on it.
+    pub fn reconnected(&self, connector: &str) {
+        self.inner.reconnected(connector);
+    }
+}
+
+impl Inner {
+    pub(crate) fn set_config(self: &Arc<Self>, f: impl FnOnce(&mut Config)) {
+        let (before, phone, after) = {
+            let mut c = self.config.write();
+            let before = c.connectors.clone();
+            // Compared after the change: the phones' routes follow their settings.
+            let phone = c.phone.clone();
+            f(&mut c);
+            (before, phone, c.clone())
+        };
+        self.save_config(&after);
+        if phone != after.phone {
+            crate::phone::settings_changed(self);
+        }
+        if before != after.connectors {
+            {
+                let (mut links, mut limits) = (self.links.lock(), self.limits.lock());
+                // A connector renamed, or a server whose models alone changed, is the same
+                // account: its link and limits hold (its provider is rebuilt all the same).
+                let same = |a: &ConnectorConfig, b: &ConnectorConfig| {
+                    let settings = match (&a.server, &b.server) {
+                        (Some(x), Some(y)) => {
+                            (&x.preset, x.protocol, &x.headers, x.timeout)
+                                == (&y.preset, y.protocol, &y.headers, y.timeout)
+                        }
+                        (x, y) => x.is_none() && y.is_none(),
+                    };
+                    a.id == b.id
+                        && a.kind == b.kind
+                        && a.key == b.key
+                        && a.base_url == b.base_url
+                        && a.config_dir == b.config_dir
+                        // Another program or variables may sign in as someone else.
+                        && crate::config::same_start(a.cli.as_ref(), b.cli.as_ref())
+                        && settings
+                };
+                for c in &after.connectors {
+                    if !before.iter().any(|b| same(b, c)) {
+                        links.remove(&c.id);
+                        limits.remove(&c.id);
+                    }
+                }
+            }
+            // A key added or changed: its model list is read for it (`key_models`).
+            for c in &after.connectors {
+                if !before.iter().any(|b| {
+                    (b.id.as_str(), &b.key, &b.base_url) == (c.id.as_str(), &c.key, &c.base_url)
+                }) {
+                    self.key_changed(&c.id);
+                }
+            }
+            self.rebuild_providers();
+            self.emit_connectors();
+            self.resume_all();
+        } else {
+            self.emit_connectors();
+        }
+    }
+
+    /// Changes the settings without telling the app (what it changed, it knows).
+    pub(crate) fn set_config_quiet(&self, f: impl FnOnce(&mut Config)) {
+        let after = {
+            let mut c = self.config.write();
+            f(&mut c);
+            c.clone()
+        };
+        self.save_config(&after);
+    }
+
+    pub(crate) fn connector_views(&self) -> Vec<ConnectorView> {
+        // Taken apart from the other locks.
+        let providers = self.providers.read().clone();
+        let cfg = self.config.read();
+        let links = self.links.lock();
+        let usage = self.usage.lock();
+        let folders = self.folder_commands.lock();
+        cfg.connectors
+            .iter()
+            .map(|c| ConnectorView {
+                config: c.clone(),
+                link: links.get(&c.id).copied().unwrap_or_default(),
+                usage: {
+                    let mut u = usage.current(&c.id);
+                    // A key's month, from the tally (an account has a plan, not a bill).
+                    if !c.kind.is_account() {
+                        u.month = self.tally.month(&c.id);
+                    }
+                    u
+                },
+                limited: self.limited(&c.id),
+                limited_models: self.limited_models(&c.id),
+                modes: providers
+                    .get(&c.id)
+                    .map(|p| modes(p.as_ref(), c))
+                    .unwrap_or_default(),
+                listing: self.servers.lock().get(&c.id).map(|(_, l)| l.clone()),
+                cli: self.clis.view(&c.id),
+                // Copied into each view: the interfaces own what they are sent (a dozen models).
+                offered: usage
+                    .offered(&c.id)
+                    .map(|o| o.models.clone())
+                    .unwrap_or_default(),
+                // Copied alike: a few dozen commands, sent to the interfaces with the models.
+                commands: usage
+                    .offered(&c.id)
+                    .map(|o| o.commands.clone())
+                    .unwrap_or_default(),
+                in_folders: folders.of(&c.id),
+            })
+            .collect()
+    }
+
+    pub(crate) fn emit_connectors(&self) {
+        self.emit(EngineEvent::Connectors(self.connector_views()));
+    }
+
+    pub(crate) fn link(&self, connector: &str, link: Link) {
+        let changed = self.links.lock().insert(connector.to_string(), link) != Some(link);
+        if changed {
+            self.emit_connectors();
+        }
+    }
+
+    /// A connector signed in again: what waits in every open conversation goes.
+    pub(crate) fn reconnected(self: &Arc<Self>, connector: &str) {
+        self.link(connector, Link::Connected);
+        self.resume_all();
+    }
+}
+
+/// The modes a connector's coding agent works in, with any model it lists.
+fn modes(provider: &dyn Provider, c: &ConnectorConfig) -> Vec<Mode> {
+    let models = crate::connect::models(c);
+    Mode::ALL
+        .into_iter()
+        .filter(|m| models.iter().any(|model| provider.modes(model).contains(m)))
+        .collect()
+}

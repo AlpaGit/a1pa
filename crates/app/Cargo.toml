@@ -1,0 +1,41 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "a1pa"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+core = { path = "../core" }
+memory = { path = "../memory" }
+engine = { path = "../engine" }
+ui = { path = "../ui" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tokio = { version = "1", features = ["sync", "rt"] }
+tracing = "0.1"
+# The window's native handle (already in the tree through gpui), to keep it out of sight until
+# its first frame is drawn (src/screen.rs).
+raw-window-handle = "0.6"
+# The pictures of the files joined to messages, decoded small once (src/model/files.rs): already
+# in the tree through GPUI and the connectors, with the formats they build.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+
+# On Linux, GPUI's own window backends (X11 and Wayland, drawn through Vulkan): without them GPUI
+# falls back to its headless client and no window opens. Linux only, so Windows and macOS builds
+# resolve exactly as before.
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui = { workspace = true, features = ["x11", "wayland"] }
+
+# The exe's icon on Windows (build.rs): embed-resource, MIT, maintained, GPUI's own build
+# dependency for its manifest (the same 3.0, so nothing new is built), with the Windows SDK's
+# resource compiler GPUI already requires. Built only on a Windows host.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0"
+
+[dev-dependencies]
+tempfile = "3"

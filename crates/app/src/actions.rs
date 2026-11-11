@@ -1,0 +1,551 @@
+//! Every action of the app, bound in one keymap (AGENTS.md §7: no shortcut hard-coded in a
+//! handler; `secondary` is Cmd on macOS, Ctrl elsewhere).
+//!
+//! The window's bindings live in the "Workspace" context: a text field below it keeps its own
+//! keys (Cmd/Ctrl+Shift+Z redoes there, and undoes a deletion everywhere else).
+
+use gpui::{App, KeyBinding, actions};
+
+actions!(
+    a1pa,
+    [
+        NewConversation,
+        ToggleSidebar,
+        CommandPalette,
+        ModelPicker,
+        FocusComposer,
+        NextConversation,
+        PreviousConversation,
+        OpenSettings,
+        /// The Analytics page: what was consumed, day by day over the year.
+        OpenAnalytics,
+        /// The Analytics page, its conversations ranked by their agents' time in build and tests,
+        /// or by their tokens.
+        AnalyticsByBuild,
+        AnalyticsByTokens,
+        /// The Usage page: what each account and key has left.
+        OpenUsage,
+        OpenMemory,
+        /// Optimizes the conversation's instruction files (item 40), the conversation shown
+        /// first so the line under its composer says how it goes.
+        OptimizeInstructions,
+        OpenTrash,
+        /// The user's own keys: `keys.toml` written the first time, then opened.
+        EditKeys,
+        /// "Connect a phone": the pairing page and its QR code.
+        ConnectPhone,
+        /// Shows again the rows of the list's foot the user hid ("Hide" on their right click).
+        ShowEntries,
+        /// Hides the phone's row (or icon) at the foot of the list, as its right click does.
+        HidePhoneEntry,
+        /// The next conversation of the list whose turn ended while the user looked elsewhere.
+        NextUnseen,
+        /// The conversation shown marked unread: its mark back, until it is opened again.
+        MarkUnread,
+        /// The track of the conversation shown (`alpaa_engine::subchats::track`): its menu
+        /// opened, its finished children tidied, it and its children stopped; the child shown
+        /// detached, or the conversation that started it shown.
+        ShowTrack,
+        TidyChildren,
+        StopChildren,
+        DetachChat,
+        OpenParent,
+        RenameConversation,
+        TrashConversation,
+        Undo,
+        CopyLastReply,
+        ToggleGit,
+        /// The work lists' panel (`worklist_panel`), opened or closed; and, in its items, the
+        /// cursor's item moved up or down (`DropItem` drops it).
+        ToggleWorklist,
+        MoveItemUp,
+        MoveItemDown,
+        GitPull,
+        GitPush,
+        CycleTheme,
+        Dismiss,
+        /// Escape where no field, overlay or menu takes it (a click in the thread, a button
+        /// with the focus): what is open closes, else what Escape does in the composer (the
+        /// picker, an edit, then the generation, which stops).
+        Stop,
+        Quit,
+        /// In a list driven from a text field (palette, model picker): the next item, the
+        /// previous one, and the highlighted one chosen.
+        SelectNextItem,
+        SelectPreviousItem,
+        ConfirmItem,
+        /// In a changed file's lines: the lines picked grow by one, down or up.
+        ExtendNextItem,
+        ExtendPreviousItem,
+        /// The review comments of the conversation shown sent to its agent.
+        SendComments,
+        /// In a list with a box per row (the conversations to import): the cursor's row ticked,
+        /// or no longer. In the model list: the highlighted model gets the next message too.
+        ToggleItem,
+        /// Spends a banked reset of the ChatGPT account at its limit in the conversation shown
+        /// (its countdown first).
+        UseReset,
+        /// In the Analytics' grid of the year: the cell beside, above or below the cursor.
+        CellLeft,
+        CellRight,
+        CellUp,
+        CellDown,
+        /// In the `/` commands' list: the highlighted command completed in the field.
+        CompleteItem,
+        /// In the composer: the message goes now, even during a turn, instead of the queue.
+        SendNow,
+        /// The thread, a page up or down, from the keyboard.
+        PageUp,
+        PageDown,
+        /// A changed file's lines (the git panel's page): their first or last lines, and a long
+        /// line read sideways.
+        ScrollToStart,
+        ScrollToEnd,
+        ScrollLeft,
+        ScrollRight,
+        /// Pastes into the composer when no field has the focus.
+        PasteInComposer,
+        /// The N-th conversation of the list.
+        OpenConversation1,
+        OpenConversation2,
+        OpenConversation3,
+        OpenConversation4,
+        OpenConversation5,
+        OpenConversation6,
+        OpenConversation7,
+        OpenConversation8,
+        OpenConversation9,
+        /// The conversation shown before, and the one after it again (as a browser does).
+        NavigateBack,
+        NavigateForward,
+        /// The next zone of the window (the list, the thread, the composer, the git panel), and
+        /// the one before.
+        NextZone,
+        PreviousZone,
+        /// The menu of what has the focus (a conversation's row): Shift+F10, the Menu key.
+        ContextMenu,
+        /// Versions, platform, connectors' state and folders, secrets left out, to the clipboard.
+        CopyDiagnostic,
+        /// What the disk's maintenance did since the start, in the notice.
+        CleanupReport,
+        /// In the composer: puts the draft aside, or takes one back in an empty field.
+        StashDraft,
+        /// Takes back a draft put aside (the palette): the only one, else their list.
+        TakeBackDraft,
+        /// Unfolds the composer's folded paste beside the caret, or every one (the palette).
+        UnfoldPastes,
+        /// In the open model picker: the first model of the connector after, or before.
+        NextConnector,
+        PreviousConnector,
+        /// Pins the conversation (the list's cursor, else the one shown), or unpins it.
+        PinConversation,
+        /// In a list driven from a text field: throws away the highlighted item (a draft put
+        /// aside), as a browser forgets a suggestion.
+        DropItem,
+        /// Find in the conversation shown: the bar over the thread, and its steps to the
+        /// message found before (older) and after (newer).
+        FindInThread,
+        FindOlder,
+        FindNewer,
+        /// The coding agent's mode for the conversation shown (the palette), or back to the
+        /// settings' (docs/CONNECTORS.md §6.2).
+        ModePlan,
+        ModeSupervised,
+        ModeEdits,
+        ModeAuto,
+        ModeFull,
+        ModeAsSettings,
+        /// Carries out the plan a turn in Plan mode answered, in the mode before Plan.
+        RunPlan,
+        /// Smart-Compact for the conversation shown: flipped, or back to the settings'
+        /// (docs/MEMORY.md §9 bis).
+        SmartCompactFlip,
+        SmartCompactAsSettings,
+        ReviewFlip,
+        ReviewAsSettings,
+        /// The first of the coding agent's approvals waiting in the conversation shown: allowed
+        /// once, allowed for this turn, or denied (docs/CONNECTORS.md §6.3).
+        AllowApproval,
+        AllowApprovalTurn,
+        DenyApproval,
+        /// The agent's questions in the conversation shown (`alpaa_engine::questions`): the
+        /// first card waiting focused; on a card, its recommended choice taken (the next card
+        /// focused then), every recommendation taken at once, and back to the composer. The
+        /// Auto mode of the conversation's questions switched, from the palette.
+        FocusDecisions,
+        TakeRecommended,
+        AcceptAllDecisions,
+        LeaveDecision,
+        AutoAnswersFlip,
+        /// The reasoning effort of the model shown: its next level, the lowest after the highest.
+        CycleEffort,
+        /// The model shown back to its defaults: its default effort, the normal speed.
+        ResetModelOptions,
+        /// The conversation's recent models: the next one, or the one before.
+        NextRecentModel,
+        PreviousRecentModel,
+        /// The next model of the conversation's connector, or the one before, in the picker's
+        /// order, without opening it.
+        NextModel,
+        PreviousModel,
+        /// The speed of the model shown: the next one it runs at, then normal again.
+        CycleSpeed,
+        /// The reasoning effort of the model shown, one level up or down.
+        EffortUp,
+        EffortDown,
+        /// In a list driven from a text field: stars the highlighted item (a model, first in its
+        /// connector's list), or no longer.
+        FavoriteItem,
+        /// A quick model writes the commit message of the git panel's folder, in its field.
+        WriteCommitMessage,
+        /// A model resolves the conflicts of the git panel's folder, then the operation goes on;
+        /// or it stops doing so (what is resolved stays).
+        ResolveConflicts,
+        StopResolving,
+        /// The git panel opens on its pull request's field, where a quick model writes it.
+        CreatePullRequest,
+        /// A quick model gives the conversation shown a new title.
+        RegenerateTitle,
+        /// A side question beside the conversation shown, in its dialog (`side_chat`).
+        OpenSideChat,
+        // The conversation's goal (`alpaa_engine::goal`): set, opened, paused, resumed, cleared.
+        SetGoal,
+        ShowGoal,
+        PauseGoal,
+        ResumeGoal,
+        ClearGoal,
+        /// Files joined to the draft, from the system's file picker.
+        AttachFiles,
+        /// The composer's microphone: listens, or writes what was said (`dictation`); and the
+        /// settings on dictation's section.
+        Dictate,
+        DictationSettings,
+        /// What is selected in the editor open beside a1pa, joined to the draft
+        /// (`alpaa_engine::editor`).
+        AttachEditor,
+        /// The composer's "+" menu, the coding agent's mode menu, the folder chip's menu, each
+        /// opened from the keyboard; another conversation's context, from its picker.
+        OpenAddMenu,
+        OpenModeMenu,
+        OpenFolderMenu,
+        AttachContext,
+        /// On the goal's line (it has the focus): opened in place, or closed.
+        ToggleGoal,
+        /// On a file joined to the draft (its chip has the focus): opened whole, taken out,
+        /// moved before the one before it or after the one after it.
+        OpenFile,
+        RemoveFile,
+        MoveFileLeft,
+        MoveFileRight,
+        /// In an image opened whole: the message's image before it, or after it.
+        PreviousImage,
+        NextImage,
+        /// From the palette: the reply being written stops, whatever else is open (Escape
+        /// closes what is open first).
+        StopReply,
+        /// From the palette: the last action offered in the notice is undone.
+        UndoLast,
+        /// From the palette: the conversation's end, as "Jump to bottom".
+        JumpToBottom,
+        /// From the palette: the last message sent back in the composer, to edit it (a branch).
+        EditLastMessage,
+        /// From the palette: a new answer to the last reply's question (a branch).
+        RegenerateLastReply,
+        /// From the palette: the first message in the queue back in the composer, or sent now.
+        EditQueued,
+        SendQueuedNow,
+        /// In the conversation list: the cursor's project opens, or closes (or the cursor goes up
+        /// to the project of its conversation).
+        ExpandItem,
+        CollapseItem,
+        /// From the palette: the message under the thread's cursor (else the newest) copied.
+        CopyMessage,
+        /// From the palette: that message's version before it, or after it (another branch).
+        PreviousVersion,
+        NextVersion,
+        /// The panes side by side: the active one closes (never the last), the N-th one is where
+        /// the user types, and the list's cursor opens beside those shown.
+        ClosePane,
+        FocusPane1,
+        FocusPane2,
+        FocusPane3,
+        FocusPane4,
+        OpenBeside,
+        /// From the palette: the panes evened, and the one alone on its row (three panes) sent
+        /// to the other row.
+        EvenPanes,
+        FlipPanes,
+    ]
+);
+
+/// The next conversation whose turn ended unseen (`NextUnseen`).
+pub const NEXT_UNSEEN_KEYS: &str = "secondary-shift-l";
+/// The keys that answer the first approval waiting, from anywhere in the window: its card shows
+/// them.
+pub const ALLOW_KEYS: &str = "secondary-y";
+pub const ALLOW_TURN_KEYS: &str = "secondary-shift-y";
+pub const DENY_KEYS: &str = "secondary-shift-n";
+/// The first of the agent's questions waiting in the conversation shown, focused: Enter then
+/// takes its recommended choice.
+pub const DECISIONS_KEYS: &str = "secondary-shift-r";
+/// Files joined to the draft from the file picker; its button shows it.
+pub const ATTACH_KEYS: &str = "secondary-u";
+/// The editor's selection joined to the draft (the palette shows it).
+pub const EDITOR_KEYS: &str = "secondary-e";
+/// The text selected in a reply, quoted in the message being written: Alt+Q, except on macOS,
+/// where Option+Q types a character (Ctrl is free there: Cmd is the shortcuts' key).
+#[cfg(not(target_os = "macos"))]
+pub const QUOTE_KEYS: &str = "alt-q";
+#[cfg(target_os = "macos")]
+pub const QUOTE_KEYS: &str = "ctrl-q";
+/// The active pane closes.
+pub const CLOSE_PANE_KEYS: &str = "secondary-w";
+/// The N-th pane: Alt and its digit, since Cmd/Ctrl and a digit open the N-th conversation of
+/// the list; Ctrl on macOS, where Option and a digit type a character. And the same on a French
+/// keyboard's digit row.
+#[cfg(not(target_os = "macos"))]
+pub const PANE_KEYS: [&str; 4] = ["alt-1", "alt-2", "alt-3", "alt-4"];
+#[cfg(target_os = "macos")]
+pub const PANE_KEYS: [&str; 4] = ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4"];
+#[cfg(not(target_os = "macos"))]
+const PANE_KEYS_AZERTY: [&str; 4] = ["alt-&", "alt-é", "alt-\"", "alt-'"];
+#[cfg(target_os = "macos")]
+const PANE_KEYS_AZERTY: [&str; 4] = ["ctrl-&", "ctrl-é", "ctrl-\"", "ctrl-'"];
+
+pub fn bind(cx: &mut App) {
+    cx.bind_keys(keymap());
+}
+
+/// The whole keymap.
+pub fn keymap() -> Vec<KeyBinding> {
+    let w = Some("Workspace");
+    let mut keys = vec![
+        KeyBinding::new("secondary-n", NewConversation, w),
+        KeyBinding::new("secondary-b", ToggleSidebar, w),
+        KeyBinding::new("secondary-k", CommandPalette, w),
+        KeyBinding::new(crate::composer::MODEL_KEYS, ModelPicker, w),
+        KeyBinding::new("secondary-l", FocusComposer, w),
+        KeyBinding::new("ctrl-tab", NextConversation, w),
+        KeyBinding::new("ctrl-shift-tab", PreviousConversation, w),
+        KeyBinding::new("secondary-,", OpenSettings, w),
+        KeyBinding::new("secondary-shift-u", OpenUsage, w),
+        KeyBinding::new("secondary-shift-m", OpenMemory, w),
+        KeyBinding::new("f2", RenameConversation, w),
+        KeyBinding::new("secondary-shift-backspace", TrashConversation, w),
+        KeyBinding::new("secondary-shift-z", Undo, w),
+        // Right after an undoable action, until the user types: even in a field, whose own undo
+        // is bound at the same depth, before.
+        KeyBinding::new("secondary-z", Undo, Some("Undoable")),
+        KeyBinding::new("secondary-z", Undo, Some("Undoable > TextArea")),
+        KeyBinding::new("secondary-shift-c", CopyLastReply, w),
+        KeyBinding::new("secondary-shift-g", ToggleGit, w),
+        KeyBinding::new(crate::worklist_panel::TOGGLE_KEYS, ToggleWorklist, w),
+        KeyBinding::new("secondary-shift-j", OpenSideChat, w),
+        KeyBinding::new(NEXT_UNSEEN_KEYS, NextUnseen, w),
+        KeyBinding::new("secondary-shift-t", CycleTheme, w),
+        KeyBinding::new("escape", Dismiss, Some("Overlay")),
+        // The fields, overlays and menus below bind Escape deeper: this one only acts where
+        // none of them has the focus.
+        KeyBinding::new("escape", Stop, w),
+        KeyBinding::new("secondary-q", Quit, w),
+        // Bound after the text field's own keys, at the same depth: these win in their lists.
+        KeyBinding::new("down", SelectNextItem, Some("Palette > TextArea")),
+        KeyBinding::new("up", SelectPreviousItem, Some("Palette > TextArea")),
+        KeyBinding::new("down", SelectNextItem, Some("Picking > TextArea")),
+        KeyBinding::new("up", SelectPreviousItem, Some("Picking > TextArea")),
+        KeyBinding::new("enter", ConfirmItem, Some("Picking > TextArea")),
+        // The highlighted model gets the next message too, or no longer (Shift and a click).
+        KeyBinding::new("shift-enter", ToggleItem, Some("Picking > TextArea")),
+        KeyBinding::new(
+            "secondary-shift-down",
+            NextConnector,
+            Some("Picking > TextArea"),
+        ),
+        KeyBinding::new(
+            "secondary-shift-up",
+            PreviousConnector,
+            Some("Picking > TextArea"),
+        ),
+        // The conversation list, once it has the focus (Tab, F6): its cursor, its row's actions.
+        KeyBinding::new("down", SelectNextItem, Some("SideList")),
+        KeyBinding::new("up", SelectPreviousItem, Some("SideList")),
+        KeyBinding::new("enter", ConfirmItem, Some("SideList")),
+        KeyBinding::new("right", ExpandItem, Some("SideList")),
+        KeyBinding::new("left", CollapseItem, Some("SideList")),
+        KeyBinding::new("delete", TrashConversation, Some("SideList")),
+        KeyBinding::new("shift-f10", ContextMenu, Some("SideList")),
+        KeyBinding::new("menu", ContextMenu, Some("SideList")),
+        // The track of a conversation's children, from its line.
+        KeyBinding::new("shift-f10", ContextMenu, Some("Track")),
+        KeyBinding::new("menu", ContextMenu, Some("Track")),
+        KeyBinding::new("secondary-enter", OpenBeside, Some("SideList")),
+        // The conversations to import: from their filter, the arrows go to the rows and Enter
+        // imports; once the rows have the focus, the cursor, its box, the import.
+        KeyBinding::new("down", SelectNextItem, Some("ImportFilter > TextArea")),
+        KeyBinding::new("up", SelectPreviousItem, Some("ImportFilter > TextArea")),
+        KeyBinding::new("enter", ConfirmItem, Some("ImportFilter > TextArea")),
+        KeyBinding::new("down", SelectNextItem, Some("ImportList")),
+        KeyBinding::new("up", SelectPreviousItem, Some("ImportList")),
+        KeyBinding::new("enter", ConfirmItem, Some("ImportList")),
+        KeyBinding::new("space", ToggleItem, Some("ImportList")),
+        // The settings' index, once it has the focus (F6): its cursor, a section brought up.
+        KeyBinding::new("down", SelectNextItem, Some("SettingsIndex")),
+        KeyBinding::new("up", SelectPreviousItem, Some("SettingsIndex")),
+        KeyBinding::new("enter", ConfirmItem, Some("SettingsIndex")),
+        KeyBinding::new("left", CellLeft, Some("AnalyticsGrid")),
+        KeyBinding::new("right", CellRight, Some("AnalyticsGrid")),
+        KeyBinding::new("up", CellUp, Some("AnalyticsGrid")),
+        KeyBinding::new("down", CellDown, Some("AnalyticsGrid")),
+        KeyBinding::new("enter", ConfirmItem, Some("AnalyticsGrid")),
+        KeyBinding::new("space", ConfirmItem, Some("AnalyticsGrid")),
+        KeyBinding::new("enter", ConfirmItem, Some("AnalyticsRank")),
+        // The git panel's changed files, once their list has the focus (Tab): its cursor, a
+        // file opened, its menu.
+        KeyBinding::new("down", SelectNextItem, Some("GitChanges")),
+        KeyBinding::new("up", SelectPreviousItem, Some("GitChanges")),
+        KeyBinding::new("enter", ConfirmItem, Some("GitChanges")),
+        KeyBinding::new("shift-f10", ContextMenu, Some("GitChanges")),
+        KeyBinding::new("menu", ContextMenu, Some("GitChanges")),
+        // A work list's items, once their list has the focus (Tab): its cursor, an item unfolded,
+        // its menu, moved, dropped.
+        KeyBinding::new("down", SelectNextItem, Some("WorklistItems")),
+        KeyBinding::new("up", SelectPreviousItem, Some("WorklistItems")),
+        KeyBinding::new("enter", ConfirmItem, Some("WorklistItems")),
+        KeyBinding::new("shift-f10", ContextMenu, Some("WorklistItems")),
+        KeyBinding::new("menu", ContextMenu, Some("WorklistItems")),
+        KeyBinding::new("alt-up", MoveItemUp, Some("WorklistItems")),
+        KeyBinding::new("alt-down", MoveItemDown, Some("WorklistItems")),
+        KeyBinding::new("delete", DropItem, Some("WorklistItems")),
+        // A changed file's lines, once their page has the focus (a click, F6): a line up or down,
+        // sideways, either end.
+        KeyBinding::new("down", SelectNextItem, Some("DiffView")),
+        KeyBinding::new("up", SelectPreviousItem, Some("DiffView")),
+        KeyBinding::new("shift-down", ExtendNextItem, Some("DiffView")),
+        KeyBinding::new("shift-up", ExtendPreviousItem, Some("DiffView")),
+        KeyBinding::new("enter", ConfirmItem, Some("DiffView")),
+        KeyBinding::new("left", ScrollLeft, Some("DiffView")),
+        KeyBinding::new("right", ScrollRight, Some("DiffView")),
+        KeyBinding::new("home", ScrollToStart, Some("DiffView")),
+        KeyBinding::new("end", ScrollToEnd, Some("DiffView")),
+        // The thread, once it has the focus (F6): a cursor on its messages, a message's menu.
+        KeyBinding::new("down", SelectNextItem, Some("ThreadZone")),
+        KeyBinding::new("up", SelectPreviousItem, Some("ThreadZone")),
+        KeyBinding::new("shift-f10", ContextMenu, Some("ThreadZone")),
+        KeyBinding::new("enter", ConfirmItem, Some("ThreadZone")),
+        KeyBinding::new("right", ExpandItem, Some("ThreadZone")),
+        KeyBinding::new("left", CollapseItem, Some("ThreadZone")),
+        KeyBinding::new("menu", ContextMenu, Some("ThreadZone")),
+        // The `/` commands' list above the composer, while a command's word is typed.
+        KeyBinding::new("down", SelectNextItem, Some("Slashing > TextArea")),
+        KeyBinding::new("up", SelectPreviousItem, Some("Slashing > TextArea")),
+        KeyBinding::new("enter", ConfirmItem, Some("Slashing > TextArea")),
+        KeyBinding::new("tab", CompleteItem, Some("Slashing > TextArea")),
+        KeyBinding::new("secondary-enter", SendNow, Some("Composer > TextArea")),
+        KeyBinding::new("secondary-s", StashDraft, Some("Composer > TextArea")),
+        KeyBinding::new("shift-delete", DropItem, Some("Stashing > TextArea")),
+        // In the open model picker: the highlighted model starred, or hidden.
+        KeyBinding::new("secondary-d", FavoriteItem, Some("Picking > TextArea")),
+        KeyBinding::new("shift-delete", DropItem, Some("Picking > TextArea")),
+        KeyBinding::new("secondary-f", FindInThread, w),
+        KeyBinding::new("secondary-shift-p", PinConversation, w),
+        KeyBinding::new(crate::composer::EFFORT_KEYS, CycleEffort, w),
+        KeyBinding::new(crate::composer::NEXT_MODEL_KEYS, NextRecentModel, w),
+        KeyBinding::new(crate::composer::PREVIOUS_MODEL_KEYS, PreviousRecentModel, w),
+        KeyBinding::new(crate::composer::STEP_MODEL_KEYS, NextModel, w),
+        KeyBinding::new(crate::composer::STEP_MODEL_KEYS_AZERTY, NextModel, w),
+        KeyBinding::new(crate::composer::STEP_BACK_MODEL_KEYS, PreviousModel, w),
+        KeyBinding::new(crate::composer::SPEED_KEYS, CycleSpeed, w),
+        // On the model's panel: Left and Right step the effort (Enter opens the list, Escape
+        // closes it: a menu's keys).
+        KeyBinding::new("right", EffortUp, Some("ModelPanel")),
+        KeyBinding::new("left", EffortDown, Some("ModelPanel")),
+        KeyBinding::new("delete", ResetModelOptions, Some("ModelPanel")),
+        KeyBinding::new(crate::git_panel::WRITE_MESSAGE_KEYS, WriteCommitMessage, w),
+        KeyBinding::new("shift-enter", FindNewer, Some("ThreadFind > TextArea")),
+        KeyBinding::new("up", FindOlder, Some("ThreadFind > TextArea")),
+        KeyBinding::new("down", FindNewer, Some("ThreadFind > TextArea")),
+        KeyBinding::new("pageup", PageUp, w),
+        KeyBinding::new("pagedown", PageDown, w),
+        // A field below has its own paste, deeper: this one only acts where none has the focus.
+        KeyBinding::new("secondary-v", PasteInComposer, w),
+        KeyBinding::new(ATTACH_KEYS, AttachFiles, w),
+        KeyBinding::new(EDITOR_KEYS, AttachEditor, w),
+        KeyBinding::new(crate::composer::DICTATE_KEYS, Dictate, w),
+        KeyBinding::new(crate::composer::PLUS_KEYS, OpenAddMenu, w),
+        KeyBinding::new(crate::composer::MODE_KEYS, OpenModeMenu, w),
+        KeyBinding::new(crate::composer::FOLDER_KEYS, OpenFolderMenu, w),
+        // Text selected in a reply: copied where no field takes the keys first (a field binds its
+        // own copy deeper), quoted in the composer.
+        KeyBinding::new("secondary-c", alpaa_ui::markdown::CopySelection, w),
+        KeyBinding::new(QUOTE_KEYS, alpaa_ui::markdown::QuoteSelection, w),
+        // A file's chip, once it has the focus (Tab from the field): deeper than the window's
+        // Alt+arrows, which go back and forth between conversations elsewhere.
+        KeyBinding::new("enter", OpenFile, Some("FileChip")),
+        KeyBinding::new("space", OpenFile, Some("FileChip")),
+        KeyBinding::new("delete", RemoveFile, Some("FileChip")),
+        KeyBinding::new("backspace", RemoveFile, Some("FileChip")),
+        KeyBinding::new("alt-left", MoveFileLeft, Some("FileChip")),
+        KeyBinding::new("alt-right", MoveFileRight, Some("FileChip")),
+        // The goal's line, focused by Tab: opened in place, or closed.
+        KeyBinding::new("enter", ToggleGoal, Some("GoalLine")),
+        KeyBinding::new("space", ToggleGoal, Some("GoalLine")),
+        KeyBinding::new("left", PreviousImage, Some("Preview")),
+        KeyBinding::new("right", NextImage, Some("Preview")),
+        KeyBinding::new(CLOSE_PANE_KEYS, ClosePane, w),
+        KeyBinding::new("f6", NextZone, w),
+        KeyBinding::new("shift-f6", PreviousZone, w),
+        KeyBinding::new("alt-left", NavigateBack, w),
+        KeyBinding::new("alt-right", NavigateForward, w),
+        // While an approval waits in the conversation shown ("Asking"): from anywhere, the
+        // composer's field too, whose own Ctrl+Y redoes, at the same depth, before.
+        KeyBinding::new(ALLOW_KEYS, AllowApproval, Some("Asking")),
+        KeyBinding::new(
+            ALLOW_KEYS,
+            AllowApproval,
+            Some("Asking > Composer > TextArea"),
+        ),
+        KeyBinding::new(ALLOW_TURN_KEYS, AllowApprovalTurn, Some("Asking")),
+        KeyBinding::new(DENY_KEYS, DenyApproval, Some("Asking")),
+        KeyBinding::new(DECISIONS_KEYS, FocusDecisions, w),
+        // A question's card, focused by Tab or by its keys.
+        KeyBinding::new("enter", TakeRecommended, Some("Decision")),
+        KeyBinding::new("secondary-enter", AcceptAllDecisions, Some("Decision")),
+        KeyBinding::new("escape", LeaveDecision, Some("Decision")),
+    ];
+    keys.extend([
+        KeyBinding::new("secondary-1", OpenConversation1, w),
+        KeyBinding::new("secondary-2", OpenConversation2, w),
+        KeyBinding::new("secondary-3", OpenConversation3, w),
+        KeyBinding::new("secondary-4", OpenConversation4, w),
+        KeyBinding::new("secondary-5", OpenConversation5, w),
+        KeyBinding::new("secondary-6", OpenConversation6, w),
+        KeyBinding::new("secondary-7", OpenConversation7, w),
+        KeyBinding::new("secondary-8", OpenConversation8, w),
+        KeyBinding::new("secondary-9", OpenConversation9, w),
+        // The same keys on a French (AZERTY) keyboard, whose digit row types these unshifted.
+        KeyBinding::new("secondary-&", OpenConversation1, w),
+        KeyBinding::new("secondary-é", OpenConversation2, w),
+        KeyBinding::new("secondary-\"", OpenConversation3, w),
+        KeyBinding::new("secondary-'", OpenConversation4, w),
+        KeyBinding::new("secondary-(", OpenConversation5, w),
+        KeyBinding::new("secondary--", OpenConversation6, w),
+        KeyBinding::new("secondary-è", OpenConversation7, w),
+        KeyBinding::new("secondary-_", OpenConversation8, w),
+        KeyBinding::new("secondary-ç", OpenConversation9, w),
+    ]);
+    // The panes by their number, the digit row of a French keyboard too.
+    keys.extend([
+        KeyBinding::new(PANE_KEYS[0], FocusPane1, w),
+        KeyBinding::new(PANE_KEYS[1], FocusPane2, w),
+        KeyBinding::new(PANE_KEYS[2], FocusPane3, w),
+        KeyBinding::new(PANE_KEYS[3], FocusPane4, w),
+        KeyBinding::new(PANE_KEYS_AZERTY[0], FocusPane1, w),
+        KeyBinding::new(PANE_KEYS_AZERTY[1], FocusPane2, w),
+        KeyBinding::new(PANE_KEYS_AZERTY[2], FocusPane3, w),
+        KeyBinding::new(PANE_KEYS_AZERTY[3], FocusPane4, w),
+    ]);
+    keys
+}
+
+#[cfg(test)]
+mod tests;

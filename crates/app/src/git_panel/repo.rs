@@ -1,0 +1,522 @@
+//! A repository in the panel: its branch and where it stands against its remote, an operation
+//! left halfway, the last failure, the changes, and at the bottom, always in the same place, the
+//! one action it needs next with the others a quiet menu away.
+
+use alpaa_engine::git::{Head, Next, Op, Operation, Phase, Probe, Status};
+use alpaa_engine::resolve::Resolving;
+use alpaa_ui::{
+    ActiveTheme, Button, ButtonVariant, Icon, IconButton, IconName, IconSize, MenuEntry, MenuItem,
+    OneLine, StyledExt, TextSize, floating, floating_above, radius, space,
+};
+use gpui::{
+    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, uniform_list,
+};
+
+use super::resolve::resolving_label;
+use super::rows::{busy_label, change_row, error_text, next_hint, next_icon, next_label};
+use super::{GitPanel, MenuKind};
+use crate::model::{Repo, resolving};
+use crate::strings as s;
+
+impl GitPanel {
+    /// Drawn from the repository as the model holds it, borrowed: nothing is copied per frame.
+    pub(super) fn render_repo(
+        &self,
+        status: &Status,
+        repo: &Repo,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = cx.theme();
+        // A background fetch never holds the actions.
+        let busy = repo.busy.as_ref().filter(|op| **op != Op::Fetch);
+        // A model resolving the conflicts holds the branch and the abort too: either would pull
+        // the repository from under it.
+        let resolve = repo.resolve.as_ref().filter(|r| resolving(r));
+        let blocked = busy.is_some() || resolve.is_some();
+        let changes = status.changes.len();
+        let conflicts = status.conflicts();
+        let staged = status.staged();
+        let head = match &status.head {
+            Head::Detached(sha) => format!("{} {sha}", s::git_detached()),
+            h => h.name().to_string(),
+        };
+        let sync = match (status.ahead, status.behind) {
+            _ if !status.remote => String::new(),
+            (0, 0) if status.upstream.is_some() => s::git_up_to_date().to_string(),
+            (a, b) => [
+                (a > 0).then(|| s::git_ahead(a)),
+                (b > 0).then(|| s::git_behind(b)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", "),
+        };
+        let error = repo.error.as_ref().map(error_text);
+        let operation = status.operation.map(|op| match op {
+            Operation::Merge => s::git_merging(),
+            Operation::Rebase => s::git_rebasing(),
+            Operation::CherryPick => s::git_cherry_picking(),
+            Operation::Revert => s::git_reverting(),
+        });
+        let branches_open = self.branches_open;
+        let faint = |text: String| {
+            div()
+                .px(space::S2)
+                .text_scale(TextSize::Xs)
+                .text_color(theme.text_faint)
+                .child(text)
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(space::S3)
+            // The branch, and where it stands against its remote.
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S1)
+                    .child(
+                        // A row, so the button keeps its own width and starts at the left.
+                        div()
+                            .relative()
+                            .flex()
+                            .child(
+                                Button::new("git-branch", head)
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::GitBranch)
+                                    .disabled(blocked)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_branches(window, cx)
+                                    })),
+                            )
+                            .when(branches_open, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top_full()
+                                        .left_0()
+                                        .child(floating(self.render_branches(cx))),
+                                )
+                            }),
+                    )
+                    .when(!sync.is_empty(), |d| d.child(faint(sync))),
+            )
+            // A merge or rebase left halfway: say so, and offer to give it up.
+            .when_some(operation, |d, what| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::S2)
+                        .px(space::S3)
+                        .py(space::S2)
+                        .rounded(radius::MD)
+                        .bg(theme.bg_surface)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_scale(TextSize::Sm)
+                                        .text_color(theme.text)
+                                        .child(what),
+                                )
+                                .when(conflicts > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .text_scale(TextSize::Xs)
+                                            .text_color(theme.text_muted)
+                                            .child(
+                                                s::git_conflicts()
+                                                    .replace("{n}", &conflicts.to_string()),
+                                            ),
+                                    )
+                                }),
+                        )
+                        .child(
+                            Button::new("git-abort", s::git_abort())
+                                .variant(ButtonVariant::Secondary)
+                                .small()
+                                .disabled(blocked)
+                                .on_click(cx.listener(|this, _, _, cx| this.run(Op::Abort, cx))),
+                        ),
+                )
+            })
+            // Git's words, whole. In a short window a long one scrolls in its place rather than
+            // pushing the actions out of sight (a scroll container may shrink below its content).
+            .when_some(error, |d, text| {
+                d.child(
+                    div()
+                        .id("git-error")
+                        .overflow_y_scroll()
+                        .flex()
+                        .items_start()
+                        .gap(space::S2)
+                        .px(space::S3)
+                        .py(space::S2)
+                        .rounded(radius::MD)
+                        .bg(theme.bg_surface)
+                        .child(
+                            div().pt(space::S1).child(
+                                Icon::new(IconName::AlertCircle)
+                                    .size(IconSize::Sm)
+                                    .color(theme.danger),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_scale(TextSize::Xs)
+                                .text_color(theme.text)
+                                .child(text),
+                        )
+                        .child(
+                            IconButton::new("git-error-dismiss", IconName::X, s::dismiss())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.model.update(cx, |m, cx| m.clear_git_error(cx));
+                                })),
+                        ),
+                )
+            })
+            // How a resolution of the conflicts by a model ended.
+            .children(
+                self.shown
+                    .as_deref()
+                    .and_then(|folder| self.render_resolved(repo, folder, cx)),
+            )
+            // What a commit would carry.
+            .child(div().pt(space::S2).child(faint(if changes > 0 {
+                format!("{} ({changes})", s::git_changes())
+            } else {
+                s::git_clean().to_string()
+            })))
+            .child(if changes > 0 {
+                let list = uniform_list(
+                    "git-changes",
+                    changes,
+                    cx.processor(
+                        move |this: &mut GitPanel, range: std::ops::Range<usize>, window, cx| {
+                            let theme = cx.theme();
+                            let Some(Probe::Repo(status)) =
+                                this.model.read(cx).repo().and_then(|r| r.probe.as_ref())
+                            else {
+                                return Vec::new();
+                            };
+                            range
+                                .filter_map(|k| {
+                                    let c = status.changes.get(k)?;
+                                    // The press finds its file by its place in the list: nothing
+                                    // is copied per frame.
+                                    let row = div()
+                                        .child(change_row(c, theme))
+                                        // A click shows the file's lines beside the panel and
+                                        // puts the cursor on it: the keys go on from there.
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_change_cursor(k, cx);
+                                                this.open_diff(k, cx);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Right,
+                                            cx.listener(
+                                                move |this, e: &gpui::MouseDownEvent, w, cx| {
+                                                    cx.stop_propagation();
+                                                    alpaa_ui::focus::note_pointer(w, cx);
+                                                    this.open_file_menu(k, Some(e.position), w, cx)
+                                                },
+                                            ),
+                                        );
+                                    let row = this.change_cursor_row(k, &c.path, row, window, cx);
+                                    Some(row.into_any_element())
+                                })
+                                .collect::<Vec<_>>()
+                        },
+                    ),
+                )
+                // Shared: the list and the cursor's keys scroll the same list (a handle).
+                .track_scroll(self.changes_scroll.clone())
+                .flex_1()
+                .min_h_0()
+                .into_any_element();
+                self.changes_keys(list, cx).into_any_element()
+            } else {
+                // The actions stay at the bottom, where they are when there are changes.
+                div().flex_1().into_any_element()
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S2)
+                    .when(
+                        changes > 0 && staged > 0 && status.operation.is_none(),
+                        |d| d.child(faint(s::git_staged_only(staged))),
+                    )
+                    .when(changes > 0, |d| {
+                        d.children(self.render_message_failure(cx))
+                            .child(self.render_field(window, cx))
+                    })
+                    // What git or the user's hooks write while it runs, line by line, over the
+                    // button that says the phase: the block grows upward from the bottom, so the
+                    // button just pressed never moves (AGENTS.md §3.5).
+                    .when_some(busy.and(repo.said.clone()), |d, said| {
+                        d.child(
+                            div()
+                                .flex()
+                                .font_family(theme.font_mono.clone())
+                                .text_scale(TextSize::Xs)
+                                .text_color(theme.text_faint)
+                                .child(OneLine::new(said)),
+                        )
+                    })
+                    // A resolution going on: its Stop over the button, never beside it (the
+                    // button keeps its width); once the operation goes on, nothing stops it,
+                    // and the line git or a hook last wrote takes that place.
+                    .children(resolve.and_then(|r| self.render_resolving(r, cx)))
+                    // The branch's pull request, or why its forge could not be asked; over the
+                    // actions, growing upward: the list above it stays where it is.
+                    .children(self.render_pr(status, repo, cx))
+                    .children(self.render_pr_field(cx))
+                    .children(self.render_actions(status, busy, repo.phase, resolve, window, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// Over the button while a model resolves: Stop at the right, while files are resolved; once
+    /// the operation goes on, the line git or a hook last wrote.
+    fn render_resolving(&self, r: &Resolving, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        let theme = cx.theme();
+        match r {
+            Resolving::Continuing(said) => said.as_ref().map(|said| {
+                div()
+                    .flex()
+                    .font_family(theme.font_mono.clone())
+                    .text_scale(TextSize::Xs)
+                    .text_color(theme.text_faint)
+                    // A share of the line for this frame.
+                    .child(OneLine::new(SharedString::from(said.clone())))
+                    .into_any_element()
+            }),
+            Resolving::Done(_) => None,
+            Resolving::Asked | Resolving::File { .. } => Some(
+                div()
+                    .flex()
+                    .justify_end()
+                    .child(
+                        Button::new("git-resolve-stop", s::git_resolve_stop())
+                            .ghost()
+                            .small()
+                            .icon(IconName::Stop)
+                            .shortcut("escape")
+                            .on_click(cx.listener(|this, _, _, cx| this.stop_resolving(cx))),
+                    )
+                    .into_any_element(),
+            ),
+        }
+    }
+
+    /// The main action, full width, and a quiet menu with the others; while an action runs, its
+    /// place says so. With nothing to propose, the others show as quiet buttons instead.
+    #[allow(clippy::too_many_arguments)]
+    fn render_actions(
+        &self,
+        status: &Status,
+        busy: Option<&Op>,
+        phase: Option<Phase>,
+        resolving: Option<&Resolving>,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let next = status.next();
+        let others: Vec<Next> = status
+            .actions()
+            .into_iter()
+            .filter(|a| Some(*a) != next)
+            .collect();
+        let done = self.done_label();
+        let main = match (busy, next) {
+            // A model resolves the conflicts: the button says where it is.
+            _ if let Some(r) = resolving => Some(
+                Button::new("git-main", resolving_label(r))
+                    .primary()
+                    .small()
+                    .full_width()
+                    .busy(true),
+            ),
+            // What just went through says so a moment, in its place.
+            (None, _) if let Some(label) = done => Some(
+                Button::new("git-main", label)
+                    .primary()
+                    .small()
+                    .icon(IconName::Check)
+                    .full_width(),
+            ),
+            // A model writes the message: the commit waits for it, and says so.
+            (None, Some(n)) if n.commits() && self.writing_message(cx) => Some(
+                Button::new("git-main", self.writing_label(cx))
+                    .primary()
+                    .small()
+                    .tooltip(s::git_writing_reason())
+                    .full_width()
+                    .disabled(true),
+            ),
+            (Some(op), Some(_)) => Some(
+                Button::new("git-main", busy_label(op, phase, status))
+                    .primary()
+                    .small()
+                    .full_width()
+                    .busy(true),
+            ),
+            (None, Some(n)) => Some(
+                Button::new("git-main", next_label(n))
+                    .primary()
+                    .small()
+                    .icon(next_icon(n))
+                    .tooltip(next_hint(n))
+                    .full_width()
+                    .on_click(cx.listener(move |this, _, _, cx| this.act(n, cx))),
+            ),
+            // Conflicts left: a model resolves them, then the operation goes on (Undo puts
+            // everything back as it was).
+            (None, None) if status.conflicts() > 0 => Some(
+                Button::new("git-main", s::git_resolve())
+                    .primary()
+                    .small()
+                    .icon(IconName::Sparkles)
+                    .tooltip(s::git_resolve_hint())
+                    .full_width()
+                    .on_click(cx.listener(|this, _, _, cx| this.resolve(cx))),
+            ),
+            // The pull request's field open: its Create, where "Create the PR" was.
+            (None, None) if self.pr_open => Some(self.pr_create_button(cx)),
+            // On its remote and level with it, with no pull request: one, written by a model.
+            (None, None)
+                if !self.pr_open
+                    && self
+                        .model
+                        .read(cx)
+                        .repo()
+                        .is_some_and(|r| Self::pr_offered(status, r)) =>
+            {
+                Some(
+                    Button::new("git-main", alpaa_engine::forge::said::pr_create())
+                        .primary()
+                        .small()
+                        .icon(IconName::GitPullRequest)
+                        .full_width()
+                        .on_click(cx.listener(|this, _, window, cx| this.open_pr(window, cx))),
+                )
+            }
+            _ => None,
+        };
+        // Nothing to propose but an action running (a pull, a branch switch): it says so where
+        // the quiet buttons are, at their width.
+        let running = match (busy, next) {
+            (Some(op), None) => Some(
+                Button::new("git-running", busy_label(op, phase, status))
+                    .ghost()
+                    .small()
+                    .busy(true),
+            ),
+            _ => None,
+        };
+        if main.is_none() && running.is_none() && others.is_empty() {
+            return None;
+        }
+        let quiet = next.is_none() && busy.is_none() && done.is_none() && resolving.is_none();
+        let more = next.is_some() && !others.is_empty();
+        let menu = self.menu_of(MenuKind::Actions);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::S2)
+                .when_some(main, |d, b| {
+                    d.child(div().flex_1().min_w_0().flex().child(b))
+                })
+                .children(running)
+                // Nothing to propose: what stays at hand shows plainly, as quiet buttons.
+                .when(quiet, |d| {
+                    d.children(others.iter().map(|&a| {
+                        Button::new(SharedString::from(format!("git-{a:?}")), next_label(a))
+                            .ghost()
+                            .small()
+                            .icon(next_icon(a))
+                            .tooltip(next_hint(a))
+                            .on_click(cx.listener(move |this, _, _, cx| this.act(a, cx)))
+                    }))
+                })
+                .when(more, |d| {
+                    d.child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(
+                                self.menu_trigger(
+                                    MenuKind::Actions,
+                                    "git-more",
+                                    &self.more,
+                                    s::git_more(),
+                                    busy.is_some(),
+                                    window,
+                                    cx,
+                                )
+                                .child(Self::trigger_icon(
+                                    "git-more",
+                                    IconName::MoreHorizontal,
+                                    cx,
+                                )),
+                            )
+                            .when_some(menu, |d, menu| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .child(floating_above(div().pb(space::S2).child(menu))),
+                                )
+                            }),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// The actions beside the main one, as menu items.
+    pub(super) fn action_entries(&self, cx: &mut Context<Self>) -> Vec<MenuEntry> {
+        let weak = cx.weak_entity();
+        let Some(Probe::Repo(status)) = self.model.read(cx).repo().and_then(|r| r.probe.as_ref())
+        else {
+            return Vec::new();
+        };
+        let next = status.next();
+        status
+            .actions()
+            .into_iter()
+            .filter(|a| Some(*a) != next)
+            .map(|a| {
+                let weak = weak.clone();
+                MenuItem::new(next_label(a))
+                    .icon(next_icon(a))
+                    .on_select(move |_, cx| {
+                        weak.update(cx, |this, cx| this.act(a, cx)).ok();
+                    })
+                    .into()
+            })
+            .collect()
+    }
+}

@@ -1,0 +1,196 @@
+//! A conversation's menu (AGENTS.md §3: keyboard first): a right click on its row opens it where
+//! the pointer is, Shift+F10 and the Menu key on the list's cursor under the row; it holds what
+//! the row's buttons do, with their keys.
+
+use alpaa_ui::{IconName, MenuEntry, MenuItem, PointerMenu};
+use gpui::{Context, Pixels, Point, Window};
+
+use super::Workspace;
+use super::sidebar::SideRow;
+use crate::strings as s;
+
+/// The menu open on a row: the family it is for, and the menu.
+pub(super) struct RowMenu {
+    pub root: String,
+    pub menu: PointerMenu,
+}
+
+impl Workspace {
+    /// Opens the menu of the row of family `root`: at `at` (a right click there), else under the
+    /// row.
+    pub(super) fn open_row_menu(
+        &mut self,
+        root: String,
+        at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = self.row_menu.take() {
+            open.menu.close(window, cx);
+        }
+        let model = self.model.read(cx);
+        let now = chrono::Utc::now().timestamp_millis();
+        let days = model.engine.config().put_away_days();
+        // Where it shows says what its menu offers: wake one snoozed, bring back one settled (by
+        // hand, or for its inactivity).
+        let risen = super::side_rows::risen(model);
+        let Some((id, snoozed, settled, marked)) = self.side_rows.iter().find_map(|r| match r {
+            SideRow::Conversation(f) if f.root == root => {
+                let placed = super::side_rows::place_of(f, model, &risen);
+                // Copied: the menu's handlers own the id they act on.
+                Some((
+                    model
+                        .shown_member(&f.members)
+                        .unwrap_or(&f.latest.id)
+                        .clone(),
+                    alpaa_engine::sections::snoozed(&placed, now),
+                    alpaa_engine::sections::settled(&placed, days, now),
+                    // The row draws the worst mark of its branches.
+                    model.seen.worst(f.members.iter()).is_some(),
+                ))
+            }
+            _ => None,
+        }) else {
+            return;
+        };
+        let weak = cx.entity().downgrade();
+        // Each item's handler owns the id it acts on and a handle back to the workspace (a few
+        // short strings and weak handles, once per opening).
+        let (rename_id, trash_id, snooze_id, settle_id, beside_id) =
+            (id.clone(), id.clone(), id.clone(), id.clone(), id);
+        let (w0, w1, w2, w3, w4, w5) = (
+            weak.clone(),
+            weak.clone(),
+            weak.clone(),
+            weak.clone(),
+            weak.clone(),
+            weak,
+        );
+        let snooze_root = root.clone();
+        // Marked unread: offered while its row shows no mark already.
+        // Copied: the item's handler owns the id it marks.
+        let unread_id = (!marked).then(|| rename_id.clone());
+        let w6 = cx.entity().downgrade();
+        let pinned = self.pinned_at(&root, cx).is_some();
+        let pin_root = root.clone();
+        // The menu owns its items.
+        let entries: Vec<MenuEntry> = vec![
+            // Beside the conversations shown (the panes side by side).
+            MenuItem::new(s::open_beside())
+                .icon(IconName::Columns)
+                .shortcut("secondary-enter")
+                .on_select(move |window, cx| {
+                    w5.update(cx, |this, cx| {
+                        this.open_beside(&beside_id, None, window, cx)
+                    })
+                    .ok();
+                })
+                .into(),
+            // Short labels: the row says which conversation, and the keys need their room.
+            MenuItem::new(if pinned { s::unpin() } else { s::pin() })
+                .icon(if pinned {
+                    IconName::PinOff
+                } else {
+                    IconName::Pin
+                })
+                .shortcut("secondary-shift-p")
+                .on_select(move |_, cx| {
+                    w0.update(cx, |this, cx| this.toggle_pin(pin_root.clone(), cx))
+                        .ok();
+                })
+                .into(),
+            MenuItem::new(if snoozed { s::wake() } else { s::snooze() })
+                .icon(IconName::Bell)
+                .on_select(move |window, cx| {
+                    w3.update(cx, |this, cx| {
+                        if snoozed {
+                            this.snooze(snooze_id.clone(), None, cx);
+                        } else {
+                            // Its presets in a menu of their own, where this one was, once this
+                            // one is closed (it runs this item: it cannot be read until then).
+                            let (root, id) = (snooze_root.clone(), snooze_id.clone());
+                            cx.defer_in(window, move |this, window, cx| {
+                                this.open_snooze_menu(root, id, at, window, cx)
+                            });
+                        }
+                    })
+                    .ok();
+                })
+                .into(),
+            MenuItem::new(if settled { s::unsettle() } else { s::settle() })
+                .icon(IconName::Archive)
+                .on_select(move |_, cx| {
+                    w4.update(cx, |this, cx| this.settle(settle_id.clone(), !settled, cx))
+                        .ok();
+                })
+                .into(),
+        ];
+        let mut entries = entries;
+        if let Some(unread_id) = unread_id {
+            entries.push(
+                MenuItem::new(alpaa_engine::sections::said::mark_unread())
+                    .icon(IconName::Mail)
+                    .on_select(move |_, cx| {
+                        w6.update(cx, |this, cx| {
+                            this.model.update(cx, |m, cx| m.mark_unread(&unread_id, cx))
+                        })
+                        .ok();
+                    })
+                    .into(),
+            );
+        }
+        entries.extend([
+            MenuItem::new(s::rename())
+                .icon(IconName::Pencil)
+                .shortcut("f2")
+                .on_select(move |window, cx| {
+                    w1.update(cx, |this, cx| {
+                        this.side_rename(rename_id.clone(), window, cx)
+                    })
+                    .ok();
+                })
+                .into(),
+            MenuItem::new(s::delete())
+                .icon(IconName::Trash)
+                .shortcut("delete")
+                .on_select(move |_, cx| {
+                    w2.update(cx, |this, cx| this.trash_conversation(trash_id.clone(), cx))
+                        .ok();
+                })
+                .into(),
+        ]);
+        let menu = PointerMenu::open(
+            entries,
+            at,
+            window,
+            cx,
+            |this: &mut Workspace, window, cx| this.close_row_menu(window, cx),
+        );
+        self.row_menu = Some(RowMenu { root, menu });
+        cx.notify();
+    }
+
+    /// The menu closes; the focus goes back where it was, unless what ran took it elsewhere (a
+    /// rename's field).
+    pub(super) fn close_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.row_menu.take() {
+            open.menu.close(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shift+F10 or the Menu key on the list: the cursor's row menu, a conversation's or a
+    /// project's.
+    pub(super) fn cursor_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.side_cursor_root(cx) else {
+            return;
+        };
+        if let Some(key) = self.cursor_project_row(cx) {
+            self.side_cursor = Some(at);
+            self.open_project_menu(key, None, window, cx);
+        } else if super::side_section::is_root(&at) {
+            self.side_cursor = Some(at.clone());
+            self.open_row_menu(at, None, window, cx);
+        }
+    }
+}
