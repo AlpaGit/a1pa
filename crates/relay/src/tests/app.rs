@@ -9,9 +9,6 @@ use super::{TestRelay, config};
 use crate::app;
 use crate::client::app_on_relay;
 
-/// A folder of its own under the system's temporary one, removed when dropped.
-type Folder = tempfile::TempDir;
-
 const FILES: [(&str, &[u8]); 4] = [
     ("index.html", b"<!doctype html><title>a1pa</title>"),
     ("app.js", b"console.log(1)"),
@@ -63,9 +60,9 @@ async fn get(relay: &TestRelay, path: &str, extra: &str) -> Answer {
     }
 }
 
-async fn relay_on(folder: &Folder) -> TestRelay {
+async fn relay_on(folder: &Path) -> TestRelay {
     let mut c = config();
-    c.app_dir = Some(folder.path().to_path_buf());
+    c.app_dir = Some(folder.to_path_buf());
     TestRelay::start(c).await
 }
 
@@ -73,7 +70,7 @@ async fn relay_on(folder: &Folder) -> TestRelay {
 async fn a_bundle_is_served_at_its_address_with_its_types_and_tags() {
     let folder = tempfile::tempdir().unwrap();
     let id = write_bundle(folder.path(), &FILES);
-    let mut relay = relay_on(&folder).await;
+    let mut relay = relay_on(folder.path()).await;
 
     let page = get(&relay, &format!("/app/{id}/"), "").await;
     assert_eq!(page.status, 200, "{}", page.head);
@@ -145,7 +142,7 @@ async fn nothing_outside_a_checked_bundle_is_served() {
     // A bundle whose file was changed after the fact.
     let other = write_bundle(folder.path(), &[("app.js", b"one")]);
     std::fs::write(folder.path().join(&other).join("app.js"), b"two").unwrap();
-    let mut relay = relay_on(&folder).await;
+    let mut relay = relay_on(folder.path()).await;
 
     let unknown = "AAAAAAAAAAAAAAAAAAAAAA";
     for path in [
@@ -182,7 +179,7 @@ async fn nothing_outside_a_checked_bundle_is_served() {
 async fn the_pc_learns_whether_the_relay_has_its_bundle() {
     let folder = tempfile::tempdir().unwrap();
     let id = write_bundle(folder.path(), &FILES);
-    let mut relay = relay_on(&folder).await;
+    let mut relay = relay_on(folder.path()).await;
     let wait = std::time::Duration::from_secs(5);
     assert_eq!(app_on_relay(&relay.url, &id, wait).await, Ok(true));
     let missing = "AAAAAAAAAAAAAAAAAAAAAA";

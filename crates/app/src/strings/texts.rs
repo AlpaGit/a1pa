@@ -513,6 +513,22 @@ alpaa_engine::texts! {
         fr: "Commit fait, mais le push n'est pas passé : {why}",
         en: "Committed, but the push did not go through: {why}",
     }
+    /// A sync's integration left under way rather than lose what was written since; then
+    /// git's words when it refused to give it up.
+    git_stays {
+        fr: "L'intégration reste en cours, pour ne rien perdre.",
+        en: "The integration stays under way, so nothing is lost.",
+    }
+    git_stays_words {
+        fr: "L'intégration reste en cours, git refuse de l'abandonner :\n{why}",
+        en: "The integration stays under way, git refuses to give it up:\n{why}",
+    }
+    git_stopped { fr: "Arrêté.", en: "Stopped." }
+    /// Why the commit a sync's Undo made was not pushed yet.
+    git_next_sync {
+        fr: "il partira avec la prochaine synchronisation",
+        en: "it goes with the next sync",
+    }
     git_conflicts {
         fr: "{n} en conflit : « Résoudre les conflits » les règle, puis l'opération continue.",
         en: "{n} in conflict: Resolve conflicts settles them, then the operation goes on.",

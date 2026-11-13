@@ -267,11 +267,11 @@ async fn look(inner: &Arc<crate::Inner>, folder: &Path) -> (Weighed, Option<alpa
 }
 
 /// A repository at the home folder (dotfiles kept in git) or at a drive's root holds every file
-/// of the user's: nothing in it is a turn's leftover, and a walk would read the whole disk.
+/// of the user's: nothing in it is a turn's leftover, and a walk would read the whole disk. The
+/// home folder compared part by part, as the sync does: git writes `C:/x` where Windows writes
+/// `C:\x`.
 fn too_wide(root: &Path) -> bool {
-    root.parent().is_none()
-        || directories::BaseDirs::new()
-            .is_some_and(|b| crate::sections::same_folder(b.home_dir(), root))
+    root.parent().is_none() || crate::git_sync::is_home(root)
 }
 
 #[cfg(test)]

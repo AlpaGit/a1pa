@@ -3,13 +3,15 @@
 
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, VecDeque};
-use std::hash::{BuildHasher, Hasher};
+use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use alpaa_connectors::{FLIGHT_WAIT, Flights, Prefix};
-use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, Kind, Provider, Say, Stop, Usage};
+use alpaa_core::{
+    Ask, Block, BoxFuture, CacheCaps, Caps, End, Event, Kind, Provider, Say, Stop, Usage,
+};
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -71,11 +73,36 @@ impl Unit {
     }
 }
 
-/// A request's units: its system prompt (marked), then its blocks.
-fn units(ask: &Ask) -> Vec<Unit> {
-    let mut out = vec![Unit::of(&ask.system, true)];
-    out.extend(ask.blocks.iter().map(|b| Unit::of(&b.text, b.mark)));
-    out
+/// What the last request of a lane (the compactions, the turns) sent, unit by unit: a unit
+/// sending the same text at the same place takes its digest again instead of hashing it anew.
+/// A view's blocks are the same from one request to the next, and hashing every byte of every
+/// prefix took a seventh of the test.
+#[derive(Default)]
+struct Sent {
+    system: Option<(Arc<str>, Unit)>,
+    blocks: Vec<(String, Unit)>,
+}
+
+/// The lanes of `Sent`.
+const COMPACTIONS: usize = 0;
+const TURNS: usize = 1;
+
+/// A key already as random as its hash: the cache's keys are chained digests.
+#[derive(Default)]
+struct Keyed(u64);
+
+impl Hasher for Keyed {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, _bytes: &[u8]) {
+        unreachable!("the cache is keyed by u64 only")
+    }
+
+    fn write_u64(&mut self, key: u64) {
+        self.0 = key;
+    }
 }
 
 /// A response's length: 3 to 9 s, log-uniform, drawn from its input's digest.
@@ -89,7 +116,7 @@ fn length(digest: [u8; 16], salt: u8) -> Duration {
 #[derive(Default)]
 pub struct Cache {
     /// Each prefix key's entry: served from, until.
-    entries: HashMap<u64, (Instant, Instant)>,
+    entries: HashMap<u64, (Instant, Instant), BuildHasherDefault<Keyed>>,
     pub turns: Use,
     pub compactions: Use,
     /// The goal's reviews (`alpaa_engine::goal`): their task, never in a cache, not counted.
@@ -117,6 +144,8 @@ pub struct Anthropic {
     /// Turns played that no plan foresaw (a goal's relaunches).
     unplanned: AtomicUsize,
     pub cache: Mutex<Cache>,
+    /// What each lane last sent (`Sent`).
+    sent: Mutex<[Sent; 2]>,
     flights: Arc<Flights>,
     pub plans: Mutex<VecDeque<Plan>>,
     seed: RandomState,
@@ -125,26 +154,74 @@ pub struct Anthropic {
     /// How long an entry lives past its last read: `TTL`, or another life (an hour, thirty
     /// minutes, twelve hours) for the longer caches it is measured against.
     ttl: Duration,
+    /// The tools a turn's requests carry, counted in its prefix by their bytes (first, as
+    /// Anthropic's prefix holds them), with these definitions more (None: counted in the key
+    /// only, as the replay does by default).
+    tools: Option<String>,
 }
 
 impl Anthropic {
     /// Its entries living `ttl` past their last read (docs/CONNECTORS.md §6.20).
     pub fn lasting(scale: u32, ttl: Duration) -> Arc<Anthropic> {
+        Anthropic::with_tools(scale, ttl, None)
+    }
+
+    /// The same, a turn's tools counted by their bytes, `more` definitions added to them (a
+    /// deviation measured before it is offered: docs/MEMORY.md §7).
+    pub fn with_tools(scale: u32, ttl: Duration, more: Option<String>) -> Arc<Anthropic> {
         Arc::new(Anthropic {
             rounds: AtomicUsize::new(0),
             unplanned: AtomicUsize::new(0),
             cache: Mutex::new(Cache::default()),
+            sent: Mutex::new(Default::default()),
             flights: Flights::new(FLIGHT_WAIT / scale),
             plans: Mutex::new(VecDeque::new()),
             seed: RandomState::new(),
             scale,
             ttl,
+            tools: more,
         })
     }
 
     /// `d` of simulated time on this clock.
     pub fn time(&self, d: Duration) -> Duration {
         d / self.scale
+    }
+
+    /// A request's units: its system prompt (marked), then its blocks, each hashed unless lane
+    /// `lane` last sent the same text at its place.
+    fn units(&self, ask: &Ask, lane: usize) -> Vec<Unit> {
+        let sent = &self.sent.lock()[lane];
+        let mut out = Vec::with_capacity(ask.blocks.len() + 1);
+        out.push(match &sent.system {
+            Some((text, unit)) if **text == *ask.system => *unit,
+            _ => Unit::of(&ask.system, true),
+        });
+        out.extend(
+            ask.blocks
+                .iter()
+                .enumerate()
+                .map(|(k, b)| match sent.blocks.get(k) {
+                    Some((text, unit)) if *text == b.text => Unit {
+                        mark: b.mark,
+                        ..*unit
+                    },
+                    _ => Unit::of(&b.text, b.mark),
+                }),
+        );
+        out
+    }
+
+    /// Lane `lane` sent `system` and `blocks`, as `units` (theirs, in order).
+    fn remember(&self, lane: usize, system: Arc<str>, blocks: Vec<Block>, units: &[Unit]) {
+        self.sent.lock()[lane] = Sent {
+            system: units.first().map(|u| (system, *u)),
+            blocks: blocks
+                .into_iter()
+                .map(|b| b.text)
+                .zip(units.iter().skip(1).copied())
+                .collect(),
+        };
     }
 
     /// Accounts one request as Anthropic would: what it read from the cache, what it wrote to
@@ -155,11 +232,16 @@ impl Anthropic {
         let mut h = self.seed.build_hasher();
         h.write(ask.pick.model.as_bytes());
         h.write_u8(u8::from(ask.tools.is_some()));
+        // Each digest folded into the key before it: they are random already, so a multiply
+        // mixes them as well as a keyed hash would.
+        let mut key = h.finish();
         let keys: Vec<u64> = units
             .iter()
             .map(|u| {
-                h.write(&u.digest);
-                h.finish()
+                let (a, b) = u.digest.split_at(8);
+                let half = |x: &[u8]| u64::from_le_bytes(x.try_into().unwrap());
+                key = (key.rotate_left(23) ^ half(a)).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ half(b);
+                key
             })
             .collect();
         let marks: Vec<usize> = (0..units.len()).filter(|&k| units[k].mark).collect();
@@ -247,11 +329,13 @@ impl Anthropic {
             f = self.enter(&prefix) => f,
             _ = stop.cancelled() => return lost(),
         };
-        let units = units(&ask);
+        let units = self.units(&ask, COMPACTIONS);
         let ((read, write, input), wrote) = self.account(&ask, &units);
+        let task_len = task.text.len();
+        self.remember(COMPACTIONS, Arc::clone(&ask.system), ask.blocks, &units);
         {
             let mut c = self.cache.lock();
-            let task = task.text.len() as u64;
+            let task = task_len as u64;
             if review {
                 c.reviews.add(read, write, input.saturating_sub(task));
             } else {
@@ -296,7 +380,7 @@ impl Anthropic {
                 r#"{"verdict":"blocked","reason":"the user's next message decides"}"#
             });
         }
-        End::ok("x".repeat(380 + task.text.len() % 120))
+        End::ok("x".repeat(380 + task_len % 120))
     }
 
     /// A turn: its agent loop sends one request per tool step, each its input so far (its end
@@ -338,7 +422,14 @@ impl Anthropic {
             // As the API connectors make them: once per call, from the call's own tools.
             let tools = ask.tools.as_ref().map(|t| t.specs()).unwrap_or_default();
             let prefix = Prefix::of(&ask, &tools);
-            let mut units = units(&ask);
+            let sent = self.units(&ask, TURNS);
+            let mut units = sent.clone();
+            if let Some(more) = &self.tools {
+                let defs = serde_json::to_string(&tools.iter().map(|t| {
+                    serde_json::json!({ "name": t.name, "description": t.description, "input_schema": t.schema })
+                }).collect::<Vec<_>>()).unwrap_or_default();
+                units.insert(0, Unit::of(&format!("{defs}{more}"), false));
+            }
             let seed = units.last().map_or([0; 16], |u| u.digest);
             let steps = plan.entries.iter().filter(|e| e.1 == Kind::Tool).count();
             for j in 0..=steps {
@@ -360,8 +451,10 @@ impl Anthropic {
                 flight.begun();
                 tokio::time::sleep(self.time(length(seed, j as u8 + 1) - FIRST)).await;
             }
+            sent
         };
-        tokio::join!(logs, requests);
+        let ((), sent) = tokio::join!(logs, requests);
+        self.remember(TURNS, Arc::clone(&ask.system), ask.blocks, &sent);
         let _ = events.send(Event::Usage(Usage::default()));
         End::ok("")
     }

@@ -354,8 +354,9 @@ impl Model {
                 if said.worth_a_line() {
                     let line = alpaa_engine::git_sync::said::line(&said);
                     for id in ids {
-                        // Copied: each conversation's line (a short one, a few conversations).
-                        self.sync_said.insert(id, line.clone());
+                        // Copied: each conversation's line (a short one, a few conversations),
+                        // and whether it asks something of the user (a click opens the panel).
+                        self.sync_said.insert(id, (line.clone(), said.asks()));
                     }
                 } else {
                     for id in &ids {

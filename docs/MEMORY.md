@@ -611,7 +611,10 @@ du modèle logique : chaque conversation reste celle de ce document.
   Plan), le Relecteur (le meilleur d'un autre fournisseur dont le
   catalogue dit son meilleur modèle, pas un serveur ni un agent ACP, sinon le meilleur du sien, effort haut, Plan),
   l'Exécutant (le modèle, l'effort et la vitesse de la conversation, son mode). Un préréglage du nom exact passe avant
-  l'agent du même nom ; un agent dont la règle ne trouve rien part du choix de l'appelant. Un effort
+  l'agent du même nom ; un préréglage tourne tel qu'il tourne maintenant (un modèle que son connecteur n'offre plus
+  passe à celui qui le remplace là), et un modèle passé à côté de lui garde, sur le connecteur du préréglage,
+  l'effort et la vitesse du préréglage là où ce modèle les prend, comme `run -p -m` (`CONNECTORS.md` §6.13) ; un
+  agent dont la règle ne trouve rien part du choix de l'appelant. Un effort
   que le modèle ne prend pas n'est pas passé. L'utilisateur peut fixer un modèle (pris tant que son connecteur
   peut prendre un appel et l'offre), changer l'effort, le mode, la note, ou le masquer aux agents ; seul ce qui
   diffère s'écrit (`[[agent]]`), rien tant qu'aucun n'a changé. Le paramètre `agent` change la description fixe de

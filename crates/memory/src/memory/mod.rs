@@ -354,6 +354,11 @@ impl Memory {
             st.open += recs.len() as u64 - whole;
             st.count += whole;
             for i in first..st.count {
+                // A message of this push says its side itself: never read back from the disk.
+                if i >= base.max(st.behind) {
+                    let side = usize::from(recs[(i - base) as usize].imported);
+                    st.sides.insert(i, side);
+                }
                 st.ready(Part::leaf(i), true);
             }
             // The chat's first message since an import: the import's summaries start now.

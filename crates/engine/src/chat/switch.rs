@@ -21,7 +21,7 @@ pub use policy::{LINE, Strategy};
 
 use crate::config::{Config, ConnectorKind};
 use crate::connect::{self, Offering};
-use crate::conversations::now_ms;
+use crate::limits::now_ms;
 use crate::{EngineEvent, Inner};
 
 /// The pick for this turn: the conversation's, unless the automatic switch moves it (`policy`).
@@ -407,12 +407,15 @@ pub(crate) fn moved(inner: &Inner, cfg: &Config, pick: &Pick, to: &str) -> Optio
     if model.is_empty() {
         return None;
     }
-    Some(Pick {
+    Some(o.taken(Pick {
+        // Owned: the moved pick names its connector.
         connector: to.to_string(),
-        effort: pick.effort.clone().filter(|e| o.takes_effort(&model, e)),
-        speed: pick.speed.clone().filter(|s| o.takes_speed(&model, s)),
+        // Cloned: the moved pick keeps what the conversation chose where its model takes it
+        // (two short words at most).
+        effort: pick.effort.clone(),
+        speed: pick.speed.clone(),
         model,
-    })
+    }))
 }
 
 /// The conversation moves to connector `to`, on the pick that stands for its own there

@@ -63,6 +63,8 @@ pub(crate) struct GitLocks {
     drafts: parking_lot::Mutex<HashMap<PathBuf, (u64, CancellationToken)>>,
     /// The pull request being written in each folder (`forge::write`), to stop it.
     pub(crate) pr_drafts: parking_lot::Mutex<HashMap<PathBuf, (u64, CancellationToken)>>,
+    /// The conflicts being resolved, by repository (`root`): one resolution at a time in a
+    /// repository, whichever of its folders asked.
     resolving: parking_lot::Mutex<HashMap<PathBuf, (u64, CancellationToken)>>,
     /// Each repository's sync with no gesture, by its top (`sync`).
     pub(crate) syncs: parking_lot::Mutex<HashMap<PathBuf, crate::git_sync::State>>,
@@ -76,14 +78,35 @@ pub(crate) struct GitLocks {
 }
 
 impl GitLocks {
-    pub(crate) fn of(&self, folder: &Path) -> Arc<tokio::sync::Mutex<()>> {
-        // Owned: the map keys the repository (or the folder, until a look found it).
-        let key = self
-            .roots
+    /// The repository `folder` is in, as a look found it (the folder itself, until one did).
+    pub(crate) fn root(&self, folder: &Path) -> PathBuf {
+        // Owned: the maps key the repository past the call.
+        self.roots
             .lock()
             .get(folder)
             .cloned()
-            .unwrap_or_else(|| folder.to_path_buf());
+            .unwrap_or_else(|| folder.to_path_buf())
+    }
+
+    /// The folders a look found in the repository at `root` (`root` itself among them when a
+    /// look found none): what the git panel of each shows of the repository's sync.
+    pub(crate) fn folders_in(&self, root: &Path) -> Vec<PathBuf> {
+        // Copied out of the lock: a few folders, once an update.
+        let mut folders: Vec<PathBuf> = self
+            .roots
+            .lock()
+            .iter()
+            .filter(|(_, r)| r.as_path() == root)
+            .map(|(f, _)| f.clone())
+            .collect();
+        if folders.is_empty() {
+            folders.push(root.to_path_buf());
+        }
+        folders
+    }
+
+    pub(crate) fn of(&self, folder: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let key = self.root(folder);
         // Shared: whoever takes the lock holds the same one.
         Arc::clone(self.locks.lock().entry(key).or_default())
     }
@@ -157,40 +180,48 @@ impl GitLocks {
         }
     }
 
-    /// Conflicts start being resolved in `folder`: the resolution before stops. Answers its
-    /// number, for `end_resolving`.
-    pub(crate) fn start_resolving(&self, folder: &Path, stop: CancellationToken) -> u64 {
+    /// Conflicts start being resolved in `folder`'s repository: the resolution before stops.
+    /// Answers it, for `end_resolving`: its number, and the repository it is keyed under now (a
+    /// look may find the folder in another repository meanwhile, one made inside it).
+    pub(crate) fn start_resolving(&self, folder: &Path, stop: CancellationToken) -> Resolution {
         let at = self.next.fetch_add(1, Ordering::Relaxed);
-        // Owned: the map keys the folder past this call.
-        if let Some((_, old)) = self
-            .resolving
-            .lock()
-            .insert(folder.to_path_buf(), (at, stop))
-        {
+        let key = self.root(folder);
+        // Cloned: the map and the resolution each keep the repository's path.
+        if let Some((_, old)) = self.resolving.lock().insert(key.clone(), (at, stop)) {
             old.cancel();
         }
-        at
+        Resolution { key, at }
     }
 
-    /// Whether conflicts are being resolved in `folder` (the panel's resolution, or a sync's).
+    /// Whether conflicts are being resolved in `folder`'s repository (the panel's resolution,
+    /// from any of its folders, or a sync's).
     pub(crate) fn resolving_in(&self, folder: &Path) -> bool {
-        self.resolving.lock().contains_key(folder)
+        let key = self.root(folder);
+        self.resolving.lock().contains_key(&key)
     }
 
-    /// Stops the resolution running in `folder`.
+    /// Stops the resolution running in `folder`'s repository.
     pub(crate) fn stop_resolving(&self, folder: &Path) {
-        if let Some((_, old)) = self.resolving.lock().remove(folder) {
+        let key = self.root(folder);
+        if let Some((_, old)) = self.resolving.lock().remove(&key) {
             old.cancel();
         }
     }
 
-    /// Resolution `at` ended: forgotten, unless another one took its place.
-    pub(crate) fn end_resolving(&self, folder: &Path, at: u64) {
+    /// Resolution `r` ended: forgotten under the key it started with, unless another one took
+    /// its place.
+    pub(crate) fn end_resolving(&self, r: &Resolution) {
         let mut resolving = self.resolving.lock();
-        if resolving.get(folder).is_some_and(|(n, _)| *n == at) {
-            resolving.remove(folder);
+        if resolving.get(&r.key).is_some_and(|(n, _)| *n == r.at) {
+            resolving.remove(&r.key);
         }
     }
+}
+
+/// A resolution at work: the repository it is keyed under, and its number.
+pub(crate) struct Resolution {
+    key: PathBuf,
+    pub(crate) at: u64,
 }
 
 impl Engine {
@@ -280,7 +311,7 @@ impl Engine {
                     {
                         inner.sync_undone(&s.root);
                         let end = std::sync::Arc::new(crate::git_sync::SyncEnd::undone());
-                        inner.tell_synced(&folder, &s.root, &end);
+                        inner.tell_synced(&s.root, &end);
                     }
                     inner.sync_seen(&folder, &seen);
                     if asked {
@@ -458,6 +489,21 @@ mod tests {
         assert_eq!(texts[2], "plain");
     }
     use crate::config::Paths;
+
+    /// A resolution ends under the repository it started in, even when a look found its folder
+    /// in another meanwhile (one made inside it): the first repository is never left resolving,
+    /// which would hold its sync for good.
+    #[test]
+    fn a_resolution_ends_where_it_started() {
+        let locks = GitLocks::default();
+        let (folder, first, inner) = (Path::new("D:/r/app"), Path::new("D:/r"), Path::new("D:/r/app"));
+        locks.root_of(folder, first);
+        let r = locks.start_resolving(folder, CancellationToken::new());
+        assert!(locks.resolving_in(first));
+        locks.root_of(folder, inner);
+        locks.end_resolving(&r);
+        assert!(!locks.resolving_in(first));
+    }
 
     #[test]
     fn folders_are_added_once_removed_and_carried_over() {

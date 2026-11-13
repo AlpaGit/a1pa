@@ -57,13 +57,17 @@ async fn play(chat: Vec<Turn>, scale: u32, goal: Goal) -> Measured {
 
 /// `play`, the provider's entries living `ttl` past their last read.
 async fn play_lasting(chat: Vec<Turn>, scale: u32, goal: Goal, ttl: Duration) -> Measured {
+    play_on(chat, scale, goal, Anthropic::lasting(scale, ttl)).await
+}
+
+/// `play`, against `fake`.
+async fn play_on(chat: Vec<Turn>, scale: u32, goal: Goal, fake: Arc<Anthropic>) -> Measured {
     let rounds = match goal {
         Goal::Rounds(n) => n,
         _ => 0,
     };
     let goal = goal == Goal::EveryTurn;
     let dir = tempfile::tempdir().unwrap();
-    let fake = Anthropic::lasting(scale, ttl);
     let f = fake.clone();
     let factory: alpaa_engine::Factory =
         Arc::new(move |_: &ConnectorConfig, _: &alpaa_engine::Build| {
@@ -406,6 +410,43 @@ async fn cache_kept_twelve_hours() {
         &pauses,
     )
     .await;
+}
+
+/// The browser's three tools (`alpaa_engine::browser::tools`) added to every turn's, against the
+/// same chat without them, the turns' tools counted by their bytes in the prefix: what the turns
+/// and the compactions read, and what the turns' prefixes cost (docs/MEMORY.md §7, the deviation
+/// measured before the user decides): `cargo test --workspace --test it --
+/// cache_with_browser_tools --ignored --nocapture`
+#[tokio::test(start_paused = true)]
+#[ignore = "a measure, run by hand"]
+async fn cache_with_browser_tools() {
+    let browser = serde_json::to_string(
+        &alpaa_engine::browser::tools::specs()
+            .iter()
+            .map(|t| serde_json::json!({ "name": t.name, "description": t.description, "input_schema": t.schema }))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    println!("the browser's definitions: {} bytes", browser.len());
+    let mut runs = Vec::new();
+    for more in [String::new(), browser] {
+        let fake = Anthropic::with_tools(1, fake::TTL, Some(more));
+        runs.push(play_on(synthetic(3_000), 1, Goal::None, fake).await);
+    }
+    for (what, before, after) in [
+        ("turns", runs[0].turns, runs[1].turns),
+        ("compactions", runs[0].compactions, runs[1].compactions),
+    ] {
+        println!(
+            "{what}: {:.2} % read from the cache without the browser's tools, {:.2} % with them; \
+             written {} KB then {} KB; the prefixes cost {:.4} times as much (a read at 0.1)",
+            100.0 * before.share(),
+            100.0 * after.share(),
+            before.write / 1000,
+            after.write / 1000,
+            after.cost(0.1, 1.25) / before.cost(0.1, 1.25)
+        );
+    }
 }
 
 /// What a prefix costs on a provider, in units of an uncached byte.

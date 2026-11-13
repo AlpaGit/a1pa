@@ -912,7 +912,9 @@ ou de modèle sur place, et si rien n'est fait, la file repart toute seule quand
   sur macOS et Linux : un portable refermé pendant une réinitialisation repart au plus 10 s après son réveil. Une
   horloge reculée (correction, réglage à la main) n'allonge rien : l'attente finit aussi quand sa durée est passée
   sur l'horloge monotone. Les nouveaux essais propres aux connecteurs et les reprises de la mémoire, courts, restent
-  sur l'horloge monotone.
+  sur l'horloge monotone. Les limites, leurs fenêtres et ces réveils lisent une seule heure (`limits::now_ms`) :
+  dans un processus de test, elle suit l'horloge en pause du runtime, si bien qu'un test d'une limite attend sa
+  réinitialisation sur cette horloge simulée, jamais en temps réel.
 - **Saturation** : « Selected model is at capacity », « Overloaded », « The server is busy », « high demand »,
   « high load », « temporarily unavailable », « Server is temporarily limiting requests (not your usage limit) »,
   « try again later »… est passagère, même avec un statut 4xx : un tour ne finit jamais en échec pour ça, il est
@@ -1857,8 +1859,9 @@ Chaque CLI et chaque agent qu'a1pa lance pour le travail d'une conversation (Cla
 dans son environnement `A1PA_CONVERSATION` (l'id de la conversation) et `A1PA_CLI` (le programme de la ligne de
 commande, quand il est à côté de celui qui tourne) : un `run` tapé dans son shell lance un **enfant** de sa conversation
 par le chemin de `start_chat` (ses dossiers, jamais un mode plus libre, l'agent ou le préréglage nommé par `-p`,
-un agent masqué aux agents refusé, et le modèle nommé par `-m`, qui l'emporte), rend aussitôt l'id de l'enfant et dit sur la sortie d'erreur, dans les mots de l'outil,
-que son rapport lui reviendra comme celui de tout enfant ; un `send` part comme `message_chat` et le dit de même ; un
+un agent masqué aux agents refusé, et le modèle nommé par `-m`, qui l'emporte et garde l'effort et la vitesse du
+préréglage comme pour une personne), rend aussitôt l'id de l'enfant et dit sur la sortie d'erreur, dans les mots de
+l'outil, que son rapport lui reviendra comme celui de tout enfant ; un `send` part comme `message_chat` et le dit de même ; un
 `stop` arrête une autre conversation comme `stop_chat` (pas la sienne ; celle qu'il arrête le rapporte à sa parente en
 nommant qui l'a arrêtée). Un chat n'a ni l'un ni l'autre. Depuis le shell d'un agent, tout est dit en anglais, comme
 ses outils le disent ; une commande n'y lance jamais d'hôte (son bac à sable pourrait lui cacher celui qui l'a lancé,

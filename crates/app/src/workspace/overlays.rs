@@ -410,7 +410,9 @@ impl Workspace {
             self.dismiss(window, cx);
         } else if self.thread.read(cx).finding() {
             self.thread.update(cx, |t, cx| t.close_find(window, cx));
-        } else if self.git.read(cx).any_resolving(cx) {
+        } else if self.git.read(cx).resolving(cx)
+            || (self.git.read(cx).is_open() && self.git.read(cx).any_resolving(cx))
+        {
             self.git.update(cx, |g, cx| g.stop_resolving(cx));
         } else if self.git.read(cx).writing_message(cx) {
             self.git.update(cx, |g, cx| g.stop_message(cx));

@@ -2,10 +2,11 @@
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
+use std::fmt::Write;
 
 use alpaa_core::{Block, Part};
 
-use crate::text::flat;
+use crate::text::{flat, flat_into};
 
 /// Lines per cache block in a rendered view.
 pub const BLOCK: usize = 4;
@@ -198,24 +199,30 @@ pub fn line(part: Part, text: &str) -> String {
 /// blocks of `BLOCK` lines, the last whole one marked (else the opening one), then the rest with
 /// `</chat>`, unmarked. One mark only.
 pub fn render(texts: &impl Texts, parts: &[Part], end: u64) -> Vec<Block> {
-    let lines: Vec<String> = parts
-        .iter()
-        .filter(|p| p.last() < end)
-        .filter_map(|&p| texts.text(p).map(|t| line(p, t) + "\n"))
-        .collect();
-    let whole = lines.len() / BLOCK;
-    let mut blocks = Vec::with_capacity(whole + 2);
-    blocks.push(Block::new("<chat>\n", whole == 0));
-    for k in 0..whole {
-        blocks.push(Block::new(
-            lines[k * BLOCK..(k + 1) * BLOCK].concat(),
-            k == whole - 1,
-        ));
+    // Allocated: the call's blocks, each line written in its block in place (a view is rendered
+    // at every call; a string per line, then their copy into the block, cost a sixth of the
+    // engine's cache test, docs/MEMORY.md §12.2).
+    let mut blocks = Vec::with_capacity(parts.len() / BLOCK + 2);
+    blocks.push(Block::new("<chat>\n", false));
+    let mut block = String::new();
+    let mut lines = 0;
+    for &p in parts.iter().filter(|p| p.last() < end) {
+        let Some(text) = texts.text(p) else { continue };
+        // A line's head, then its text flattened, as `line` writes it (a write into a string
+        // never fails).
+        block.reserve(text.len() + 24);
+        let _ = write!(block, "{p}|");
+        flat_into(&mut block, text);
+        block.push('\n');
+        lines += 1;
+        if lines % BLOCK == 0 {
+            blocks.push(Block::new(std::mem::take(&mut block), false));
+        }
     }
-    blocks.push(Block::new(
-        lines[whole * BLOCK..].concat() + "</chat>\n",
-        false,
-    ));
+    // The last whole block, else the opening one.
+    blocks[lines / BLOCK].mark = true;
+    block.push_str("</chat>\n");
+    blocks.push(Block::new(block, false));
     blocks
 }
 

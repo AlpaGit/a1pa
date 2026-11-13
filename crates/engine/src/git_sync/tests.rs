@@ -87,7 +87,7 @@ fn engine(rt: &tokio::runtime::Runtime, dir: &Path) -> (Engine, UnboundedReceive
 
 /// Git in `dir`, to its end; None where git is missing (the test is skipped) or it failed.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    std::process::Command::new("git")
+    alpaa_git::blocking_command()
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -118,8 +118,23 @@ fn configure(dir: &Path) -> Option<()> {
 
 /// A bare remote in `dir/remote.git`, `dir/work` on `main` following it with `a.txt` and
 /// `logo.png` pushed, and someone else's change to both pushed since from `dir/other`: `work`
-/// then changes them its own way (not committed yet).
+/// then changes them its own way (not committed yet). Made by git once per test binary, then
+/// written as files for each test (`tempfile::Tree`); None without git.
 fn apart(dir: &Path) -> Option<std::path::PathBuf> {
+    static MADE: std::sync::OnceLock<Option<tempfile::Tree>> = std::sync::OnceLock::new();
+    let tree = MADE
+        .get_or_init(|| {
+            let at = tempfile::tempdir().ok()?;
+            make_apart(at.path())?;
+            Some(tempfile::Tree::take(at.path(), at.path()))
+        })
+        .as_ref()?;
+    tree.put(dir, dir);
+    Some(dir.join("work"))
+}
+
+/// What `apart` starts from, made by git in `dir`.
+fn make_apart(dir: &Path) -> Option<()> {
     let (remote, work, other) = (dir.join("remote.git"), dir.join("work"), dir.join("other"));
     git(
         dir,
@@ -131,6 +146,12 @@ fn apart(dir: &Path) -> Option<std::path::PathBuf> {
             "remote.git",
         ],
     )?;
+    // Git's own upkeep never runs after a push here (a process more each time).
+    let mut bare = std::fs::OpenOptions::new()
+        .append(true)
+        .open(remote.join("config"))
+        .ok()?;
+    std::io::Write::write_all(&mut bare, b"[maintenance]\n\tauto = false\n").ok()?;
     git(dir, &["init", "--quiet", "--initial-branch=main", "work"])?;
     configure(&work)?;
     git(
@@ -154,7 +175,7 @@ fn apart(dir: &Path) -> Option<std::path::PathBuf> {
     git(&other, &["commit", "--quiet", "-am", "theirs"])?;
     git(&other, &["push", "--quiet"])?;
     write(&work, "ours");
-    Some(work)
+    Some(())
 }
 
 /// Waits (20 s at most) until what follows in the engine is done, its git there ended: the
@@ -243,6 +264,7 @@ fn a_commit_is_synced_its_conflicts_settled_and_pushed() {
             published: false,
             resolved: 1,
             both: vec!["logo.png".into()],
+            kept: Vec::new(),
         }
     );
     assert!(end.undo.is_some());
@@ -359,9 +381,26 @@ fn a_hook_that_says_no_goes_back_to_the_agent() {
     settled(&rt, &e, &chat.id);
 }
 
+/// Writes the note of a sync cut short in `work`'s repository (top `root`) halfway through its
+/// merge: the reference HEAD was kept under, and what the merge left (`alpaa_git::record`).
+fn cut_short_at(rt: &tokio::runtime::Runtime, e: &Engine, work: &Path, root: &Path, kept: &str) {
+    let record = rt
+        .block_on(alpaa_git::record(work))
+        .unwrap()
+        .expect("a merge under way");
+    let mut note = kept.as_bytes().to_vec();
+    note.push(b'\n');
+    note.extend(record.to_bytes());
+    let at = e.inner.sync_note(root);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::fs::write(&at, note).unwrap();
+}
+
 /// A sync a1pa's closing cut short in the middle of its merge, conflicts and all: the next look
-/// takes it up again. Nothing stays halfway: the merge is taken back, a file changed meanwhile
-/// kept as it is, and the sync then waits on that change.
+/// takes it up again. Nothing stays halfway and nothing is lost: the merge is taken back, a file
+/// someone changed and staged meanwhile kept as it was (a plain abort would reset it), and the
+/// sync then waits on that change. Cut short again with a conflict resolved by hand, the merge
+/// stays as it is, said, with no Undo, and nothing tries again until the user gives it up.
 #[test]
 fn a_sync_cut_short_is_taken_up_again() {
     let rt = rt();
@@ -379,8 +418,6 @@ fn a_sync_cut_short_is_taken_up_again() {
         git(&work, &["merge", "--quiet", "origin/main"]).is_none(),
         "conflicts"
     );
-    // Someone's editor writes to a file of the branch meanwhile.
-    std::fs::write(work.join("b.txt"), "being written\n").unwrap();
     let (e, mut rx) = engine(&rt, data.path());
     // A conversation in it hears how it ended.
     let chat = e.create_in(vec![work.clone()]);
@@ -389,9 +426,11 @@ fn a_sync_cut_short_is_taken_up_again() {
             .unwrap()
             .trim(),
     );
+    cut_short_at(&rt, &e, &work, &root, &kept);
+    // Someone's editor writes to a file of the branch, staged, meanwhile.
+    std::fs::write(work.join("b.txt"), "being written\n").unwrap();
+    git(&work, &["add", "b.txt"]).unwrap();
     let note = e.inner.sync_note(&root);
-    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
-    std::fs::write(&note, &kept).unwrap();
 
     e.git(work.clone(), None);
     let (end, _) = ended(&rt, &mut rx);
@@ -406,5 +445,41 @@ fn a_sync_cut_short_is_taken_up_again() {
         std::fs::read_to_string(work.join("b.txt")).unwrap(),
         "being written\n"
     );
+    assert_eq!(
+        git(&work, &["diff", "--cached", "--name-only"]).as_deref(),
+        Some("b.txt\n")
+    );
+
+    // Again, a conflict resolved by hand meanwhile: the merge stays. (The staged change goes
+    // first: a merge starts from a clean index. HEAD stays where the sync kept it, so nothing
+    // new waits to go once the merge is given up.)
+    git(&work, &["reset", "--quiet", "--hard"]).unwrap();
+    assert!(git(&work, &["merge", "--quiet", "origin/main"]).is_none());
+    cut_short_at(&rt, &e, &work, &root, &kept);
+    std::fs::write(work.join("a.txt"), "top\nby hand\nbottom\n").unwrap();
+    e.git(work.clone(), None);
+    let (end, _) = ended(&rt, &mut rx);
+    assert_eq!(end.said, SyncSaid::Halfway);
+    assert!(end.undo.is_none(), "an Undo would find it under way");
+    assert!(
+        work.join(".git").join("MERGE_HEAD").exists(),
+        "left as it is"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("a.txt")).unwrap(),
+        "top\nby hand\nbottom\n"
+    );
+    assert!(note.exists(), "still under way");
+    settled(&rt, &e, &chat.id);
+    // Given up by the user: the next look forgets it, and syncs nothing.
+    git(&work, &["merge", "--abort"]).unwrap();
+    e.git(work.clone(), None);
+    rt.block_on(async {
+        let start = std::time::Instant::now();
+        while note.exists() {
+            assert!(start.elapsed() < Duration::from_secs(20), "forgotten");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
     settled(&rt, &e, &chat.id);
 }

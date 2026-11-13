@@ -29,8 +29,9 @@
 #   ellipsis     no GPUI ellipsis (`text_ellipsis()`, `truncate()`, `TextOverflow`) in the crates:
 #                it lays a wider measure out with the runs it cut for a narrower one, and a run
 #                that ends inside a character crashes the app; a line cut with "…" is `OneLine`.
-#   test folders a test's temporary folders come from crates/testdir (AGENTS.md §9): no real
-#                tempfile in a crate's manifest, no `TempDir` made another way.
+#   test folders a test's temporary folders come from crates/testdir (AGENTS.md §9): no package of
+#                the workspace but testdir takes the real tempfile (Cargo.lock), testdir only
+#                among dev-dependencies, no `TempDir` made another way.
 #   web modules  each module the phone's web app imports is preloaded by its page, which the
 #                engine gives its hash (docs/MOBILE.md §2.1).
 #   line endings every text file uses LF alone, never CRLF (rustfmt.toml keeps Rust files there).
@@ -385,25 +386,41 @@ Add-Failure "GPUI ellipsis (use OneLine)" $ellipsis
 # --- Test folders -------------------------------------------------------------------------------
 
 # A test's temporary folders come from the tests' crate (crates/testdir, AGENTS.md §9), which each
-# crate takes as its `tempfile`: never the real tempfile in a manifest, never a `TempDir` made
-# another way. A test that names a folder of the system's own is left to the review: a test may
-# read what a1pa itself puts there. The patterns are put together from parts, so this file does
-# not match itself.
-$madePattern = '\b' + 'TempDir::(new|new_in|with_prefix|with_suffix)\b|\b' + 'tempfile::Builder\b|' + 'tempdir_in\('
-$keyPattern = '(?m)^\s*' + 'tempfile\s*=(?!.*package\s*=\s*"testdir")'
+# crate takes as its `tempfile` among its dev-dependencies: in Cargo.lock, no package of the
+# workspace but testdir depends on the real tempfile; testdir is never a dependency of a1pa
+# itself; no `TempDir` is made another way (each function of its own makes one). A test that names
+# a folder of the system's own is left to the review: a test may read what a1pa itself puts
+# there. The patterns are put together from parts, so this file does not match itself.
+$madePattern = '\b' + 'TempDir::\w+\s*\('
+$realPattern = '"' + 'tempfile( [^"]*)?"'
 $testFolders = New-Object System.Collections.Generic.List[string]
+$lockText = (Read-Text (Join-Path $repo "Cargo.lock")).text
+foreach ($block in ($lockText -split '\[\[package\]\]')) {
+    # A package of the workspace has no source.
+    if ($block -match '(?m)^source = ') { continue }
+    if ($block -notmatch '(?m)^name = "([^"]+)"') { continue }
+    $package = $Matches[1]
+    if ($package -ne "testdir" -and [regex]::IsMatch($block, $realPattern)) {
+        $testFolders.Add("Cargo.lock: $package takes the real tempfile")
+    }
+}
 foreach ($path in $files) {
     $rel = Get-Rel $path
     if (-not $rel.StartsWith("crates/") -or $rel.StartsWith("crates/testdir/")) { continue }
-    $name = [System.IO.Path]::GetFileName($path)
     $read = Read-Text $path
     if ($null -eq $read.text) { continue }
-    if ($name -eq "Cargo.toml") {
-        if ([regex]::IsMatch($read.text, $keyPattern)) { $testFolders.Add("${rel}: tempfile") }
+    if ([System.IO.Path]::GetFileName($path) -eq "Cargo.toml") {
+        $table = ""
+        foreach ($line in ($read.text -split "`n")) {
+            if ($line -match '^\s*\[([^\]]+)\]') { $table = $Matches[1]; continue }
+            if ($line -match ('package\s*=\s*"' + 'testdir"') -and $table -notmatch 'dev-dependencies(\.|$)') {
+                $testFolders.Add("${rel}: testdir outside the dev-dependencies")
+            }
+        }
         continue
     }
     if ([System.IO.Path]::GetExtension($path) -ne ".rs") { continue }
-    if ([regex]::IsMatch($read.text, $madePattern)) { $testFolders.Add("${rel}: a folder made another way") }
+    if ([regex]::IsMatch($read.text, $madePattern)) { $testFolders.Add("${rel}: a TempDir made another way") }
 }
 Add-Failure "test folders (crates/testdir)" $testFolders
 

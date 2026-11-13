@@ -6,10 +6,12 @@
 //! goes by Integrate), never in a repository that is the home folder.
 //!
 //! Conflicts go to the resolver of the panel (`resolve`), and what no model settles is kept
-//! both ways; a model that needs the user, or a file left, takes the integration back: nothing is
-//! left halfway. A hook of the user's that says no goes back to the agent of the conversation, as
-//! the user's message, to fix and commit again. What came of it is one line in every interface
-//! (`said`), and Undo takes it back (`alpaa_git::unsync`).
+//! both ways; a model that needs the user, a file left or the user's Stop takes the integration
+//! back without losing anything written since (`alpaa_git::take_back`), or, where that would
+//! lose something (a conflict resolved by hand) or git refuses, leaves it as it is, said, until
+//! the user finishes it or gives it up. A hook of the user's that says no goes back to the agent
+//! of the conversation, as the user's message, to fix and commit again. What came of it is one
+//! line in every interface (`said`), and Undo takes it back (`alpaa_git::unsync`).
 
 mod run;
 pub mod said;
@@ -21,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use alpaa_core::Pick;
 use alpaa_git::{Head, Op, Probe, Status, Synced};
+use tokio_util::sync::CancellationToken;
 
 use crate::Inner;
 
@@ -67,6 +70,9 @@ pub struct SyncEnd {
     /// The branch and the commit it left HEAD on: its own commits (a merge, an undoing commit)
     /// are no commit of anyone's to sync again.
     pub(crate) left: Option<(String, Box<str>)>,
+    /// Its integration stays under way (`SyncSaid::Halfway`): nothing tries again until a look
+    /// sees the operation gone.
+    pub(crate) parked: bool,
 }
 
 impl SyncEnd {
@@ -83,6 +89,7 @@ impl SyncEnd {
             over: None,
             again: false,
             left: None,
+            parked: false,
         }
     }
 }
@@ -98,6 +105,14 @@ pub(crate) struct State {
     running: bool,
     /// The conversation whose commit it follows: a hook that says no goes back to its agent.
     pub(crate) by: Option<String>,
+    /// Each conversation at work in the repository, and the commit HEAD was on when its turn
+    /// began: one whose turn ends on another made the commit (`by`).
+    starts: Vec<(String, Option<Box<str>>)>,
+    /// The integration of the last sync stays under way, left to the user: nothing tries again
+    /// until a look sees the operation gone.
+    parked: bool,
+    /// What stops the sync at work, at any step (the user's Stop).
+    stop: Option<CancellationToken>,
     /// Not before this (the network was down).
     after: Option<Instant>,
     /// Held by changes to followed files: not before a look sees the tree without them.
@@ -148,15 +163,27 @@ impl Inner {
         let Probe::Repo(s) = probe else { return };
         // The folder's repository, for the lock its actions and its sync share.
         self.git.root_of(folder, &s.root);
-        // A sync a1pa's closing cut short (its integration may be halfway): taken up again.
-        let running = self
+        let (running, parked) = self
             .git
             .syncs
             .lock()
             .get(&s.root)
-            .is_some_and(|st| st.running);
-        if !running && self.cut_short(&s.root).is_some() {
-            self.want_sync(folder, &s.root, None);
+            .map_or((false, false), |st| (st.running, st.parked));
+        if parked {
+            // Left to the user: theirs while it is under way.
+            if s.operation.is_some() {
+                return;
+            }
+            // Finished or given up by the user: nothing is halfway any more, and a commit it
+            // made goes as any other (HEAD gone ahead). The line that said it was left goes.
+            run::forget(&self.sync_note(&s.root));
+            if let Some(st) = self.git.syncs.lock().get_mut(&s.root) {
+                st.parked = false;
+            }
+            self.lifted(&s.root);
+        } else if !running && self.cut_short(&s.root) {
+            // A sync a1pa's closing cut short (its integration may be halfway): taken up again.
+            self.want_sync(folder, &s.root);
             return;
         }
         let (Head::Branch(branch), Some(oid)) = (&s.head, &s.oid) else {
@@ -183,7 +210,7 @@ impl Inner {
         let (folder, root, oid) = (folder.to_path_buf(), s.root.clone(), oid.clone());
         self.rt.spawn(async move {
             if alpaa_git::is_ancestor(&root, &from, &oid).await {
-                task.0.want_sync(&folder, &root, None);
+                task.0.want_sync(&folder, &root);
             }
         });
     }
@@ -206,9 +233,9 @@ impl Inner {
         }
     }
 
-    /// A commit in the repository at `root` (from `folder`) wants a sync, by conversation `by`
-    /// when one made it: it starts when nothing holds it.
-    pub(crate) fn want_sync(self: &Arc<Self>, folder: &Path, root: &Path, by: Option<&str>) {
+    /// A commit in the repository at `root` (from `folder`) wants a sync: it starts when
+    /// nothing holds it.
+    pub(crate) fn want_sync(self: &Arc<Self>, folder: &Path, root: &Path) {
         {
             let mut syncs = self.git.syncs.lock();
             // Owned: the map keys the repository.
@@ -216,10 +243,6 @@ impl Inner {
             st.wanted = true;
             st.after = None;
             st.clean_first = false;
-            if let Some(by) = by {
-                // Owned: the state keeps it past the call.
-                st.by = Some(by.to_string());
-            }
         }
         self.start_sync(folder, root);
     }
@@ -231,9 +254,16 @@ impl Inner {
     pub(crate) fn sync_before_turn(self: &Arc<Self>, id: &str) {
         for folder in self.folders_of(id) {
             if self.git.knows(&folder) {
+                let root = self.git.root(&folder);
+                if let Some(st) = self.git.syncs.lock().get_mut(&root) {
+                    let head = st.head.as_ref().map(|(_, oid)| oid.clone());
+                    st.began(id, head);
+                }
                 continue;
             }
             let task = Task::start(self);
+            // Owned: the task keeps it.
+            let id = id.to_string();
             self.rt.spawn(async move {
                 let inner = &task.0;
                 if !in_own_repo(&folder) {
@@ -248,6 +278,8 @@ impl Inner {
                 inner.git.root_of(&folder, &s.root);
                 let mut syncs = inner.git.syncs.lock();
                 let st = syncs.entry(s.root).or_default();
+                // Cloned: the turn's start and the last look each keep the commit (a short id).
+                st.began(&id, Some(oid.clone()));
                 if st.head.is_none() {
                     st.head = Some((branch, oid));
                 }
@@ -270,10 +302,16 @@ impl Inner {
                     return;
                 }
                 let probe = inner.probe_git(&folder).await;
-                // The latest turn's conversation: a hook's no goes back to its agent.
-                if let Probe::Repo(s) = &probe {
-                    // Owned: the map keys the repository.
-                    inner.git.syncs.lock().entry(s.root.clone()).or_default().by = Some(id);
+                // A turn that ends on another commit than it began on made it: a hook's no goes
+                // back to its agent.
+                if let Probe::Repo(s) = &probe
+                    && let Some(st) = inner.git.syncs.lock().get_mut(&s.root)
+                    && let Some(at) = st.starts.iter().position(|(c, _)| *c == id)
+                {
+                    let (_, began) = st.starts.swap_remove(at);
+                    if began != s.oid {
+                        st.by = Some(id);
+                    }
                 }
                 inner.sync_seen(&folder, &probe);
             });
@@ -285,7 +323,7 @@ impl Inner {
     /// folder): it then waits for the next look or the end of that turn.
     fn start_sync(self: &Arc<Self>, folder: &Path, root: &Path) {
         // One cut short is finished even once turned off: nothing is left halfway.
-        let off = self.sync_off(folder) && self.cut_short(root).is_none();
+        let off = self.sync_off(folder) && !self.cut_short(root);
         if self.copy_at(root).is_some() || is_home(root) || off {
             return;
         }
@@ -341,10 +379,74 @@ impl Inner {
             .join(format!("{print:016x}"))
     }
 
-    /// The reference a sync cut short in the repository at `root` kept HEAD under (empty: none
-    /// yet), when one was cut short.
-    pub(crate) fn cut_short(&self, root: &Path) -> Option<String> {
-        std::fs::read_to_string(self.sync_note(root)).ok()
+    /// Whether a sync of the repository at `root` was cut short (its note is there).
+    pub(crate) fn cut_short(&self, root: &Path) -> bool {
+        self.sync_note(root).exists()
+    }
+
+    /// The Stop of the sync at work in the repository at `root` (None: it ended).
+    pub(super) fn sync_stop(&self, root: &Path, stop: Option<CancellationToken>) {
+        // Owned: the map keys the repository.
+        self.git
+            .syncs
+            .lock()
+            .entry(root.to_path_buf())
+            .or_default()
+            .stop = stop;
+    }
+
+    /// Stops the sync at work in `folder`'s repository, at whatever step: what it integrated is
+    /// taken back.
+    pub(crate) fn stop_sync(&self, folder: &Path) {
+        let root = self.git.root(folder);
+        if let Some(stop) = self
+            .git
+            .syncs
+            .lock()
+            .get(&root)
+            .and_then(|st| st.stop.as_ref())
+        {
+            stop.cancel();
+        }
+    }
+
+    /// The integration left to the user in the repository at `root` is over: the line under the
+    /// composers that said so goes (a sync that did nothing says no line).
+    fn lifted(&self, root: &Path) {
+        let ids = self.in_repo(root);
+        if !ids.is_empty() {
+            self.emit(crate::EngineEvent::Synced {
+                ids,
+                said: said_of(&Synced::default(), 0, &[]),
+            });
+        }
+    }
+
+    /// The conversations that work in the repository at `root`, out of the trash.
+    fn in_repo(&self, root: &Path) -> Vec<String> {
+        // Copied out of the list's lock: the conversations in the repository, a few.
+        self.convs
+            .lock()
+            .iter()
+            .filter(|m| m.trashed.is_none() && m.folders.iter().any(|f| near(f, root)))
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
+    /// Tells the git panel of each folder of the repository at `root` where its sync is.
+    pub(super) fn tell_syncing(&self, root: &Path, syncing: Syncing) {
+        self.tell_repo(root, &crate::git::GitUpdate::Sync(syncing));
+    }
+
+    /// Tells the git panel of each folder of the repository at `root` what changed.
+    pub(super) fn tell_repo(&self, root: &Path, update: &crate::git::GitUpdate) {
+        for folder in self.git.folders_in(root) {
+            let _ = self.events.send(crate::EngineEvent::Git {
+                folder,
+                // Cloned: each folder's event owns it (a step, a look, or a shared end).
+                update: update.clone(),
+            });
+        }
     }
 
     /// Whether a hook's no in the repository at `root`, `words`, may go back to an agent: not
@@ -408,6 +510,7 @@ impl Inner {
             // Owned: the map keys the repository.
             let st = syncs.entry(root.to_path_buf()).or_default();
             st.running = false;
+            st.parked = end.parked;
             if let Some(left) = &end.left {
                 // Cloned: the state keeps where HEAD was left, the outcome its own.
                 st.head = Some(left.clone());
@@ -427,13 +530,9 @@ impl Inner {
             st.wanted && st.after.is_none() && !matches!(end.said, SyncSaid::Changes)
         };
         if end.said.did_nothing() {
-            let _ = self.events.send(crate::EngineEvent::Git {
-                // Owned: the event outlives the folder's borrow.
-                folder: folder.to_path_buf(),
-                update: crate::git::GitUpdate::Sync(Syncing::Idle),
-            });
+            self.tell_syncing(root, Syncing::Idle);
         } else {
-            self.tell_synced(folder, root, &end);
+            self.tell_synced(root, &end);
         }
         if again {
             self.start_sync(folder, root);
@@ -443,21 +542,11 @@ impl Inner {
     /// Tells the panel how the sync ended, and every interface the line, under the composer of
     /// each conversation that works in the repository (a plain push says nothing there: at rest,
     /// nothing shows).
-    pub(crate) fn tell_synced(&self, folder: &Path, root: &Path, end: &Arc<SyncEnd>) {
-        let _ = self.events.send(crate::EngineEvent::Git {
-            // Owned: the event outlives the folder's borrow.
-            folder: folder.to_path_buf(),
-            update: crate::git::GitUpdate::Sync(Syncing::Done(Arc::clone(end))),
-        });
-        // Copied out of the list's lock: the conversations in the repository, a few. Every end is
-        // told, a plain push too: the interfaces take the line said before away for it.
-        let ids: Vec<String> = self
-            .convs
-            .lock()
-            .iter()
-            .filter(|m| m.trashed.is_none() && m.folders.iter().any(|f| near(f, root)))
-            .map(|m| m.id.clone())
-            .collect();
+    pub(crate) fn tell_synced(&self, root: &Path, end: &Arc<SyncEnd>) {
+        self.tell_syncing(root, Syncing::Done(Arc::clone(end)));
+        // Every end is told, a plain push too: the interfaces take the line said before away for
+        // it.
+        let ids = self.in_repo(root);
         if !ids.is_empty() {
             self.emit(crate::EngineEvent::Synced {
                 ids,
@@ -471,9 +560,7 @@ impl Inner {
 /// Whether `root` is the user's home folder (their dotfiles kept in git): never pushed by
 /// itself. Compared part by part: git writes `C:/x` where Windows writes `C:\x`.
 pub fn is_home(root: &Path) -> bool {
-    directories::BaseDirs::new().is_some_and(|b| {
-        crate::copies::within(root, b.home_dir()).is_some_and(|rest| rest.as_os_str().is_empty())
-    })
+    directories::BaseDirs::new().is_some_and(|b| crate::copies::same_place(root, b.home_dir()))
 }
 
 /// Whether `folder` lies in a repository that may sync by itself, as far as its files say with
@@ -492,6 +579,15 @@ fn near(f: &Path, root: &Path) -> bool {
     crate::copies::within(f, root).is_some() || crate::copies::within(root, f).is_some()
 }
 
+impl State {
+    /// The turn of conversation `id` began with HEAD on `head`.
+    fn began(&mut self, id: &str, head: Option<Box<str>>) {
+        self.starts.retain(|(c, _)| c != id);
+        // Owned: the state keeps it until the turn ends.
+        self.starts.push((id.to_string(), head));
+    }
+}
+
 /// What a sync that ended in `done` came to, said.
 fn said_of(done: &Synced, resolved: usize, both: &[(String, Option<String>)]) -> SyncSaid {
     match done.held {
@@ -499,6 +595,7 @@ fn said_of(done: &Synced, resolved: usize, both: &[(String, Option<String>)]) ->
         Some(alpaa_git::Held::Rewritten) => return SyncSaid::Rewritten,
         Some(alpaa_git::Held::Signs) => return SyncSaid::Signs,
         Some(alpaa_git::Held::Unusual) => return SyncSaid::Unusual,
+        Some(alpaa_git::Held::Markers) => return SyncSaid::Markers,
         None => {}
     }
     SyncSaid::Synced {
@@ -506,8 +603,18 @@ fn said_of(done: &Synced, resolved: usize, both: &[(String, Option<String>)]) ->
         pushed: done.pushed,
         published: done.published,
         resolved,
-        // Owned: the line names them, past the outcome's borrow.
-        both: both.iter().map(|(p, _)| p.clone()).collect(),
+        // Owned: the line names them, past the outcome's borrow; kept both ways, or kept as the
+        // side that did not delete them had them.
+        both: both
+            .iter()
+            .filter(|(_, beside)| beside.is_some())
+            .map(|(p, _)| p.clone())
+            .collect(),
+        kept: both
+            .iter()
+            .filter(|(_, beside)| beside.is_none())
+            .map(|(p, _)| p.clone())
+            .collect(),
     }
 }
 

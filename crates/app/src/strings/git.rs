@@ -17,6 +17,7 @@ alpaa_engine::texts! {
     git_committing { fr: "Validation…", en: "Committing…" }
     git_pushing { fr: "Envoi…", en: "Pushing…" }
     git_pulling { fr: "Récupération…", en: "Pulling…" }
+    git_integrating { fr: "Intégration…", en: "Integrating…" }
     /// The palette's entry.
     git_write_palette { fr: "Générer le message de commit", en: "Generate the commit message" }
     git_write_no_connector {

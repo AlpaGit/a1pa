@@ -82,7 +82,7 @@ fn pick(connector: &str, model: &str) -> Pick {
 /// A repository with one commit and a change waiting; None without git.
 fn repo(dir: &Path) -> Option<()> {
     let git = |args: &[&str]| {
-        std::process::Command::new("git")
+        alpaa_git::blocking_command()
             .arg("-C")
             .arg(dir)
             .args(args)

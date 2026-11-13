@@ -16,7 +16,7 @@ pub(super) fn rt() -> tokio::runtime::Runtime {
 pub(super) fn has_git() -> bool {
     static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HAS.get_or_init(|| {
-        std::process::Command::new("git")
+        crate::run::blocking_command()
             .arg("--version")
             .output()
             .is_ok()
@@ -121,76 +121,6 @@ pub(super) async fn empty_repo(path: &Path) -> bool {
     true
 }
 
-/// A folder's directories and files, read once: a fixture git made once per test binary, written
-/// again for each test that starts from it (a git process costs tens of milliseconds, a file a
-/// fraction of one). Where the folder it was made in shows in a git config, it is marked, and
-/// written back as the new folder.
-struct Snapshot(Vec<(PathBuf, Option<Vec<u8>>)>);
-
-/// The forms a folder takes in a git config: escaped as git writes a Windows path, with forward
-/// slashes as the tests write it, and as it is.
-fn forms(base: &Path) -> [(String, &'static str); 3] {
-    let raw = base.to_string_lossy();
-    [
-        (raw.replace('\\', "\\\\"), "{base-escaped}"),
-        (raw.replace('\\', "/"), "{base-slashed}"),
-        (raw.into_owned(), "{base}"),
-    ]
-}
-
-impl Snapshot {
-    /// What `root` holds, its git configs marked where `base` shows. Git's sample hooks are left
-    /// out: they never run.
-    fn take(root: &Path, base: &Path) -> Snapshot {
-        let mut out = Vec::new();
-        let mut todo = vec![root.to_path_buf()];
-        while let Some(dir) = todo.pop() {
-            for entry in std::fs::read_dir(&dir).expect("read_dir") {
-                let path = entry.expect("entry").path();
-                let rel = path.strip_prefix(root).expect("inside").to_path_buf();
-                if path.is_dir() {
-                    out.push((rel, None));
-                    todo.push(path);
-                } else if path.extension().is_none_or(|e| e != "sample") {
-                    let mut bytes = std::fs::read(&path).expect("read");
-                    if path.file_name().is_some_and(|n| n == "config") {
-                        let mut text = String::from_utf8(bytes).expect("a config is text");
-                        for (form, mark) in forms(base) {
-                            text = text.replace(&form, mark);
-                        }
-                        bytes = text.into_bytes();
-                    }
-                    out.push((rel, Some(bytes)));
-                }
-            }
-        }
-        // Parents before what they hold.
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        Snapshot(out)
-    }
-
-    /// Writes it into `root`, `base` where its configs name the folder they were made in.
-    fn put(&self, root: &Path, base: &Path) {
-        std::fs::create_dir_all(root).expect("dir");
-        for (rel, bytes) in &self.0 {
-            let path = root.join(rel);
-            let Some(bytes) = bytes else {
-                std::fs::create_dir_all(&path).expect("dir");
-                continue;
-            };
-            if path.file_name().is_some_and(|n| n == "config") {
-                let mut text = String::from_utf8_lossy(bytes).into_owned();
-                for (form, mark) in forms(base) {
-                    text = text.replace(mark, &form);
-                }
-                std::fs::write(&path, text).expect("write");
-            } else {
-                std::fs::write(&path, bytes).expect("write");
-            }
-        }
-    }
-}
-
 /// Git run to its end, outside any runtime (the fixtures are made once, by whichever test needs
 /// them first).
 fn git_now(dir: &Path, args: &[&str]) {
@@ -208,15 +138,15 @@ fn git_now(dir: &Path, args: &[&str]) {
 /// The repositories the tests start from, made by git once per test binary.
 struct Fixtures {
     /// A repository with no commit yet, on branch `main`.
-    empty: Snapshot,
+    empty: tempfile::Tree,
     /// One commit, an identity of its own, on branch `main`.
-    repo: Snapshot,
+    repo: tempfile::Tree,
     /// `work`, that repository, with a bare `remote.git` as its `origin`, nothing pushed yet.
-    remote: Snapshot,
+    remote: tempfile::Tree,
     /// The same once `main` went to the remote, and follows it.
-    published: Snapshot,
+    published: tempfile::Tree,
     /// Another clone of the published remote, with an identity of its own.
-    other: Snapshot,
+    other: tempfile::Tree,
 }
 
 fn fixtures() -> Option<&'static Fixtures> {
@@ -233,7 +163,7 @@ fn make() -> Fixtures {
     };
     let empty = at("empty");
     git_now(&empty, &["init", "--quiet", "--initial-branch=main"]);
-    let empty = Snapshot::take(&empty, &empty);
+    let empty = tempfile::Tree::take(&empty, &empty);
 
     let repo = at("repo");
     empty.put(&repo, &repo);
@@ -241,7 +171,7 @@ fn make() -> Fixtures {
     std::fs::write(repo.join("a.txt"), "base\n").expect("write");
     git_now(&repo, &["add", "--all"]);
     git_now(&repo, &["commit", "--quiet", "--message", "base"]);
-    let repo = Snapshot::take(&repo, &repo);
+    let repo = tempfile::Tree::take(&repo, &repo);
 
     let base = at("remote");
     repo.put(&base.join("work"), &base.join("work"));
@@ -266,7 +196,7 @@ fn make() -> Fixtures {
             bare_s.replace('\\', "/")
         ),
     );
-    let remote = Snapshot::take(&base, &base);
+    let remote = tempfile::Tree::take(&base, &base);
 
     let base = at("published");
     remote.put(&base, &base);
@@ -275,7 +205,7 @@ fn make() -> Fixtures {
         &work,
         &["push", "--quiet", "--set-upstream", "origin", "main"],
     );
-    let published = Snapshot::take(&base, &base);
+    let published = tempfile::Tree::take(&base, &base);
     let other = base.join("other");
     git_now(
         &base,
@@ -292,7 +222,7 @@ fn make() -> Fixtures {
         repo,
         remote,
         published,
-        other: Snapshot::take(&other, &base),
+        other: tempfile::Tree::take(&other, &base),
     }
 }
 

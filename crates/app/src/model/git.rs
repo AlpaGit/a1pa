@@ -334,6 +334,17 @@ impl Model {
             GitUpdate::Progress(Progress::Phase(p)) => repo.phase = Some(p),
             GitUpdate::Progress(Progress::Line(line)) => repo.said = Some(line),
             GitUpdate::Probe(probe) => {
+                // An integration a sync left to the user, finished or given up since: its line
+                // goes.
+                let over = matches!(&probe, Probe::Repo(st) if st.operation.is_none());
+                if over
+                    && repo
+                        .synced
+                        .as_ref()
+                        .is_some_and(|e| e.said == alpaa_engine::git_sync::SyncSaid::Halfway)
+                {
+                    repo.synced = None;
+                }
                 repo.probe = Some(probe);
                 repo.looks += 1;
             }

@@ -98,6 +98,24 @@ pub fn set_program(program: Option<PathBuf>) {
     *SET.write().unwrap_or_else(|e| e.into_inner()) = runner;
 }
 
+/// The git a1pa runs, with its environment, as a blocking command: for a caller that runs git
+/// itself and waits (a test's setup, before anything of a1pa's runs), at the cost of a1pa's own
+/// commands (under Windows, Git's `git.exe` started directly rather than through its launcher,
+/// which costs a process more).
+pub fn blocking_command() -> std::process::Command {
+    let set = SET.read().unwrap_or_else(|e| e.into_inner());
+    let runner = match set.as_ref() {
+        Some(r) => r,
+        None => ON_PATH.get_or_init(|| runner::runner(None)),
+    };
+    let mut cmd = std::process::Command::new(&runner.exe);
+    if let Some(login) = LOGIN.get() {
+        cmd.envs(login.iter().map(|(k, v)| (k, v)));
+    }
+    cmd.envs(runner.env.iter().map(|(k, v)| (*k, v)));
+    cmd
+}
+
 /// The command for `git -C dir args…`, with its environment.
 pub(crate) fn command(dir: &Path, args: &[&str], mode: Mode) -> Command {
     let set = SET.read().unwrap_or_else(|e| e.into_inner());
@@ -215,6 +233,17 @@ pub enum GitError {
     /// a failure travels in every action's event, kept small.
     #[error("the {} hook said no: {}", .0.hook, .0.words)]
     Hook(Box<HookSaid>),
+    /// An integration of a sync's stays under way, as it is: giving it up would lose what was
+    /// written since (a conflict resolved by hand, a file that could not be read), or git
+    /// refused to give it up (its words).
+    #[error("the integration stays under way{}", .0.as_deref().map(|w| format!(": {w}")).unwrap_or_default())]
+    Stays(Option<String>),
+    /// The user stopped it (a sync), between two steps or while git reached the remote.
+    #[error("stopped")]
+    Stopped,
+    /// What a sync's Undo committed goes with the next sync.
+    #[error("it goes with the next sync")]
+    NextSync,
     /// Git's own words.
     #[error("{0}")]
     Failed(String),

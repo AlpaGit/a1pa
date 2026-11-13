@@ -14,7 +14,7 @@ use alpaa_core::Event;
 
 use crate::config::ConnectorConfig;
 use crate::connect::{PlanLimits, PlanReader};
-use crate::conversations::now_ms;
+use crate::limits::now_ms;
 use crate::{Engine, Inner};
 
 pub(crate) mod cadence;

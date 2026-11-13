@@ -22,6 +22,14 @@ fn a_folder_is_found_within_its_repository_however_its_path_is_written() {
         Some(PathBuf::new())
     );
     assert_eq!(super::within(Path::new(repo), Path::new(sub)), None);
+    // The same folder (the home folder, as git and the system write it), and not its subfolder.
+    let home = if cfg!(windows) {
+        r"c:\Users\me\SHOP"
+    } else {
+        "/home/me/shop"
+    };
+    assert!(super::same_place(Path::new(repo), Path::new(home)));
+    assert!(!super::same_place(Path::new(sub), Path::new(home)));
 }
 use super::setup::{Steps, steps_of};
 
@@ -154,7 +162,7 @@ fn a_left_copy_names_its_repository() {
 /// `git args` in `dir`, quietly; false when it did not go through (the test is skipped without
 /// git).
 fn git(dir: &Path, args: &[&str]) -> bool {
-    std::process::Command::new("git")
+    alpaa_git::blocking_command()
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .current_dir(dir)

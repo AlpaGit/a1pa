@@ -38,6 +38,7 @@ impl GitPanel {
         // A sync at work holds them as well.
         let syncing = Self::syncing_label(repo);
         let blocked = busy.is_some() || resolve.is_some() || syncing.is_some();
+        let under_way = status.operation.is_some() || syncing.is_some();
         let changes = status.changes.len();
         let conflicts = status.conflicts();
         let staged = status.staged();
@@ -198,30 +199,42 @@ impl GitPanel {
                     .as_deref()
                     .and_then(|folder| self.render_resolved(repo, folder, cx)),
             )
-            // What a commit would carry.
-            .child(div().pt(space::S2).child(faint(if changes > 0 {
-                format!("{} ({changes})", s::git_changes())
-            } else {
-                s::git_clean().to_string()
-            })))
-            .child(if changes > 0 {
-                let list = uniform_list(
-                    "git-changes",
-                    changes,
-                    cx.processor(
-                        move |this: &mut GitPanel, range: std::ops::Range<usize>, window, cx| {
-                            let theme = cx.theme();
-                            let Some(Probe::Repo(status)) =
-                                this.model.read(cx).repo().and_then(|r| r.probe.as_ref())
-                            else {
-                                return Vec::new();
-                            };
-                            range
-                                .filter_map(|k| {
-                                    let c = status.changes.get(k)?;
-                                    // The press finds its file by its place in the list: nothing
-                                    // is copied per frame.
-                                    let row = div()
+            // What a commit would carry. While an operation or a sync is under way, it gives way
+            // first in a short panel, its title too (clipped, it may shrink to nothing): the block
+            // that says the operation, its Stop and the main action stay in sight.
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S3)
+                    .when(under_way, |d| d.min_h_0().overflow_hidden())
+                    .child(div().pt(space::S2).child(faint(if changes > 0 {
+                        format!("{} ({changes})", s::git_changes())
+                    } else {
+                        s::git_clean().to_string()
+                    })))
+                    .child(if changes > 0 {
+                        let list = uniform_list(
+                            "git-changes",
+                            changes,
+                            cx.processor(
+                                move |this: &mut GitPanel,
+                                      range: std::ops::Range<usize>,
+                                      window,
+                                      cx| {
+                                    let theme = cx.theme();
+                                    let Some(Probe::Repo(status)) =
+                                        this.model.read(cx).repo().and_then(|r| r.probe.as_ref())
+                                    else {
+                                        return Vec::new();
+                                    };
+                                    range
+                                        .filter_map(|k| {
+                                            let c = status.changes.get(k)?;
+                                            // The press finds its file by its place in the list: nothing
+                                            // is copied per frame.
+                                            let row = div()
                                         .child(change_row(c, theme))
                                         // A click shows the file's lines beside the panel and
                                         // puts the cursor on it: the keys go on from there.
@@ -243,27 +256,31 @@ impl GitPanel {
                                                 },
                                             ),
                                         );
-                                    let row = this.change_cursor_row(k, &c.path, row, window, cx);
-                                    Some(row.into_any_element())
-                                })
-                                .collect::<Vec<_>>()
-                        },
-                    ),
-                )
-                // Shared: the list and the cursor's keys scroll the same list (a handle).
-                .track_scroll(self.changes_scroll.clone())
-                .flex_1()
-                .min_h_0()
-                .into_any_element();
-                // Three rows kept at least (fewer files, as many): what is left to do and the
-                // scripts below give way first when the panel lacks height.
-                self.changes_keys(list, cx)
-                    .min_h(alpaa_ui::size::CONTROL_SM * changes.min(3) as f32)
-                    .into_any_element()
-            } else {
-                // The actions stay at the bottom, where they are when there are changes.
-                div().flex_1().into_any_element()
-            })
+                                            let row =
+                                                this.change_cursor_row(k, &c.path, row, window, cx);
+                                            Some(row.into_any_element())
+                                        })
+                                        .collect::<Vec<_>>()
+                                },
+                            ),
+                        )
+                        // Shared: the list and the cursor's keys scroll the same list (a handle).
+                        .track_scroll(self.changes_scroll.clone())
+                        .flex_1()
+                        .min_h_0()
+                        .into_any_element();
+                        // Three rows kept at least (fewer files, as many): what is left to do and the
+                        // scripts below give way first when the panel lacks height; not while an
+                        // operation or a sync is under way (see above).
+                        let kept = if under_way { 0 } else { changes.min(3) };
+                        self.changes_keys(list, cx)
+                            .min_h(alpaa_ui::size::CONTROL_SM * kept as f32)
+                            .into_any_element()
+                    } else {
+                        // The actions stay at the bottom, where they are when there are changes.
+                        div().flex_1().into_any_element()
+                    }),
+            )
             .child(
                 div()
                     .flex()
@@ -303,10 +320,11 @@ impl GitPanel {
                     // and the line git or a hook last wrote takes that place. A sync's
                     // resolution stops the same way.
                     .children(resolve.and_then(|r| self.render_resolving(r, cx)))
-                    .when(
-                        matches!(repo.syncing, Some(Syncing::Resolving { .. })),
-                        |d| d.child(self.resolve_stop(cx)),
-                    )
+                    .when(self.syncing(cx), |d| {
+                        let escape = matches!(repo.syncing, Some(Syncing::Resolving { .. }));
+                        let stops = self.sync_stoppable(cx);
+                        d.child(self.resolve_stop(said::stop(), escape, stops, cx))
+                    })
                     // The branch's pull request, or why its forge could not be asked; over the
                     // actions, growing upward: the list above it stays where it is.
                     .children(self.render_pr(status, repo, cx))
@@ -341,21 +359,32 @@ impl GitPanel {
                     .into_any_element()
             }),
             Resolving::Done(_) => None,
-            Resolving::Asked | Resolving::File { .. } => Some(self.resolve_stop(cx)),
+            Resolving::Asked | Resolving::File { .. } => {
+                Some(self.resolve_stop(s::git_resolve_stop(), true, true, cx))
+            }
         }
     }
 
-    /// The Stop of a resolution at work (the panel's, or a sync's), at the right over the button.
-    fn resolve_stop(&self, cx: &Context<Self>) -> gpui::AnyElement {
+    /// The Stop of a resolution at work (the panel's), or of a sync at work, at the right over
+    /// the button; Escape shown where it stops it too (a resolution); `stops`: whether it stops
+    /// now (a sync going on with its operation does not, its Stop keeps its place).
+    fn resolve_stop(
+        &self,
+        label: &'static str,
+        escape: bool,
+        stops: bool,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
         div()
             .flex()
             .justify_end()
             .child(
-                Button::new("git-resolve-stop", s::git_resolve_stop())
+                Button::new("git-resolve-stop", label)
                     .ghost()
                     .small()
                     .icon(IconName::Stop)
-                    .shortcut("escape")
+                    .when(escape, |b| b.shortcut("escape"))
+                    .disabled(!stops)
                     .on_click(cx.listener(|this, _, _, cx| this.stop_resolving(cx))),
             )
             .into_any_element()

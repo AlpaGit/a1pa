@@ -237,10 +237,24 @@ fn moment(entries: &mut Vec<Entry>, model: &Model, undoable: bool, versions: (bo
             repo.syncing,
             Some(alpaa_engine::git_sync::Syncing::Resolving { .. })
         );
-        if repo.resolve.as_ref().is_some_and(crate::model::resolving) || sync_resolves {
+        let sync_works = matches!(
+            repo.syncing,
+            Some(alpaa_engine::git_sync::Syncing::Phase(
+                alpaa_engine::git::Phase::Pulling | alpaa_engine::git::Phase::Pushing
+            ))
+        );
+        if repo.resolve.as_ref().is_some_and(crate::model::resolving) {
             entries.push(action(
                 IconName::Square,
                 s::git_resolve_stop(),
+                None,
+                StopResolving,
+            ));
+        } else if sync_resolves || sync_works {
+            // A sync at work stops whole, at the step it is at.
+            entries.push(action(
+                IconName::Square,
+                alpaa_engine::git_sync::said::stop(),
                 None,
                 StopResolving,
             ));

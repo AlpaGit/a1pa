@@ -111,38 +111,48 @@ fn renames_removals_and_a_gone_connector() {
     assert_eq!(meta(&e, &id).pick, Some(pick("low")));
 }
 
-/// A run of the command line chooses for the conversation it makes, never for new ones: the
-/// model named on the line, which keeps a preset's effort on the preset's connector (not a speed
-/// it does not take), and the preset's mode; the model alone, without a preset.
+/// A run of the command line chooses for the conversation it makes, never for new ones, a
+/// person's and an agent's from its shell alike: the model named on the line keeps a preset's
+/// effort and speed on the preset's connector where that model takes them (not the preset
+/// model's speed on one that does not take it), with the preset's mode; the model alone, without
+/// a preset.
 #[test]
 fn the_command_line_chooses_for_its_conversation_alone() {
-    let (_rt, _dir, e) = engine();
+    let (rt, _dir, e) = engine();
     let from = e.create().id;
-    let unheard = Pick {
-        speed: Some("unheard".into()),
+    let fast = Pick {
+        speed: Some(alpaa_core::FAST.into()),
         ..pick("high")
     };
-    e.set_pick(&from, unheard);
+    e.set_pick(&from, fast.clone());
     e.set_mode(&from, Some(Mode::Plan));
     let name = e.save_preset(Some(&from)).unwrap();
     e.set_pick(&from, pick("low"));
-    let line = Pick {
-        model: demo::LIMITED.into(),
+    // Freer than the preset: an agent's child in Plan has it from the preset alone.
+    e.set_mode(&from, Some(Mode::Auto));
+    let line = |model: &str| Pick {
+        model: model.into(),
         effort: None,
         ..pick("low")
     };
-
-    let as_preset = e.create().id;
-    e.cli_pick(&as_preset, Some(&name), Some(line.clone()));
-    let m = meta(&e, &as_preset);
-    let kept = Pick {
+    let high = Pick {
         effort: Some("high".into()),
-        ..line.clone()
+        ..line(demo::LIMITED)
     };
-    assert_eq!((m.pick, m.mode), (Some(kept), Some(Mode::Plan)));
+
+    for (on, kept) in [(line(demo::MODEL), fast), (line(demo::LIMITED), high)] {
+        let person = e.create().id;
+        e.cli_pick(&person, Some(&name), Some(on.clone()));
+        let child = e.cli_child(&from, "x", Vec::new(), Some(on), Some(name.clone()));
+        let agents = rt.block_on(child).unwrap().id;
+        for id in [person, agents] {
+            let m = meta(&e, &id);
+            assert_eq!((m.pick, m.mode), (Some(kept.clone()), Some(Mode::Plan)));
+        }
+    }
     let alone = e.create().id;
-    e.cli_pick(&alone, None, Some(line.clone()));
-    assert_eq!(meta(&e, &alone).pick, Some(line));
+    e.cli_pick(&alone, None, Some(line(demo::LIMITED)));
+    assert_eq!(meta(&e, &alone).pick, Some(line(demo::LIMITED)));
     assert_eq!(e.config().default_pick, Some(pick("low")));
 }
 

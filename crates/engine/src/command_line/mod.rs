@@ -143,9 +143,10 @@ pub(crate) fn shown(line: &str) -> std::borrow::Cow<'_, str> {
 
 impl Inner {
     /// What a `run` asks of a child: its title, its task, and where and on what it runs, as the
-    /// `start_chat` tool takes them; a preset's values in place of the pick when one is named, or
-    /// a ready-made agent as `start_chat`'s `agent` names it (resolved when the child starts).
-    /// Err: no agent nor preset of that name.
+    /// `start_chat` tool takes them; the preset or the ready-made agent named as `start_chat`'s
+    /// `agent` (resolved when the child starts), and a model named on the line beside it, as a
+    /// person's run takes one (for a preset, `Inner::beside`; a ready-made agent's model gives
+    /// way to it, with its own effort). Err: no agent nor preset of that name.
     fn child_input(
         &self,
         text: &str,
@@ -160,43 +161,18 @@ impl Inner {
             let list: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
             input["folders"] = json!(list);
         }
-        // The preset's connector, for its effort: kept only for a model on the same connector.
-        let mut preset_connector = None;
         if let Some(name) = preset {
             let cfg = self.config.read();
-            // One whose connector is gone is never applied, as everywhere.
-            match crate::presets::usable(&cfg).find(|(_, p)| p.name == name) {
-                Some((_, p)) => {
-                    // Copied: compared with a model named on the line.
-                    preset_connector = Some(p.connector.clone());
-                    input["connector"] = json!(p.connector);
-                    input["model"] = json!(p.model);
-                    if let Some(e) = &p.effort {
-                        input["effort"] = json!(e);
-                    }
-                    if let Some(m) = p.mode {
-                        input["mode"] = json!(m);
-                    }
-                }
-                // A ready-made agent the agents see, or a preset whatever its case: the child
-                // starts as `start_chat` starts one, its connector and model rule resolved then.
-                None if crate::ready::Agent::named(name)
-                    .is_some_and(|a| crate::ready::shown(&cfg, a))
-                    || crate::presets::named(&cfg, name, false).is_some() =>
-                {
-                    input["agent"] = json!(name);
-                }
-                None => return Err(no_agent(&cfg, name)),
+            // A preset whatever its case (its exact name first when the child starts), or a
+            // ready-made agent the agents see; one whose connector is gone, never.
+            let known = crate::presets::named(&cfg, name, false).is_some()
+                || crate::ready::Agent::named(name).is_some_and(|a| crate::ready::shown(&cfg, a));
+            if !known {
+                return Err(no_agent(&cfg, name));
             }
+            input["agent"] = json!(name);
         }
-        // A model named on the line wins over the preset's; the preset's effort stays only on
-        // its own connector (another model may not offer it).
         if let Some(p) = pick {
-            if preset_connector.as_deref() != Some(p.connector.as_str())
-                && let Some(map) = input.as_object_mut()
-            {
-                map.remove("effort");
-            }
             input["connector"] = json!(p.connector);
             input["model"] = json!(p.model);
             if let Some(e) = &p.effort {

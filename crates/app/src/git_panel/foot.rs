@@ -10,8 +10,8 @@
 
 use alpaa_ui::{ActiveTheme, size, space};
 use gpui::{
-    App, Context, InteractiveElement, IntoElement, ParentElement, ScrollHandle, ScrollWheelEvent,
-    StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder, px,
+    App, Bounds, Context, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+    ScrollWheelEvent, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px,
 };
 
 use super::GitPanel;
@@ -30,6 +30,8 @@ pub(super) struct Scrolls {
 pub(super) enum FootBlock {
     Unfinished,
     Heavy,
+    /// How the last sync ended (its buttons): the column's last block.
+    Synced,
 }
 
 impl GitPanel {
@@ -59,25 +61,45 @@ impl GitPanel {
         if foot.offset().y <= px(0.5) - foot.max_offset().height {
             foot.scroll_to_bottom();
         }
-        let (y, most) = (foot.offset().y, foot.max_offset().height);
-        let (above, below) = (y < px(-0.5), y > px(0.5) - most);
         let bg = cx.theme().bg_sidebar;
+        // Shared: the fades read the column's scroll once it is laid out (a reference to its
+        // state).
+        let handle = foot.clone();
         // A fade over an edge of the column with more past it: from the panel's own ground at
-        // that edge (`angle`, as CSS turns it) to nothing.
-        // Never more than a quarter of the column: a low column keeps most of its room clear.
-        let high = space::S6.min(foot.bounds().size.height / 4.);
-        let fade = |angle: f32| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .h(high)
-                .bg(gpui::linear_gradient(
-                    angle,
-                    gpui::linear_color_stop(bg, 0.),
-                    gpui::linear_color_stop(bg.opacity(0.), 1.),
-                ))
-        };
+        // that edge to nothing, painted once the column is laid out this frame (where it was
+        // held to its bottom, or first grew past its room, the frame before knew nothing of it).
+        let fades = canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                let (y, most) = (handle.offset().y, handle.max_offset().height);
+                // Never more than a quarter of the column: a low column keeps most of its room.
+                let high = space::S6.min(bounds.size.height / 4.);
+                let band = |top: gpui::Pixels| {
+                    Bounds::new(
+                        point(bounds.left(), top),
+                        gpui::size(bounds.size.width, high),
+                    )
+                };
+                // `angle` as CSS turns it: 180 fades downward from the top edge.
+                let fade = |angle: f32| {
+                    gpui::linear_gradient(
+                        angle,
+                        gpui::linear_color_stop(bg, 0.),
+                        gpui::linear_color_stop(bg.opacity(0.), 1.),
+                    )
+                };
+                if y < px(-0.5) {
+                    window.paint_quad(fill(band(bounds.top()), fade(180.)));
+                }
+                if y > px(0.5) - most {
+                    window.paint_quad(fill(band(bounds.bottom() - high), fade(0.)));
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
         Some(
             div()
                 .relative()
@@ -98,8 +120,7 @@ impl GitPanel {
                         .children(blocks.into_iter().map(|b| div().flex_none().child(b))),
                 )
                 // More above, or below: that edge of the column fades out.
-                .when(above, |d| d.child(fade(180.).top_0()))
-                .when(below, |d| d.child(fade(0.).bottom_0()))
+                .child(fades)
                 .into_any_element(),
         )
     }
@@ -142,11 +163,16 @@ impl GitPanel {
     pub(super) fn reveal_foot(&self, block: FootBlock, cx: &Context<Self>) {
         let m = self.model.read(cx);
         let unfinished = m.folder().is_some_and(|f| m.unfinished_in(&f).is_some());
+        let foot = &self.scrolls.foot;
         let k = match block {
             FootBlock::Unfinished => 0,
             FootBlock::Heavy => usize::from(unfinished),
+            // The last block, at the column's bottom.
+            FootBlock::Synced => {
+                foot.scroll_to_bottom();
+                return;
+            }
         };
-        let foot = &self.scrolls.foot;
         let Some(b) = foot.bounds_for_item(k) else {
             return;
         };

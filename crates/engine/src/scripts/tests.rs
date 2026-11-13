@@ -69,7 +69,7 @@ async fn a_project_runs_its_scripts_and_services() {
          [scripts.web]\nrun = \"echo port $A1PA_PORT && sleep 30\"\nservice = true\n",
     )
     .unwrap();
-    let ok = std::process::Command::new("git")
+    let ok = alpaa_git::blocking_command()
         .args(["init", "-q"])
         .current_dir(&repo)
         .status()

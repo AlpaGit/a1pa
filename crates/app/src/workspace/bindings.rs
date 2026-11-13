@@ -261,6 +261,7 @@ impl Workspace {
             }
         }))
         .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_git(window, cx)))
+        .on_action(cx.listener(|this, _: &OpenGit, _, cx| this.set_git(true, cx)))
         .on_action(
             cx.listener(|this, _: &ToggleWorklist, window, cx| this.toggle_worklist(window, cx)),
         )

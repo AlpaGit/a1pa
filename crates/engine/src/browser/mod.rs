@@ -3,15 +3,19 @@
 //! protocol (`cdp`): pages opened, read, clicked, typed into, captured. Nothing runs while no
 //! page is open: the browser starts with the first and ends with the last (AGENTS.md §8).
 
-// TEMP: the rest of item 53: the agents' tools through the local MCP server, the window's panel
-// and its screencast, taking control, the floating preview, the port scanner, profiles, links,
-// the search engine, annotations and recording, the terminal and the phone, the settings, the
-// Chrome downloaded when the machine has none (waits for: the next agents of the list, plan in
-// the Journal of the forty-fifth agent).
+// TEMP: the rest of item 53: the agents' tools (`tools`, defined and measured) answered, then
+// offered to the turns and through the local MCP server (waits for: the user's approval of that
+// deviation of docs/MEMORY.md §7.1, its measure in the Journal of the forty-sixth agent); the
+// window's panel and its screencast, taking control, the floating preview, the port scanner,
+// profiles, links, the search engine, annotations and recording, the terminal and the phone, the
+// settings, the Chrome downloaded when the machine has none (waits for: the next agents of the
+// list, plan in the Journal of the forty-fifth agent).
 
+pub mod answer;
 pub mod cdp;
 pub mod find;
 pub mod launch;
+pub mod tools;
 
 use std::path::{Path, PathBuf};
 

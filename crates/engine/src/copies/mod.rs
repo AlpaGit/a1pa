@@ -366,18 +366,34 @@ async fn prepare_held(inner: &Arc<Inner>, id: &str) -> Result<Vec<StepFailed>, C
 /// within it), read part by part: git writes `C:/x` where Windows writes `C:\x`, and Windows
 /// compares without case.
 pub(crate) fn within(folder: &Path, repo: &Path) -> Option<PathBuf> {
-    let same = |a: &std::path::Component, b: &std::path::Component| match cfg!(windows) {
-        true => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
-        false => a == b,
-    };
     let mut parts = folder.components();
     for r in repo.components() {
-        if !parts.next().is_some_and(|f| same(&f, &r)) {
+        if !parts.next().is_some_and(|f| same_part(&f, &r)) {
             return None;
         }
     }
     // Owned: the subfolder, once.
     Some(parts.as_path().to_path_buf())
+}
+
+/// Whether `a` and `b` name the same folder, part by part: git writes `C:/x` where Windows
+/// writes `C:\x`, and Windows names a folder in any case.
+pub(crate) fn same_place(a: &Path, b: &Path) -> bool {
+    let (mut a, mut b) = (a.components(), b.components());
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) if same_part(&x, &y) => {}
+            _ => return false,
+        }
+    }
+}
+
+fn same_part(a: &std::path::Component, b: &std::path::Component) -> bool {
+    match cfg!(windows) {
+        true => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+        false => a == b,
+    }
 }
 
 /// `folders` as a conversation started from one working in `copy` gets them, and as the recent

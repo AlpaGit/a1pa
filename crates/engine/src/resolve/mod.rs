@@ -114,6 +114,29 @@ pub struct Resolved {
     pub before: Option<String>,
 }
 
+/// What a sync's resolution needs (the panel's has none): the remote's name, for the versions
+/// kept beside (None: nothing is kept both ways), and the record of what its integration left
+/// (`alpaa_git::record`), which each file a1pa writes joins at once, noted with the sync
+/// (`noted`): giving the integration up takes those back and keeps everything else.
+pub(crate) struct ForSync<'a> {
+    pub remote: Option<&'a str>,
+    pub record: &'a mut Option<alpaa_git::Record>,
+    pub noted: &'a (dyn Fn(Option<&alpaa_git::Record>) + Sync),
+    /// Set when someone staged or unstaged a path meanwhile (an agent's turn, the user): the
+    /// operation does not go on, which would commit their work into it, and is given up instead.
+    pub others: &'a std::sync::atomic::AtomicBool,
+}
+
+impl ForSync<'_> {
+    /// a1pa wrote `bytes` at `path` (from the repository's top).
+    fn wrote(&mut self, path: &str, bytes: &[u8]) {
+        if let Some(record) = self.record.as_mut() {
+            record.wrote(path, bytes);
+        }
+        (self.noted)(self.record.as_ref());
+    }
+}
+
 impl Inner {
     /// The models that may resolve conflicts, preferred first: the conversation's own (at its
     /// normal speed), then those of a commit message.
@@ -148,7 +171,8 @@ impl Engine {
     pub fn resolve_conflicts(&self, folder: PathBuf, conversation: Option<String>) -> u64 {
         let stop = CancellationToken::new();
         // A handle on the same token: the folder's map stops it, the task watches it.
-        let at = self.inner.git.start_resolving(&folder, stop.clone());
+        let resolution = self.inner.git.start_resolving(&folder, stop.clone());
+        let at = resolution.at;
         // A share of the engine's state for the task that resolves.
         let inner = Arc::clone(&self.inner);
         self.inner.rt.spawn(async move {
@@ -168,26 +192,29 @@ impl Engine {
                 update: GitUpdate::Probe(probe),
             });
             send(Resolving::Done(Box::new(done)));
-            inner.git.end_resolving(&folder, at);
+            inner.git.end_resolving(&resolution);
         });
         at
     }
 
-    /// Stops the resolution running in `folder`: what is resolved stays (Undo takes it back).
+    /// Stops the resolution running in `folder`'s repository (what is resolved stays: Undo takes
+    /// it back), and a sync at work there, at whatever step (its integration taken back).
     pub fn stop_resolving(&self, folder: &Path) {
         self.inner.git.stop_resolving(folder);
+        self.inner.stop_sync(folder);
     }
 }
 
 /// Keeps the repository, reads its conflicts, has each file resolved in turn, and goes on with
-/// the operation once none is left. For a sync (`both`: the remote's name), a file no model
-/// settles (a binary, one a side deleted, one a model left or refused) is kept both ways
-/// rather than left in conflict.
+/// the operation once none is left. For a sync (`sync`), a file no model settles (a binary, one
+/// a side deleted, one a model left or refused) is kept both ways rather than left in
+/// conflict, each file a1pa writes joins the sync's record, and an operation that stops again
+/// (a rebase on its next commit) is recorded anew.
 pub(crate) async fn resolve(
     inner: &Arc<Inner>,
     folder: &Path,
     conversation: Option<&str>,
-    both: Option<&str>,
+    mut sync: Option<ForSync<'_>>,
     stop: &CancellationToken,
     send: &(impl Fn(Resolving) + Sync),
 ) -> Resolved {
@@ -307,6 +334,9 @@ pub(crate) async fn resolve(
         match written {
             Ok(Written::Added) => {
                 snapshot.wrote(&file.path, fixed.as_bytes());
+                if let Some(s) = sync.as_mut() {
+                    s.wrote(&file.path, fixed.as_bytes());
+                }
                 out.files.push(file.path.clone());
                 out.conflicts += file.blocks.len();
                 match by.iter_mut().find(|(p, _)| *p == pick) {
@@ -316,8 +346,12 @@ pub(crate) async fn resolve(
             }
             Ok(Written::Changed) => out.left.push((file.path.clone(), Left::Changed)),
             Ok(Written::NotAdded(e)) => {
-                // Written all the same: Undo puts back what it held.
+                // Written all the same: Undo puts back what it held, and giving up a sync's
+                // integration takes it back as a1pa's own.
                 snapshot.wrote(&file.path, fixed.as_bytes());
+                if let Some(s) = sync.as_mut() {
+                    s.wrote(&file.path, fixed.as_bytes());
+                }
                 out.left.push((file.path.clone(), Left::Git(e.to_string())));
             }
             Err(alpaa_git::GitError::Conflicts) => {
@@ -329,14 +363,28 @@ pub(crate) async fn resolve(
     // The first of those that resolved the most.
     let most = by.iter().map(|(_, n)| *n).max().unwrap_or(0);
     out.pick = by.into_iter().find(|(_, n)| *n == most).map(|(p, _)| p);
-    if let Some(remote) = both
+    if let Some(s) = sync.as_mut()
+        && let Some(remote) = s.remote
         && !out.stopped
         && out.failure.is_none()
     {
         let _guard = lock.lock().await;
-        keep_left(&conflicts.root, remote, &mut out).await;
+        keep_left(&conflicts.root, remote, &mut out, s).await;
     }
     let settled = !out.files.is_empty() || !out.both.is_empty();
+    let _guard = lock.lock().await;
+    // Their work never goes into a1pa's commit: a path staged by someone else since the record
+    // holds the operation, given up by the sync, which keeps that work.
+    if let Some(s) = sync.as_ref()
+        && let Some(record) = s.record.as_ref()
+        && out.left.is_empty()
+        && settled
+        && !out.stopped
+        && record.staged_by_others(folder).await
+    {
+        s.others.store(true, std::sync::atomic::Ordering::Relaxed);
+        return out;
+    }
     if out.left.is_empty() && settled && !out.stopped {
         send(Resolving::Continuing(None));
         let live = |p: Progress| {
@@ -344,10 +392,17 @@ pub(crate) async fn resolve(
                 send(Resolving::Continuing(Some(line)));
             }
         };
-        let _guard = lock.lock().await;
         // What it moves and leaves is noted (HEAD, branches, files, even when it stops again on
         // the next commit): Undo takes that back too.
         out.continued = Some(snapshot.go_on(folder, &live).await);
+        // Stopped again (a rebase on its next commit, a merge a hook would not commit): what it
+        // left now is the sync's record, taken before anyone else writes.
+        if let Some(s) = sync.as_mut()
+            && let Ok(Some(record)) = alpaa_git::record(folder).await
+        {
+            *s.record = Some(record);
+            (s.noted)(s.record.as_ref());
+        }
     }
     if snapshot.changed() {
         out.undo = Some(Op::Restore(Arc::new(snapshot)));
@@ -356,9 +411,9 @@ pub(crate) async fn resolve(
 }
 
 /// The files left that nothing else settles, kept both ways (`alpaa_git::keep_both`): moved
-/// from `left` to `both`; one that changed since it was read, a model stopped, git's or the
-/// system's refusal, stays left.
-async fn keep_left(root: &Path, remote: &str, out: &mut Resolved) {
+/// from `left` to `both`, both versions a1pa's own writes in the sync's record; one that changed
+/// since it was read, a model stopped, git's or the system's refusal, stays left.
+async fn keep_left(root: &Path, remote: &str, out: &mut Resolved, sync: &mut ForSync<'_>) {
     let left = std::mem::take(&mut out.left);
     for (path, why) in left {
         let undecided = matches!(
@@ -375,7 +430,15 @@ async fn keep_left(root: &Path, remote: &str, out: &mut Resolved) {
             continue;
         }
         match alpaa_git::keep_both(root, &path, remote).await {
-            Ok(beside) => out.both.push((path, beside)),
+            Ok(beside) => {
+                // Read as git wrote them, under the lock: nobody else wrote since.
+                for p in std::iter::once(&path).chain(beside.as_ref()) {
+                    if let Ok(bytes) = std::fs::read(root.join(p)) {
+                        sync.wrote(p, &bytes);
+                    }
+                }
+                out.both.push((path, beside));
+            }
             Err(e) => out.left.push((path, Left::Git(e.to_string()))),
         }
     }

@@ -94,3 +94,32 @@ fn an_accounts_models_are_every_one_it_lists() {
     assert_eq!(bare.speeds("opus"), ["fast"]);
     assert!(bare.speeds("haiku").is_empty());
 }
+
+/// A pick keeps only the effort and the speed its model takes here, whatever model they were
+/// set on: the one filter of a pick moved, a preset's on another model and the last pick's.
+#[test]
+fn a_pick_keeps_what_its_model_takes() {
+    let config = crate::connect::tests::of(ConnectorKind::AnthropicAccount);
+    let all = [
+        told("opus", "claude-opus-5-5", &["low", "max"], &["fast"]),
+        told("sonnet", "claude-sonnet-5-5", &["low"], &[]),
+    ];
+    let o = Offering {
+        config: &config,
+        offered: &all,
+    };
+    let on = |model: &str, effort: &str, speed: &str| Pick {
+        connector: "acct".into(),
+        model: model.into(),
+        effort: Some(effort.into()),
+        speed: Some(speed.into()),
+    };
+    let sonnet = o.taken(on("sonnet", "max", "fast"));
+    assert_eq!((sonnet.effort, sonnet.speed), (None, None));
+    let low = o.taken(on("sonnet", "low", "fast"));
+    assert_eq!((low.effort.as_deref(), low.speed), (Some("low"), None));
+    assert_eq!(
+        o.taken(on("opus", "max", "fast")),
+        on("opus", "max", "fast")
+    );
+}

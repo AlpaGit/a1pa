@@ -6,7 +6,8 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use crate::live::{Live, Phase, Progress, git_live};
+use crate::hooks::How;
+use crate::live::{Live, Phase, Progress};
 use crate::run::{GitError, git};
 use crate::{ChangeKind, HOOKS, LOCAL, Operation, find, status};
 
@@ -380,7 +381,12 @@ pub(crate) async fn continue_in(repo: &crate::Repo, live: Live<'_>) -> Result<()
         None => return Ok(()),
     };
     live(Progress::Phase(Phase::Committing));
-    git_live(root, args, HOOKS, live).await.map(drop)
+    // A hook of the user's that says no is named by git's trace, whatever the words' language.
+    // Never ended halfway: a1pa closing leaves it to finish.
+    let mode = crate::run::Mode::Asked;
+    crate::hooks::traced(root, &repo.git_dir, args, HOOKS, mode, live, How::Settled)
+        .await
+        .map(drop)
 }
 
 #[cfg(test)]

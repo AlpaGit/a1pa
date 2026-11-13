@@ -11,12 +11,19 @@
 //! follows a branch of another name (`main`, as `switch -c feature origin/main` leaves it) is
 //! published under its own, never pushed onto the other.
 
+mod held;
+mod settings;
+
 use std::path::Path;
 
 use crate::act::{fetch_args, fetch_mode, first_remote, follow};
-use crate::live::{Live, Phase, Progress, run_live};
-use crate::run::{Mode, git, run};
-use crate::{ChangeKind, GitError, HOOKS, Head, LOCAL, NETWORK, Operation, find, status};
+use crate::hooks::{How, traced};
+use held::{markers, unusual};
+pub(crate) use settings::Settings;
+use crate::live::{Live, Phase, Progress};
+use crate::run::{Mode, git};
+use crate::stop::Halt;
+use crate::{ChangeKind, GitError, HOOKS, Head, LOCAL, NETWORK, find, status};
 
 /// What names the references a sync keeps HEAD under, before its moment: the one place it is
 /// written.
@@ -41,6 +48,9 @@ pub enum Held {
     /// The last commit is unusually large (`unusual`) and no remote has it: it goes on the
     /// user's gesture, once they saw it.
     Unusual,
+    /// What would go holds conflict markers (an integration left under way that someone
+    /// concluded as it was): it goes on the user's gesture.
+    Markers,
 }
 
 /// What a sync did, as far as it went (a failure leaves it there: its Undo still holds). Shared
@@ -63,6 +73,21 @@ pub struct Synced {
     pub remote: String,
     pub head: Option<String>,
     pub held: Option<Held>,
+    /// What its integration left when it stopped halfway (conflicts, a merge a hook would not
+    /// commit), for giving it up without losing what anyone else did since (`take_back`).
+    pub record: Option<crate::Record>,
+    /// Its push stopped by the user while it may have reached the remote: its Undo learns first
+    /// whether it went.
+    pub unsure: Option<Unsure>,
+}
+
+/// A push stopped while it may have reached the remote (the remote may take it whole before git
+/// is ended): where the remote's branch shows once fetched, and whether the push would have
+/// published the branch.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unsure {
+    pub at: String,
+    pub publishes: bool,
 }
 
 impl Synced {
@@ -75,9 +100,13 @@ impl Synced {
     /// where the remote's branch was before it, a branch it published. A first push to a remote
     /// of the user's own (git chose where) has none.
     pub fn undoable(&self) -> bool {
+        let unsure = self
+            .unsure
+            .as_ref()
+            .is_some_and(|u| u.publishes || self.was.is_some());
         match self.pushed {
             true => self.was.is_some() || self.published,
-            false => self.integrated && self.kept.is_some(),
+            false => unsure || (self.integrated && self.kept.is_some()),
         }
     }
 }
@@ -90,16 +119,19 @@ pub fn kept_ref(stamp: u64) -> String {
 
 /// Fetches, integrates and pushes the branch of `folder`'s repository, with no window, from
 /// where `done` says an earlier round of the same sync got (its kept reference is kept once).
-/// Conflicts come back as `GitError::Conflicts`, the integration left in progress; a hook of the
-/// user's that refused as `GitError::Hook`; a remote out of reach as `GitError::Offline`. A
-/// repository with no remote, a detached HEAD or an operation already in progress is left alone.
+/// Conflicts come back as `GitError::Conflicts`, the integration left in progress and recorded
+/// (`Synced::record`); a hook of the user's that refused as `GitError::Hook`; a remote out of
+/// reach as `GitError::Offline`; a stop (`halt`) as `GitError::Stopped`, never in the middle of
+/// an integration. A repository with no remote, a detached HEAD or an operation already in
+/// progress is left alone.
 pub async fn sync(
     folder: &Path,
     stamp: u64,
     done: &mut Synced,
     live: Live<'_>,
+    halt: Halt<'_>,
 ) -> Result<(), GitError> {
-    sync_as(folder, stamp, done, false, live).await
+    sync_as(folder, stamp, done, false, live, halt).await
 }
 
 /// The same; `asked`: on the user's gesture (their credentials and windows), as an Undo is.
@@ -109,10 +141,12 @@ pub(crate) async fn sync_as(
     done: &mut Synced,
     asked: bool,
     live: Live<'_>,
+    halt: Halt<'_>,
 ) -> Result<(), GitError> {
     let repo = find(folder).await?;
     let root = repo.root.as_path();
-    let went = round(&repo, stamp, done, asked, live).await;
+    crate::hooks::sweep(&repo.git_dir);
+    let went = round(&repo, stamp, done, asked, live, halt).await;
     done.head = crate::snapshot::head_commit(root).await;
     went
 }
@@ -123,8 +157,9 @@ async fn round(
     done: &mut Synced,
     asked: bool,
     live: Live<'_>,
+    halt: Halt<'_>,
 ) -> Result<(), GitError> {
-    let root = repo.root.as_path();
+    let (root, git_dir) = (repo.root.as_path(), repo.git_dir.as_path());
     let s = status(repo).await?;
     // Conflicts of its own integration (HEAD kept before it) are for the resolver; the user's
     // own (a pull of theirs) are left to them.
@@ -160,21 +195,38 @@ async fn round(
     // not a reason to go round again.
     let mut refused: Option<(Option<String>, String)> = None;
     loop {
+        if halt() {
+            return Err(GitError::Stopped);
+        }
         live(Progress::Phase(Phase::Pulling));
-        run(root, &fetch_args(None), NETWORK, mode)
-            .await
-            .map_err(offline)?;
+        let args = fetch_args(None);
+        // Unless the user stops it: git is then ended, and the locks it left taken away.
+        let started = std::time::SystemTime::now();
+        let fetch = crate::run::command(root, &args, mode);
+        match crate::live::run_halting(fetch, NETWORK, &|_| {}, Some(halt)).await {
+            Ok(_) => {}
+            Err(GitError::Stopped) => {
+                crate::stop::clear_locks(git_dir, started);
+                return Err(GitError::Stopped);
+            }
+            Err(e) => return Err(offline(e)),
+        }
         let s = status(repo).await?;
         let Some(upstream) = s.upstream.as_deref() else {
             if unusual(root).await {
                 done.held = Some(Held::Unusual);
                 return Ok(());
             }
+            if markers(root, None).await {
+                done.held = Some(Held::Markers);
+                return Ok(());
+            }
             // Never on the remote: a first push by refspec, to the remote the user pushes to,
             // which it follows then.
             live(Progress::Phase(Phase::Pushing));
             let first;
-            let remote = match set.push_default.as_deref() {
+            // The branch's own push remote, else the repository's, else the first remote.
+            let remote = match set.push_remote.as_deref().or(set.push_default.as_deref()) {
                 Some(r) => r,
                 None => {
                     first = first_remote(root).await?;
@@ -184,7 +236,18 @@ async fn round(
             // Allocated: the refspec, once.
             let refspec = format!("HEAD:refs/heads/{name}");
             let args = ["push", "--quiet", "--", remote, &refspec];
-            push(root, &args, mode, live).await?;
+            // Undo takes the branch back from where it went. Owned: the outcome keeps it.
+            done.remote = remote.to_string();
+            if let Err(e) = push(root, git_dir, &args, mode, live, halt).await {
+                if e == GitError::Stopped {
+                    done.unsure = Some(Unsure {
+                        // Allocated: the remote's branch as fetched, once.
+                        at: format!("refs/remotes/{remote}/{name}"),
+                        publishes: true,
+                    });
+                }
+                return Err(e);
+            }
             follow(root, name, remote).await;
             done.pushed = true;
             done.published = true;
@@ -223,6 +286,10 @@ async fn round(
                 done.held = Some(Held::Signs);
                 return Ok(());
             }
+            // Stopped before anything moves.
+            if halt() {
+                return Err(GitError::Stopped);
+            }
             // Before anything moves, HEAD kept once: Undo comes back to it. Not kept, nothing
             // is integrated.
             if done.kept.is_none() {
@@ -231,9 +298,16 @@ async fn round(
                 done.kept = Some(kept);
                 tidy(root).await;
             }
-            // Stopped on conflicts, it is integrated once they are resolved.
-            let went = integrate(root, &set, upstream, mode).await;
+            // Stopped on conflicts, it is integrated once they are resolved. Said as such: no stop
+            // reaches it until it ends.
+            live(Progress::Phase(Phase::Integrating));
+            let went = integrate(root, git_dir, &set, upstream, mode).await;
             done.integrated |= matches!(went, Ok(()) | Err(GitError::Conflicts));
+            if went.is_err() {
+                // Left halfway (conflicts, a merge a hook would not commit): recorded at once,
+                // before anyone else writes. Unread, giving it up is refused (it stays).
+                done.record = crate::record::record(root).await.ok().flatten();
+            }
             went?;
         }
         done.held = None;
@@ -245,9 +319,13 @@ async fn round(
         if !ahead {
             return Ok(());
         }
+        if markers(root, Some(upstream)).await {
+            done.held = Some(Held::Markers);
+            return Ok(());
+        }
         live(Progress::Phase(Phase::Pushing));
         let to = Destination::of(root, name, &set, &done.remote).await;
-        match push_to(root, &to, mode, live).await {
+        match push_to(root, git_dir, &to, mode, live, halt).await {
             Ok(()) => {
                 done.pushed = true;
                 done.published = to.was.is_none() && to.refspec.is_some();
@@ -255,6 +333,14 @@ async fn round(
                 return Ok(());
             }
             Err(GitError::Failed(words)) if moved_on(&words) => refused = Some((theirs, words)),
+            Err(GitError::Stopped) => {
+                done.unsure = Some(Unsure {
+                    at: to.tracking(name),
+                    publishes: to.was.is_none() && to.refspec.is_some(),
+                });
+                done.was = to.was;
+                return Err(GitError::Stopped);
+            }
             Err(e) => return Err(e),
         }
     }
@@ -274,15 +360,6 @@ fn offline(e: GitError) -> GitError {
     }
 }
 
-/// Whether the last commit of the branch is unusually large (`unusual`) and no remote has it
-/// yet: it waits for the user to have seen it.
-async fn unusual(root: &Path) -> bool {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    matches!(crate::unusual::unusual(root, now, None).await.0, Some(u) if !u.pushed)
-}
-
 /// Where a push of the branch goes: by the user's own push setup (a remote of its own to push
 /// to, refspecs of the remote's: `refspec` None, git decides), else to the remote's branch of
 /// the same name; and where that branch was before (None: the remote has none, or unread).
@@ -293,6 +370,15 @@ struct Destination {
 }
 
 impl Destination {
+    /// Where the remote's branch it goes to shows once fetched.
+    fn tracking(&self, name: &str) -> String {
+        // Allocated: a reference's name, once a stop.
+        match self.refspec {
+            Some(_) => format!("refs/remotes/{}/{name}", self.remote),
+            None => "@{push}".into(),
+        }
+    }
+
     async fn of(root: &Path, name: &str, set: &Settings, remote: &str) -> Destination {
         if set.push_own || set.push_spec {
             return Destination {
@@ -317,101 +403,28 @@ impl Destination {
 /// A push to `to`.
 async fn push_to(
     root: &Path,
+    git_dir: &Path,
     to: &Destination,
     mode: Mode,
     live: Live<'_>,
+    halt: Halt<'_>,
 ) -> Result<(), GitError> {
     match &to.refspec {
-        None => push(root, &["push", "--quiet"], mode, live).await,
+        None => push(root, git_dir, &["push", "--quiet"], mode, live, halt).await,
         Some(refspec) => {
             let args = ["push", "--quiet", "--", &to.remote, refspec];
-            push(root, &args, mode, live).await
+            push(root, git_dir, &args, mode, live, halt).await
         }
-    }
-}
-
-/// What the repository's settings say of a sync of its branch, read in one go (a git process
-/// costs tens of milliseconds): where the branch is pushed, how it integrates, whether the user
-/// has an SSH command of their own, whether commits are signed.
-#[derive(Default)]
-pub(crate) struct Settings {
-    /// `branch.<name>.remote` and `.merge` (empty when unset).
-    pub(crate) remote: String,
-    pub(crate) merge: String,
-    /// `branch.<name>.rebase`, else `pull.rebase`; `pull.ff`.
-    rebase: String,
-    ff: String,
-    /// A push remote of the user's own (`branch.<name>.pushRemote`, `remote.pushDefault`, the
-    /// latter's value kept for a first push), refspecs of a remote's own (`remote.<r>.push`).
-    push_own: bool,
-    push_default: Option<String>,
-    push_spec: bool,
-    pub(crate) own_ssh: bool,
-    signs: bool,
-}
-
-/// The keys `Settings` reads, as `git config --get-regexp` matches them (in lower case).
-const SETTINGS: &str = r"^(branch\..*\.(remote|merge|rebase|pushremote)|pull\.(rebase|ff)|remote\.pushdefault|remote\..*\.push|core\.sshcommand|commit\.gpgsign)$";
-
-impl Settings {
-    /// Whether a push of branch `name` goes to the branch it follows: its own name there, on the
-    /// remote it follows, no push setup of the user's sending it elsewhere.
-    pub(crate) fn pushes_to_upstream(&self, name: &str) -> bool {
-        !self.push_own
-            && !self.push_spec
-            && !self.remote.is_empty()
-            && self.merge.strip_prefix("refs/heads/") == Some(name)
-    }
-
-    pub(crate) async fn read(root: &Path, name: &str) -> Settings {
-        let out = git(root, &["config", "--get-regexp", SETTINGS], LOCAL)
-            .await
-            .unwrap_or_default();
-        // Allocated: the branch's keys, once a sync (git writes section and key in lower case,
-        // the branch's name as it is).
-        let own = format!("branch.{name}.");
-        let mut set = Settings::default();
-        let mut pull_rebase = String::new();
-        for line in out.lines() {
-            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
-            // Owned: each value outlives git's output.
-            let value = value.trim().to_string();
-            match key.strip_prefix(own.as_str()) {
-                Some("remote") => set.remote = value,
-                Some("merge") => set.merge = value,
-                Some("rebase") => set.rebase = value,
-                Some("pushremote") => set.push_own = true,
-                _ => match key {
-                    "pull.rebase" => pull_rebase = value,
-                    "pull.ff" => set.ff = value,
-                    "remote.pushdefault" => {
-                        set.push_own = true;
-                        set.push_default = Some(value);
-                    }
-                    "core.sshcommand" => set.own_ssh = true,
-                    "commit.gpgsign" => {
-                        set.signs = matches!(value.as_str(), "true" | "yes" | "on" | "1");
-                    }
-                    k if k.starts_with("remote.") && k.ends_with(".push") => set.push_spec = true,
-                    _ => {}
-                },
-            }
-        }
-        if set.rebase.is_empty() {
-            set.rebase = pull_rebase;
-        }
-        set.own_ssh |=
-            std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some();
-        set
     }
 }
 
 /// The remote's commits into the branch from `upstream` as just fetched: a rebase when
 /// `branch.<name>.rebase` or `pull.rebase` says so (its merges kept for `merges`), else a merge
 /// as `pull.ff` says. Conflicts are left as git left them; a merge a hook refused to commit is
-/// left staged.
+/// left staged, the hook named by git's trace (`hooks`).
 async fn integrate(
     root: &Path,
+    git_dir: &Path,
     set: &Settings,
     upstream: &str,
     mode: Mode,
@@ -430,98 +443,38 @@ async fn integrate(
             }
         }
     }
-    let rebase = args[0] == "rebase";
     args.push(upstream);
-    let words = match run(root, &args, HOOKS, mode).await {
+    // Never ended halfway (a stop waits for it, a1pa closing leaves it to finish).
+    let went = traced(root, git_dir, &args, HOOKS, mode, &|_| {}, How::Settled).await;
+    let failed = match went {
         Ok(_) => return Ok(()),
-        Err(GitError::Failed(words)) => words,
+        Err(e @ (GitError::Failed(_) | GitError::Hook(_))) => e,
         Err(e) => return Err(e),
     };
+    // Conflicts before any hook's word: a hook that said no stopped no merge that conflicts.
     match crate::probe(root).await {
         crate::Probe::Repo(s) if s.conflicts() > 0 => Err(GitError::Conflicts),
-        // Merged and staged, but not committed: a hook of the user's said no, when one is there
-        // (else git's words say why).
-        crate::Probe::Repo(s) if !rebase && s.operation == Some(Operation::Merge) => {
-            match refusing_hook(root, MERGE_HOOKS).await {
-                Some(hook) => Err(GitError::hook(hook, words)),
-                None => Err(GitError::Failed(words)),
-            }
-        }
-        _ if rebase && words.contains("pre-rebase hook refused") => {
-            Err(GitError::hook("pre-rebase", words))
-        }
-        _ => Err(GitError::Failed(words)),
+        _ => Err(failed),
     }
 }
 
-/// A push, its lines told as they come; a pre-push hook of the user's that refused is said as
-/// such (`GitError::Hook`), a remote out of reach as `GitError::Offline`.
+/// A push, its lines told as they come, unless the user stops it (`halt`); a hook of the
+/// user's that refused it is said as such (`GitError::Hook`, from git's trace), a remote out of
+/// reach as `GitError::Offline`.
 pub(crate) async fn push(
     root: &Path,
+    git_dir: &Path,
     args: &[&str],
     mode: Mode,
     live: Live<'_>,
+    halt: Halt<'_>,
 ) -> Result<(), GitError> {
-    match run_live(root, args, HOOKS, mode, live).await {
+    match traced(root, git_dir, args, HOOKS, mode, live, How::Halting(halt)).await {
         Ok(_) => Ok(()),
-        Err(GitError::Failed(words)) if hook_refused_push(&words) => {
-            match hook_of(root, &["pre-push"]).await {
-                Some(hook) => Err(GitError::hook(hook, words)),
-                None => Err(GitError::Failed(words)),
-            }
-        }
         Err(GitError::Failed(words)) if moved_on(&words) => Err(GitError::Failed(words)),
+        Err(e @ (GitError::Hook(_) | GitError::Stopped)) => Err(e),
         Err(e) => Err(offline(e)),
     }
-}
-
-/// Whether git's words for a failed push are those of a push stopped before it reached the
-/// remote: no reference refused by the remote (`! [rejected]`, `! [remote rejected]`), yet
-/// "failed to push some refs" (the network's failures say no such thing).
-fn hook_refused_push(words: &str) -> bool {
-    words.contains("failed to push some refs")
-        && !words.lines().any(|l| l.trim_start().starts_with("! ["))
-}
-
-/// The hooks a merge's commit runs, in the order git runs them.
-const MERGE_HOOKS: &[&str] = &["pre-merge-commit", "prepare-commit-msg", "commit-msg"];
-/// The hooks a commit runs (a rebase going on, a merge concluded), in the order git runs them.
-pub const COMMIT_HOOKS: &[&str] = &["pre-commit", "prepare-commit-msg", "commit-msg"];
-
-/// The hook that said no to a commit git did not make, when nothing of git's own explains it (an
-/// identity it lacks, changes it would not commit under): the first of `hooks` the repository
-/// has, git's words naming none.
-pub async fn refusing_hook<'h>(folder: &Path, hooks: &[&'h str]) -> Option<&'h str> {
-    let known = git(folder, &["var", "GIT_COMMITTER_IDENT"], LOCAL)
-        .await
-        .is_ok();
-    let unstaged = git(folder, &["diff", "--quiet"], LOCAL).await.is_err();
-    if !known || unstaged {
-        return None;
-    }
-    hook_of(folder, hooks).await
-}
-
-/// The first of `hooks` the repository has (where `core.hooksPath` says, else the git folder).
-async fn hook_of<'h>(folder: &Path, hooks: &[&'h str]) -> Option<&'h str> {
-    for hook in hooks {
-        // Allocated: the hook's place, a few a failure.
-        let place = format!("hooks/{hook}");
-        let Ok(at) = git(folder, &["rev-parse", "--git-path", &place], LOCAL).await else {
-            continue;
-        };
-        let at = Path::new(at.trim());
-        // Owned: a path joined to the folder, or as git gave it.
-        let at = if at.is_absolute() {
-            at.to_path_buf()
-        } else {
-            folder.join(at)
-        };
-        if at.is_file() {
-            return Some(hook);
-        }
-    }
-    None
 }
 
 /// Where `name` (a reference, `@{push}`) points now (None: unread).

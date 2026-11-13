@@ -8,14 +8,20 @@ mod aside;
 mod both;
 mod conflicts;
 mod diff;
+mod found;
+mod give_up;
 mod grep;
 mod heavy;
+mod hooks;
 mod input;
 mod live;
 mod parse;
+mod record;
 mod run;
 mod runner;
+mod settled;
 mod snapshot;
+mod stop;
 mod sync;
 mod uncommit;
 mod unsync;
@@ -36,15 +42,18 @@ pub use conflicts::{
     write_resolved,
 };
 pub use diff::{Diff, DiffLine, DiffMark, DiffRow, diff_against, file_diff, first_changed_line};
+pub use give_up::{restore_held, take_back};
 pub use grep::files_holding;
 pub use heavy::{Heavies, Heavy, HeavyKind, KIND_MIN, LARGE, expected, files_in, heavy};
 pub use input::{CommitInput, PrInput, commit_input, pr_input};
 pub use live::{Live, Phase, Progress};
+pub use record::{Record, record};
 use run::git;
-pub use run::{GitError, HookSaid, add_deep_root, set_env, set_program};
+pub use run::{GitError, HookSaid, add_deep_root, blocking_command, set_env, set_program};
 pub use snapshot::{Snapshot, snapshot};
-pub use sync::{COMMIT_HOOKS, Held, KEPT, Synced, kept_ref, refusing_hook, sync};
-pub use unsync::{take_back, unsync};
+pub use stop::Halt;
+pub use sync::{Held, KEPT, Synced, Unsure, kept_ref, sync};
+pub use unsync::unsync;
 pub use unusual::{BYTES, Carried, FILES, Unusual, unusual};
 
 /// Local commands answer fast; network ones get room for a slow remote; a commit runs the
@@ -406,8 +415,12 @@ pub(crate) struct Repo {
     pub git_dir: PathBuf,
 }
 
-/// Finds the repository `folder` is in: both paths from one process.
+/// Finds the repository `folder` is in: both paths from one process, or none when the answer
+/// git gave before still holds (`found`).
 pub(crate) async fn find(folder: &Path) -> Result<Repo, GitError> {
+    if let Some(repo) = found::known(folder) {
+        return Ok(repo);
+    }
     let out = git(
         folder,
         &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
@@ -417,10 +430,14 @@ pub(crate) async fn find(folder: &Path) -> Result<Repo, GitError> {
     let mut lines = out.lines().map(str::trim).filter(|l| !l.is_empty());
     match (lines.next(), lines.next()) {
         // Owned: both paths outlive the output they are cut from.
-        (Some(root), Some(git_dir)) => Ok(Repo {
-            root: PathBuf::from(root),
-            git_dir: PathBuf::from(git_dir),
-        }),
+        (Some(root), Some(git_dir)) => {
+            let repo = Repo {
+                root: PathBuf::from(root),
+                git_dir: PathBuf::from(git_dir),
+            };
+            found::keep(folder, &repo);
+            Ok(repo)
+        }
         // Said in git's place, once: git answered without its two paths.
         _ => Err(GitError::Failed(format!(
             "git rev-parse named no repository: {out}"

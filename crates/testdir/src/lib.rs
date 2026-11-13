@@ -7,9 +7,10 @@
 //!
 //! A process holds a file of its own, `a1pa-test-<pid>-<id>.lock`, as long as it runs: shut to
 //! every other opener and gone with its last handle under Windows (its end, however it ends),
-//! locked under Unix, where the empty file stays until a later process sweeps it. `<id>` is drawn at random, so a process number another process takes again
-//! never stands for the first one, and the file says whether that process still runs: what a
-//! process made goes only once its file is gone, or free for a while. a1pa's own folders
+//! locked under Unix, where the empty file stays until a later process sweeps it. `<id>` is
+//! drawn at random, so a process number another process takes again never stands for the first
+//! one, and the file says whether that process still runs: what a process made goes only once
+//! its file is gone, or free and made more than a moment ago. a1pa's own folders
 //! (`a1pa-<kind>-chat`, its calls' folders), an older test's and any other program's never match
 //! these names.
 
@@ -21,6 +22,9 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 pub use tempfile::TempDir;
+pub use tree::Tree;
+
+mod tree;
 
 /// What every name starts with, before the process's number and its `<id>`.
 const HEAD: &str = "a1pa-test-";
@@ -51,10 +55,7 @@ pub fn tempdir() -> io::Result<TempDir> {
 /// test leaves it. An empty name is refused: the sweep would never know the path.
 pub fn named(name: &str) -> io::Result<PathBuf> {
     if name.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a name is needed",
-        ));
+        return Err(io::ErrorKind::InvalidInput.into());
     }
     // Allocated: the path, once per test.
     Ok(std::env::temp_dir().join(format!("{}{name}", own()?.prefix)))
@@ -71,7 +72,8 @@ pub fn leave() {
         .flatten()
         .flatten()
     {
-        // Allocated by the listing: each name once, at the bench's end.
+        // Allocated by the listing: each name, and the path of each of this process's, once at
+        // the bench's end.
         let name = entry.file_name();
         if name.to_str().is_some_and(|n| n.starts_with(&own.prefix)) {
             remove(&entry.path());
@@ -104,6 +106,7 @@ fn start() -> io::Result<Own> {
         .and_then(|n| n.to_str())
         .and_then(|n| n.strip_prefix(head.as_str()))
         .and_then(|n| n.strip_suffix(LOCK))
+        // Allocated: an error that never comes (tempfile names the file from these parts).
         .ok_or_else(|| io::Error::other("the process's file is not named as it was made"))?;
     let prefix = format!("{head}{id}-");
     // Owned: the sweep's thread outlives this call.

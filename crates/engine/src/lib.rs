@@ -1068,29 +1068,17 @@ impl Inner {
         else {
             return pick;
         };
-        Pick {
-            effort: pick.effort.filter(|e| o.takes_effort(&model, e)),
-            speed: pick.speed.filter(|s| o.takes_speed(&model, s)),
-            connector: pick.connector,
-            model,
-        }
+        o.taken(Pick { model, ..pick })
     }
 
-    /// `pick` with only the effort and the speed its model takes: those of another model,
-    /// carried over to it, that it does not take go.
+    /// `pick` with only the effort and the speed its model takes (`Offering::taken`).
     pub(crate) fn taken_by_model(&self, cfg: &Config, pick: Pick) -> Pick {
         let Some(c) = cfg.connector(&pick.connector) else {
             return pick;
         };
         // Shared out of the usage book: what the connector was told it offers.
         let offer = self.usage.lock().offered(&pick.connector);
-        let o = connect::Offering::with_offer(c, offer.as_deref());
-        Pick {
-            effort: pick.effort.filter(|e| o.takes_effort(&pick.model, e)),
-            speed: pick.speed.filter(|s| o.takes_speed(&pick.model, s)),
-            connector: pick.connector,
-            model: pick.model,
-        }
+        connect::Offering::with_offer(c, offer.as_deref()).taken(pick)
     }
 
     /// What a new conversation in `folders` runs on: the last pick, moved to the account tied

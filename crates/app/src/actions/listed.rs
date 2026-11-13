@@ -302,9 +302,9 @@ pub(crate) fn listed() -> Vec<Group> {
 mod tests {
     use super::*;
 
-    /// Every action a key can reach is listed once: a1pa's own (but the two no key can reach,
-    /// the settings opened from a panel beside them and the window shown from the Dock), and
-    /// every other one the window binds.
+    /// Every action a key can reach is listed once: a1pa's own (but those no key can reach, the
+    /// settings opened from a panel beside them, the window shown from the Dock, the git panel
+    /// opened from a sync's line under the composer), and every other one the window binds.
     #[test]
     fn every_action_a_key_reaches_is_listed_once() {
         let listed: Vec<&str> = listed()
@@ -316,7 +316,12 @@ mod tests {
         seen.dedup();
         assert_eq!(seen.len(), listed.len(), "an action listed twice");
         // Reached otherwise, or the same as a listed one: the palette's Undo is Undo's own.
-        let unreachable = ["a1pa::ShowSettings", "a1pa::OpenA1pa", "a1pa::UndoLast"];
+        let unreachable = [
+            "a1pa::ShowSettings",
+            "a1pa::OpenA1pa",
+            "a1pa::UndoLast",
+            "a1pa::OpenGit",
+        ];
         for name in gpui::generate_list_of_all_registered_actions().map(|d| d.name) {
             if name.starts_with("a1pa::") && !unreachable.contains(&name) {
                 assert!(listed.contains(&name), "{name} is not listed");

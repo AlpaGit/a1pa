@@ -103,7 +103,7 @@ async fn a_fake_cli_answers_for_the_branch() {
     let root = dir.path().join("repo");
     std::fs::create_dir(&root).unwrap();
     let git = |args: &[&str]| {
-        let ok = std::process::Command::new("git")
+        let ok = alpaa_git::blocking_command()
             .args(args)
             .current_dir(&root)
             .output()

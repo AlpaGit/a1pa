@@ -12,7 +12,9 @@ use alpaa_engine::{EngineEvent, FailureKind, TurnState};
 use common::*;
 use futures::FutureExt;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+// On the paused clock, which the limits' wall clock follows in a test: the reset a second away
+// comes, and goes by, as the test's time does.
+#[tokio::test(start_paused = true)]
 async fn a_stop_cancels_the_wake_up_and_gives_the_message_back_to_the_draft() {
     let dir = tempfile::tempdir().unwrap();
     let a = Fake::new(at_limit(1));
@@ -44,10 +46,11 @@ async fn a_stop_cancels_the_wake_up_and_gives_the_message_back_to_the_draft() {
     during(&mut rx, Duration::from_millis(1600)).await;
     assert_eq!(a.calls.load(Ordering::SeqCst), 1);
     assert_eq!(engine.conversations()[0].draft, "keep me");
-    engine.shutdown();
+    shut_down(engine).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+// On the paused clock, as above.
+#[tokio::test(start_paused = true)]
 async fn the_trash_cancels_the_wake_up_too() {
     let dir = tempfile::tempdir().unwrap();
     let a = Fake::new(at_limit(1));
@@ -70,7 +73,7 @@ async fn the_trash_cancels_the_wake_up_too() {
     engine.trash(&meta.id);
     during(&mut rx, Duration::from_millis(1600)).await;
     assert_eq!(a.calls.load(Ordering::SeqCst), 1);
-    engine.shutdown();
+    shut_down(engine).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

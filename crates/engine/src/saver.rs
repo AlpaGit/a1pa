@@ -332,15 +332,24 @@ impl Saver {
 /// `bytes` as `path`'s content: written beside it, then moved in place; the copy beside goes when
 /// either fails. The name beside it is this process's own: another process writing the same file
 /// never moves a half-written copy. Nothing is flushed to the disk itself here: the few writes a
-/// machine that stops must find do it after (`sync`).
+/// machine that stops must find do it after (`sync`). The folder is made only when the copy finds
+/// none: asked at each write, it cost a fifth of a small file's write on Windows.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
+    // Allocated: the copy's name beside the file, once per write.
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.new", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    let copied = match std::fs::write(&tmp, bytes) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match path.parent() {
+            Some(dir) => {
+                std::fs::create_dir_all(dir)?;
+                std::fs::write(&tmp, bytes)
+            }
+            None => Err(e),
+        },
+        copied => copied,
+    };
+    let written = copied.and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

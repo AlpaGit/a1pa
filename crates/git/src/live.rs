@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::run::{GitError, Mode, clean, command};
+use crate::stop::Halt;
 
 /// The step an action is at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +20,9 @@ pub enum Phase {
     Committing,
     Pushing,
     Pulling,
+    /// Integrating what was fetched (a sync's merge or rebase): it runs to its end, nothing
+    /// stops it halfway.
+    Integrating,
 }
 
 /// What an action tells while it runs.
@@ -58,7 +62,27 @@ pub(crate) async fn run_live(
     mode: Mode,
     live: Live<'_>,
 ) -> Result<String, GitError> {
-    let mut cmd = command(dir, args, mode);
+    run_command(command(dir, args, mode), limit, live).await
+}
+
+/// Runs `cmd` (a git command, `command`) the same way: each line told as it comes, its standard
+/// output answered, its words on failure.
+pub(crate) async fn run_command(
+    cmd: tokio::process::Command,
+    limit: Duration,
+    live: Live<'_>,
+) -> Result<String, GitError> {
+    run_halting(cmd, limit, live, None).await
+}
+
+/// The same, unless `halt` says stop first: git is then ended and waited for
+/// (`stop::end`), and the run is `GitError::Stopped`.
+pub(crate) async fn run_halting(
+    mut cmd: tokio::process::Command,
+    limit: Duration,
+    live: Live<'_>,
+    halt: Option<Halt<'_>>,
+) -> Result<String, GitError> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => GitError::NotInstalled,
@@ -77,11 +101,18 @@ pub(crate) async fn run_live(
         let mut status = None;
         // Once git exited, what a hook left running (holding a pipe) gets `DRAIN` to let go.
         let mut until = None;
+        // Stopped by the user while it ran: git is ended once the streams are let go.
+        let mut stopped = false;
         while out_open || err_open {
             let drained = async {
                 match until {
                     Some(at) => tokio::time::sleep_until(at).await,
                     None => std::future::pending().await,
+                }
+            };
+            let halted = async {
+                while !halt.is_some_and(|h| h()) {
+                    tokio::time::sleep(crate::stop::HALT_EVERY).await;
                 }
             };
             let (n, from_out) = tokio::select! {
@@ -93,6 +124,10 @@ pub(crate) async fn run_live(
                     continue;
                 }
                 () = drained => break,
+                () = halted, if halt.is_some() && status.is_none() => {
+                    stopped = true;
+                    break;
+                }
             };
             let (buf, into, open) = if from_out {
                 (&mut out_line, &mut stdout, &mut out_open)
@@ -113,15 +148,22 @@ pub(crate) async fn run_live(
                 _ => *open = false,
             }
         }
+        if stopped {
+            crate::stop::end(&mut child).await;
+            return None;
+        }
         let status = match status {
             Some(s) => s,
             None => child.wait().await,
         };
-        (status, stdout, stderr)
+        Some((status, stdout, stderr))
     };
-    let (status, stdout, stderr) = tokio::time::timeout(limit, read)
+    let Some((status, stdout, stderr)) = tokio::time::timeout(limit, read)
         .await
-        .map_err(|_| GitError::Timeout)?;
+        .map_err(|_| GitError::Timeout)?
+    else {
+        return Err(GitError::Stopped);
+    };
     let status = status.map_err(|e| GitError::Failed(e.to_string()))?;
     if status.success() {
         Ok(stdout)
@@ -133,7 +175,7 @@ pub(crate) async fn run_live(
 }
 
 /// A line worth telling: not blank, cut to `LINE_MAX` characters.
-fn tell(line: &str, live: Live<'_>) {
+pub(crate) fn tell(line: &str, live: Live<'_>) {
     // A progress line rewritten in place (`\r`) tells its last state.
     let line = line
         .trim_end()

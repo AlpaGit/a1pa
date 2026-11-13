@@ -9,13 +9,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SyncSaid {
     /// It went through: integrated or not, pushed or not (the branch's first push: published),
-    /// with the conflicts a model resolved and the files kept both ways.
+    /// with the conflicts a model resolved, the files kept both ways, and those one side had
+    /// deleted, kept as the other had them.
     Synced {
         integrated: bool,
         pushed: bool,
         published: bool,
         resolved: usize,
         both: Vec<String>,
+        kept: Vec<String>,
     },
     /// The remote moved on, but changes to followed files are under way: integrated once they
     /// are committed.
@@ -27,6 +29,8 @@ pub enum SyncSaid {
     Signs,
     /// The last commit is unusually large: it is pushed on the user's gesture.
     Unusual,
+    /// What would go holds conflict markers: it is pushed on the user's gesture.
+    Markers,
     /// A hook of the user's said no (its name): sent back to the agent of the conversation, or
     /// to nobody (no agent to fix it).
     Hook { hook: String, sent: bool },
@@ -37,6 +41,12 @@ pub enum SyncSaid {
     /// The conflicts could not all be settled (why, in a few words): the integration was taken
     /// back, nothing is left halfway.
     Unsettled(String),
+    /// The integration stays under way, as it is: giving it up would have lost what was written
+    /// since (a conflict resolved by hand), or git refused (its words in the detail). The user
+    /// finishes it or gives it up; the sync waits for that.
+    Halfway,
+    /// The user stopped it: its integration, when one was halfway, taken back.
+    Stopped,
     /// Not synced, in git's words.
     Failed(String),
     /// Taken back by the user.
@@ -55,11 +65,13 @@ impl SyncSaid {
                 published: false,
                 resolved: 0,
                 both,
-            } if both.is_empty()
+                kept,
+            } if both.is_empty() && kept.is_empty()
         )
     }
 
-    /// Whether it is worth a line under the composer: a plain push says nothing there.
+    /// Whether it is worth a line under the composer: a plain push says nothing there, nor the
+    /// user's own Stop (the panel they stopped it from says it).
     pub fn worth_a_line(&self) -> bool {
         !matches!(
             self,
@@ -68,9 +80,10 @@ impl SyncSaid {
                 published: false,
                 resolved: 0,
                 both,
+                kept,
                 ..
-            } if both.is_empty()
-        )
+            } if both.is_empty() && kept.is_empty()
+        ) && *self != SyncSaid::Stopped
     }
 
     /// Whether it asks something of the user (said with its action, never as a passing line).
@@ -80,9 +93,11 @@ impl SyncSaid {
             SyncSaid::Rewritten
                 | SyncSaid::Signs
                 | SyncSaid::Unusual
+                | SyncSaid::Markers
                 | SyncSaid::SignIn
                 | SyncSaid::Hook { sent: false, .. }
                 | SyncSaid::Unsettled(_)
+                | SyncSaid::Halfway
                 | SyncSaid::Failed(_)
         )
     }
@@ -99,6 +114,7 @@ crate::texts! {
     /// The main button of the panel while a sync works.
     fetching { fr: "Récupération…", en: "Fetching…" }
     pushing { fr: "Envoi…", en: "Pushing…" }
+    integrating { fr: "Intégration…", en: "Integrating…" }
     resolving {
         fr: "Résolution de {file}… ({at} sur {of})",
         en: "Resolving {file}… ({at} of {of})",
@@ -117,6 +133,14 @@ crate::texts! {
         fr: "{n} fichiers gardés des deux côtés",
         en: "{n} files kept both ways",
     }
+    one_kept {
+        fr: "{file} gardé, supprimé de l'autre côté",
+        en: "{file} kept, deleted on the other side",
+    }
+    many_kept {
+        fr: "{n} fichiers gardés, supprimés de l'autre côté",
+        en: "{n} files kept, deleted on the other side",
+    }
     /// Between the parts of one line.
     apart { fr: ", ", en: ", " }
     changes {
@@ -134,6 +158,10 @@ crate::texts! {
     unusual {
         fr: "Dernier commit inhabituel : il part sur ton geste, avec Push.",
         en: "Unusual last commit: it goes on your gesture, with Push.",
+    }
+    markers {
+        fr: "Des marques de conflit dans ce qui partirait : il part sur ton geste, avec Push.",
+        en: "Conflict markers in what would go: it goes on your gesture, with Push.",
     }
     /// The gesture that pushes a rewritten branch over the remote's.
     push_over { fr: "Pousser par-dessus", en: "Push over it" }
@@ -161,6 +189,13 @@ crate::texts! {
         fr: "Conflits non résolus, rien n'est intégré.",
         en: "Conflicts not resolved, nothing was integrated.",
     }
+    halfway {
+        fr: "Intégration laissée en cours, pour ne rien perdre de ce qui a été écrit depuis.",
+        en: "Integration left under way, so nothing written since is lost.",
+    }
+    stopped { fr: "Synchronisation arrêtée", en: "Sync stopped" }
+    /// The gesture that stops a sync at work, over the panel's main button and in the palette.
+    stop { fr: "Arrêter la synchronisation", en: "Stop the sync" }
     failed { fr: "Pas synchronisé : {why}", en: "Not synced: {why}" }
     undone { fr: "Synchronisation annulée", en: "Sync undone" }
     /// The gesture, in the panel's line and the palette.
@@ -176,7 +211,6 @@ crate::texts! {
     kept_one_side { fr: "{file}, la version qui restait", en: "{file}, the version left" }
     /// Why the conflicts were not settled, in a few words.
     why_left { fr: "{file} est resté en conflit", en: "{file} stayed in conflict" }
-    why_stopped { fr: "arrêté", en: "stopped" }
     no_model { fr: "aucun modèle pour les résoudre", en: "no model to resolve them" }
     models_at_limit {
         fr: "les modèles sont à leur limite d'usage",
@@ -216,6 +250,7 @@ pub fn line(said: &SyncSaid) -> String {
             published,
             resolved,
             both,
+            kept,
         } => {
             let head = match (*published, *integrated, *pushed) {
                 (true, ..) => self::published(),
@@ -239,18 +274,29 @@ pub fn line(said: &SyncSaid) -> String {
                 }
                 many => parts.push(many_both().replace("{n}", &many.len().to_string())),
             }
+            match kept.as_slice() {
+                [] => {}
+                [file] => {
+                    let name = file.rsplit('/').next().unwrap_or(file);
+                    parts.push(fill(one_kept(), "{file}", name));
+                }
+                many => parts.push(many_kept().replace("{n}", &many.len().to_string())),
+            }
             parts.join(apart())
         }
         SyncSaid::Changes => changes().to_string(),
         SyncSaid::Rewritten => rewritten().to_string(),
         SyncSaid::Signs => signs().to_string(),
         SyncSaid::Unusual => unusual().to_string(),
+        SyncSaid::Markers => markers().to_string(),
         SyncSaid::Hook { hook, sent: true } => fill(hook_sent(), "{hook}", hook),
         SyncSaid::Hook { hook, sent: false } => fill(hook_kept(), "{hook}", hook),
         SyncSaid::SignIn => sign_in().to_string(),
         SyncSaid::Offline(_) => offline().to_string(),
         SyncSaid::Unsettled(why) if why.is_empty() => unsettled_plain().to_string(),
         SyncSaid::Unsettled(why) => fill(unsettled(), "{why}", &crate::words::plain(why)),
+        SyncSaid::Halfway => halfway().to_string(),
+        SyncSaid::Stopped => stopped().to_string(),
         SyncSaid::Failed(why) => fill(failed(), "{why}", &crate::words::plain(first(why))),
         SyncSaid::Undone => undone().to_string(),
     }
@@ -285,20 +331,23 @@ mod tests {
     #[test]
     fn a_sync_says_what_it_did_in_one_line() {
         crate::lang::tests_here(Some(crate::lang::Lang::En));
-        let synced = |integrated, resolved, both: &[&str]| SyncSaid::Synced {
+        let synced = |integrated, resolved, both: &[&str], kept: &[&str]| SyncSaid::Synced {
             integrated,
             pushed: true,
             published: false,
             resolved,
             both: both.iter().map(|b| b.to_string()).collect(),
+            kept: kept.iter().map(|k| k.to_string()).collect(),
         };
-        assert_eq!(line(&synced(true, 0, &[])), "Integrated and pushed");
+        assert_eq!(line(&synced(true, 0, &[], &[])), "Integrated and pushed");
         assert_eq!(
-            line(&synced(true, 2, &["logo.png"])),
-            "Integrated and pushed, 2 conflicts resolved, logo.png kept both ways"
+            line(&synced(true, 2, &["logo.png"], &["src/old.rs"])),
+            "Integrated and pushed, 2 conflicts resolved, logo.png kept both ways, old.rs kept, \
+             deleted on the other side"
         );
-        assert!(!synced(false, 0, &[]).worth_a_line());
-        assert!(synced(true, 0, &[]).worth_a_line());
+        assert!(!synced(false, 0, &[], &[]).worth_a_line());
+        assert!(synced(true, 0, &[], &[]).worth_a_line());
+        assert!(!SyncSaid::Stopped.worth_a_line(), "the user's own Stop");
         assert_eq!(
             line(&SyncSaid::Failed("non-fast-forward\nhint".into())),
             "Not synced: non-fast-forward"

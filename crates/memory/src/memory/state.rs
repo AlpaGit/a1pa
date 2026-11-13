@@ -371,7 +371,12 @@ impl State {
             self.ready(*p, false);
             let bytes = text.len() as u64;
             self.nodes.insert(p.slot(), text.clone());
-            self.sides.remove(&p.last());
+            // A right half ends where its parent ends: the parent's side is its own, kept for
+            // it rather than read back from the disk. A left half's last message ends no node
+            // still to build.
+            if p.i % 2 == 0 {
+                self.sides.remove(&p.last());
+            }
             self.retry.remove(&p.slot());
             self.tries.remove(&p.slot());
             if p.l == 0 {

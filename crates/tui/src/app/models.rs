@@ -34,23 +34,17 @@ impl<P: Port> App<P> {
         }
     }
 
-    /// Picks `pick`, the effort and the speed set kept where its model takes them.
     /// Applies preset `name` to the conversation shown (else to what new ones start on).
     pub fn apply_preset(&mut self, name: &str) {
         self.port.apply_preset(self.current.as_deref(), name);
     }
 
+    /// Picks `pick`, the effort and the speed set kept where its model takes them.
     pub fn choose_keeping(&mut self, mut pick: Pick) {
         let was = self.pick();
         if let Some(c) = self.connector_view(&pick.connector) {
-            let o = Offering::of(c);
-            pick.effort = was
-                .as_ref()
-                .and_then(|p| p.effort.clone())
-                .filter(|e| o.takes_effort(&pick.model, e));
-            pick.speed = was
-                .and_then(|p| p.speed)
-                .filter(|s| o.takes_speed(&pick.model, s));
+            (pick.effort, pick.speed) = was.map_or((None, None), |p| (p.effort, p.speed));
+            pick = Offering::of(c).taken(pick);
         }
         self.choose(pick);
     }

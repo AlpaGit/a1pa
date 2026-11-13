@@ -1,7 +1,8 @@
 //! Git with no gesture, against a local remote: the remote's commits integrated (a merge, or a
 //! rebase when the repository says so), the branch pushed, HEAD kept before; a branch that
-//! follows another published under its own name; conflicts left for their resolution, a binary
-//! one kept both ways, an integration given up with what changed meanwhile kept; a push the
+//! follows another published under its own name; conflicts left for their resolution, never
+//! kept both ways nor given up over a resolution by hand, an integration given up with what
+//! changed meanwhile kept (staged or not), a rebase of the user's left theirs; a push the
 //! remote refuses because it moved on, made again after a new fetch; never a push over a
 //! rewritten branch without the user; a hook that says no; and Undo.
 
@@ -21,7 +22,7 @@ async fn commit_ours(work: &Path, file: &str, text: &[u8]) {
 /// A sync from scratch, its progress unheard.
 async fn synced(work: &Path, stamp: u64) -> (Synced, Result<(), GitError>) {
     let mut done = Synced::default();
-    let went = sync(work, stamp, &mut done, &|_| {}).await;
+    let went = sync(work, stamp, &mut done, &|_| {}, &|| false).await;
     (done, went)
 }
 
@@ -120,9 +121,19 @@ fn a_sync_rebases_when_the_repository_says_so_and_waits_on_changes() {
         assert!(done.integrated && done.pushed, "{done:?}");
         assert_eq!(rev(&work, "HEAD^").await, theirs, "ours on top of theirs");
         assert_eq!(rev(&remote, "main").await, rev(&work, "HEAD").await);
+    });
+}
 
-        // A new branch that follows `main` (as `switch -c feature origin/main` leaves it) goes
-        // to the remote under its own name, never onto `main`; undone, it leaves it again.
+/// A new branch that follows `main` (as `switch -c feature origin/main` leaves it) goes to the
+/// remote under its own name, never onto `main`, nor pushed over it; undone, it leaves it again.
+#[test]
+fn a_branch_that_follows_main_is_published_under_its_own_name() {
+    let rt = rt();
+    let dir = tempfile::tempdir().expect("tempdir");
+    rt.block_on(async {
+        let Some((work, remote)) = published(dir.path()).await else {
+            return;
+        };
         let main = rev(&remote, "main").await;
         let args = [
             "switch",
@@ -161,11 +172,12 @@ fn a_sync_rebases_when_the_repository_says_so_and_waits_on_changes() {
     });
 }
 
-/// The same file changed on both sides: the merge stops on its conflict, left for its
-/// resolution; nothing is pushed. A binary one is never kept both ways over what someone wrote
-/// to it since. Given up, the merge leaves the branch where it was kept, and every file written
-/// meanwhile as it was written: one the merge changed (git refuses to give up over it), one in
-/// a folder the merge brought, the conflict resolved by hand.
+/// The same file changed on both sides: the merge stops on its conflict, recorded and left for
+/// its resolution; nothing is pushed. A conflict resolved by hand (staged) is neither kept both
+/// ways nor given up: the merge stays as it is. Once that file is in conflict again, giving the
+/// merge up leaves the branch where it was kept and every file written meanwhile as it was: one
+/// the merge brought, staged and still staged, one in a folder it brought, one recreated where
+/// the other side deleted it (git refuses to give up over it otherwise).
 #[test]
 fn a_conflict_stops_a_sync_and_what_was_written_meanwhile_stays() {
     let rt = rt();
@@ -175,9 +187,10 @@ fn a_conflict_stops_a_sync_and_what_was_written_meanwhile_stays() {
             return;
         };
         let other = clone(dir.path(), "other").await;
-        std::fs::write(other.join("a.txt"), "theirs\n").expect("write");
+        std::fs::remove_file(other.join("a.txt")).expect("their deletion");
         std::fs::create_dir_all(other.join("new")).expect("folder");
         std::fs::write(other.join("new").join("n.txt"), "n\n").expect("write");
+        std::fs::write(other.join("new").join("m.txt"), "m\n").expect("write");
         commit_ours(&other, "logo.png", b"\0theirs").await;
         git(&other, &["push", "--quiet"], LOCAL)
             .await
@@ -186,27 +199,50 @@ fn a_conflict_stops_a_sync_and_what_was_written_meanwhile_stays() {
         commit_ours(&work, "logo.png", b"\0ours").await;
         let (done, went) = synced(&work, 1).await;
         assert_eq!(went, Err(GitError::Conflicts));
-        assert!(done.kept.is_some() && !done.pushed);
+        assert!(done.kept.is_some() && done.record.is_some() && !done.pushed);
         assert_eq!(rev(&remote, "main").await, theirs, "nothing pushed");
         let s = super::tests::look(&work).await;
-        assert_eq!(s.conflicts(), 1);
-        assert_eq!(s.operation, Some(Operation::Merge));
+        assert_eq!((s.conflicts(), s.operation), (1, Some(Operation::Merge)));
+        let record = done.record.as_ref().expect("recorded");
+        assert!(!record.staged_by_others(&work).await, "as recorded");
 
         std::fs::write(work.join("logo.png"), b"\0edited").expect("edit");
+        git(&work, &["add", "logo.png"], LOCAL).await.expect("add");
+        // Staged by someone: going on would commit it into the merge.
+        assert!(record.staged_by_others(&work).await);
         assert_eq!(
             keep_both(&work, "logo.png", "origin").await,
             Err(GitError::Moved),
             "never over an edit"
         );
-        std::fs::write(work.join("a.txt"), "edited meanwhile\n").expect("edit");
-        std::fs::write(work.join("new").join("n.txt"), "mine\n").expect("edit");
-        take_back(&work, &kept_ref(1), &[]).await.expect("given up");
+        let record = done.record.as_ref();
+        assert_eq!(
+            take_back(&work, &kept_ref(1), record).await,
+            Err(GitError::Stays(None)),
+            "never over a resolution by hand"
+        );
+        assert_eq!(
+            super::tests::look(&work).await.operation,
+            Some(Operation::Merge)
+        );
+
+        git(&work, &["checkout", "--merge", "--", "logo.png"], LOCAL)
+            .await
+            .expect("in conflict again");
+        std::fs::write(work.join("new").join("n.txt"), "staged\n").expect("edit");
+        git(&work, &["add", "new/n.txt"], LOCAL).await.expect("add");
+        std::fs::write(work.join("new").join("m.txt"), "mine\n").expect("edit");
+        std::fs::write(work.join("a.txt"), "recreated\n").expect("recreate");
+        take_back(&work, &kept_ref(1), record)
+            .await
+            .expect("given up");
         assert_eq!(super::tests::look(&work).await.operation, None);
         assert_eq!(rev(&work, "HEAD").await, rev(&work, &kept_ref(1)).await);
         for (path, text) in [
-            ("a.txt", &b"edited meanwhile\n"[..]),
-            ("new/n.txt", b"mine\n"),
-            ("logo.png", b"\0edited"),
+            ("new/n.txt", &b"staged\n"[..]),
+            ("new/m.txt", b"mine\n"),
+            ("a.txt", b"recreated\n"),
+            ("logo.png", b"\0ours"),
         ] {
             assert_eq!(
                 std::fs::read(work.join(path)).expect("kept"),
@@ -214,6 +250,69 @@ fn a_conflict_stops_a_sync_and_what_was_written_meanwhile_stays() {
                 "{path}"
             );
         }
+        let staged = git(&work, &["diff", "--cached", "--name-only"], LOCAL)
+            .await
+            .expect("diff");
+        assert_eq!(staged.trim(), "new/n.txt", "still staged");
+    });
+}
+
+/// A rebase stopped on its conflict is given up, a file it replayed and someone changed and
+/// staged meanwhile kept and staged. A rebase the user starts afterwards from the same commit
+/// is theirs: the sync's record never gives it up.
+#[test]
+fn a_rebase_given_up_keeps_what_was_staged_and_never_the_users_own() {
+    let rt = rt();
+    let dir = tempfile::tempdir().expect("tempdir");
+    rt.block_on(async {
+        let Some((work, _)) = published(dir.path()).await else {
+            return;
+        };
+        git(&work, &["config", "pull.rebase", "true"], LOCAL)
+            .await
+            .expect("config");
+        let other = clone(dir.path(), "other").await;
+        push_from(&other, "a.txt").await;
+        std::fs::write(work.join("b.txt"), "b\n").expect("write");
+        commit_ours(&work, "a.txt", b"ours\n").await;
+        let (done, went) = synced(&work, 1).await;
+        assert_eq!(went, Err(GitError::Conflicts));
+        assert_eq!(
+            super::tests::look(&work).await.operation,
+            Some(Operation::Rebase)
+        );
+
+        std::fs::write(work.join("b.txt"), "staged\n").expect("edit");
+        git(&work, &["add", "b.txt"], LOCAL).await.expect("add");
+        take_back(&work, &kept_ref(1), done.record.as_ref())
+            .await
+            .expect("given up");
+        assert_eq!(super::tests::look(&work).await.operation, None);
+        assert_eq!(rev(&work, "HEAD").await, rev(&work, &kept_ref(1)).await);
+        assert_eq!(
+            std::fs::read(work.join("b.txt")).expect("kept"),
+            b"staged\n"
+        );
+        let staged = git(&work, &["diff", "--cached", "--name-only"], LOCAL)
+            .await
+            .expect("diff");
+        assert_eq!(staged.trim(), "b.txt", "still staged");
+
+        git(&work, &["reset", "--quiet", "--hard"], LOCAL)
+            .await
+            .expect("clean");
+        assert!(
+            git(&work, &["rebase", "origin/main"], LOCAL).await.is_err(),
+            "their own rebase, in conflict"
+        );
+        assert_eq!(
+            take_back(&work, &kept_ref(1), done.record.as_ref()).await,
+            Err(GitError::MidOperation)
+        );
+        assert_eq!(
+            super::tests::look(&work).await.operation,
+            Some(Operation::Rebase)
+        );
     });
 }
 
@@ -311,5 +410,47 @@ fn a_rewritten_branch_waits_for_the_user_and_a_hook_says_no() {
             .await
             .expect("undone");
         assert_eq!(rev(&work, "HEAD").await, before, "back where it was kept");
+    });
+}
+
+/// On a system that ignores case, a file the other side renamed in case only is the merge's,
+/// never one of the user's in the way: given up, the kept commit's version stays, nothing left
+/// modified.
+#[test]
+fn a_file_renamed_in_case_only_is_never_taken_for_the_users() {
+    if !cfg!(any(windows, target_os = "macos")) {
+        return;
+    }
+    let rt = rt();
+    let dir = tempfile::tempdir().expect("tempdir");
+    rt.block_on(async {
+        let Some((work, _)) = published(dir.path()).await else {
+            return;
+        };
+        commit_ours(&work, "readme.md", b"ours\n").await;
+        git(&work, &["push", "--quiet"], LOCAL).await.expect("push");
+        let other = clone(dir.path(), "other").await;
+        for args in [
+            &["pull", "--quiet", "--no-rebase"][..],
+            &["mv", "readme.md", "README.md"],
+        ] {
+            git(&other, args, LOCAL).await.expect("their rename");
+        }
+        std::fs::write(other.join("README.md"), "theirs\n").expect("write");
+        push_from(&other, "a.txt").await;
+        commit_ours(&work, "a.txt", b"ours\n").await;
+        let (done, went) = synced(&work, 1).await;
+        assert_eq!(went, Err(GitError::Conflicts));
+        take_back(&work, &kept_ref(1), done.record.as_ref())
+            .await
+            .expect("given up");
+        assert_eq!(
+            std::fs::read(work.join("readme.md")).expect("kept"),
+            b"ours\n"
+        );
+        let status = git(&work, &["status", "--porcelain"], LOCAL)
+            .await
+            .expect("status");
+        assert_eq!(status.trim(), "", "nothing left modified");
     });
 }

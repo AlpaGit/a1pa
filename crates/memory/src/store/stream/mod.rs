@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 
@@ -34,6 +34,22 @@ struct Seg {
     len: u64,
     /// None: raw.
     frames: Option<Arc<[FrameEntry]>>,
+    /// A sealed file's bytes on disk, once asked: a sealed file never changes, and asking the
+    /// system for each one at every maintenance at rest cost a thirtieth of the engine's cache
+    /// test (docs/MEMORY.md §12.2).
+    sealed_bytes: OnceLock<u64>,
+}
+
+impl Seg {
+    fn new(no: u32, base: u64, len: u64, frames: Option<Arc<[FrameEntry]>>) -> Seg {
+        Seg {
+            no,
+            base,
+            len,
+            frames,
+            sealed_bytes: OnceLock::new(),
+        }
+    }
 }
 
 /// What a load found and repaired.
@@ -169,12 +185,7 @@ impl Stream {
         }
         let active = open_active(&path)?;
         flusher().mark(&active.sync);
-        self.segs.push(Seg {
-            no,
-            base: self.end,
-            len: 0,
-            frames: None,
-        });
+        self.segs.push(Seg::new(no, self.end, 0, None));
         self.active = active;
         Ok(())
     }
@@ -225,6 +236,7 @@ impl Stream {
             return Err(bad("sealed segment differs from the raw one"));
         }
         self.segs[k].frames = Some(frames.into());
+        self.segs[k].sealed_bytes = OnceLock::new();
         self.files.lock().retain(|(n, _)| *n != no);
         self.cache.lock().retain(|((n, _), _)| *n != no);
         // The sealed copy serves from now on. A raw copy that cannot go yet (a reader, an
@@ -391,16 +403,25 @@ impl Stream {
     /// Bytes on disk, by kind: (raw, sealed).
     pub fn disk_bytes(&self) -> io::Result<(u64, u64)> {
         let (mut raw, mut sealed) = (0, 0);
-        for s in &self.segs {
-            let ext = if s.frames.is_some() { "zst" } else { "seg" };
-            let len = fs::metadata(seg_path(&self.dir, s.no, ext))
+        let size = |s: &Seg, ext| {
+            fs::metadata(seg_path(&self.dir, s.no, ext))
                 .map(|m| m.len())
-                .unwrap_or(0);
-            if s.frames.is_some() {
-                sealed += len;
-            } else {
-                raw += len;
+                .ok()
+        };
+        for s in &self.segs {
+            if s.frames.is_none() {
+                raw += size(s, "seg").unwrap_or(0);
+                continue;
             }
+            // A failed read is asked again next time, never kept.
+            sealed += match s.sealed_bytes.get() {
+                Some(&n) => n,
+                None => size(s, "zst")
+                    .inspect(|&n| {
+                        let _ = s.sealed_bytes.set(n);
+                    })
+                    .unwrap_or(0),
+            };
         }
         Ok((raw, sealed))
     }

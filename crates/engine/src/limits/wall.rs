@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use crate::conversations::now_ms;
+use super::now_ms;
 
 /// How often a wait looks at the wall clock.
 const TICK: Duration = Duration::from_secs(10);

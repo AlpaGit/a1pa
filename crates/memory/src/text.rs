@@ -22,34 +22,25 @@ fn ruler() -> String {
 ///
 /// Every run of whitespace holding a newline becomes one space; other whitespace stays as it is.
 pub fn flat(text: &str) -> String {
-    if !text.contains('\n') {
-        return text.to_string();
-    }
+    // Allocated: the line as its caller keeps it, about the text's length.
     let mut out = String::with_capacity(text.len());
-    let mut run = String::new();
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            run.push(ch);
-            continue;
-        }
-        if !run.is_empty() {
-            if run.contains('\n') {
-                out.push(' ');
-            } else {
-                out.push_str(&run);
-            }
-            run.clear();
-        }
-        out.push(ch);
-    }
-    if !run.is_empty() {
-        if run.contains('\n') {
-            out.push(' ');
-        } else {
-            out.push_str(&run);
-        }
-    }
+    flat_into(&mut out, text);
     out
+}
+
+/// `flat(text)` appended to `out`: a view is rendered at each call, its lines written in place.
+///
+/// Each newline found, the whitespace before it and after it (other newlines too) is its run:
+/// the text up to the run goes as it is, then one space. Whitespace with no newline in its run
+/// is never touched.
+pub fn flat_into(out: &mut String, text: &str) {
+    let mut rest = text;
+    while let Some(nl) = rest.find('\n') {
+        out.push_str(rest[..nl].trim_end());
+        out.push(' ');
+        rest = rest[nl + 1..].trim_start();
+    }
+    out.push_str(rest);
 }
 
 /// A text's first `NODE` bytes, cut where a character ends.
@@ -204,6 +195,9 @@ mod tests {
         assert_eq!(flat("no newline  "), "no newline  ");
         assert_eq!(flat("x\n"), "x ");
         assert_eq!(flat("two  spaces\nkept"), "two  spaces kept");
+        // A run at the start, and one of other whitespace around the newline (a tab, a carriage
+        // return, Unicode spaces): one space each.
+        assert_eq!(flat("\n a\t\r\n\u{3000}b\u{a0}"), " a b\u{a0}");
     }
 
     #[test]

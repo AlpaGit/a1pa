@@ -21,7 +21,7 @@ fn a_copy_is_made_integrated_kept_and_made_again() {
     // A commit of all a folder holds, by git itself (the quick actions run more).
     let commit = |at: &std::path::Path, file: &str, text: &str| {
         std::fs::write(at.join(file), text).expect("write");
-        let ok = std::process::Command::new("git")
+        let ok = crate::run::blocking_command()
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(["commit", "-qam", "c", "--no-verify"])
             .current_dir(at)

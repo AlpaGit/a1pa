@@ -267,9 +267,10 @@ fn run(front: &Front, watch: &Watch, line: Line, caller: Option<&str>) -> i32 {
 
 /// A person's `run`: a new conversation in its folders (where the command was typed when none
 /// is given), as the ready-made agent or the preset named and on the model named (a model named
-/// wins: a preset's effort and speed kept on its connector, an agent's not, as `start_chat` takes
-/// it), and its message. What it runs on is that conversation's alone, never the model of new
-/// conversations. Its id; Err: what the process returns, said.
+/// wins: a preset's effort and speed kept on its connector where that model takes them, an
+/// agent's not, as `start_chat` takes it), and its message. What it runs on is that
+/// conversation's alone, never the model of new conversations. Its id; Err: what the process
+/// returns, said.
 fn person_run(
     front: &Front,
     text: String,

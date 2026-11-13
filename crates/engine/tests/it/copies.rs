@@ -8,7 +8,6 @@
 
 use crate::common;
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use alpaa_engine::config::ConnectorKind;
@@ -17,7 +16,7 @@ use common::*;
 
 /// `git args` in `dir`; false when git is not there (the test is skipped).
 fn git(dir: &Path, args: &[&str]) -> bool {
-    Command::new("git")
+    alpaa_git::blocking_command()
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .current_dir(dir)

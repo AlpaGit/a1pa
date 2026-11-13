@@ -167,7 +167,8 @@ pub(super) fn after(
             failure(inner, &id, kind, end.text.clone(), connector);
             Next::Wait {
                 why: end.text,
-                until: now_ms() + wait.as_millis() as i64,
+                // The limits' clock, which the wake-up waits on (`limits::now_ms`).
+                until: crate::limits::now_ms() + wait.as_millis() as i64,
                 limit: false,
             }
         }

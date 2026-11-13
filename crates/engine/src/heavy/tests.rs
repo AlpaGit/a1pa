@@ -16,7 +16,7 @@ use crate::{Engine, EngineEvent, Options};
 /// `git args` in `dir`, quietly; false when it did not go through (the test is skipped without
 /// git).
 fn git(dir: &Path, args: &[&str]) -> bool {
-    std::process::Command::new("git")
+    alpaa_git::blocking_command()
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .current_dir(dir)

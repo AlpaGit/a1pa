@@ -10,10 +10,10 @@
 use alpaa_core::{Mode, Pick};
 use serde::{Deserialize, Serialize};
 
-use crate::Engine;
 use crate::config::Config;
 use crate::connect::Offering;
 use crate::{ConnectorView, effort, speed};
+use crate::{Engine, Inner};
 
 /// The texts of the presets, as functions in the interface's language, and the same table by
 /// name for the phone's page (`phone::web`).
@@ -328,6 +328,37 @@ pub(crate) fn for_agents(cfg: &Config, by_name: bool) -> String {
     out
 }
 
+impl Inner {
+    /// Model `pick` named beside preset choice `preset` (`-m` beside `-p` on the command line,
+    /// a person's or an agent's; `model` beside a preset's `agent` in `start_chat`): on the
+    /// preset's connector it keeps the preset's effort and speed where its model takes them; what
+    /// it names itself stays as it is, as what is passed beside wins everywhere; on another
+    /// connector, its own alone.
+    pub(crate) fn beside(&self, preset: Pick, pick: Pick) -> Pick {
+        if pick.connector != preset.connector {
+            return pick;
+        }
+        let Pick {
+            model,
+            effort,
+            speed,
+            ..
+        } = pick;
+        let carried = Pick {
+            connector: preset.connector,
+            model,
+            effort: preset.effort,
+            speed: preset.speed,
+        };
+        let carried = self.taken_by_model(&self.config.read(), carried);
+        Pick {
+            effort: effort.or(carried.effort),
+            speed: speed.or(carried.speed),
+            ..carried
+        }
+    }
+}
+
 impl Engine {
     /// Saves conversation `id`'s choice (none: what new conversations start on) as a preset at
     /// the end of the list: its connector, model, effort and speed, and its mode when it chose
@@ -395,23 +426,15 @@ impl Engine {
 
     /// Conversation `id` as the user's own run of the command line makes it (`a1pa-tui run`):
     /// preset `preset`'s choice and mode (`-p`), then `pick`, the model named on the line (`-m`),
-    /// which keeps the preset's effort and speed on the preset's connector where that model takes
-    /// them. Only that conversation changes: a run from a shell is a moment's, never the model of
-    /// new conversations.
+    /// beside the preset (`Inner::beside`). Only that conversation changes: a run from a shell is
+    /// a moment's, never the model of new conversations.
     pub fn cli_pick(&self, id: &str, preset: Option<&str>, pick: Option<Pick>) {
         let (preset, mode) = match preset.and_then(|name| self.preset_choice(name)) {
             Some((p, mode)) => (Some(p), mode),
             None => (None, None),
         };
         let pick = match (pick, preset) {
-            (Some(mut pick), Some(p)) => {
-                if p.connector == pick.connector {
-                    pick.effort = pick.effort.or(p.effort);
-                    pick.speed = pick.speed.or(p.speed);
-                    pick = self.inner.taken_by_model(&self.inner.config.read(), pick);
-                }
-                Some(pick)
-            }
+            (Some(pick), Some(p)) => Some(self.inner.beside(p, pick)),
             (pick, preset) => pick.or(preset),
         };
         if let Some(pick) = pick {

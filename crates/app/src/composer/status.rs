@@ -59,6 +59,9 @@ impl Composer {
             .map(|(speed, why)| alpaa_engine::speed::ran_slower(speed, why.as_deref()));
         // The machine's memory almost full, said last: a click opens the agents' processes.
         let mut opens_page = false;
+        // A sync's line that asks something of the user: a click opens the git panel, where its
+        // actions are.
+        let mut opens_git = false;
         // Shared: a fixed text is borrowed as it is; only the line of a slower turn is made.
         // Dictation first while the user speaks, or the words are written; its notes after what
         // the conversation itself says.
@@ -105,11 +108,12 @@ impl Composer {
         {
             // Copied: as above.
             line.clone().into()
-        } else if let Some(line) = self
+        } else if let Some((line, asks)) = self
             .draft_of
             .as_deref()
             .and_then(|id| model.sync_said.get(id))
         {
+            opens_git = *asks;
             // Copied: as above.
             line.clone().into()
         } else if let Some(also) = self.also_status(cx) {
@@ -151,6 +155,16 @@ impl Composer {
                 // the column's width: it reads whole on hover.
                 // Shared: the tooltip keeps the same text the line draws.
                 let whole = (status.len() > TIP_FROM).then(|| status.clone());
+                // One tooltip at most (GPUI takes one an element): the page a click opens, else
+                // the long line whole, else the git panel a click opens.
+                let tip: Option<SharedString> = if opens_page {
+                    Some(alpaa_engine::machine::said::title().into())
+                } else if opens_git {
+                    // Where a click goes: the panel then says the line whole.
+                    Some(s::does_git_panel().into())
+                } else {
+                    whole
+                };
                 d.flex()
                     .items_center()
                     .gap(space::S2)
@@ -160,18 +174,17 @@ impl Composer {
                             .id("composer-status")
                             .flex_1()
                             .min_w_0()
-                            .when_some(whole, |d, whole| d.tooltip(alpaa_ui::Tooltip::text(whole)))
+                            .when_some(tip, |d, tip| d.tooltip(alpaa_ui::Tooltip::text(tip)))
+                            .when(opens_git, |d| {
+                                d.cursor_pointer().on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(crate::actions::OpenGit), cx)
+                                })
+                            })
                             .when(opens_page, |d| {
-                                d.cursor_pointer()
-                                    .tooltip(alpaa_ui::Tooltip::text(
-                                        alpaa_engine::machine::said::title(),
-                                    ))
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(
-                                            Box::new(crate::actions::OpenMachine),
-                                            cx,
-                                        )
-                                    })
+                                d.cursor_pointer().on_click(|_, window, cx| {
+                                    window
+                                        .dispatch_action(Box::new(crate::actions::OpenMachine), cx)
+                                })
                             })
                             .child(OneLine::new(status)),
                     )

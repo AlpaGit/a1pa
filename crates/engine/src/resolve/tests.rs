@@ -95,7 +95,7 @@ fn engine(
 
 /// Git in `dir`, to its end; None where git is missing (the test is skipped) or it failed.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    std::process::Command::new("git")
+    alpaa_git::blocking_command()
         .arg("-C")
         .arg(dir)
         .args(args)

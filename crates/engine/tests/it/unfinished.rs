@@ -15,7 +15,7 @@ async fn the_markers_left_are_found_after_a_turn_and_read_after_the_view() {
     let shop = dir.path().join("shop");
     std::fs::create_dir_all(shop.join("src")).unwrap();
     // A repository of its own, so git looks in it alone (the folder may sit under another one).
-    let made = std::process::Command::new("git")
+    let made = alpaa_git::blocking_command()
         .args(["init", "-q"])
         .current_dir(&shop)
         .status();

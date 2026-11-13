@@ -12,6 +12,16 @@ use super::prompt::{self, LIST, MESSAGE, MODELS, READ, START, STOP};
 use crate::Inner;
 use crate::connect::Offering;
 
+/// What `start_chat`'s `agent` names.
+struct Named {
+    /// What the child runs on.
+    pick: Pick,
+    /// Its mode; None: the caller's.
+    mode: Option<Mode>,
+    /// Whether a preset named it: a model passed beside keeps of it what `Inner::beside` keeps.
+    preset: bool,
+}
+
 impl Inner {
     /// Tool `name`, called by conversation `caller`'s agent with `input`: what it answers.
     pub(crate) async fn subchat_tool(
@@ -128,26 +138,33 @@ impl Inner {
     /// What a child runs on: its parent's pick, with the connector, model and effort the agent
     /// asked for. Err: what to answer instead.
     pub(crate) fn child_pick(&self, caller: &str, input: &Value) -> Result<Pick, String> {
-        self.over(self.pick_of(caller).ok_or(prompt::NO_CONNECTOR)?, input)
+        self.over(
+            self.pick_of(caller).ok_or(prompt::NO_CONNECTOR)?,
+            input,
+            false,
+        )
     }
 
-    /// The ready-made agent or the preset `start_chat`'s `agent` names: what it runs on and its
-    /// mode (None: the caller's). Ok(None): it names none. Err: what to answer instead.
-    fn named_agent(
-        &self,
-        caller: &str,
-        input: &Value,
-    ) -> Result<Option<(Pick, Option<Mode>)>, String> {
+    /// The ready-made agent or the preset `start_chat`'s `agent` names. Ok(None): it names none.
+    /// Err: what to answer instead.
+    fn named_agent(&self, caller: &str, input: &Value) -> Result<Option<Named>, String> {
         let Some(name) = field(input, "agent") else {
             return Ok(None);
         };
         // Read before the settings' lock: both read the settings.
         let (views, own) = (self.connector_views(), self.pick_of(caller));
         let cfg = self.config.read();
+        // A preset as it runs now (a model its connector no longer offers: the one that stands
+        // for it there), as a person's run takes it.
+        let preset = |p: &crate::presets::Preset| Named {
+            pick: self.offered_pick(&cfg, p.pick()),
+            mode: p.mode,
+            preset: true,
+        };
         // A preset of exactly that name first (the user named it so), then a ready-made agent
         // the agents see, then a preset whatever its case.
         if let Some(p) = crate::presets::named(&cfg, name, true) {
-            return Ok(Some((p.pick(), p.mode)));
+            return Ok(Some(preset(p)));
         }
         let ready = crate::ready::Agent::named(name).filter(|a| crate::ready::shown(&cfg, *a));
         if let Some(agent) = ready {
@@ -155,26 +172,39 @@ impl Inner {
             // mode, what is passed beside still winning.
             return crate::ready::resolve(&cfg, agent, own.as_ref(), &views)
                 .or_else(|| own.map(|p| (p, crate::ready::mode_of(&cfg, agent))))
-                .map(Some)
+                .map(|(pick, mode)| {
+                    Some(Named {
+                        pick,
+                        mode,
+                        preset: false,
+                    })
+                })
                 .ok_or_else(|| prompt::NO_CONNECTOR.into());
         }
         crate::presets::named(&cfg, name, false)
-            .map(|p| Some((p.pick(), p.mode)))
+            .map(|p| Some(preset(p)))
             .ok_or_else(|| prompt::unknown_agent(name))
     }
 
     /// What a child runs on, and the mode of the agent `agent` names (None: its parent's): its
     /// parent's pick, or the named agent's, with the connector, model and effort passed beside.
     fn child_choice(&self, caller: &str, input: &Value) -> Result<(Pick, Option<Mode>), String> {
-        let (base, mode) = match self.named_agent(caller, input)? {
+        let named = match self.named_agent(caller, input)? {
             Some(named) => named,
-            None => (self.pick_of(caller).ok_or(prompt::NO_CONNECTOR)?, None),
+            None => Named {
+                pick: self.pick_of(caller).ok_or(prompt::NO_CONNECTOR)?,
+                mode: None,
+                preset: false,
+            },
         };
-        self.over(base, input).map(|pick| (pick, mode))
+        self.over(named.pick, input, named.preset)
+            .map(|pick| (pick, named.mode))
     }
 
-    /// `base` with the connector, model and effort passed in `input`. Err: what to answer instead.
-    fn over(&self, base: Pick, input: &Value) -> Result<Pick, String> {
+    /// `base` with the connector, model and effort passed in `input`; `preset`: whether `base` is
+    /// a preset's choice, of which a model passed beside keeps what `Inner::beside` keeps. Err:
+    /// what to answer instead.
+    fn over(&self, base: Pick, input: &Value, preset: bool) -> Result<Pick, String> {
         let connector = field(input, "connector");
         let model = field(input, "model");
         if connector.is_none() && model.is_none() {
@@ -199,12 +229,16 @@ impl Inner {
                 .copied()
                 .ok_or_else(|| prompt::unknown_connector(connector))?,
         };
-        Ok(Pick {
+        let own = Pick {
             // Owned: the child's meta keeps its pick.
             connector: connector.to_string(),
             model: model.to_string(),
             effort: field(input, "effort").map(str::to_string),
             speed: None,
+        };
+        Ok(match preset {
+            true => self.beside(base, own),
+            false => own,
         })
     }
 

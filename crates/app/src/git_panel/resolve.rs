@@ -48,10 +48,37 @@ impl GitPanel {
             })
     }
 
-    /// Stops the resolution running: what is resolved stays (Undo takes it back); a sync's
-    /// takes its integration back.
+    /// Whether a sync works in the repository shown at a step its Stop reaches: fetching,
+    /// pushing (a long pre-push hook), resolving; not while it integrates or its operation goes
+    /// on, which nothing stops halfway. Escape stops only its resolution: a sync runs by itself, and Escape is the
+    /// composer's Stop too.
+    pub fn sync_stoppable(&self, cx: &App) -> bool {
+        use alpaa_engine::git::Phase;
+        use alpaa_engine::git_sync::Syncing;
+        self.model.read(cx).repo().is_some_and(|r| {
+            matches!(
+                r.syncing,
+                Some(Syncing::Phase(Phase::Pulling | Phase::Pushing) | Syncing::Resolving { .. })
+            )
+        })
+    }
+
+    /// Whether a sync works in the repository shown, at any step: its Stop keeps its place all
+    /// along (disabled while the operation goes on), nothing above it moves between steps.
+    pub fn syncing(&self, cx: &App) -> bool {
+        use alpaa_engine::git_sync::Syncing;
+        self.model.read(cx).repo().is_some_and(|r| {
+            matches!(
+                r.syncing,
+                Some(Syncing::Phase(_) | Syncing::Resolving { .. })
+            )
+        })
+    }
+
+    /// Stops the resolution running: what is resolved stays (Undo takes it back); a sync's,
+    /// at any step it is at, takes its integration back.
     pub fn stop_resolving(&mut self, cx: &mut Context<Self>) {
-        if self.any_resolving(cx) {
+        if self.any_resolving(cx) || self.sync_stoppable(cx) {
             self.model.update(cx, |m, cx| m.stop_resolving(cx));
         }
     }

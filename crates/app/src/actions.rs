@@ -61,6 +61,9 @@ actions!(
         Undo,
         CopyLastReply,
         ToggleGit,
+        /// The git panel opened, never closed: where a sync's line under the composer that asks
+        /// something of the user takes them, its actions there.
+        OpenGit,
         /// The work lists' panel (`worklist_panel`), opened or closed; and, in its items, the
         /// cursor's item moved up or down (`DropItem` drops it).
         ToggleWorklist,

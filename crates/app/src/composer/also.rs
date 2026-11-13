@@ -139,20 +139,17 @@ impl Composer {
     pub(super) fn carried(&self, mut pick: Pick, cx: &App) -> Pick {
         let was = self.current_pick(cx);
         let model = self.model.read(cx);
-        let offering = model
+        let Some(c) = model
             .connectors
             .iter()
             .find(|c| c.config.id == pick.connector)
-            .map(Offering::of);
-        let takes_effort = |e: &String| offering.is_some_and(|o| o.takes_effort(&pick.model, e));
-        let takes_speed = |sp: &String| offering.is_some_and(|o| o.takes_speed(&pick.model, sp));
-        // Cloned: the new pick keeps the effort it carries over (one short word).
-        pick.effort = was
-            .as_ref()
-            .and_then(|p| p.effort.clone())
-            .filter(takes_effort);
-        pick.speed = was.and_then(|p| p.speed).filter(takes_speed);
-        pick
+        else {
+            pick.effort = None;
+            pick.speed = None;
+            return pick;
+        };
+        (pick.effort, pick.speed) = was.map_or((None, None), |p| (p.effort, p.speed));
+        Offering::of(c).taken(pick)
     }
 }
 

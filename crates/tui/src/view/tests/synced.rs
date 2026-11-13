@@ -14,12 +14,12 @@ fn a_sync_says_what_it_came_to_in_the_status_line() {
         (
             Lang::Fr,
             "Intégré et poussé, 2 conflits résolus",
-            "Le distant a avancé",
+            "Intégration laissée en cours",
         ),
         (
             Lang::En,
             "Integrated and pushed, 2 conflicts resolved",
-            "The remote moved on",
+            "Integration left under way",
         ),
     ] {
         in_lang(l, || {
@@ -33,6 +33,7 @@ fn a_sync_says_what_it_came_to_in_the_status_line() {
                     published: false,
                     resolved: 2,
                     both: Vec::new(),
+                    kept: Vec::new(),
                 },
             });
             for (w, h) in [(80, 24), (120, 40)] {
@@ -43,10 +44,10 @@ fn a_sync_says_what_it_came_to_in_the_status_line() {
             // A longer line, at the narrowest: its start shows.
             a.apply(EngineEvent::Synced {
                 ids: vec!["b".into()],
-                said: SyncSaid::Changes,
+                said: SyncSaid::Halfway,
             });
             let (lines, _) = draw(&mut a, 80, 24);
-            show(&format!("{l:?} 80x24 git-synced-changes"), &lines);
+            show(&format!("{l:?} 80x24 git-synced-halfway"), &lines);
             assert!(has(&lines, held));
             // Another conversation's says nothing here.
             a.select("a");

@@ -26,8 +26,26 @@ pub(crate) use scope::{Scope, refusal_scope};
 pub(crate) use wall::sleep_until;
 
 use crate::Inner;
-use crate::conversations::now_ms;
 use crate::usage::{self, Window};
+
+/// The wall clock of the limits, the plan windows and their waits (ms since the epoch). In a
+/// test whose runtime's clock is paused (`start_paused`), it moves with that simulated clock, so
+/// a reset comes when the test's time reaches it, never after as long a real wait: a paused
+/// runtime's instants are ahead of the system's by what the test advanced (behind, by what it
+/// spent without a timer), any other's are the system's own. a1pa itself reads the system's.
+pub(crate) fn now_ms() -> i64 {
+    let wall = crate::conversations::now_ms();
+    if !crate::saver::tested() {
+        return wall;
+    }
+    let simulated = tokio::time::Instant::now().into_std();
+    let real = std::time::Instant::now();
+    let ms = |d: std::time::Duration| i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
+    match simulated.checked_duration_since(real) {
+        Some(ahead) => wall.saturating_add(ms(ahead)),
+        None => wall.saturating_sub(ms(real.duration_since(simulated))),
+    }
+}
 
 /// How long a connector at its limit is set aside when its provider did not say when the limit
 /// resets: then it is asked once more (a refused request costs nothing).

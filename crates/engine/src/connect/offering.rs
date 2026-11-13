@@ -5,6 +5,7 @@
 //! draws them from here, never from the provider's name.
 
 use alpaa_connectors::{Model, Offer, OfferedModel};
+use alpaa_core::Pick;
 
 use super::{catalog, model_label, range, server_models};
 use crate::ConnectorView;
@@ -360,6 +361,17 @@ impl<'a> Offering<'a> {
 
     pub fn takes_speed(&self, model: &str, speed: &str) -> bool {
         self.speeds(model).contains(&speed)
+    }
+
+    /// `pick` with only the effort and the speed its model takes here: those it carries from
+    /// another model (a pick moved, a preset's on the model of `-m`, the last pick's on a model
+    /// picked) go where its model does not take them.
+    pub fn taken(&self, pick: Pick) -> Pick {
+        Pick {
+            effort: pick.effort.filter(|e| self.takes_effort(&pick.model, e)),
+            speed: pick.speed.filter(|s| self.takes_speed(&pick.model, s)),
+            ..pick
+        }
     }
 
     /// Whether anything here speaks of `model`: its account told it, its settings or its

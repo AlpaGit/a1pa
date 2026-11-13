@@ -13,7 +13,8 @@ use alpaa_ui::{
     TextSize, radius, space,
 };
 use gpui::{
-    Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder,
+    Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
+    prelude::FluentBuilder,
 };
 
 use super::GitPanel;
@@ -26,6 +27,9 @@ impl GitPanel {
         // Allocated: the button's label, once per frame drawn while a sync works (a few words).
         match repo.syncing.as_ref()? {
             Syncing::Phase(alpaa_engine::git::Phase::Pushing) => Some(said::pushing().into()),
+            Syncing::Phase(alpaa_engine::git::Phase::Integrating) => {
+                Some(said::integrating().into())
+            }
             Syncing::Phase(alpaa_engine::git::Phase::Committing) => {
                 Some(s::git_resolve_continuing().into())
             }
@@ -83,6 +87,17 @@ impl GitPanel {
                 })
                 .into(),
         )
+    }
+
+    /// A sync's end the panel did not show yet comes with its detail folded.
+    pub(super) fn on_synced(&mut self, cx: &Context<Self>) {
+        let now = self.model.read(cx).repo().and_then(|r| r.synced.as_ref());
+        let seen = self.synced_seen.as_ref().and_then(std::sync::Weak::upgrade);
+        if now.map(std::sync::Arc::as_ptr) != seen.as_ref().map(std::sync::Arc::as_ptr) {
+            // Shared, weakly: only to know this end again, never to keep it.
+            self.synced_seen = now.map(std::sync::Arc::downgrade);
+            self.sync_open = false;
+        }
     }
 
     /// How the last sync ended, the last block of the foot (`foot`: over the actions, growing
@@ -148,6 +163,8 @@ impl GitPanel {
         });
         Some(
             div()
+                // Its buttons are in it: one the keyboard reaches brings the block into sight.
+                .track_focus(&self.sync_focus)
                 .flex()
                 .flex_col()
                 .gap(space::S1)
@@ -238,7 +255,7 @@ impl GitPanel {
             );
         }
         match &end.said {
-            SyncSaid::SignIn | SyncSaid::Signs | SyncSaid::Unusual => {
+            SyncSaid::SignIn | SyncSaid::Signs | SyncSaid::Unusual | SyncSaid::Markers => {
                 // The user's own gesture does what the sync would not: their Pull where commits
                 // are signed, their Push otherwise (it signs in, or sends what they saw).
                 let (label, op) = match end.said {

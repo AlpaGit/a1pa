@@ -16,7 +16,6 @@ mod restore;
 
 pub(crate) use restore::restore;
 
-use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -50,8 +49,9 @@ enum Kept {
 }
 
 /// What a path held, to know it again without keeping its bytes: its length and a hash of them.
+/// Copy: two numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Print {
+pub(crate) enum Print {
     File { len: u64, hash: u64 },
     Absent,
     Folder,
@@ -59,18 +59,20 @@ enum Print {
 
 impl Print {
     /// The print of `bytes`.
-    fn of(bytes: &[u8]) -> Print {
-        // The standard SipHash with its fixed keys: the same bytes print the same in any run.
-        let mut h = std::hash::DefaultHasher::new();
-        bytes.hash(&mut h);
+    pub(crate) fn of(bytes: &[u8]) -> Print {
+        // FNV-1a: the same bytes print the same in any run and any build, as a print kept on
+        // disk (a sync's record, `record`) must.
+        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
         Print::File {
             len: bytes.len() as u64,
-            hash: h.finish(),
+            hash,
         }
     }
 
     /// What `path` holds now.
-    fn at(path: &Path) -> Print {
+    pub(crate) fn at(path: &Path) -> Print {
         match std::fs::symlink_metadata(path) {
             Ok(m) if m.is_dir() => Print::Folder,
             Ok(_) => std::fs::read(path).map_or(Print::Absent, |b| Print::of(&b)),

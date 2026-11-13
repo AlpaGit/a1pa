@@ -170,8 +170,8 @@ async fn the_same_reset_told_again_is_no_move() {
         .lock()
         .window("acct", "five_hour", 1.0, Some(3_600));
     let until = inner.limit(&pick("opus"), crate::limits::Scope::Account, &[]);
-    // Read again a moment later: the same reset, counted from another second.
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    // Read again: the same reset, counted from another second (a second less, as a read a
+    // moment later rounds it).
     inner
         .usage
         .lock()
@@ -214,7 +214,9 @@ async fn a_models_limit_keeps_the_reset_its_own_refusal_told() {
     assert_eq!(u.limit_resets_at(Some("gpt-6.1-sol"), now_ms()), None);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+// On the paused clock, which the limits' wall clock follows in a test: the reset an hour away
+// comes as the test's time reaches it.
+#[tokio::test(start_paused = true)]
 async fn a_limit_frees_the_model_at_its_reset() {
     let dir = tempfile::tempdir().unwrap();
     let engine = engine(dir.path());
@@ -224,15 +226,24 @@ async fn a_limit_frees_the_model_at_its_reset() {
         used: 1.0,
         resets_at: None,
     }];
-    inner
-        .usage
-        .lock()
-        .window("acct", "seven_day_opus", 1.0, Some(1));
+    let now = crate::limits::now_ms();
+    let window = crate::usage::Window {
+        used: 1.0,
+        resets_at: Some(now + 3_600_000),
+        seen_at: now,
+    };
+    inner.usage.lock().put("acct", "seven_day_opus", window);
     let scope = crate::limits::Scope::Model("opus".into());
-    inner.limit(&pick("opus"), scope, &told);
+    let until = inner.limit(&pick("opus"), scope, &told);
+    assert_eq!(until, now + 3_600_000, "until the window's reset");
     assert!(inner.limited_for(&pick("opus")).is_some());
     assert_eq!(inner.limited_models("acct").len(), 1);
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    tokio::time::sleep(Duration::from_secs(3_599)).await;
+    assert!(
+        inner.limited_for(&pick("opus")).is_some(),
+        "still limited a second before its reset"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(inner.limited_for(&pick("opus")), None);
     assert!(
         inner.limited_models("acct").is_empty(),

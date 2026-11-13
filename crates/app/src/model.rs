@@ -324,7 +324,7 @@ pub struct Model {
     pub copy_said: std::collections::HashMap<String, String>,
     /// What the last sync with no gesture of a conversation's repository came to (`git_sync`),
     /// under its composer, until a send. One per conversation.
-    pub sync_said: std::collections::HashMap<String, String>,
+    pub sync_said: std::collections::HashMap<String, (String, bool)>,
     /// The folders the user last worked in with a CLI, offered on an empty conversation
     /// without a folder (`worked`): empty until read, or when there are none.
     pub worked_in: Vec<std::path::PathBuf>,

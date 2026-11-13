@@ -179,6 +179,7 @@ pub(super) fn busy_label(op: &Op, phase: Option<Phase>, status: &Status) -> Stri
             Phase::Committing => s::git_committing(),
             Phase::Pushing => s::git_pushing(),
             Phase::Pulling => s::git_pulling(),
+            Phase::Integrating => s::git_integrating(),
         }
         .to_string();
     }
@@ -233,6 +234,10 @@ pub(super) fn error_text(e: &GitError) -> String {
         GitError::Hook(said) => s::git_hook()
             .replace("{hook}", &said.hook)
             .replace("{why}", &said.words),
+        GitError::Stays(None) => s::git_stays().to_string(),
+        GitError::Stays(Some(words)) => s::git_stays_words().replace("{why}", words),
+        GitError::Stopped => s::git_stopped().to_string(),
+        GitError::NextSync => s::git_next_sync().to_string(),
         GitError::Failed(text) => text.clone(),
     }
 }

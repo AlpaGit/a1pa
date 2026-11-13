@@ -8,7 +8,6 @@
 //! or failed without saying so) no longer holds anyone back.
 
 use std::collections::{BTreeMap, HashMap};
-use std::hash::{DefaultHasher, Hasher};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -265,41 +264,63 @@ pub(crate) fn keys(ask: &Ask, tools: &[ToolSpec]) -> Vec<u64> {
     let Some(last) = blocks.iter().rposition(|b| b.mark) else {
         return Vec::new();
     };
-    let mut h = DefaultHasher::new();
     let pick = &ask.pick;
+    // Each part's length is in its hash (`chain`): two splits of the same bytes never meet.
+    let mut key = 0;
     for part in [
         Some(&pick.connector),
         Some(&pick.model),
         pick.effort.as_ref(),
         pick.speed.as_ref(),
     ] {
-        h.write(part.map_or("", String::as_str).as_bytes());
-        h.write_u8(0xff);
+        key = chain(key, part.map_or("", String::as_str).as_bytes());
     }
-    h.write(ask.system.as_bytes());
-    h.write_u8(0xff);
+    key = chain(key, ask.system.as_bytes());
     for t in tools {
-        h.write(t.name.as_bytes());
-        h.write_u8(0xff);
-        h.write(t.description.as_bytes());
-        h.write_u8(0xff);
-        h.write(t.schema.to_string().as_bytes());
-        h.write_u8(0xff);
+        key = chain(key, t.name.as_bytes());
+        key = chain(key, t.description.as_bytes());
+        // Allocated: a schema's bytes as a request carries them, a few hundred, once per call.
+        key = chain(key, t.schema.to_string().as_bytes());
     }
     // The provider's own web search is a tool of the request too: two calls apart by it never
     // share a prefix.
-    h.write_u8(u8::from(ask.tools.as_ref().is_some_and(|t| t.web_search())));
-    let mut key = h.finish();
+    key = chain(
+        key,
+        &[u8::from(ask.tools.as_ref().is_some_and(|t| t.web_search()))],
+    );
     blocks[..=last]
         .iter()
         .map(|b| {
-            let mut h = DefaultHasher::new();
-            h.write_u64(key);
-            h.write(b.text.as_bytes());
-            key = h.finish();
+            key = chain(key, b.text.as_bytes());
             key
         })
         .collect()
+}
+
+/// `bytes` hashed after `seed`, eight bytes at a time, each word folded in by a full 64 by 64 bit
+/// multiply (the high half xored into the low), its length last. A call's prefix is hashed whole
+/// at each call, a view of up to 128 KB: SipHash, which keys hash maps against crafted inputs,
+/// took a tenth of the engine's cache test (docs/MEMORY.md §12.2) in a debug build, and a
+/// prefix's keys never leave the process nor meet an attacker.
+fn chain(seed: u64, bytes: &[u8]) -> u64 {
+    const K: [u64; 3] = [
+        0x9e37_79b9_7f4a_7c15,
+        0xc2b2_ae3d_27d4_eb4f,
+        0x1656_67b1_9e37_79f9,
+    ];
+    let fold = |a: u64, b: u64| {
+        let m = u128::from(a).wrapping_mul(u128::from(b));
+        (m as u64) ^ ((m >> 64) as u64)
+    };
+    let (words, rest) = bytes.as_chunks::<8>();
+    let mut h = fold(seed ^ K[0], K[1]);
+    for w in words {
+        h = fold(h ^ u64::from_le_bytes(*w), K[1]);
+    }
+    let mut tail = [0u8; 8];
+    tail[..rest.len()].copy_from_slice(rest);
+    h = fold(h ^ u64::from_le_bytes(tail), K[2]);
+    fold(h ^ bytes.len() as u64, K[0])
 }
 
 #[cfg(test)]

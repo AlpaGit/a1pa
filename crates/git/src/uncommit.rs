@@ -245,7 +245,7 @@ async fn restage(root: &Path, raw: &str, side: Side, since: &str) -> Result<(), 
 }
 
 /// Runs `git args…` with `input` on its standard input, as it reads it.
-async fn feed(root: &Path, args: &[&str], input: Vec<u8>) -> Result<(), GitError> {
+pub(crate) async fn feed(root: &Path, args: &[&str], input: Vec<u8>) -> Result<(), GitError> {
     use tokio::io::AsyncWriteExt;
     let failed = |e: std::io::Error| GitError::Failed(e.to_string());
     let mut child = command(root, args, Mode::Asked)

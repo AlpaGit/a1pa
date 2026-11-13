@@ -75,12 +75,7 @@ impl Stream {
                 None if f.raw => {
                     let (base, len) =
                         Self::check_active(&seg_path(dir, no, "seg"), hint, &mut repairs)?;
-                    Some(Seg {
-                        no,
-                        base,
-                        len,
-                        frames: None,
-                    })
+                    Some(Seg::new(no, base, len, None))
                 }
                 None => None,
             };
@@ -91,12 +86,7 @@ impl Stream {
             let base = after(segs.last());
             let mut f = File::create(seg_path(dir, no, "seg"))?;
             f.write_all(&header(RAW_MAGIC, base))?;
-            segs.push(Seg {
-                no,
-                base,
-                len: 0,
-                frames: None,
-            });
+            segs.push(Seg::new(no, base, 0, None));
         }
         let last = segs.last().ok_or_else(|| bad("no segment"))?;
         let active = open_active(&seg_path(dir, last.no, "seg"))?;
@@ -148,12 +138,7 @@ impl Stream {
                         base
                     }
                 };
-                Some(Seg {
-                    no,
-                    base,
-                    len,
-                    frames: Some(frames.into()),
-                })
+                Some(Seg::new(no, base, len, Some(frames.into())))
             }
             Err(e) if has_raw => {
                 tracing::warn!(
@@ -195,12 +180,7 @@ impl Stream {
                 );
                 let f = File::open(&dest).ok()?;
                 let (frames, len) = read_table(&f).ok()?;
-                Some(Seg {
-                    no,
-                    base,
-                    len,
-                    frames: Some(frames.into()),
-                })
+                Some(Seg::new(no, base, len, Some(frames.into())))
             }
             Err(e) => {
                 tracing::error!("recovering {}: {e}", from.display());
@@ -237,12 +217,7 @@ impl Stream {
                 base
             }
         };
-        Some(Seg {
-            no,
-            base,
-            len: size.saturating_sub(HEAD),
-            frames: None,
-        })
+        Some(Seg::new(no, base, size.saturating_sub(HEAD), None))
     }
 
     /// The active segment, read whole: its base and its valid length. Only a torn tail (damage

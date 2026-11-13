@@ -355,7 +355,7 @@ impl UsageBook {
 
     /// A window a call told.
     pub fn window(&mut self, connector: &str, name: &str, used: f32, resets_in: Option<u64>) {
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = crate::limits::now_ms();
         let u = self.entry(connector);
         u.windows.insert(
             name.to_string(),
@@ -389,7 +389,7 @@ impl UsageBook {
         connector: &str,
         lifted: impl Fn(Option<&str>) -> bool,
     ) -> bool {
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = crate::limits::now_ms();
         let Some(u) = self.by.get_mut(connector) else {
             return false;
         };

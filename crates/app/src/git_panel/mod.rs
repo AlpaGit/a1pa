@@ -165,8 +165,11 @@ pub struct GitPanel {
     undoing: Vec<(PathBuf, Op, String, Op)>,
     /// The resolution whose end the window's notice said (its request's number): said once.
     announced: Option<u64>,
-    /// The detail of how the last sync ended, unfolded by a click on its line.
+    /// The detail of how the last sync ended, unfolded by a click on its line, for that end only
+    /// (`synced_seen`: a new one comes folded); and the block's focus, which its buttons are in.
     sync_open: bool,
+    synced_seen: Option<std::sync::Weak<alpaa_engine::git_sync::SyncEnd>>,
+    sync_focus: FocusHandle,
     /// The last refused Undo the window was told of.
     refusal_said: Option<std::time::Instant>,
     done: Option<(PathBuf, Op)>,
@@ -228,6 +231,8 @@ impl GitPanel {
             cx.focus_handle().tab_stop(true),
             cx.focus_handle().tab_stop(true),
         );
+        // Not a tab stop of its own: its buttons are.
+        let sync_focus = cx.focus_handle();
         let subs = vec![
             // A block of the foot the keyboard reaches comes into sight when its column hides it
             // (a click focuses it too: the column never moves between the press and the release).
@@ -243,6 +248,12 @@ impl GitPanel {
                     cx.notify();
                 }
             }),
+            cx.on_focus_in(&sync_focus, window, |this, _, cx| {
+                if alpaa_ui::focus_visible(cx) {
+                    this.reveal_foot(foot::FootBlock::Synced, cx);
+                    cx.notify();
+                }
+            }),
             // Drawn again only when what it shows changed: the conversation's folders, the one
             // shown, or that folder's repository (a message streamed in a thread is not that).
             cx.subscribe(&model, |this: &mut GitPanel, _, ch: &Change, cx| {
@@ -255,6 +266,7 @@ impl GitPanel {
                         this.on_resolved(folder, cx);
                         this.on_refused(folder, cx);
                         this.on_pr(cx);
+                        this.on_synced(cx);
                         this.note_done(cx);
                         changed || this.shown.as_ref() == Some(folder)
                     }
@@ -326,6 +338,8 @@ impl GitPanel {
             undoing: Vec::new(),
             announced: None,
             sync_open: false,
+            synced_seen: None,
+            sync_focus,
             refusal_said: None,
             done: None,
             _done_clear: None,

@@ -10,7 +10,7 @@ use super::Agent;
 use crate::Inner;
 use crate::config::{ConnectorConfig, ConnectorKind};
 use crate::connect::Offering;
-use crate::conversations::now_ms;
+use crate::limits::now_ms;
 
 /// A window used this far is too near its line for a long turn: the next agent goes first.
 const NEARLY_FULL: f32 = 0.9;
