@@ -13,6 +13,9 @@
 //! of the conversation, as the user's message, to fix and commit again. What came of it is one
 //! line in every interface (`said`), and Undo takes it back (`alpaa_git::unsync`).
 
+mod ends;
+mod note;
+mod resume;
 mod run;
 pub mod said;
 
@@ -170,13 +173,15 @@ impl Inner {
             .get(&s.root)
             .map_or((false, false), |st| (st.running, st.parked));
         if parked {
-            // Left to the user: theirs while it is under way.
+            // Left to the user: theirs while it is under way, unless it is another of theirs now
+            // (given up and started again), which ends the pause as a finished one does.
             if s.operation.is_some() {
+                self.parked_still(folder, &s.root);
                 return;
             }
             // Finished or given up by the user: nothing is halfway any more, and a commit it
             // made goes as any other (HEAD gone ahead). The line that said it was left goes.
-            run::forget(&self.sync_note(&s.root));
+            note::forget(&self.sync_note(&s.root));
             if let Some(st) = self.git.syncs.lock().get_mut(&s.root) {
                 st.parked = false;
             }
@@ -212,6 +217,29 @@ impl Inner {
             if alpaa_git::is_ancestor(&root, &from, &oid).await {
                 task.0.want_sync(&folder, &root);
             }
+        });
+    }
+
+    /// The integration left to the user in the repository at `root` is still under way: when it
+    /// is no longer the sync's own (its mark), the pause ends, its line goes. No git runs for it.
+    fn parked_still(self: &Arc<Self>, folder: &Path, root: &Path) {
+        let task = Task::start(self);
+        // Owned: the task keeps them.
+        let (folder, root) = (folder.to_path_buf(), root.to_path_buf());
+        self.rt.spawn(async move {
+            let inner = &task.0;
+            let note = inner.sync_note(&root);
+            let Some(record) = note::read_note(&note).and_then(|n| n.record) else {
+                return;
+            };
+            if record.holds(&folder).await {
+                return;
+            }
+            note::forget(&note);
+            if let Some(st) = inner.git.syncs.lock().get_mut(&root) {
+                st.parked = false;
+            }
+            inner.lifted(&root);
         });
     }
 

@@ -23,7 +23,7 @@ use alpaa_core::Pick;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) use scope::{Scope, refusal_scope};
-pub(crate) use wall::sleep_until;
+pub(crate) use wall::{sleep_until, sleep_until_system};
 
 use crate::Inner;
 use crate::usage::{self, Window};
@@ -34,17 +34,24 @@ use crate::usage::{self, Window};
 /// runtime's instants are ahead of the system's by what the test advanced (behind, by what it
 /// spent without a timer), any other's are the system's own. a1pa itself reads the system's.
 pub(crate) fn now_ms() -> i64 {
-    let wall = crate::conversations::now_ms();
     if !crate::saver::tested() {
-        return wall;
+        return crate::conversations::now_ms();
     }
+    // The system's time and instant taken once per test process, then moved by the runtime's
+    // instant since: exact, and never going back.
+    static ANCHOR: std::sync::OnceLock<(std::time::SystemTime, std::time::Instant)> =
+        std::sync::OnceLock::new();
+    let (wall, real) =
+        *ANCHOR.get_or_init(|| (std::time::SystemTime::now(), std::time::Instant::now()));
     let simulated = tokio::time::Instant::now().into_std();
-    let real = std::time::Instant::now();
-    let ms = |d: std::time::Duration| i64::try_from(d.as_millis()).unwrap_or(i64::MAX);
-    match simulated.checked_duration_since(real) {
-        Some(ahead) => wall.saturating_add(ms(ahead)),
-        None => wall.saturating_sub(ms(real.duration_since(simulated))),
-    }
+    let moved = match simulated.checked_duration_since(real) {
+        Some(since) => wall.checked_add(since),
+        None => wall.checked_sub(real.duration_since(simulated)),
+    };
+    moved
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or_else(crate::conversations::now_ms)
 }
 
 /// How long a connector at its limit is set aside when its provider did not say when the limit

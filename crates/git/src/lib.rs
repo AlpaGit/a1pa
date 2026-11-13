@@ -16,6 +16,7 @@ mod hooks;
 mod input;
 mod live;
 mod parse;
+mod quick;
 mod record;
 mod run;
 mod runner;
@@ -47,7 +48,8 @@ pub use grep::files_holding;
 pub use heavy::{Heavies, Heavy, HeavyKind, KIND_MIN, LARGE, expected, files_in, heavy};
 pub use input::{CommitInput, PrInput, commit_input, pr_input};
 pub use live::{Live, Phase, Progress};
-pub use record::{Record, record};
+pub use quick::{in_conflict, under_way};
+pub use record::{Record, late_record, record, unstaged};
 use run::git;
 pub use run::{GitError, HookSaid, add_deep_root, blocking_command, set_env, set_program};
 pub use snapshot::{Snapshot, snapshot};
@@ -565,6 +567,8 @@ mod tests;
 mod tests_branch;
 #[cfg(test)]
 mod tests_conflicts;
+#[cfg(test)]
+mod tests_cut;
 #[cfg(test)]
 mod tests_diff;
 #[cfg(test)]

@@ -300,8 +300,9 @@ pub(crate) fn keys(ask: &Ask, tools: &[ToolSpec]) -> Vec<u64> {
 /// `bytes` hashed after `seed`, eight bytes at a time, each word folded in by a full 64 by 64 bit
 /// multiply (the high half xored into the low), its length last. A call's prefix is hashed whole
 /// at each call, a view of up to 128 KB: SipHash, which keys hash maps against crafted inputs,
-/// took a tenth of the engine's cache test (docs/MEMORY.md §12.2) in a debug build, and a
-/// prefix's keys never leave the process nor meet an attacker.
+/// took a tenth of the engine's cache test (docs/MEMORY.md §12.2) in a debug build. A prefix's
+/// keys never leave the process, and two prefixes that met on a key (a page a tool read, made
+/// to) would only cost a wait bounded by `WAIT` or a cache entry not read.
 fn chain(seed: u64, bytes: &[u8]) -> u64 {
     const K: [u64; 3] = [
         0x9e37_79b9_7f4a_7c15,
@@ -362,6 +363,10 @@ mod tests {
         let mut other = ask(&[("view", true), ("end", true)]);
         other.pick.connector = "b".into();
         assert_ne!(keys(&other, &[]), a);
+        // The same bytes cut at another place are another prefix.
+        let ab = keys(&ask(&[("ab", false), ("c", true), ("end", true)]), &[]);
+        let bc = keys(&ask(&[("a", false), ("bc", true), ("end", true)]), &[]);
+        assert_ne!(ab.last(), bc.last());
     }
 
     #[tokio::test(start_paused = true)]

@@ -1,4 +1,6 @@
-//! A repository in the panel: its branch and where it stands against its remote, an operation
+//! A repository in the panel: its branch an                    // No commit is made while files are in conflict or a sync is at work: its field
+                    // gives its place.
+                    .when(changes > 0 && conflicts == 0 && syncing.is_none(), |d| { where it stands against its remote, an operation
 //! left halfway, the last failure, the changes, and at the bottom, always in the same place, the
 //! one action it needs next with the others a quiet menu away.
 
@@ -38,7 +40,9 @@ impl GitPanel {
         // A sync at work holds them as well.
         let syncing = Self::syncing_label(repo);
         let blocked = busy.is_some() || resolve.is_some() || syncing.is_some();
-        let under_way = status.operation.is_some() || syncing.is_some();
+        // A model or a sync at work: what a commit would carry gives way first. An operation the
+        // user finishes by hand keeps its list: they need it.
+        let under_way = resolve.is_some() || syncing.is_some();
         let changes = status.changes.len();
         let conflicts = status.conflicts();
         let staged = status.staged();
@@ -199,16 +203,15 @@ impl GitPanel {
                     .as_deref()
                     .and_then(|folder| self.render_resolved(repo, folder, cx)),
             )
-            // What a commit would carry. While an operation or a sync is under way, it gives way
-            // first in a short panel, its title too (clipped, it may shrink to nothing): the block
-            // that says the operation, its Stop and the main action stay in sight.
+            // What a commit would carry. While a model or a sync is at work, it gives way first in
+            // a short panel, one row kept: the block that says the operation, its Stop and the main
+            // action stay in sight.
             .child(
                 div()
                     .flex_1()
                     .flex()
                     .flex_col()
                     .gap(space::S3)
-                    .when(under_way, |d| d.min_h_0().overflow_hidden())
                     .child(div().pt(space::S2).child(faint(if changes > 0 {
                         format!("{} ({changes})", s::git_changes())
                     } else {
@@ -270,9 +273,13 @@ impl GitPanel {
                         .min_h_0()
                         .into_any_element();
                         // Three rows kept at least (fewer files, as many): what is left to do and the
-                        // scripts below give way first when the panel lacks height; not while an
-                        // operation or a sync is under way (see above).
-                        let kept = if under_way { 0 } else { changes.min(3) };
+                        // scripts below give way first when the panel lacks height; one while a
+                        // model or a sync is at work (see above).
+                        let kept = if under_way || status.operation.is_some() {
+                            1
+                        } else {
+                            changes.min(3)
+                        };
                         self.changes_keys(list, cx)
                             .min_h(alpaa_ui::size::CONTROL_SM * kept as f32)
                             .into_any_element()
@@ -298,7 +305,8 @@ impl GitPanel {
                         changes > 0 && staged > 0 && status.operation.is_none(),
                         |d| d.child(faint(s::git_staged_only(staged))),
                     )
-                    .when(changes > 0, |d| {
+                    // No commit is made while a sync is at work: its field gives its place.
+                    .when(changes > 0 && syncing.is_none(), |d| {
                         d.children(self.render_message_failure(cx))
                             .child(self.render_field(window, cx))
                     })

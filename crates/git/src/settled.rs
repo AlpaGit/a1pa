@@ -102,7 +102,9 @@ pub(crate) async fn run_settled(
         .await
         .map_err(|_| GitError::Timeout)?
         .map_err(|e| GitError::Failed(e.to_string()))?;
-    let text = |path: &Path| String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
+    let text = |path: &Path| {
+        String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned()
+    };
     let (stdout, stderr) = (text(&files.0[1]), text(&files.0[2]));
     if status.success() {
         Ok(stdout)
@@ -151,4 +153,16 @@ impl Seen {
         }
         self.part.drain(..kept);
     }
+}
+
+/// `git -C root args…` run to its end (`run_settled`), for the user, its files in the git folder
+/// `git_dir`, `input` its standard input.
+pub(crate) async fn git_settled(
+    root: &Path,
+    git_dir: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Result<String, GitError> {
+    let cmd = crate::run::command(root, args, crate::run::Mode::Asked);
+    run_settled(cmd, git_dir, input, crate::LOCAL, &|_| {}).await
 }

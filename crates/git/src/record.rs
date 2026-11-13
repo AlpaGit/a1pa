@@ -44,12 +44,53 @@ impl Record {
     /// A file a1pa wrote (a model's resolution, a version kept both ways), and the bytes it
     /// wrote: giving up takes it back with the operation while it still holds them.
     pub fn wrote(&mut self, path: &str, bytes: &[u8]) {
-        let print = Print::of(bytes);
+        self.wrote_print(path, Print::of(bytes));
+    }
+
+    /// The same, for what `path` holds now in the repository at `root` (a version kept both ways
+    /// as git wrote it: a link, a submodule's folder, are printed as they are).
+    pub fn wrote_at(&mut self, root: &Path, path: &str) {
+        self.wrote_print(path, Print::at(&root.join(path)));
+    }
+
+    fn wrote_print(&mut self, path: &str, print: Print) {
         match self.ours.iter_mut().find(|(p, _)| p == path) {
             Some((_, was)) => *was = print,
             // Owned: the record keeps the path past the call.
             None => self.ours.push((path.to_string(), print)),
         }
+    }
+
+    /// a1pa staged `paths` in `folder`'s repository (a resolution added, versions kept both
+    /// ways): their index entries as they are now are its own, and a later change to them is
+    /// someone else's. Unread, the entries before stay: what changed then is taken for someone
+    /// else's, and nothing of theirs is committed.
+    pub async fn staged(&mut self, folder: &Path, paths: &[&str]) {
+        let Ok(repo) = find(folder).await else { return };
+        // A few words, once a file written.
+        let mut args = vec![
+            "--literal-pathspecs",
+            "diff-index",
+            "--cached",
+            "-z",
+            "--no-renames",
+            "HEAD",
+            "--",
+        ];
+        args.extend(paths);
+        let Ok(raw) = git(&repo.root, &args, LOCAL).await else {
+            return;
+        };
+        let now = parse_entries(&raw, "");
+        self.entries.retain(|(p, _)| !paths.contains(&p.as_str()));
+        self.entries.extend(now);
+        self.entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    }
+
+    /// Whether `other`, taken later, is of the same stop of the same operation: HEAD where it
+    /// was (a merge a hook would not commit), not a rebase on its next commit.
+    pub fn same_stop(&self, other: &Record) -> bool {
+        self.sign == other.sign && self.head == other.head
     }
 
     /// Whether the operation under way in `folder`'s repository is still the one recorded (its
@@ -64,8 +105,8 @@ impl Record {
     }
 
     /// Whether someone staged or unstaged a path since the record (an agent's turn, the user),
-    /// a path a1pa wrote aside: going on with the operation would commit their work into it.
-    /// Unreadable: taken as staged, so nothing of theirs goes.
+    /// a1pa's own staging aside (`staged`): going on with the operation would commit their work
+    /// into it. Unreadable: taken as staged, so nothing of theirs goes.
     pub async fn staged_by_others(&self, folder: &Path) -> bool {
         let Ok(repo) = find(folder).await else {
             return true;
@@ -73,8 +114,7 @@ impl Record {
         let Ok(now) = entries(&repo.root).await else {
             return true;
         };
-        let changed =
-            |path: &str, is: Option<&str>| self.entry(path) != is && ours_at(self, path).is_none();
+        let changed = |path: &str, is: Option<&str>| self.entry(path) != is;
         now.iter().any(|(p, e)| changed(p, Some(e.as_str())))
             || self
                 .entries
@@ -143,7 +183,7 @@ fn pairs<'t, T>(
 }
 
 /// A print as the note writes it.
-fn print_text(p: Print) -> String {
+pub(crate) fn print_text(p: Print) -> String {
     // Allocated: a few characters, once a print written.
     match p {
         Print::File { len, hash } => format!("f {len} {hash:x}"),
@@ -152,7 +192,7 @@ fn print_text(p: Print) -> String {
     }
 }
 
-fn print_of(text: &str) -> Option<Print> {
+pub(crate) fn print_of(text: &str) -> Option<Print> {
     match text {
         "a" => Some(Print::Absent),
         "d" => Some(Print::Folder),
@@ -189,6 +229,7 @@ pub(crate) fn own_kind(git_dir: &Path) -> Option<&'static str> {
 pub(crate) fn sign(git_dir: &Path, what: &str, mark: bool) -> Option<String> {
     if what == "merge" {
         let at = git_dir.join("MERGE_HEAD");
+        // Read whole: a commit's id, a line.
         let head = std::fs::read_to_string(&at).ok()?;
         let when = std::fs::metadata(&at)
             .and_then(|m| m.modified())
@@ -204,6 +245,7 @@ pub(crate) fn sign(git_dir: &Path, what: &str, mark: bool) -> Option<String> {
         .map(|d| git_dir.join(d))
         .find(|d| d.is_dir())?;
     let at = dir.join(MARK);
+    // Read whole: the mark, a few characters; allocated: the sign, once a record.
     if let Ok(own) = std::fs::read_to_string(&at) {
         return Some(format!("rebase {}", own.trim()));
     }
@@ -231,7 +273,15 @@ pub(crate) async fn entries(root: &Path) -> Result<Vec<(String, String)>, GitErr
         ),
         git(root, &["ls-files", "-u", "-z"], LOCAL),
     );
-    let (raw, unmerged) = (raw?, unmerged?);
+    let mut out = parse_entries(&raw?, &unmerged?);
+    out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    Ok(out)
+}
+
+/// Each path `diff-index --cached -z` (or `diff-tree -r -z`) wrote in `raw`, with its entry: the
+/// index's side, or `U` and each of its stages from `ls-files -u -z` (`unmerged`).
+fn parse_entries(raw: &str, unmerged: &str) -> Vec<(String, String)> {
     // Built once: each path changed in the index, with its entry (moved in, a few words each).
     let mut out: Vec<(String, String)> = Vec::new();
     let mut parts = raw.split('\0');
@@ -262,14 +312,13 @@ pub(crate) async fn entries(root: &Path) -> Result<Vec<(String, String)>, GitErr
                 }
                 e
             }
+            // Allocated: the entry in words, once a path.
             false => format!("{mode} {id} {status}"),
         };
         // Owned: the record outlives git's output.
         out.push((path.to_string(), entry));
     }
-    out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    out.dedup_by(|a, b| a.0 == b.0);
-    Ok(out)
+    out
 }
 
 /// What the merge or rebase a sync left under way in `folder`'s repository holds now (None:
@@ -290,6 +339,7 @@ pub async fn record(folder: &Path) -> Result<Option<Record>, GitError> {
     let prints = entries
         .iter()
         .filter(|(_, e)| e.starts_with('U'))
+        // Cloned: the record keeps each path past the entries.
         .map(|(p, _)| (p.clone(), Print::at(&root.join(p))))
         .collect();
     Ok(Some(Record {
@@ -307,4 +357,110 @@ pub(crate) fn ours_at(rec: &Record, path: &str) -> Option<Print> {
         .iter()
         .find(|(p, _)| p == path)
         .map(|(_, print)| *print)
+}
+
+/// The bytes of `merge-tree`'s answer read at most: a tree's id and the files in conflict.
+const MERGE_TREE_MOST: usize = 4 * 1024 * 1024;
+
+/// What a sync's merge left when it stopped, taken only now (a1pa closed, or ended, between git
+/// stopping and its record): None when it is no merge of one commit, or what is there may not be
+/// as git left it. The same merge made again aside (`merge-tree`, which touches neither the tree
+/// nor the index, labelled as the sync's merge labels its sides) says what git left: its index
+/// entries, and each file in conflict as a checkout writes it. Giving it up then holds and
+/// writes back every other path someone changed since, as with a record taken in time; a file in
+/// conflict not as git left it keeps the merge as it is. A rebase's stop is never made again
+/// (its sides' labels are its own): it stays as it is.
+pub async fn late_record(folder: &Path) -> Option<Record> {
+    let repo = find(folder).await.ok()?;
+    let (root, git_dir) = (repo.root.as_path(), repo.git_dir.as_path());
+    if own_kind(git_dir)? != "merge" {
+        return None;
+    }
+    let sign = sign(git_dir, "merge", false)?;
+    let head = head_commit(root).await?;
+    // Read whole: a commit's id, one line for a merge of one commit.
+    let theirs = std::fs::read_to_string(git_dir.join("MERGE_HEAD")).ok()?;
+    let theirs = theirs.trim();
+    if theirs.contains('\n') {
+        return None;
+    }
+    // The name the sync merged and labelled their side with: the branch it follows, still where
+    // it was merged from.
+    let at = [
+        "rev-parse",
+        "--abbrev-ref",
+        "--symbolic-full-name",
+        "@{upstream}",
+    ];
+    let upstream = git(root, &at, LOCAL).await.ok()?;
+    let upstream = upstream.trim();
+    if crate::sync::tip(root, upstream).await.as_deref() != Some(theirs) {
+        return None;
+    }
+    let args = ["merge-tree", "--write-tree", "-z", "HEAD", upstream];
+    let (out, cut) = crate::run::head(root, &args, LOCAL, MERGE_TREE_MOST, &[1])
+        .await
+        .ok()?;
+    if cut > 0 {
+        return None;
+    }
+    let mut fields = out.split('\0');
+    let tree = fields.next()?.trim();
+    // Built once: each file in conflict and its stages (`U` and each stage's entry), a few.
+    let mut conflicts: Vec<(String, String)> = Vec::new();
+    for field in fields.by_ref() {
+        if field.is_empty() {
+            break;
+        }
+        let (stage, path) = field.split_once('\t')?;
+        match conflicts.last_mut() {
+            Some((p, e)) if p == path => {
+                e.push(' ');
+                e.push_str(stage);
+            }
+            // Owned: the record outlives git's output.
+            _ => conflicts.push((path.to_string(), format!("U {stage}"))),
+        }
+    }
+    let diff = ["diff-tree", "-r", "-z", "--no-renames", "HEAD", tree];
+    let raw = git(root, &diff, LOCAL).await.ok()?;
+    let mut entries: Vec<(String, String)> = parse_entries(&raw, "")
+        .into_iter()
+        .filter(|(p, _)| !conflicts.iter().any(|(c, _)| c == p))
+        .collect();
+    // Built once: each file in conflict as a checkout writes it.
+    let mut prints = Vec::with_capacity(conflicts.len());
+    for (path, _) in &conflicts {
+        // Allocated: the object's name, once a file in conflict.
+        let object = format!("{tree}:{path}");
+        let print = match git(root, &["cat-file", "--filters", &object], LOCAL).await {
+            Ok(bytes) => Print::of(bytes.as_bytes()),
+            Err(_) => Print::Absent,
+        };
+        // Cloned: the prints and the entries each keep the path.
+        prints.push((path.clone(), print));
+    }
+    entries.extend(conflicts);
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    prints.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Some(Record {
+        sign,
+        head,
+        entries,
+        prints,
+        ours: Vec::new(),
+    })
+}
+
+/// Whether a file git follows in `folder`'s repository holds changes not staged (someone's work
+/// in the tree, which a rebase does not go on over). Unread: taken as changed, so nothing of
+/// theirs is gone over.
+pub async fn unstaged(folder: &Path) -> bool {
+    let Ok(repo) = find(folder).await else {
+        return true;
+    };
+    // Its answer is its status: 1 when something differs.
+    git(&repo.root, &["diff-files", "--quiet"], LOCAL)
+        .await
+        .is_err()
 }

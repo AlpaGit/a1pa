@@ -23,11 +23,13 @@ pub(crate) struct Settings {
     pub(super) push_default: Option<String>,
     pub(super) push_spec: bool,
     pub(crate) own_ssh: bool,
+    /// The remotes set, by name, in the settings' order.
+    pub(crate) remotes: Vec<String>,
     pub(super) signs: bool,
 }
 
 /// The keys `Settings` reads, as `git config --get-regexp` matches them (in lower case).
-const SETTINGS: &str = r"^(branch\..*\.(remote|merge|rebase|pushremote)|pull\.(rebase|ff)|remote\.pushdefault|remote\..*\.push|core\.sshcommand|commit\.gpgsign)$";
+const SETTINGS: &str = r"^(branch\..*\.(remote|merge|rebase|pushremote)|pull\.(rebase|ff)|remote\.pushdefault|remote\..*\.(push|url)|core\.sshcommand|commit\.gpgsign)$";
 
 impl Settings {
     /// Whether a push of branch `name` goes to the branch it follows: its own name there, on the
@@ -40,9 +42,27 @@ impl Settings {
     }
 
     pub(crate) async fn read(root: &Path, name: &str) -> Settings {
-        let out = git(root, &["config", "--get-regexp", SETTINGS], LOCAL)
+        Settings::of(&Settings::raw(root).await, name)
+    }
+
+    /// The settings' lines as git writes them, read by one git process (none read: none set).
+    pub(crate) async fn raw(root: &Path) -> String {
+        git(root, &["config", "--get-regexp", SETTINGS], LOCAL)
             .await
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// The remote a branch with none of its own goes to: `origin`, else the first one set.
+    pub(crate) fn first_remote(&self) -> Option<&str> {
+        self.remotes
+            .iter()
+            .find(|r| *r == "origin")
+            .or(self.remotes.first())
+            .map(String::as_str)
+    }
+
+    /// The settings of branch `name`, from their lines (`raw`).
+    pub(crate) fn of(out: &str, name: &str) -> Settings {
         // Allocated: the branch's keys, once a sync (git writes section and key in lower case,
         // the branch's name as it is).
         let own = format!("branch.{name}.");
@@ -72,7 +92,15 @@ impl Settings {
                         set.signs = matches!(value.as_str(), "true" | "yes" | "on" | "1");
                     }
                     k if k.starts_with("remote.") && k.ends_with(".push") => set.push_spec = true,
-                    _ => {}
+                    k => {
+                        // A remote, by its name (as it is written): owned past git's output.
+                        if let Some(remote) = k
+                            .strip_prefix("remote.")
+                            .and_then(|r| r.strip_suffix(".url"))
+                        {
+                            set.remotes.push(remote.to_string());
+                        }
+                    }
                 },
             }
         }

@@ -403,6 +403,8 @@ impl Stream {
     /// Bytes on disk, by kind: (raw, sealed).
     pub fn disk_bytes(&self) -> io::Result<(u64, u64)> {
         let (mut raw, mut sealed) = (0, 0);
+        // A file gone between the list and the look (a raw copy removed once sealed) holds
+        // nothing on disk: 0 is what it costs.
         let size = |s: &Seg, ext| {
             fs::metadata(seg_path(&self.dir, s.no, ext))
                 .map(|m| m.len())

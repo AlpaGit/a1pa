@@ -121,6 +121,9 @@ mod tests {
         assert!(!adds_markers(&fixed));
         let apart = "diff --git a/a b/a\n+<<<<<<< HEAD\ndiff --git a/b b/b\n+>>>>>>> x\n";
         assert!(!adds_markers(apart), "one in each file");
-        assert!(!adds_markers("+<<<<<<<< long\n+>>>>>>>>\n"), "no marker of git's");
+        assert!(
+            !adds_markers("+<<<<<<<< long\n+>>>>>>>>\n"),
+            "no marker of git's"
+        );
     }
 }

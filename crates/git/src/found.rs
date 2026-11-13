@@ -36,17 +36,29 @@ pub(crate) fn known(folder: &Path) -> Option<Repo> {
 
 /// Whether `root`'s `.git` still leads to `git_dir`: the folder itself, or, for a linked
 /// working copy or a submodule, a file whose `gitdir:` line names it (a copy made again at the
-/// same place gets a git folder of another name).
+/// same place gets a git folder of another name), even relative to it (a submodule's always
+/// is).
 fn points_at(root: &Path, git_dir: &Path) -> bool {
     let dot = root.join(".git");
     if dot.is_dir() {
-        return dot == git_dir;
+        return same(&dot, git_dir);
     }
+    // Read whole: a line or two.
     std::fs::read_to_string(&dot).is_ok_and(|text| {
         text.lines()
             .find_map(|l| l.strip_prefix("gitdir:"))
-            .is_some_and(|named| root.join(named.trim()) == git_dir)
+            .is_some_and(|named| same(&root.join(named.trim()), git_dir))
     })
+}
+
+/// Whether `a` and `b` are the same folder: as written, else once each is resolved (`..`, a
+/// link, the other way of writing a drive), with no git run.
+fn same(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
 }
 
 /// How many answers are kept at most: a1pa's working copies come and go, and past this the
@@ -100,6 +112,19 @@ mod tests {
             assert_eq!(top(&inner).await.as_deref(), Some("inner"), "made inside");
             std::fs::remove_dir_all(inner.join(".git")).expect("gone");
             assert_eq!(top(&inner).await.as_deref(), Some("outer"), "gone");
+
+            // A folder whose `.git` names its git folder relative to it, as a submodule's does:
+            // the answer is kept all the same.
+            let beside = dir.path().join("beside");
+            std::fs::create_dir_all(&beside).expect("dir");
+            std::fs::write(
+                beside.join(".git"),
+                "gitdir: ../outer/.git
+",
+            )
+            .expect("gitfile");
+            crate::find(&beside).await.expect("a repository");
+            assert!(super::known(&beside).is_some(), "kept");
         });
     }
 }

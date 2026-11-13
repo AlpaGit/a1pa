@@ -237,6 +237,7 @@ pub(super) fn error_text(e: &GitError) -> String {
         GitError::Stays(None) => s::git_stays().to_string(),
         GitError::Stays(Some(words)) => s::git_stays_words().replace("{why}", words),
         GitError::Stopped => s::git_stopped().to_string(),
+        GitError::NotBack(file) => alpaa_engine::git_sync::said::not_back().replace("{file}", file),
         GitError::NextSync => s::git_next_sync().to_string(),
         GitError::Failed(text) => text.clone(),
     }

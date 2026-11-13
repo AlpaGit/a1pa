@@ -13,6 +13,7 @@ pub type Halt<'a> = &'a (dyn Fn() -> bool + Send + Sync);
 pub(crate) const HALT_EVERY: Duration = Duration::from_millis(50);
 
 /// How long git gets to end once asked (it takes its own locks away), before it is ended.
+#[cfg(unix)]
 const LET_GO: Duration = Duration::from_secs(1);
 
 /// Ends `child`, a git the user stopped, and waits for it: under Unix asked first (a terminate

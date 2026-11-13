@@ -497,12 +497,17 @@ synchronisation au regard suivant. Une intégration laissée en cours pour ne ri
 qui la voit finie ou abandonnée, même après un redémarrage, et celui d'un abandon dont ce qu'il gardait n'a pas pu
 être réécrit, jusqu'à ce qu'il le soit. Rien au repos. Dans le dossier git du dépôt, le temps d'un appel : le journal
 trace2 de git (`a1pa-trace2-<processus>-<n>-<moment>`, retiré après sa lecture ; un laissé par une coupure part une
-heure plus tard), ce qu'un abandon garde (`a1pa-sync-held` : une copie de chaque fichier gardé et sa liste,
-`manifest`, environ 60 octets par chemin plus le chemin ; retiré une fois tout réécrit, laissé par un échec ou une
-fermeture jusqu'au prochain regard), et la marque d'un rebase de la synchronisation (`rebase-merge/a1pa-sync`, une
+heure plus tard), l'entrée, la sortie et les mots d'un git qui doit finir quoi qu'il arrive à a1pa (une intégration,
+sa suite, un abandon : `a1pa-run-<processus>-<n>-<moment>.in`, `.out`, `.err`, retirés à sa fin ; laissés par une
+coupure, partis une heure plus tard), ce qu'un abandon garde (`a1pa-sync-held` : une copie de chaque fichier gardé et
+sa liste, `manifest`, forme 2 : par chemin son genre, le chemin, l'entrée d'index à remettre et l'empreinte de ce
+qu'a1pa y a laissé à chaque étape, environ 80 octets par chemin plus le chemin, réécrite après chaque étape ; retiré
+une fois tout réécrit, laissé par un échec ou une fermeture jusqu'au prochain regard), et la marque d'un rebase de la synchronisation (`rebase-merge/a1pa-sync`, une
 trentaine d'octets, que git retire avec le rebase). La référence gardée vit dans le dépôt de
 l'utilisateur (`refs/a1pa/before-<moment>`, les 20 dernières), hors du dossier de données ; le réglage coupé s'écrit
-`"sync_off":true` dans `projects.json` (17 octets pour ce projet, rien au défaut). Le `disk-report` ne change pas.
+`"sync_off":true` dans `projects.json` (17 octets pour ce projet, rien au défaut). Une version gardée qu'un abandon
+n'a pas pu remettre parce que quelqu'un a écrit à sa place depuis va à côté du fichier, dans la copie de travail de
+l'utilisateur (`<nom>.kept.<ext>`, la taille du fichier), et la ligne le dit. Le `disk-report` ne change pas.
 
 **Volets côte à côte** (`crates/engine/src/panes`, `INTERFACE.md` §4) : `panes.json` dans le dossier de données,
 absent tant qu'un seul volet est ouvert : `[["id","id"],actif,x,y,haut]`, les conversations dans l'ordre de

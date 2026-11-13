@@ -49,6 +49,19 @@ fn a_sync_says_what_it_came_to_in_the_status_line() {
             let (lines, _) = draw(&mut a, 80, 24);
             show(&format!("{l:?} 80x24 git-synced-halfway"), &lines);
             assert!(has(&lines, held));
+            // A file someone wrote while a giving up held it: theirs stayed, the version held
+            // beside it, named.
+            a.apply(EngineEvent::Synced {
+                ids: vec!["b".into()],
+                said: SyncSaid::Beside(vec![("notes.md".into(), "notes.kept.md".into())]),
+            });
+            let (lines, _) = draw(&mut a, 120, 40);
+            show(&format!("{l:?} 120x40 git-synced-beside"), &lines);
+            assert!(has(&lines, "notes.kept.md"));
+            a.apply(EngineEvent::Synced {
+                ids: vec!["b".into()],
+                said: SyncSaid::Halfway,
+            });
             // Another conversation's says nothing here.
             a.select("a");
             let (lines, _) = draw(&mut a, 120, 40);

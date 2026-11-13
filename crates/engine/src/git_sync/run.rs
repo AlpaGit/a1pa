@@ -5,18 +5,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use alpaa_git::{GitError, Op, Probe, Progress, Record, Synced};
+use alpaa_git::{GitError, Op, Phase, Progress, Record, Synced};
 use tokio_util::sync::CancellationToken;
 
+use super::ends::{failure_said, hook_back};
+use super::note::{forget, note_under_way, read_note};
 use super::{SyncEnd, SyncSaid, Syncing, said_of};
 use crate::Inner;
-use crate::conversations::Out;
 use crate::git::GitUpdate;
 use crate::resolve::{ForSync, Resolving};
-
-/// The bytes of a hook's words sent back to the agent at most: its last ones (a linter's
-/// summary ends its output).
-const WORDS_MOST: usize = 8 * 1024;
 
 /// Syncs `folder`'s repository (its top `root`), for conversation `by` when one made the
 /// commit. Noted under way all along (`Inner::sync_note`): cut short, it is taken up again. The
@@ -35,6 +32,17 @@ pub(super) async fn run(
     end
 }
 
+/// Why a sync stopped: git's words (or a hook's), conflicts no model could settle (why, in a
+/// few words; empty when nothing says more), the user's Stop, an operation that is the user's own
+/// now, or someone's work in the tree meanwhile (staged, or changed where git would commit it).
+enum Stop {
+    Git(GitError),
+    Unsettled(String),
+    Stopped,
+    Theirs,
+    Others,
+}
+
 async fn rounds(
     inner: &Arc<Inner>,
     folder: &Path,
@@ -47,8 +55,11 @@ async fn rounds(
     // halfway, and what that integration left.
     let cut = read_note(&note).filter(|n| !n.kept.is_empty());
     let send = |s: Syncing| inner.tell_syncing(root, s);
+    // Its integration, from its start until it is recorded, is a step a1pa closing lets end.
+    let integrating = parking_lot::Mutex::new(None);
     let live = |p: Progress| {
         if let Progress::Phase(phase) = p {
+            *integrating.lock() = (phase == Phase::Integrating).then(|| inner.git.critical());
             send(Syncing::Phase(phase));
         }
     };
@@ -70,53 +81,16 @@ async fn rounds(
         parked: false,
     };
     let mut done = Synced::default();
-    // Cut short halfway through its integration (conflicts, a merge settled but not committed):
-    // its own operation taken back, what was written meanwhile kept (an operation of the user's
-    // is theirs, left alone); where that would lose something, left as it is, the note kept;
-    // then synced again from the start, where it knows its branch and its remote again, unless
-    // the user turned it off meanwhile.
+    // Each file someone wrote while a giving up held it, and where its held version went: said
+    // at the end. Built only when one did, a few.
+    let mut beside: Vec<(String, String)> = Vec::new();
+    // Cut short halfway through its integration: taken back as it is safe to, then synced again
+    // from the start, where it knows its branch and its remote again, unless the user turned it
+    // off meanwhile.
     if let Some(cut) = &cut {
         let _guard = lock.lock().await;
-        // What a giving up held and did not write back (a1pa closed halfway, a failure): back
-        // first. Failing again, the note stays, and the next look tries again.
-        if let Err(e) = alpaa_git::restore_held(folder).await {
-            tracing::warn!(
-                "sync in {}: what it held is not back ({e})",
-                folder.display()
-            );
-            end.said = failure_said(e, &mut end.words);
+        if super::resume::take_up(inner, folder, &note, cut, &mut end, &mut beside).await {
             return end;
-        }
-        let under_way = mid_operation(folder).await;
-        if cut.parked && under_way {
-            let ours = match &cut.record {
-                Some(record) => record.holds(folder).await,
-                None => true,
-            };
-            if ours {
-                // Left to the user before a1pa closed: still theirs, said again, never given up.
-                end.said = SyncSaid::Halfway;
-                end.parked = true;
-                return end;
-            }
-            // Given up and started again by the user: their own operation, nothing to say.
-            forget(&note);
-            end.said = said_of(&Synced::default(), 0, &[]);
-            return end;
-        }
-        if under_way && !cut.parked {
-            match alpaa_git::take_back(folder, &cut.kept, cut.record.as_ref()).await {
-                Ok(()) => {}
-                Err(GitError::Stays(words)) => {
-                    end.said = SyncSaid::Halfway;
-                    end.words = words;
-                    end.parked = true;
-                    note_under_way(&note, &cut.kept, cut.record.as_ref(), true);
-                    return end;
-                }
-                // The user's operation (`MidOperation`): theirs, left alone.
-                Err(e) => tracing::debug!("sync in {}: not taken back ({e})", folder.display()),
-            }
         }
     }
     // Under way from here, with the reference its integration will keep HEAD under, noted before
@@ -139,6 +113,8 @@ async fn rounds(
             if let Some(kept) = &done.kept {
                 note_under_way(&note, kept, done.record.as_ref(), false);
             }
+            // Recorded: a1pa closing no longer waits on it.
+            *integrating.lock() = None;
             went
         };
         match went {
@@ -167,7 +143,7 @@ async fn rounds(
         }
         let resolving = |r: Resolving| match r {
             Resolving::File { at, of, path, .. } => send(Syncing::Resolving { at, of, path }),
-            Resolving::Continuing(_) => send(Syncing::Phase(alpaa_git::Phase::Committing)),
+            Resolving::Continuing(_) => send(Syncing::Phase(Phase::Committing)),
             _ => {}
         };
         // The remote's versions kept beside carry its name (`origin`): read by the round that
@@ -186,9 +162,9 @@ async fn rounds(
         };
         let r = crate::resolve::resolve(inner, folder, by, Some(sync), stop, &resolving).await;
         // Someone's work staged meanwhile: theirs, never committed into the integration, which
-        // is given up with it kept; their commit syncs later.
+        // is given up with it kept; the sync goes on once the tree is clean.
         if others.load(std::sync::atomic::Ordering::Relaxed) {
-            break Some(Stop::Theirs);
+            break Some(Stop::Others);
         }
         conflicts += r.conflicts;
         end.resolved.extend(r.files);
@@ -210,6 +186,7 @@ async fn rounds(
         }
         if let Some((file, _)) = r.left.first() {
             break Some(Stop::Unsettled(
+                // Allocated: the line's few words.
                 super::said::why_left().replace("{file}", file),
             ));
         }
@@ -220,10 +197,14 @@ async fn rounds(
                 let probe = inner.probe_git(folder).await;
                 inner.tell_repo(root, &GitUpdate::Probe(probe));
             }
-            Some(Err(e)) if still_in_conflict(folder).await => {
+            Some(Err(e)) if alpaa_git::in_conflict(folder).await => {
                 tracing::debug!("sync in {}: stopped again ({e})", folder.display());
             }
             // A hook of the user's that said no is `GitError::Hook`, named by git's trace.
+            Some(Err(e @ GitError::Hook(_))) => break Some(Stop::Git(e)),
+            // Refused for changes someone made meanwhile (a rebase does not go on over them):
+            // theirs, kept, as when they staged them.
+            Some(Err(_)) if alpaa_git::unstaged(folder).await => break Some(Stop::Others),
             Some(Err(e)) => break Some(Stop::Git(e)),
             // Nothing a model could settle, nothing gone on.
             None => break Some(Stop::Unsettled(String::new())),
@@ -242,11 +223,13 @@ async fn rounds(
         && let Some(kept) = &done.kept
     {
         // Nothing left halfway: an integration of its own stopped is given up, what was written
-        // meanwhile kept (an agent's, the user's), what a1pa wrote taken back with it.
+        // meanwhile kept (an agent's, the user's), what a1pa wrote taken back with it. a1pa
+        // closing lets it end.
         let _guard = lock.lock().await;
-        if mid_operation(folder).await {
+        let _critical = inner.git.critical();
+        if alpaa_git::under_way(folder).await {
             match alpaa_git::take_back(folder, kept, done.record.as_ref()).await {
-                Ok(()) => {}
+                Ok(put) => beside.extend(put),
                 Err(GitError::Stays(words)) => stays = Some(words),
                 Err(GitError::MidOperation) => {}
                 Err(e) => {
@@ -286,15 +269,22 @@ async fn rounds(
         Some(_) if stays.is_some() => SyncSaid::Halfway,
         Some(_) if let Some(e) = not_back.take() => failure_said(e, &mut end.words),
         Some(Stop::Stopped) => SyncSaid::Stopped,
+        // Someone's work, kept: integrated once the tree is clean, as changes under way hold it.
+        Some(Stop::Others) => SyncSaid::Changes,
         // The user's own operation: nothing of the sync's to say.
         Some(Stop::Theirs) => said_of(&Synced::default(), 0, &[]),
         Some(Stop::Unsettled(why)) => SyncSaid::Unsettled(why),
         Some(Stop::Git(e)) => failure_said(e, &mut end.words),
     };
+    // Someone's writes over what a giving up held: said over anything that asks nothing.
+    if !beside.is_empty() && !end.said.asks() {
+        end.said = SyncSaid::Beside(beside);
+    }
     if let Some(words) = stays {
         // Git's refusal joins what is said in the detail; the note stays, for the look that
         // sees the operation gone (the user finished it or gave it up).
         end.words = match (end.words.take(), words) {
+            // Allocated: the detail's words, once.
             (Some(said), Some(git)) => Some(format!("{said}\n\n{git}")),
             (said, git) => said.or(git),
         };
@@ -331,187 +321,4 @@ async fn rounds(
         (false, false) => forget(&note),
     }
     end
-}
-
-/// Nothing is left halfway now: no longer under way.
-pub(super) fn forget(note: &Path) {
-    if let Err(e) = std::fs::remove_file(note)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!("sync: its note does not go ({e})");
-    }
-}
-
-/// Why a sync stopped: git's words (or a hook's), conflicts no model could settle (why, in a
-/// few words; empty when nothing says more), the user's Stop, or an operation that is the
-/// user's own now.
-enum Stop {
-    Git(GitError),
-    Unsettled(String),
-    Stopped,
-    Theirs,
-}
-
-/// A sync's note, as `note_under_way` wrote it.
-struct Note {
-    kept: String,
-    record: Option<Record>,
-    /// Its integration was left to the user (`SyncSaid::Halfway`): never given up after a
-    /// restart while it is under way.
-    parked: bool,
-}
-
-/// What marks a note's first line once its integration is left to the user.
-const PARKED: &str = "\tparked";
-
-/// The note at `note`, when there is one: the reference HEAD was kept under (its first line,
-/// empty while none yet, `PARKED` after it once left to the user), then what the integration
-/// left (`Record::to_bytes`).
-fn read_note(note: &Path) -> Option<Note> {
-    let bytes = std::fs::read(note).ok()?;
-    let (first, record) = match bytes.iter().position(|b| *b == b'\n') {
-        Some(at) => (&bytes[..at], Record::from_bytes(&bytes[at + 1..])),
-        None => (&bytes[..], None),
-    };
-    let first = String::from_utf8_lossy(first);
-    let (kept, parked) = match first.strip_suffix(PARKED) {
-        Some(kept) => (kept, true),
-        None => (first.as_ref(), false),
-    };
-    Some(Note {
-        // Owned: the run keeps the reference's name.
-        kept: kept.to_string(),
-        record,
-        parked,
-    })
-}
-
-/// Notes a sync under way at `note`, with the reference HEAD was kept under (empty: none yet),
-/// whether its integration is left to the user, and what that integration left, written whole
-/// or not at all. A note that does not write only loses the taking up of a sync cut short:
-/// said in the log.
-fn note_under_way(note: &Path, kept: &str, record: Option<&Record>, parked: bool) {
-    // Allocated: the note's few bytes (a reference, the record of a conflict), once a change.
-    let mut bytes = kept.as_bytes().to_vec();
-    if parked {
-        bytes.extend_from_slice(PARKED.as_bytes());
-    }
-    if let Some(record) = record {
-        bytes.push(b'\n');
-        bytes.extend(record.to_bytes());
-    }
-    if let Err(e) = crate::saver::write_atomic(note, &bytes) {
-        tracing::warn!("sync: its note does not write ({e})");
-    }
-}
-
-/// Whether the repository is in conflict again (a rebase stopped on its next commit).
-async fn still_in_conflict(folder: &Path) -> bool {
-    matches!(alpaa_git::probe(folder).await, Probe::Repo(s) if s.conflicts() > 0)
-}
-
-/// Whether an operation is under way (a merge a hook refused to commit, a rebase stopped).
-async fn mid_operation(folder: &Path) -> bool {
-    matches!(alpaa_git::probe(folder).await, Probe::Repo(s) if s.operation.is_some())
-}
-
-/// Git's words for a sync that stopped, said: a remote out of reach that asks the user to sign
-/// in, one only out of reach (tried again later: whatever git's words, in whatever language, a
-/// fetch or a push that got no answer is a delay), or git's words.
-fn failure_said(e: GitError, words: &mut Option<String>) -> SyncSaid {
-    // Owned: git's words, or the error said in words, kept by the outcome.
-    let (text, reach) = match e {
-        GitError::Offline(w) => (w, true),
-        GitError::NotPushed(why) => match *why {
-            GitError::Failed(w) => (w, false),
-            GitError::Offline(w) => (w, true),
-            other => (other.to_string(), false),
-        },
-        GitError::Failed(w) => (w, false),
-        GitError::Timeout => (e.to_string(), true),
-        other => (other.to_string(), false),
-    };
-    // What a credential helper, SSH or the server say of a sign-in, in lower case: SSH's words
-    // and the HTTP codes are never translated, git's are matched in English and in French.
-    const SIGN_IN: [&str; 8] = [
-        "authentication failed",
-        "authentification",
-        "username",
-        "password",
-        "terminal prompts disabled",
-        "publickey",
-        "host key verification failed",
-        "error: 401",
-    ];
-    let lower = text.to_lowercase();
-    // Refused for want of rights: no sign-in mends it, git's words say it.
-    let barred = lower.contains("error: 403");
-    let said = if reach && !barred && SIGN_IN.iter().any(|w| lower.contains(w)) {
-        SyncSaid::SignIn
-    } else if reach && !barred {
-        // Cloned: the line keeps git's words, and so does the detail.
-        SyncSaid::Offline(text.clone())
-    } else {
-        // Cloned: as above.
-        SyncSaid::Failed(text.clone())
-    };
-    *words = Some(text);
-    said
-}
-
-/// Sends a hook's no back to the agent of the conversation whose commit the sync followed, or
-/// else of the latest conversation at work in the repository, as a message to it: it fixes what
-/// the hook says and commits, and the sync runs again after that commit. Only an agent that runs
-/// commands gets it (a chat could not fix anything), in a conversation out of the trash. Answers
-/// whether one got it.
-fn hook_back(
-    inner: &Arc<Inner>,
-    folder: &Path,
-    by: Option<&str>,
-    branch: &str,
-    hook: &str,
-    words: &str,
-) -> bool {
-    let codes = |id: &str| {
-        let kept = inner
-            .convs
-            .lock()
-            .get(id)
-            .is_some_and(|m| m.trashed.is_none());
-        kept && inner.pick_of(id).is_some_and(|p| {
-            inner
-                .provider(&p.connector)
-                .is_some_and(|prov| !prov.modes(&p.model).is_empty())
-        })
-    };
-    let id = match by.filter(|id| codes(id)) {
-        // Owned: the message goes to it past this borrow.
-        Some(id) => Some(id.to_string()),
-        None => {
-            // Copied out of the list's lock: the conversations in the folder, newest first.
-            let mut here: Vec<(i64, String)> = inner
-                .convs
-                .lock()
-                .iter()
-                .filter(|m| m.trashed.is_none() && m.folders.iter().any(|f| f == folder))
-                .map(|m| (m.updated, m.id.clone()))
-                .collect();
-            here.sort_unstable_by_key(|h| std::cmp::Reverse(h.0));
-            here.into_iter().map(|(_, id)| id).find(|id| codes(id))
-        }
-    };
-    let Some(id) = id else { return false };
-    let mut from = words.len().saturating_sub(WORDS_MOST);
-    while !words.is_char_boundary(from) {
-        from += 1;
-    }
-    // Allocated: the message, once.
-    let text = format!(
-        "a1pa could not finish syncing the branch `{branch}`: the `{hook}` hook said no. What it \
-         wrote:\n\n```\n{}\n```\n\nFix what it reports and commit: a1pa syncs the branch again \
-         after your commit.",
-        &words[from..]
-    );
-    inner.send_or_queue(&id, Out::text(text), None, Vec::new(), Vec::new());
-    true
 }

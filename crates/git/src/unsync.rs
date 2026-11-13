@@ -2,11 +2,11 @@
 
 use std::path::Path;
 
+use crate::act::fetch_args;
 use crate::live::{Live, Phase, Progress};
 use crate::run::{Mode, git};
 use crate::sync::{Settings, Synced, push, sync_as, tip};
-use crate::act::fetch_args;
-use crate::{GitError, Head, LOCAL, NETWORK, find, status};
+use crate::{GitError, Head, LOCAL, NETWORK, find};
 
 /// Takes a sync back (Undo), on the user's gesture (their credentials and windows). While
 /// nothing went to the remote: the branch back on the commit kept before it (`reset --keep`: a
@@ -26,8 +26,9 @@ pub async fn unsync(
 ) -> Result<(), GitError> {
     let repo = find(folder).await?;
     let root = repo.root.as_path();
-    let s = status(&repo).await?;
-    let here = crate::snapshot::head_commit(root).await;
+    let s = crate::quick::quick(&repo).await?;
+    // Owned: compared with the commit the sync left, a short id.
+    let here = s.oid.as_deref().map(str::to_string);
     if s.operation.is_some() {
         return Err(GitError::MidOperation);
     }

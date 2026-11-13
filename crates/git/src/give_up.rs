@@ -6,9 +6,13 @@
 //! other side deleted it) waits aside meanwhile.
 //!
 //! What is held waits on disk, never in memory only: in the git folder (`HELD`), copied whole and
-//! listed (`manifest`) before the tree is touched, gone once all is written back. A failure, or
-//! a1pa closed halfway, leaves it there; the next giving up, or the sync taken up again
-//! (`restore_held`), writes it back first.
+//! listed (`manifest`) before the tree is touched, gone once all is written back. The list says,
+//! for each path, what a1pa left there at each step (what git wrote back, then what giving up
+//! wrote): written back only over one of those, never over what someone wrote since (a1pa closed
+//! halfway, then an editor saved the file), whose own version then goes beside it
+//! (`<name>.kept.<ext>`), said. A failure, or a1pa closed halfway, leaves it there; the next
+//! giving up, or the sync taken up again (`restore_held`), writes it back first. Git runs to its
+//! end there whatever becomes of a1pa (`settled`): an index is never left locked.
 //!
 //! It never forces: a conflict someone resolved by hand (the resolution means something only
 //! inside the operation), a file it cannot read or hold, HEAD moved since, no record, git's
@@ -17,70 +21,35 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+mod back;
+
 use crate::record::{Record, entries, find_in, ours_at, own_kind, sign};
 use crate::run::{GitError, git};
+use crate::settled::git_settled;
 use crate::snapshot::{Print, head_commit};
 use crate::sync::tip;
 use crate::{LOCAL, find};
-
-/// Where what a giving up holds waits, in the git folder.
-const HELD: &str = "a1pa-sync-held";
-/// The list of what waits there, written whole once every copy is.
-const MANIFEST: &str = "manifest";
-/// Written once all is back: what waits there is no longer needed.
-const BACK: &str = "back";
-
-/// How a held path is kept: its bytes copied, a link's target, absent, or the file itself moved
-/// aside (one git does not follow, in the way).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    File,
-    Link,
-    Absent,
-    Aside,
-}
-
-impl Kind {
-    fn tag(self) -> &'static str {
-        match self {
-            Kind::File => "F",
-            Kind::Link => "L",
-            Kind::Absent => "A",
-            Kind::Aside => "S",
-        }
-    }
-
-    fn of(tag: &str) -> Option<Kind> {
-        match tag {
-            "F" => Some(Kind::File),
-            "L" => Some(Kind::Link),
-            "A" => Some(Kind::Absent),
-            "S" => Some(Kind::Aside),
-            _ => None,
-        }
-    }
-}
-
-/// A path held, how, and its index entry to put back (`<mode> <id>`, empty: none to put back).
-struct Held {
-    path: String,
-    kind: Kind,
-    entry: String,
-}
+pub use back::restore_held;
+use back::{HELD, Held, Kind, list, now_print, restore_in};
 
 /// Gives up the merge or rebase of a sync under way in `folder`'s repository, as `record` says
 /// it left it, keeping everything someone else did since (see the module). Only the sync's own:
 /// one that did not start from `kept` (the reference HEAD was kept under), or that bears
 /// another mark, is the user's and stays theirs (`MidOperation`). Without its record, or where
 /// giving up would lose something, it stays (`Stays`). What an earlier giving up held and could
-/// not write back is written back first.
-pub async fn take_back(folder: &Path, kept: &str, record: Option<&Record>) -> Result<(), GitError> {
+/// not write back is written back first. Answers each path someone wrote while it was held, and
+/// where its held version went beside it.
+pub async fn take_back(
+    folder: &Path,
+    kept: &str,
+    record: Option<&Record>,
+) -> Result<Vec<(String, String)>, GitError> {
     let repo = find(folder).await?;
     let (root, git_dir) = (repo.root.as_path(), repo.git_dir.as_path());
-    restore_in(root, git_dir).await?;
+    let mut beside = restore_in(root, git_dir, None).await?;
     let Some(what) = own_kind(git_dir) else {
         return match crate::operation(git_dir) {
-            None => Ok(()),
+            None => Ok(beside),
             Some(_) => Err(GitError::MidOperation),
         };
     };
@@ -176,21 +145,33 @@ pub async fn take_back(folder: &Path, kept: &str, record: Option<&Record>) -> Re
             path: path.to_string(),
             kind,
             entry,
+            left: Vec::new(),
         });
     }
     let away = untracked(root, &gone, &held).await?;
-    hold(root, git_dir, &mut held, &away)?;
+    let dir = git_dir.join(HELD);
+    hold(root, &dir, &mut held, away)?;
     // Back as the operation left them, so that git gives it up: the index's version; out of the
-    // index, out of the way (its bytes are held).
-    for h in held.iter().filter(|h| h.kind != Kind::Aside) {
+    // index, out of the way (its bytes are held). What each step leaves is listed at once.
+    for k in 0..held.len() {
+        let h = &mut held[k];
+        if h.kind == Kind::Aside {
+            continue;
+        }
         let index = ["--literal-pathspecs", "checkout", "--", h.path.as_str()];
-        if git(root, &index, LOCAL).await.is_err() && h.kind != Kind::Absent {
+        if git_settled(root, git_dir, &index, None).await.is_err() && h.kind != Kind::Absent {
             let _ = std::fs::remove_file(root.join(&h.path));
         }
+        h.left.push(now_print(&root.join(&h.path)));
+        if list(&dir, &held).is_err() {
+            // Not listed: nothing given up, everything written back as it was.
+            restore_in(root, git_dir, Some(&held)).await?;
+            return Err(GitError::Stays(None));
+        }
     }
-    if let Err(e) = git(root, &[what, "--abort"], LOCAL).await {
+    if let Err(e) = git_settled(root, git_dir, &[what, "--abort"], None).await {
         // Nothing given up: everything as it was before.
-        restore_in(root, git_dir).await?;
+        restore_in(root, git_dir, Some(&held)).await?;
         let words = match e {
             GitError::Failed(words) => words,
             // Owned: the error said in words.
@@ -198,7 +179,14 @@ pub async fn take_back(folder: &Path, kept: &str, record: Option<&Record>) -> Re
         };
         return Err(GitError::Stays(Some(words)));
     }
-    restore_in(root, git_dir).await
+    // What giving up wrote at each path is a1pa's too.
+    for h in held.iter_mut() {
+        h.left.push(now_print(&root.join(&h.path)));
+    }
+    // Listed for a1pa closing meanwhile; the list in hand is the one written back from.
+    let _ = list(&dir, &held);
+    beside.extend(restore_in(root, git_dir, Some(&held)).await?);
+    Ok(beside)
 }
 
 /// The paths of `gone` git says it does not follow (ignored ones too) and that the list does not
@@ -227,24 +215,19 @@ async fn untracked(root: &Path, gone: &str, held: &[Held]) -> Result<Vec<String>
         .collect())
 }
 
-/// Holds every path of `held` and each file of `away` in the git folder, before the tree is
-/// touched: copies first, then the list, written whole, then the files in the way moved aside.
-/// One that cannot be held leaves everything as it was, and the operation stays.
-fn hold(
-    root: &Path,
-    git_dir: &Path,
-    held: &mut Vec<Held>,
-    away: &[String],
-) -> Result<(), GitError> {
-    let dir = git_dir.join(HELD);
+/// Holds every path of `held` and each file of `away` in `dir` (the git folder's `HELD`), before
+/// the tree is touched: copies first, then the list, written whole, then the files in the way
+/// moved aside. One that cannot be held leaves everything as it was, and the operation stays.
+fn hold(root: &Path, dir: &Path, held: &mut Vec<Held>, away: Vec<String>) -> Result<(), GitError> {
     let refuse = |dir: &Path| {
         let _ = std::fs::remove_dir_all(dir);
         GitError::Stays(None)
     };
-    if std::fs::create_dir_all(&dir).is_err() {
-        return Err(refuse(&dir));
+    if std::fs::create_dir_all(dir).is_err() {
+        return Err(refuse(dir));
     }
     for (n, h) in held.iter().enumerate() {
+        // Allocated: each copy's name, a number, once a path.
         let (from, to) = (root.join(&h.path), dir.join(n.to_string()));
         let copied = match h.kind {
             Kind::File => std::fs::copy(&from, &to).map(drop),
@@ -253,146 +236,40 @@ fn hold(
             Kind::Absent | Kind::Aside => Ok(()),
         };
         if copied.is_err() {
-            return Err(refuse(&dir));
+            return Err(refuse(dir));
         }
     }
     let first_aside = held.len();
-    for path in away {
-        held.push(Held {
-            // Owned: the list keeps it.
-            path: path.clone(),
-            kind: Kind::Aside,
-            entry: String::new(),
-        });
-    }
-    // Allocated: the list, once.
-    let mut list = Vec::new();
-    for h in held.iter() {
-        for part in [h.kind.tag(), h.path.as_str(), h.entry.as_str()] {
-            list.extend_from_slice(part.as_bytes());
-            list.push(0);
-        }
-    }
-    let tmp = dir.join("manifest.new");
-    let listed =
-        std::fs::write(&tmp, &list).and_then(|()| std::fs::rename(&tmp, dir.join(MANIFEST)));
-    if listed.is_err() {
-        return Err(refuse(&dir));
+    // Moved aside, its place is empty: a1pa's own doing.
+    held.extend(away.into_iter().map(|path| Held {
+        path,
+        kind: Kind::Aside,
+        entry: String::new(),
+        left: vec![Print::Absent],
+    }));
+    if list(dir, held).is_err() {
+        return Err(refuse(dir));
     }
     for (n, h) in held.iter().enumerate().skip(first_aside) {
+        // Allocated: the copy's name, once a file moved.
         if std::fs::rename(root.join(&h.path), dir.join(n.to_string())).is_err() {
-            // The ones moved go back with the list: nothing given up. One that does not stays
-            // there, listed, for the next try.
-            return match restore_dir(root, &dir, false) {
-                Ok(_) => Err(refuse(&dir)),
-                Err(e) => Err(e),
-            };
-        }
-    }
-    Ok(())
-}
-
-/// Writes back what a giving up in `folder`'s repository held and did not write back (a failure,
-/// a1pa closed halfway): every path as it was held, its index entry put back. Answers whether
-/// there was any. Called before a sync cut short is taken up again.
-pub async fn restore_held(folder: &Path) -> Result<bool, GitError> {
-    let repo = find(folder).await?;
-    let there = repo.git_dir.join(HELD).is_dir();
-    restore_in(&repo.root, &repo.git_dir).await?;
-    Ok(there)
-}
-
-/// Writes back what waits in the git folder `git_dir`, if anything does, then lets it go; what
-/// does not write back stays there (the system's words), for the next try.
-async fn restore_in(root: &Path, git_dir: &Path) -> Result<(), GitError> {
-    let dir = git_dir.join(HELD);
-    if !dir.is_dir() {
-        return Ok(());
-    }
-    let entries = restore_dir(root, &dir, true)?;
-    if !entries.is_empty() {
-        crate::uncommit::feed(root, &["update-index", "-z", "--index-info"], entries).await?;
-    }
-    // Back: written first, so a stop before the folder goes never writes it all again.
-    let _ = std::fs::write(dir.join(BACK), b"");
-    if let Err(e) = std::fs::remove_dir_all(&dir) {
-        // Owned: the system's words, in the error.
-        return Err(GitError::System(e.to_string()));
-    }
-    Ok(())
-}
-
-/// Writes back each path the list in `dir` names (`all`: every one; else only the files moved
-/// aside), all of them whatever fails, and answers the index entries to put back (as
-/// `update-index --index-info` reads them); the first failure, once all were tried. A list
-/// never written (a stop before it) names nothing: the tree was not touched yet.
-fn restore_dir(root: &Path, dir: &Path, all: bool) -> Result<Vec<u8>, GitError> {
-    // Allocated: the index entries, as git reads them.
-    let mut entries = Vec::new();
-    if dir.join(BACK).exists() {
-        return Ok(entries);
-    }
-    let Ok(list) = std::fs::read(dir.join(MANIFEST)) else {
-        return Ok(entries);
-    };
-    let text = String::from_utf8_lossy(&list);
-    let mut f = text.split('\0');
-    let mut failed = None;
-    let mut n = 0usize;
-    while let (Some(tag), Some(path), Some(entry)) = (f.next(), f.next(), f.next()) {
-        let (Some(kind), at, from) = (Kind::of(tag), root.join(path), dir.join(n.to_string()))
-        else {
-            break;
-        };
-        n += 1;
-        if !all && kind != Kind::Aside {
-            continue;
-        }
-        let parent = || at.parent().map_or(Ok(()), std::fs::create_dir_all);
-        let put = match kind {
-            Kind::File => parent().and_then(|()| std::fs::copy(&from, &at).map(drop)),
-            Kind::Link => link_back(&from, &at),
-            Kind::Absent if at.is_file() => std::fs::remove_file(&at),
-            Kind::Absent => Ok(()),
-            // Moved back over what git wrote there; never there yet: nothing to move.
-            Kind::Aside if from.exists() => parent().and_then(|()| std::fs::rename(&from, &at)),
-            Kind::Aside => Ok(()),
-        };
-        if let Err(e) = put {
-            // Owned: the system's words, in the error.
-            failed.get_or_insert_with(|| GitError::System(e.to_string()));
-        }
-        // An entry of another shape (a list damaged on disk) is not put back: the file is.
-        if let Some((mode, id)) = entry.split_once(' ') {
-            let mode = if mode.bytes().all(|b| b == b'0') {
-                "0"
-            } else {
-                mode
-            };
-            for part in [mode, " ", id, "\t", path] {
-                entries.extend_from_slice(part.as_bytes());
+            // The ones moved go back: nothing given up. One that does not stays there, listed,
+            // for the next try.
+            for (k, back) in held
+                .iter()
+                .enumerate()
+                .skip(first_aside)
+                .take(n - first_aside)
+            {
+                // Allocated: as above.
+                if std::fs::rename(dir.join(k.to_string()), root.join(&back.path)).is_err() {
+                    // Owned: the path, in the error.
+                    return Err(GitError::NotBack(back.path.clone()));
+                }
             }
-            entries.push(0);
+            return Err(refuse(dir));
         }
     }
-    failed.map_or(Ok(entries), Err)
-}
-
-/// A link made again at `at`, to the target kept in `from`.
-#[cfg(unix)]
-fn link_back(from: &Path, at: &Path) -> std::io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let target = std::fs::read(from)?;
-    let _ = std::fs::remove_file(at);
-    if let Some(parent) = at.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&target), at)
-}
-
-/// Links are never held where they could not be made again (`take_back` stays).
-#[cfg(not(unix))]
-fn link_back(_from: &Path, _at: &Path) -> std::io::Result<()> {
     Ok(())
 }
 

@@ -42,8 +42,12 @@ async fn a_stop_cancels_the_wake_up_and_gives_the_message_back_to_the_draft() {
     )
     .await;
     assert!(evs.iter().any(idle));
-    // Past the reset: nothing is asked again.
+    // Past the reset (the limit lifted on the paused clock): nothing is asked again.
     during(&mut rx, Duration::from_millis(1600)).await;
+    assert!(
+        engine.connectors()[0].limited.is_none(),
+        "the reset went by"
+    );
     assert_eq!(a.calls.load(Ordering::SeqCst), 1);
     assert_eq!(engine.conversations()[0].draft, "keep me");
     shut_down(engine).await;
@@ -72,6 +76,10 @@ async fn the_trash_cancels_the_wake_up_too() {
     .await;
     engine.trash(&meta.id);
     during(&mut rx, Duration::from_millis(1600)).await;
+    assert!(
+        engine.connectors()[0].limited.is_none(),
+        "the reset went by"
+    );
     assert_eq!(a.calls.load(Ordering::SeqCst), 1);
     shut_down(engine).await;
 }

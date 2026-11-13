@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::hooks::How;
 use crate::live::{Live, Phase, Progress};
 use crate::run::{GitError, git};
-use crate::{ChangeKind, HOOKS, LOCAL, Operation, find, status};
+use crate::{ChangeKind, HOOKS, LOCAL, Operation, find};
 
 /// The lines kept on each side of a block, for the model to see where it sits.
 const CONTEXT: usize = 20;
@@ -70,7 +70,7 @@ pub struct Conflicts {
 /// Reads the conflicts of `folder`'s repository.
 pub async fn conflicts(folder: &Path) -> Result<Conflicts, GitError> {
     let repo = find(folder).await?;
-    let s = status(&repo).await?;
+    let s = crate::quick::quick(&repo).await?;
     let root = repo.root.as_path();
     let operation = s.operation;
     // Each side's latest subjects, as the operation names the other one; a revert's other side

@@ -16,14 +16,15 @@ mod settings;
 
 use std::path::Path;
 
-use crate::act::{fetch_args, fetch_mode, first_remote, follow};
+use crate::act::{fetch_args, fetch_mode, follow};
 use crate::hooks::{How, traced};
-use held::{markers, unusual};
-pub(crate) use settings::Settings;
 use crate::live::{Live, Phase, Progress};
+use crate::quick::quick;
 use crate::run::{Mode, git};
 use crate::stop::Halt;
-use crate::{ChangeKind, GitError, HOOKS, Head, LOCAL, NETWORK, find, status};
+use crate::{ChangeKind, GitError, HOOKS, Head, LOCAL, NETWORK, find};
+use held::{markers, unusual};
+pub(crate) use settings::Settings;
 
 /// What names the references a sync keeps HEAD under, before its moment: the one place it is
 /// written.
@@ -160,7 +161,9 @@ async fn round(
     halt: Halt<'_>,
 ) -> Result<(), GitError> {
     let (root, git_dir) = (repo.root.as_path(), repo.git_dir.as_path());
-    let s = status(repo).await?;
+    // The state and the settings at once: two git processes for the price of one.
+    let (s, raw) = tokio::join!(quick(repo), Settings::raw(root));
+    let s = s?;
     // Conflicts of its own integration (HEAD kept before it) are for the resolver; the user's
     // own (a pull of theirs) are left to them.
     if s.conflicts() > 0 {
@@ -172,10 +175,10 @@ async fn round(
     let Head::Branch(name) = &s.head else {
         return Ok(());
     };
-    if !s.remote || s.operation.is_some() {
+    let set = Settings::of(&raw, name);
+    if set.remotes.is_empty() || s.operation.is_some() {
         return Ok(());
     }
-    let set = Settings::read(root, name).await;
     // A branch that follows another local branch has nothing to send anywhere.
     if set.remote == "." {
         return Ok(());
@@ -183,7 +186,7 @@ async fn round(
     // Owned: the outcome names its branch and its remote past the status.
     done.branch = name.clone();
     done.remote = match set.remote.as_str() {
-        "" => first_remote(root).await?,
+        "" => set.first_remote().ok_or(GitError::NoRemote)?.to_string(),
         r => r.to_string(),
     };
     let mode = match asked {
@@ -211,7 +214,7 @@ async fn round(
             }
             Err(e) => return Err(offline(e)),
         }
-        let s = status(repo).await?;
+        let s = quick(repo).await?;
         let Some(upstream) = s.upstream.as_deref() else {
             if unusual(root).await {
                 done.held = Some(Held::Unusual);
@@ -224,15 +227,13 @@ async fn round(
             // Never on the remote: a first push by refspec, to the remote the user pushes to,
             // which it follows then.
             live(Progress::Phase(Phase::Pushing));
-            let first;
             // The branch's own push remote, else the repository's, else the first remote.
-            let remote = match set.push_remote.as_deref().or(set.push_default.as_deref()) {
-                Some(r) => r,
-                None => {
-                    first = first_remote(root).await?;
-                    first.as_str()
-                }
-            };
+            let remote = set
+                .push_remote
+                .as_deref()
+                .or(set.push_default.as_deref())
+                .or(set.first_remote())
+                .ok_or(GitError::NoRemote)?;
             // Allocated: the refspec, once.
             let refspec = format!("HEAD:refs/heads/{name}");
             let args = ["push", "--quiet", "--", remote, &refspec];
@@ -301,7 +302,7 @@ async fn round(
             // Stopped on conflicts, it is integrated once they are resolved. Said as such: no stop
             // reaches it until it ends.
             live(Progress::Phase(Phase::Integrating));
-            let went = integrate(root, git_dir, &set, upstream, mode).await;
+            let went = integrate(repo, &set, upstream, mode).await;
             done.integrated |= matches!(went, Ok(()) | Err(GitError::Conflicts));
             if went.is_err() {
                 // Left halfway (conflicts, a merge a hook would not commit): recorded at once,
@@ -313,7 +314,7 @@ async fn round(
         done.held = None;
         // Ahead before, ahead after (a merge or a rebase keeps our commits); only behind, a
         // merge may still have made a commit of its own (`--no-ff`).
-        let ahead = s.ahead > 0 || (s.behind > 0 && status(repo).await?.ahead > 0);
+        let ahead = s.ahead > 0 || (s.behind > 0 && quick(repo).await?.ahead > 0);
         // Weighed before the integration already: a merge is never unusual, a rebase replays
         // the commit weighed.
         if !ahead {
@@ -423,12 +424,12 @@ async fn push_to(
 /// as `pull.ff` says. Conflicts are left as git left them; a merge a hook refused to commit is
 /// left staged, the hook named by git's trace (`hooks`).
 async fn integrate(
-    root: &Path,
-    git_dir: &Path,
+    repo: &crate::Repo,
     set: &Settings,
     upstream: &str,
     mode: Mode,
 ) -> Result<(), GitError> {
+    let (root, git_dir) = (repo.root.as_path(), repo.git_dir.as_path());
     // A few words, once a round.
     let mut args = Vec::with_capacity(6);
     match set.rebase.to_ascii_lowercase().as_str() {
@@ -452,8 +453,8 @@ async fn integrate(
         Err(e) => return Err(e),
     };
     // Conflicts before any hook's word: a hook that said no stopped no merge that conflicts.
-    match crate::probe(root).await {
-        crate::Probe::Repo(s) if s.conflicts() > 0 => Err(GitError::Conflicts),
+    match quick(repo).await {
+        Ok(s) if s.conflicts() > 0 => Err(GitError::Conflicts),
         _ => Err(failed),
     }
 }
@@ -523,10 +524,12 @@ async fn tidy(root: &Path) {
 
 /// Whether git's words for a refused push say the remote moved on (its branch has commits this
 /// one has not, or it moved while the push was made: its ref "is at" one commit "but expected"
-/// another), as git writes them in every language it ships (`non-fast-forward` and `fetch
-/// first` are not translated).
+/// another, or, from git 2.50 on, the remote refused an "incorrect old value provided"), as git
+/// writes them in every language it ships (`non-fast-forward`, `fetch first` and the remote's
+/// reference errors are not translated).
 fn moved_on(words: &str) -> bool {
     words.contains("non-fast-forward")
         || words.contains("fetch first")
         || words.contains("but expected")
+        || words.contains("incorrect old value provided")
 }

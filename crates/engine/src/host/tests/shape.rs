@@ -22,7 +22,7 @@ use crate::usage::{ConnectorUsage, Window};
 use crate::{ConnectorView, Failure, FailureKind, Link, Root};
 
 /// The print of the protocol's shape as `protocol!()` stands for it.
-const SHAPE: u64 = 0x0c8b_8cf7_442a_e566;
+const SHAPE: u64 = 0xe1fe_041f_0b68_eaaf;
 
 /// A room with every field filled.
 fn room() -> crate::rooms::Room {
@@ -1937,6 +1937,8 @@ fn events() -> Vec<EngineEvent> {
         SyncSaid::Unsettled(s()),
         SyncSaid::Halfway,
         SyncSaid::Stopped,
+        SyncSaid::Beside(vec![(s(), s())]),
+        SyncSaid::NotBack(s()),
         SyncSaid::Failed(s()),
         SyncSaid::Undone,
     ] {

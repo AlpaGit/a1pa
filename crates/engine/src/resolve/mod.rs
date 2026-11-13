@@ -128,10 +128,27 @@ pub(crate) struct ForSync<'a> {
 }
 
 impl ForSync<'_> {
-    /// a1pa wrote `bytes` at `path` (from the repository's top).
-    fn wrote(&mut self, path: &str, bytes: &[u8]) {
+    /// a1pa wrote `bytes` at `path` (from the repository's top) in `folder`'s repository, and
+    /// staged it when `added`: both its own, noted at once. Under the repository's lock, before
+    /// anyone else stages it.
+    async fn wrote(&mut self, folder: &Path, path: &str, bytes: &[u8], added: bool) {
         if let Some(record) = self.record.as_mut() {
             record.wrote(path, bytes);
+            if added {
+                record.staged(folder, &[path]).await;
+            }
+        }
+        (self.noted)(self.record.as_ref());
+    }
+
+    /// a1pa kept `paths` both ways in the repository at `root` (each as git wrote it, added):
+    /// its own, noted at once.
+    async fn kept(&mut self, root: &Path, paths: &[&str]) {
+        if let Some(record) = self.record.as_mut() {
+            for p in paths {
+                record.wrote_at(root, p);
+            }
+            record.staged(root, paths).await;
         }
         (self.noted)(self.record.as_ref());
     }
@@ -329,14 +346,21 @@ pub(crate) async fn resolve(
         let fixed = alpaa_git::resolved(&file.text, &file.blocks, &all);
         let written = {
             let _guard = lock.lock().await;
-            alpaa_git::write_resolved(&conflicts.root, &file.path, &file.text, &fixed).await
+            let written =
+                alpaa_git::write_resolved(&conflicts.root, &file.path, &file.text, &fixed).await;
+            // Its own write, and its own add, joined to the sync's record before anyone else
+            // stages it.
+            if let Some(s) = sync.as_mut()
+                && let Ok(w @ (Written::Added | Written::NotAdded(_))) = &written
+            {
+                let added = matches!(w, Written::Added);
+                s.wrote(folder, &file.path, fixed.as_bytes(), added).await;
+            }
+            written
         };
         match written {
             Ok(Written::Added) => {
                 snapshot.wrote(&file.path, fixed.as_bytes());
-                if let Some(s) = sync.as_mut() {
-                    s.wrote(&file.path, fixed.as_bytes());
-                }
                 out.files.push(file.path.clone());
                 out.conflicts += file.blocks.len();
                 match by.iter_mut().find(|(p, _)| *p == pick) {
@@ -349,9 +373,6 @@ pub(crate) async fn resolve(
                 // Written all the same: Undo puts back what it held, and giving up a sync's
                 // integration takes it back as a1pa's own.
                 snapshot.wrote(&file.path, fixed.as_bytes());
-                if let Some(s) = sync.as_mut() {
-                    s.wrote(&file.path, fixed.as_bytes());
-                }
                 out.left.push((file.path.clone(), Left::Git(e.to_string())));
             }
             Err(alpaa_git::GitError::Conflicts) => {
@@ -395,10 +416,12 @@ pub(crate) async fn resolve(
         // What it moves and leaves is noted (HEAD, branches, files, even when it stops again on
         // the next commit): Undo takes that back too.
         out.continued = Some(snapshot.go_on(folder, &live).await);
-        // Stopped again (a rebase on its next commit, a merge a hook would not commit): what it
-        // left now is the sync's record, taken before anyone else writes.
+        // Stopped again on its next commit (a rebase): what it left now is the sync's record,
+        // taken before anyone else writes. Stopped where it was (a merge a hook would not
+        // commit), the record it has stays, a1pa's own writes and adds in it.
         if let Some(s) = sync.as_mut()
             && let Ok(Some(record)) = alpaa_git::record(folder).await
+            && s.record.as_ref().is_none_or(|was| !was.same_stop(&record))
         {
             *s.record = Some(record);
             (s.noted)(s.record.as_ref());
@@ -431,11 +454,10 @@ async fn keep_left(root: &Path, remote: &str, out: &mut Resolved, sync: &mut For
         }
         match alpaa_git::keep_both(root, &path, remote).await {
             Ok(beside) => {
-                // Read as git wrote them, under the lock: nobody else wrote since.
-                for p in std::iter::once(&path).chain(beside.as_ref()) {
-                    if let Ok(bytes) = std::fs::read(root.join(p)) {
-                        sync.wrote(p, &bytes);
-                    }
+                // As git wrote them, under the lock: nobody else wrote since.
+                match beside.as_deref() {
+                    Some(b) => sync.kept(root, &[path.as_str(), b]).await,
+                    None => sync.kept(root, &[path.as_str()]).await,
                 }
                 out.both.push((path, beside));
             }

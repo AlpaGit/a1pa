@@ -71,7 +71,9 @@ impl Inner {
         // A turn stopped logs what it wrote before its memory closes; a message being logged
         // goes to the queue instead.
         let start = Instant::now();
-        while start.elapsed() < TURNS_END && self.under_way() {
+        // A sync's integration until it is recorded, its giving up, end too: what git leaves is
+        // then known to the next start.
+        while start.elapsed() < TURNS_END && (self.under_way() || self.git.in_critical()) {
             std::thread::sleep(Duration::from_millis(10));
         }
         // Copied: the ids, out of the chats' lock, for the waits kept.

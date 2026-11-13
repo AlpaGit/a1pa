@@ -44,7 +44,8 @@
   page à gauche du panneau, sans fond teinté.
 - Au-dessus des actions, les blocs du pied (ce qui reste à faire, les fichiers lourds, les scripts, le commit
   inhabituel) gardent chacun leur hauteur ; quand le panneau en manque, ils cèdent la place les premiers (les actions
-  et trois fichiers modifiés restent) et défilent ensemble, tenus à leur bas (un bloc qui s'ouvre grandit vers le
+  et trois fichiers modifiés restent ; pendant qu'un modèle ou une synchronisation travaille, le bloc des
+  modifications cède avant eux, une ligne gardée, et le champ de commit laisse sa place) et défilent ensemble, tenus à leur bas (un bloc qui s'ouvre grandit vers le
   haut, sa tête ne bouge pas) : un bloc n'est coupé qu'au bord de leur colonne, et ce bord s'efface en fondu tant
   qu'il y a plus au-delà. La liste d'un bloc qui défile seule garde la molette jusqu'à son bout dans le sens du
   geste ; le clavier qui atteint un bloc caché, ou une de ses lignes, le montre, hors des fondus.
@@ -216,7 +217,11 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   (`alpaa_git::record`) : sa marque (le `MERGE_HEAD` et l'heure où git l'a écrit, ou un fichier `a1pa-sync` dans
   le dossier du rebase, que git retire avec lui), HEAD, les entrées d'index qui diffèrent de HEAD, l'empreinte de
   chaque fichier en conflit, puis chaque fichier qu'a1pa écrit (les résolutions, les versions gardées des deux
-  côtés). Le relevé vit avec la note de la synchronisation, dans le dossier de données.
+  côtés) avec l'entrée d'index qu'il leur a posée : un chemin qu'un autre indexe ensuite n'est jamais pris pour le
+  sien. Un arrêt de nouveau sur le même commit (une fusion qu'un crochet refuse de valider) garde le relevé qu'il a.
+  Le relevé vit avec la note de la synchronisation, dans le dossier de données. Quelqu'un qui indexe un chemin, ou
+  modifie un fichier qu'un rebase prendrait, pendant la résolution fait abandonner l'intégration, son travail
+  gardé tel quel : la synchronisation reprend une fois l'arbre propre, et la ligne le dit.
 - Un modèle qui demande l'utilisateur, un fichier laissé ou le Stop de l'utilisateur défont l'intégration sans
   rien perdre (`alpaa_git::take_back`) : seulement sa propre opération (partie de la référence gardée, à sa marque ;
   une autre est celle de l'utilisateur et le reste) ; chaque chemin dont l'entrée d'index ou les octets ne sont
@@ -226,38 +231,54 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   supprimé ; git le dit, jamais un fichier de l'opération sous une autre casse) attend pendant ce temps. Ce qui est
   gardé attend sur le disque, jamais en mémoire seulement : copié et listé dans le dossier git (`a1pa-sync-held`)
   avant que l'arbre soit touché, retiré une fois tout réécrit ; un échec ou une fermeture d'a1pa le laisse là, et le
-  prochain abandon ou la reprise le réécrit d'abord. Quand abandonner perdrait quelque chose (un conflit résolu à la
+  prochain abandon ou la reprise le réécrit d'abord. Sa liste dit, pour chaque chemin, ce qu'a1pa y a laissé à chaque
+  étape (ce que git a remis, puis ce que l'abandon a écrit) : la version gardée n'est réécrite que par-dessus l'un
+  d'eux, jamais par-dessus ce que quelqu'un a écrit depuis (a1pa fermé à moitié, puis un éditeur a enregistré le
+  fichier), qui reste, la version gardée allant à côté (`nom.kept.ext`), et la ligne le dit ; un fichier qui ne se
+  réécrit pas (tenu par un autre programme) est nommé sur la ligne, sa copie attendant dans `.git/a1pa-sync-held`
+  jusqu'au regard suivant. Git y va jusqu'au bout quoi qu'il arrive à a1pa, comme l'intégration et sa suite (ni
+  tube ni arrêt à la chute : son entrée, sa sortie et ses mots passent par des fichiers du dossier git). Quand abandonner perdrait quelque chose (un conflit résolu à la
   main, indexé ou non, un fichier illisible, HEAD qui a bougé, aucun relevé) ou que git refuse, rien n'est forcé
   (choix de l'utilisateur) :
   l'intégration reste en cours, la ligne le dit (« Intégration laissée en cours, pour ne rien perdre de ce qui a été
   écrit depuis. », les mots de git au détail), sans Annuler, et rien ne réessaie tant que l'opération est là, même
   après un redémarrage (la note le garde) ; l'utilisateur la finit ou l'abandonne depuis le panneau, la ligne s'en
   va, et un commit qu'il fait part comme un autre, sauf s'il porte des marques de conflit (une intégration conclue
-  telle quelle) : la ligne le dit et propose Push. Une opération que l'utilisateur a abandonnée puis relancée entre
-  deux tours (une autre marque) est la sienne : rien n'y est résolu ni continué. Une
+  telle quelle) : la ligne le dit et propose Push ; les marques se lisent dans ce qui partirait, contre ce que le
+  distant en a (une ligne qui ouvre un conflit et une qui le ferme, ajoutées au même fichier), jamais dans l'histoire
+  plus ancienne. Une opération que l'utilisateur a abandonnée puis relancée (une autre marque) est la sienne : rien
+  n'y est résolu ni continué, et la pause prend fin au regard suivant, sa ligne avec. Une
   résolution lancée par l'utilisateur n'est jamais coupée : la synchronisation attend qu'elle finisse. Une panne de
   modèle ou une limite d'usage ne fait que retarder (nouvel essai 5 min plus tard), comme le réseau : un fetch ou un
   push qui n'a pas eu de réponse est un retard quels que soient les mots de git et leur langue, sauf une demande de
   connexion. Une synchronisation coupée par la fermeture d'a1pa (la note le dit, avec la référence gardée écrite
   avant d'être posée) reprend au regard suivant : son intégration à moitié est défaite comme ci-dessus, puis elle
   recommence, sauf si le réglage a été coupé entre-temps. La fermeture ne tue jamais git au milieu d'une
-  intégration ou de sa suite : il finit seul.
+  intégration ou de sa suite : il finit seul, et a1pa attend qu'elle soit relevée, et un abandon qu'il soit fini,
+  quelques secondes au plus. Coupée entre l'arrêt de git et son relevé (a1pa planté), une fusion est relevée de
+  nouveau d'après ce que git a laissé (la même fusion refaite à part, `merge-tree`, qui ne touche ni l'arbre ni
+  l'index), puis défaite comme ci-dessus ; un rebase reste alors en cours, dit. Une pause d'avant un redémarrage dont
+  l'opération est finie ou abandonnée prend fin sans rien dire.
 - Un crochet de l'utilisateur qui refuse se reconnaît au journal trace2 de git (`GIT_TRACE2_EVENT` vers un fichier neuf
   du dossier git, lu puis retiré : un enfant de la classe `hook` sorti avec un autre code que 0, parmi ceux qui peuvent
   arrêter git : `pre-push`, `reference-transaction`, `pre-merge-commit`, `pre-rebase`, `pre-commit`,
   `prepare-commit-msg`, `commit-msg`, `pre-applypatch`, `applypatch-msg` ; celui de git lui-même d'abord, sinon celui
-  d'un git qu'il a lancé, le commit d'un rebase), quelle que soit la langue des mots de git (choix de l'utilisateur) ;
+  d'un git qu'il a lancé, le commit d'un rebase ; `reference-transaction` seulement dans son état `prepared`, le seul
+  où il arrête git), quelle que soit la langue des mots de git (choix de l'utilisateur) ;
   des conflits passent avant tout crochet. Il repart à l'agent de la conversation dont le commit est suivi (celle dont
   le tour finit sur un autre commit que celui où il a commencé, ou dont le panneau a commité ; sinon la plus récente du
   dossier, hors corbeille), comme un message de l'utilisateur, en anglais, avec les mots du crochet : il corrige et
   commite, et la synchronisation repart après ce commit. Seul un agent qui lance des commandes le reçoit, jamais deux
   fois les mêmes mots ni plus de 3 fois sans un push entre deux, jamais pour un `pre-rebase` (aucun commit ne le
   corrige) ; sinon la ligne le dit.
-- Discret : au repos rien ne s'affiche. Pendant, le bouton principal du panneau dit l'étape (récupération, résolution
-  d'un fichier, envoi), avec « Arrêter la synchronisation » au-dessus pendant toute la synchronisation (sa place gardée,
-  désactivé pendant la suite de l'opération ; la palette ; Échap pendant sa résolution seulement et panneau ouvert,
-  Échap étant aussi le Stop du composer) : entre deux étapes, ou en coupant git pendant qu'il joint le distant (le
-  crochet qu'il a lancé finit seul), jamais au milieu d'une intégration ; une intégration en conflit est défaite comme
+- Discret : au repos rien ne s'affiche. Pendant, le bouton principal du panneau dit l'étape (récupération,
+  intégration, résolution d'un fichier, envoi), avec « Arrêter la synchronisation » au-dessus pendant toute la
+  synchronisation (sa place gardée, désactivé pendant l'intégration elle-même et la suite de l'opération ; la palette ;
+  Échap pendant sa résolution seulement et panneau ouvert, Échap étant aussi le Stop du composer) : entre deux étapes,
+  ou en arrêtant git pendant qu'il joint le distant (sous Unix prié de finir, il retire ses verrous ; sinon terminé ;
+  attendu, puis les verrous qu'il a laissés depuis son départ retirés ; le crochet qu'il a lancé finit seul), jamais
+  au milieu d'une intégration ; un push arrêté que le distant avait déjà reçu en entier reste incertain, et son
+  Annuler récupère d'abord pour défaire d'après ce que le distant a vraiment ; une intégration en conflit est défaite comme
   ci-dessus, une intégration déjà validée reste, avec son Annuler. Après, une ligne au pied du panneau, au-dessus des
   actions (« Intégré et poussé, 2 conflits résolus »), le détail au clic ou au clavier (le modèle et les fichiers qu'il
   a résolus, qui s'ouvrent contre l'état d'avant, puis les fichiers gardés des deux côtés et les mots de git ou du
@@ -265,7 +286,8 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   distant demande une connexion (les identifiants et les fenêtres de l'utilisateur), Réglages quand aucun modèle n'a pu
   résoudre. Une synchronisation qui n'a rien fait ne dit rien et laisse la ligne d'avant. L'état du dépôt est relu à son
   arrêt sur des conflits et à sa fin, et le panneau de chaque dossier du dépôt la montre. La même ligne sous le composer
-  des conversations du dépôt, dans la fenêtre et le terminal (`EngineEvent::Synced`) ; dans la fenêtre, une ligne qui
+  des conversations du dépôt, dans la fenêtre et le terminal (`EngineEvent::Synced`), sauf l'arrêt de l'utilisateur,
+  que le panneau seul dit ; dans la fenêtre, une ligne qui
   demande quelque chose ouvre le panneau Git au clic ; un simple push n'en dit pas et retire celle d'avant. Le Push ou
   le Pull que la ligne propose, passé, la retire.
 - Annuler (sur le geste de l'utilisateur, ses identifiants) : tant que rien n'est parti, la branche revient sur la
@@ -275,6 +297,7 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   part pas, l'erreur le dit ; une branche publiée repart du distant seulement s'il l'a encore là où elle a été mise
   (`--force-with-lease`). Une branche qui a bougé depuis n'est pas touchée. Un Annuler passé efface le nouvel essai
   prévu : seul le commit suivant relance. Une première publication part vers le distant de push de la branche,
-  sinon celui du dépôt, sinon le premier, et son Annuler l'en retire, là même.
+  sinon celui du dépôt, sinon le premier, et son Annuler l'en retire, là même, avec l'intégration qui l'a précédée
+  (une branche en retard sur celle qu'elle suit).
 - La synchronisation du dépôt principal après « Intégrer » une copie n'est pas encore faite : elle attend le
   travail sur Intégrer lui-même (`TEMP:` dans `alpaa_engine::git`).

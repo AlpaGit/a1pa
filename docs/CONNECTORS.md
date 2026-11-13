@@ -912,9 +912,11 @@ ou de modèle sur place, et si rien n'est fait, la file repart toute seule quand
   sur macOS et Linux : un portable refermé pendant une réinitialisation repart au plus 10 s après son réveil. Une
   horloge reculée (correction, réglage à la main) n'allonge rien : l'attente finit aussi quand sa durée est passée
   sur l'horloge monotone. Les nouveaux essais propres aux connecteurs et les reprises de la mémoire, courts, restent
-  sur l'horloge monotone. Les limites, leurs fenêtres et ces réveils lisent une seule heure (`limits::now_ms`) :
-  dans un processus de test, elle suit l'horloge en pause du runtime, si bien qu'un test d'une limite attend sa
-  réinitialisation sur cette horloge simulée, jamais en temps réel.
+  sur l'horloge monotone. Les limites, leurs fenêtres, la bascule et ces deux réveils lisent une seule heure
+  (`limits::now_ms`) : celle du système dans a1pa ; dans un processus de test, elle suit l'horloge en pause du
+  runtime, si bien qu'un test d'une limite attend sa réinitialisation sur cette horloge simulée, jamais en temps
+  réel. Les réveils de l'agent, les rappels et les tâches planifiées gardent l'heure du système, leur attente
+  bornée sur l'horloge monotone (simulée dans un test en pause).
 - **Saturation** : « Selected model is at capacity », « Overloaded », « The server is busy », « high demand »,
   « high load », « temporarily unavailable », « Server is temporarily limiting requests (not your usage limit) »,
   « try again later »… est passagère, même avec un statut 4xx : un tour ne finit jamais en échec pour ça, il est

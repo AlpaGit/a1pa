@@ -47,6 +47,13 @@ pub enum SyncSaid {
     Halfway,
     /// The user stopped it: its integration, when one was halfway, taken back.
     Stopped,
+    /// Files someone wrote while giving the integration up held them (a1pa closed halfway, then
+    /// an editor saved them): theirs stayed, the version held went beside each (the file, where
+    /// its held version is).
+    Beside(Vec<(String, String)>),
+    /// What giving the integration up held is not all written back yet (this file): its copy
+    /// waits in the git folder, written back at the next look.
+    NotBack(String),
     /// Not synced, in git's words.
     Failed(String),
     /// Taken back by the user.
@@ -98,6 +105,8 @@ impl SyncSaid {
                 | SyncSaid::Hook { sent: false, .. }
                 | SyncSaid::Unsettled(_)
                 | SyncSaid::Halfway
+                | SyncSaid::Beside(_)
+                | SyncSaid::NotBack(_)
                 | SyncSaid::Failed(_)
         )
     }
@@ -194,6 +203,18 @@ crate::texts! {
         en: "Integration left under way, so nothing written since is lost.",
     }
     stopped { fr: "Synchronisation arrêtée", en: "Sync stopped" }
+    one_beside {
+        fr: "{file} a changé entre-temps, l'ancienne version est dans {beside}.",
+        en: "{file} changed meanwhile, the earlier version is in {beside}.",
+    }
+    many_beside {
+        fr: "{n} fichiers ont changé entre-temps, l'ancienne version de chacun est à côté.",
+        en: "{n} files changed meanwhile, the earlier version of each is beside it.",
+    }
+    not_back {
+        fr: "{file} pas encore remis en place, sa copie attend dans .git/a1pa-sync-held.",
+        en: "{file} not put back yet, its copy waits in .git/a1pa-sync-held.",
+    }
     /// The gesture that stops a sync at work, over the panel's main button and in the palette.
     stop { fr: "Arrêter la synchronisation", en: "Stop the sync" }
     failed { fr: "Pas synchronisé : {why}", en: "Not synced: {why}" }
@@ -297,6 +318,13 @@ pub fn line(said: &SyncSaid) -> String {
         SyncSaid::Unsettled(why) => fill(unsettled(), "{why}", &crate::words::plain(why)),
         SyncSaid::Halfway => halfway().to_string(),
         SyncSaid::Stopped => stopped().to_string(),
+        SyncSaid::Beside(files) => match files.as_slice() {
+            [(file, beside)] => one_beside()
+                .replace("{file}", file)
+                .replace("{beside}", beside),
+            many => many_beside().replace("{n}", &many.len().to_string()),
+        },
+        SyncSaid::NotBack(file) => fill(not_back(), "{file}", file),
         SyncSaid::Failed(why) => fill(failed(), "{why}", &crate::words::plain(first(why))),
         SyncSaid::Undone => undone().to_string(),
     }

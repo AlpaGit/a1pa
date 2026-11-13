@@ -221,10 +221,7 @@ fn a_conflict_stops_a_sync_and_what_was_written_meanwhile_stays() {
             Err(GitError::Stays(None)),
             "never over a resolution by hand"
         );
-        assert_eq!(
-            super::tests::look(&work).await.operation,
-            Some(Operation::Merge)
-        );
+        assert_eq!(operation(&work.join(".git")), Some(Operation::Merge));
 
         git(&work, &["checkout", "--merge", "--", "logo.png"], LOCAL)
             .await
@@ -236,7 +233,7 @@ fn a_conflict_stops_a_sync_and_what_was_written_meanwhile_stays() {
         take_back(&work, &kept_ref(1), record)
             .await
             .expect("given up");
-        assert_eq!(super::tests::look(&work).await.operation, None);
+        assert_eq!(operation(&work.join(".git")), None);
         assert_eq!(rev(&work, "HEAD").await, rev(&work, &kept_ref(1)).await);
         for (path, text) in [
             ("new/n.txt", &b"staged\n"[..]),
@@ -277,17 +274,14 @@ fn a_rebase_given_up_keeps_what_was_staged_and_never_the_users_own() {
         commit_ours(&work, "a.txt", b"ours\n").await;
         let (done, went) = synced(&work, 1).await;
         assert_eq!(went, Err(GitError::Conflicts));
-        assert_eq!(
-            super::tests::look(&work).await.operation,
-            Some(Operation::Rebase)
-        );
+        assert_eq!(operation(&work.join(".git")), Some(Operation::Rebase));
 
         std::fs::write(work.join("b.txt"), "staged\n").expect("edit");
         git(&work, &["add", "b.txt"], LOCAL).await.expect("add");
         take_back(&work, &kept_ref(1), done.record.as_ref())
             .await
             .expect("given up");
-        assert_eq!(super::tests::look(&work).await.operation, None);
+        assert_eq!(operation(&work.join(".git")), None);
         assert_eq!(rev(&work, "HEAD").await, rev(&work, &kept_ref(1)).await);
         assert_eq!(
             std::fs::read(work.join("b.txt")).expect("kept"),
@@ -309,10 +303,7 @@ fn a_rebase_given_up_keeps_what_was_staged_and_never_the_users_own() {
             take_back(&work, &kept_ref(1), done.record.as_ref()).await,
             Err(GitError::MidOperation)
         );
-        assert_eq!(
-            super::tests::look(&work).await.operation,
-            Some(Operation::Rebase)
-        );
+        assert_eq!(operation(&work.join(".git")), Some(Operation::Rebase));
     });
 }
 

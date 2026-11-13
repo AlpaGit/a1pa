@@ -12,9 +12,17 @@ use super::now_ms;
 /// How often a wait looks at the wall clock.
 const TICK: Duration = Duration::from_secs(10);
 
-/// Waits until `at` (ms since the epoch).
+/// Waits until `at` (ms since the epoch) on the limits' clock (`limits::now_ms`): a limit's
+/// reset, a turn asked again after an outage.
 pub(crate) async fn sleep_until(at: i64) {
     sleep_until_with(at, now_ms, TICK).await;
+}
+
+/// Waits until `at` (ms since the epoch) on the system's clock (`conversations::now_ms`), which
+/// the wake-ups, reminders and scheduled tasks read their times on: in a test on a paused clock,
+/// the wait still ends once its length went by on that clock.
+pub(crate) async fn sleep_until_system(at: i64) {
+    sleep_until_with(at, crate::conversations::now_ms, TICK).await;
 }
 
 async fn sleep_until_with(at: i64, now: impl Fn() -> i64, tick: Duration) {

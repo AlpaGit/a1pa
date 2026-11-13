@@ -103,7 +103,7 @@ pub(crate) async fn as_git_left(root: &Path, path: &str, stages: &str) -> bool {
 /// The path beside `path` for the remote's version: `<name>.<remote>.<ext>`, or `<name>.<remote>`
 /// without an extension (a leading dot is no extension), a number after the remote's name while
 /// the place is taken.
-fn free_beside(root: &Path, path: &str, remote: &str) -> String {
+pub(crate) fn free_beside(root: &Path, path: &str, remote: &str) -> String {
     let (dir, file) = path.rsplit_once('/').map_or(("", path), |(d, f)| (d, f));
     let (stem, ext) = match file.rfind('.') {
         Some(at) if at > 0 => (&file[..at], &file[at..]),

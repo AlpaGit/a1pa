@@ -3,7 +3,7 @@
 
 use crate::common;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use alpaa_core::{End, Pick, Stop};
 use alpaa_engine::config::ConnectorKind;
@@ -156,7 +156,9 @@ async fn two_connectors_at_their_limit_never_hand_a_turn_back_and_forth() {
     engine.shutdown();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+// On the paused clock, which the limits' clock follows in a test: the reset a second away comes
+// as the test's time reaches it.
+#[tokio::test(start_paused = true)]
 async fn without_the_switch_the_queue_goes_on_its_own_once_the_limit_resets() {
     let dir = tempfile::tempdir().unwrap();
     let a = Fake::new(|c: Call| {
@@ -187,13 +189,13 @@ async fn without_the_switch_the_queue_goes_on_its_own_once_the_limit_resets() {
     })
     .await;
     assert!(evs.iter().any(|e| failure(e, FailureKind::Limit)));
-    let start = Instant::now();
+    let start = tokio::time::Instant::now();
     until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(
-        start.elapsed() >= Duration::from_millis(300),
+        start.elapsed() >= Duration::from_millis(900),
         "asked before the reset"
     );
-    engine.shutdown();
+    shut_down(engine).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -72,11 +72,20 @@ fn rt() -> tokio::runtime::Runtime {
 }
 
 fn engine(rt: &tokio::runtime::Runtime, dir: &Path) -> (Engine, UnboundedReceiver<EngineEvent>) {
+    engine_with(rt, dir, Arc::new(Agent))
+}
+
+/// The same, its every connector answered by `model`.
+fn engine_with(
+    rt: &tokio::runtime::Runtime,
+    dir: &Path,
+    model: Arc<dyn Provider>,
+) -> (Engine, UnboundedReceiver<EngineEvent>) {
     let (e, rx) = Engine::start_on(
         rt.handle().clone(),
         Options {
             paths: Paths::in_dir(dir),
-            factory: Arc::new(|_, _| Some(Arc::new(Agent) as Arc<dyn Provider>)),
+            factory: Arc::new(move |_, _| Some(Arc::clone(&model))),
             pricer: Arc::new(|_, _| 0),
             features: Default::default(),
         },
@@ -471,8 +480,10 @@ fn a_sync_cut_short_is_taken_up_again() {
     );
     assert!(note.exists(), "still under way");
     settled(&rt, &e, &chat.id);
-    // Given up by the user: the next look forgets it, and syncs nothing.
+    // Given up by the user, who starts their own merge: the next look forgets the sync's, and
+    // syncs nothing (the merge under way is theirs).
     git(&work, &["merge", "--abort"]).unwrap();
+    assert!(git(&work, &["merge", "--quiet", "origin/main"]).is_none());
     e.git(work.clone(), None);
     rt.block_on(async {
         let start = std::time::Instant::now();
@@ -481,5 +492,66 @@ fn a_sync_cut_short_is_taken_up_again() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     });
+    assert!(
+        work.join(".git").join("MERGE_HEAD").exists(),
+        "theirs, untouched"
+    );
+    settled(&rt, &e, &chat.id);
+}
+
+/// The model of `Agent`, and someone (an agent's turn) who stages a file of their own in `work`
+/// while it thinks.
+struct Staging(std::path::PathBuf);
+
+impl Provider for Staging {
+    fn caps(&self, model: &str) -> Caps {
+        Agent.caps(model)
+    }
+
+    fn modes(&self, model: &str) -> &'static [Mode] {
+        Agent.modes(model)
+    }
+
+    fn call(
+        &self,
+        ask: Ask,
+        events: UnboundedSender<Event>,
+        inbox: UnboundedReceiver<Say>,
+        stop: CancellationToken,
+    ) -> BoxFuture<'static, End> {
+        std::fs::write(self.0.join("c.txt"), "theirs\n").unwrap();
+        git(&self.0, &["add", "c.txt"]).unwrap();
+        Agent.call(ask, events, inbox, stop)
+    }
+}
+
+/// Someone stages a file of their own while the model resolves the merge's conflicts: the merge
+/// never goes on with it (it would be committed and pushed in the merge); it is given up, their
+/// file kept as it was, staged, and the sync waits for a clean tree, said.
+#[test]
+fn work_staged_while_a_model_resolves_is_never_committed_into_the_merge() {
+    let rt = rt();
+    let (data, repos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let Some(work) = apart(repos.path()) else {
+        return;
+    };
+    git(&work, &["commit", "--quiet", "-am", "ours"]).unwrap();
+    let ours = git(&work, &["rev-parse", "HEAD"]);
+    let (e, mut rx) = engine_with(&rt, data.path(), Arc::new(Staging(work.clone())));
+    let chat = e.create_in(vec![work.clone()]);
+    e.inner.want_sync(&work, &work);
+    let (end, _) = ended(&rt, &mut rx);
+    assert_eq!(end.said, SyncSaid::Changes);
+    assert!(!work.join(".git").join("MERGE_HEAD").exists(), "given up");
+    assert_eq!(git(&work, &["rev-parse", "HEAD"]), ours);
+    assert_eq!(
+        std::fs::read_to_string(work.join("c.txt")).unwrap(),
+        "theirs\n"
+    );
+    assert_eq!(
+        git(&work, &["diff", "--cached", "--name-only"]).as_deref(),
+        Some("c.txt\n"),
+        "still staged"
+    );
     settled(&rt, &e, &chat.id);
 }

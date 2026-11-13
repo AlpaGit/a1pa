@@ -167,7 +167,7 @@ impl Inner {
                         .collect()
                 })
                 .unwrap_or_default();
-            let now = crate::conversations::now_ms();
+            let now = crate::limits::now_ms();
             let windows = names
                 .into_iter()
                 .map(|(name, at)| Event::Window {

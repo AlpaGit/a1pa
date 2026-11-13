@@ -74,10 +74,34 @@ pub(crate) struct GitLocks {
     /// The sync's tasks at work (a look after a turn, a sync and its look): a test waits for none
     /// before its folders go (`Engine::tests_settled`).
     pub(crate) sync_tasks: std::sync::atomic::AtomicUsize,
+    /// A sync's step that a1pa closing must let end (`critical`): an integration until it is
+    /// recorded, its giving up.
+    critical: std::sync::atomic::AtomicUsize,
     next: AtomicU64,
 }
 
+/// A sync's step at work that a1pa closing waits for (`Inner::leave`), a few seconds at most:
+/// counted while it lives.
+pub(crate) struct Critical<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for Critical<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 impl GitLocks {
+    /// A sync's step that a1pa closing lets end starts: it ends with the guard.
+    pub(crate) fn critical(&self) -> Critical<'_> {
+        self.critical.fetch_add(1, Ordering::AcqRel);
+        Critical(&self.critical)
+    }
+
+    /// Whether such a step is at work.
+    pub(crate) fn in_critical(&self) -> bool {
+        self.critical.load(Ordering::Acquire) > 0
+    }
+
     /// The repository `folder` is in, as a look found it (the folder itself, until one did).
     pub(crate) fn root(&self, folder: &Path) -> PathBuf {
         // Owned: the maps key the repository past the call.
@@ -496,7 +520,11 @@ mod tests {
     #[test]
     fn a_resolution_ends_where_it_started() {
         let locks = GitLocks::default();
-        let (folder, first, inner) = (Path::new("D:/r/app"), Path::new("D:/r"), Path::new("D:/r/app"));
+        let (folder, first, inner) = (
+            Path::new("D:/r/app"),
+            Path::new("D:/r"),
+            Path::new("D:/r/app"),
+        );
         locks.root_of(folder, first);
         let r = locks.start_resolving(folder, CancellationToken::new());
         assert!(locks.resolving_in(first));

@@ -394,8 +394,9 @@ pub(crate) fn flushes() -> bool {
 /// Whether this process runs tests: the engine's own, or those that set
 /// `tests_without_disk_flush` (the integration tests, the terminal's dictation); never a1pa
 /// itself. A test's search index closes at once, on the caller's thread (`Search::close`), its
-/// setup steps end sooner (`copies::setup`), and a dictation of its own ends its tasks when
-/// dropped (`Dictation`): its temporary folder goes whole, and a stalled step never holds it.
+/// setup steps end sooner (`copies::setup`), a dictation of its own ends its tasks when dropped
+/// (`Dictation`): its temporary folder goes whole, and a stalled step never holds it; and the
+/// limits' clock follows its runtime's when that one is paused (`limits::now_ms`).
 pub(crate) fn tested() -> bool {
     cfg!(test) || NO_SYNC.load(std::sync::atomic::Ordering::Relaxed)
 }

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::live::{Live, Phase, Progress, git_live};
 use crate::run::{Mode, git, run};
-use crate::{GitError, HOOKS, Head, LOCAL, NETWORK, Op, Operation, Repo, find, status};
+use crate::{GitError, HOOKS, Head, LOCAL, NETWORK, Op, Operation, Repo, find};
 
 /// Runs a quick action in a folder's repository.
 pub async fn act(folder: &Path, op: &Op) -> Result<(), GitError> {
@@ -110,7 +110,7 @@ pub(crate) fn fetch_mode(asked: bool, own_ssh: bool) -> Mode {
 /// something was committed on it since (that work stays on its branch).
 async fn undo_create(repo: &Repo, name: &str, back: &Head) -> Result<(), GitError> {
     let root = repo.root.as_path();
-    let head = status(repo).await?.head;
+    let head = crate::quick::quick(repo).await?.head;
     let on_it = matches!(&head, Head::Branch(n) | Head::Unborn(n) if n == name);
     let base = match back {
         Head::Branch(b) => format!("refs/heads/{b}"),
@@ -158,7 +158,7 @@ async fn undo_create(repo: &Repo, name: &str, back: &Head) -> Result<(), GitErro
 
 async fn push(repo: &Repo, live: Live<'_>) -> Result<(), GitError> {
     let root = repo.root.as_path();
-    let s = status(repo).await?;
+    let s = crate::quick::quick(repo).await?;
     // The user's pre-push hooks run inside it: their time, not the network's.
     live(Progress::Phase(Phase::Pushing));
     if s.upstream.is_some() {
@@ -233,7 +233,7 @@ async fn write_upstream(root: &Path, name: &str, remote: &str) -> Result<(), Git
 
 async fn pull(repo: &Repo, live: Live<'_>) -> Result<(), GitError> {
     let root = repo.root.as_path();
-    let s = status(repo).await?;
+    let s = crate::quick::quick(repo).await?;
     live(Progress::Phase(Phase::Pulling));
     if s.upstream.is_none() {
         // A branch with a namesake on the remote follows it, then pulls: nothing to set up.
@@ -279,7 +279,7 @@ async fn pull(repo: &Repo, live: Live<'_>) -> Result<(), GitError> {
 
 async fn commit(repo: &Repo, message: &str, live: Live<'_>) -> Result<(), GitError> {
     let root = repo.root.as_path();
-    let s = status(repo).await?;
+    let s = crate::quick::quick(repo).await?;
     if s.conflicts() > 0 {
         return Err(GitError::Conflicts);
     }

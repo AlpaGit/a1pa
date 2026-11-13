@@ -7,7 +7,8 @@
 use std::path::{Path, PathBuf};
 
 /// What a folder held, each path relative to it: None for a directory, else the file's bytes.
-/// Neither the bit that runs a file nor a link is kept: a hook a test needs is written by the test.
+/// The bit that runs a file is not kept (a hook a test needs is written by the test), and a link is
+/// read as what it leads to: a fixture holds none.
 pub struct Tree(Vec<(PathBuf, Option<Vec<u8>>)>);
 
 /// The forms a folder takes in a git config: escaped as git writes a Windows path, with forward

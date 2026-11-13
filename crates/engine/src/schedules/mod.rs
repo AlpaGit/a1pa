@@ -358,7 +358,7 @@ impl Inner {
         *armed = Some((at, token.clone()));
         self.rt.spawn(async move {
             tokio::select! {
-                _ = crate::limits::sleep_until(at) => {}
+                _ = crate::limits::sleep_until_system(at) => {}
                 _ = token.cancelled() => return,
             }
             if let Some(inner) = me.upgrade() {
