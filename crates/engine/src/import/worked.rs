@@ -19,6 +19,77 @@ const HEAD: u64 = 512 << 10;
 /// Bytes read at most over all the logs, so a machine with many sessions stays quick.
 const BUDGET: u64 = 16 << 20;
 
+/// How long a read stands before a front end's look reads again.
+const FRESH: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What the engine last read of the folders worked in (`Engine::look_for_worked`), the one read
+/// every front end is told.
+#[derive(Default)]
+pub(crate) struct Seen {
+    pub(crate) folders: Vec<PathBuf>,
+    /// When the last read began: a look within `FRESH` of it reads nothing.
+    at: Option<std::time::Instant>,
+    /// Set by a demo scenario: these folders, never the user's own (a capture never shows them).
+    fixed: bool,
+}
+
+impl Seen {
+    /// The folders a demo scenario offers, in place of the user's.
+    pub(crate) fn fix(&mut self, folders: Vec<PathBuf>) {
+        self.folders = folders;
+        self.fixed = true;
+    }
+}
+
+impl crate::Engine {
+    /// The folders a CLI last worked in, read again off the caller's thread (a blocking task)
+    /// unless read within the last minute, and told to every front end when they changed
+    /// (`EngineEvent::Worked`). One read for all of them: the window, the terminal, the phone.
+    pub fn look_for_worked(&self) {
+        {
+            let mut seen = self.inner.worked.lock();
+            let fresh = seen.at.is_some_and(|at| at.elapsed() < FRESH);
+            if seen.fixed || fresh {
+                return;
+            }
+            seen.at = Some(std::time::Instant::now());
+        }
+        // Shared with the read, which outlives this call.
+        let inner = std::sync::Arc::clone(&self.inner);
+        self.inner.rt.spawn_blocking(move || {
+            let found = inner.outside_all(worked_here());
+            let changed = {
+                let mut seen = inner.worked.lock();
+                // A demo fixed its own meanwhile: they stay.
+                if seen.fixed {
+                    return;
+                }
+                let changed = seen.folders != found;
+                seen.folders = found;
+                changed
+            };
+            if changed {
+                inner.emit_worked();
+            }
+        });
+    }
+
+    /// What was last read (a front end that joins is told it).
+    pub fn worked(&self) -> Vec<PathBuf> {
+        // Copied: a few paths, out of the lock.
+        self.inner.worked.lock().folders.clone()
+    }
+}
+
+impl crate::Inner {
+    /// Tells every front end the folders last read.
+    pub(crate) fn emit_worked(&self) {
+        // Copied: a few paths, out of the lock, into the event.
+        let folders = self.worked.lock().folders.clone();
+        self.emit(crate::EngineEvent::Worked(folders));
+    }
+}
+
 /// `worked_in` for the user of this machine, `OFFERED` at most, a1pa's own scratch folders (under
 /// the system's temporary folder) left out; nothing without a home folder.
 pub fn worked_here() -> Vec<PathBuf> {

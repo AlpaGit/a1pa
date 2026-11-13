@@ -131,6 +131,12 @@ impl<P: Port> App<P> {
                 any = true;
             }
         }
+        // The cards it answers are decided now, as Enter was pressed.
+        if any {
+            // Copied: the id outlives the borrow of the conversation shown.
+            let id = id.to_string();
+            self.decide_cards(&id, std::time::Instant::now());
+        }
         any
     }
 
@@ -230,7 +236,11 @@ impl<P: Port> App<P> {
                 // Allocated: the words with their space, once per dictation.
                 let words = if glued { format!(" {text}") } else { text };
                 c.insert(&words);
+                // Words written are no keystroke of the user's: what a held send decided at
+                // Enter stays.
+                let decided = self.card_decided.take();
                 self.typed(&id);
+                self.card_decided = decided;
                 if send && self.current.as_deref() == Some(id.as_str()) {
                     self.send();
                 }

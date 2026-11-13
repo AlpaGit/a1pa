@@ -1,7 +1,8 @@
 //! The conversation list from the keyboard (AGENTS.md §3: keyboard first). The list is one tab
 //! stop; inside it, Up and Down move a cursor from row to row, Enter opens, F2 renames, Delete puts
-//! in the trash. The cursor's row shows its actions, as a row under the pointer does. A section
-//! and a project are rows of their own: Enter unfolds them or folds them.
+//! in the trash. The cursor's row shows its actions, as a row under the pointer does, and its card
+//! after a moment (`side_card`). A section, a project and a project's "Show more" are rows of
+//! their own: Enter unfolds them or folds them.
 
 use gpui::{Context, Window};
 
@@ -60,7 +61,31 @@ impl Workspace {
         let next = (at + delta).clamp(0, roots.len() as isize - 1) as usize;
         self.side_cursor = roots.get(next).cloned();
         self.reveal_side_cursor();
+        self.card_on_cursor(cx);
         cx.notify();
+    }
+
+    /// The cursor came on a row: a conversation's card comes after a moment, as under the
+    /// pointer; on any other row, the card goes.
+    fn card_on_cursor(&mut self, cx: &mut Context<Self>) {
+        let on = self
+            .side_cursor
+            .as_ref()
+            .filter(|c| super::side_section::is_root(c))
+            // Copied: the card keeps the row it is for.
+            .cloned();
+        match on {
+            Some(root) => {
+                if self.side_card.as_ref().is_some_and(|c| c.root != root) {
+                    self.close_card(cx);
+                }
+                self.hover_row(&root, true, cx);
+                if let Some(card) = self.side_card.as_mut() {
+                    card.keyed = true;
+                }
+            }
+            None => self.close_card(cx),
+        }
     }
 
     /// Scrolls the list so the cursor's row shows.
@@ -109,6 +134,12 @@ impl Workspace {
                 // Copied: the row is the list's.
                 let key = key.clone();
                 self.toggle_project(&key, cx);
+                return;
+            }
+            Some(SideRow::More { key, .. }) => {
+                // Copied: as above.
+                let key = key.clone();
+                self.toggle_more(&key, cx);
                 return;
             }
             _ => {}

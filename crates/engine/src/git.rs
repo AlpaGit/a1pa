@@ -49,6 +49,10 @@ pub enum GitUpdate {
     PrMessage(u64, Draft),
     /// A pull request made (its look follows as `Pr`), or why not.
     PrCreated(Result<(), crate::forge::ForgeError>),
+    /// What turns left heavy, and the last commit when unusual (`heavy`), when it changed.
+    Weighed(crate::heavy::Weighed),
+    /// A sync with no gesture at work, or how it ended (`sync`).
+    Sync(crate::git_sync::Syncing),
 }
 
 /// One lock per folder: two actions on a repository never overlap. And the commit message being
@@ -60,16 +64,42 @@ pub(crate) struct GitLocks {
     /// The pull request being written in each folder (`forge::write`), to stop it.
     pub(crate) pr_drafts: parking_lot::Mutex<HashMap<PathBuf, (u64, CancellationToken)>>,
     resolving: parking_lot::Mutex<HashMap<PathBuf, (u64, CancellationToken)>>,
+    /// Each repository's sync with no gesture, by its top (`sync`).
+    pub(crate) syncs: parking_lot::Mutex<HashMap<PathBuf, crate::git_sync::State>>,
+    /// Each folder's repository top, as a look found it: a folder's actions and its
+    /// repository's sync take the same lock, whichever folder of the repository asks.
+    roots: parking_lot::Mutex<HashMap<PathBuf, PathBuf>>,
+    /// The sync's tasks at work (a look after a turn, a sync and its look): a test waits for none
+    /// before its folders go (`Engine::tests_settled`).
+    pub(crate) sync_tasks: std::sync::atomic::AtomicUsize,
     next: AtomicU64,
 }
 
 impl GitLocks {
     pub(crate) fn of(&self, folder: &Path) -> Arc<tokio::sync::Mutex<()>> {
-        self.locks
+        // Owned: the map keys the repository (or the folder, until a look found it).
+        let key = self
+            .roots
             .lock()
-            .entry(folder.to_path_buf())
-            .or_default()
-            .clone()
+            .get(folder)
+            .cloned()
+            .unwrap_or_else(|| folder.to_path_buf());
+        // Shared: whoever takes the lock holds the same one.
+        Arc::clone(self.locks.lock().entry(key).or_default())
+    }
+
+    /// `folder` is in the repository at `root`.
+    pub(crate) fn root_of(&self, folder: &Path, root: &Path) {
+        let mut roots = self.roots.lock();
+        if roots.get(folder).is_none_or(|r| r != root) {
+            // Owned: the map keeps both.
+            roots.insert(folder.to_path_buf(), root.to_path_buf());
+        }
+    }
+
+    /// Whether a look found `folder`'s repository already.
+    pub(crate) fn knows(&self, folder: &Path) -> bool {
+        self.roots.lock().contains_key(folder)
     }
 
     /// A commit message starts being written in `folder`: the one before stops. Answers its
@@ -142,6 +172,11 @@ impl GitLocks {
         at
     }
 
+    /// Whether conflicts are being resolved in `folder` (the panel's resolution, or a sync's).
+    pub(crate) fn resolving_in(&self, folder: &Path) -> bool {
+        self.resolving.lock().contains_key(folder)
+    }
+
     /// Stops the resolution running in `folder`.
     pub(crate) fn stop_resolving(&self, folder: &Path) {
         if let Some((_, old)) = self.resolving.lock().remove(folder) {
@@ -162,6 +197,12 @@ impl Engine {
     /// Looks at a folder's repository (`op` None), or runs a quick action and looks after it. A
     /// look asked while an action runs is skipped: the action's own look follows.
     pub fn git(&self, folder: PathBuf, op: Option<Op>) {
+        self.git_by(folder, op, None);
+    }
+
+    /// The same, for conversation `by` (the git panel's): a commit it makes is synced for it,
+    /// and a hook that then says no goes back to its agent.
+    pub fn git_by(&self, folder: PathBuf, op: Option<Op>, by: Option<String>) {
         let inner = self.inner.clone();
         self.inner.rt.spawn(async move {
             let lock = inner.git.of(&folder);
@@ -173,19 +214,78 @@ impl Engine {
             };
             match op {
                 None => {
-                    let Ok(_guard) = lock.try_lock() else { return };
-                    send(GitUpdate::Probe(alpaa_git::probe(&folder).await));
+                    let Ok(guard) = lock.try_lock() else { return };
+                    let probe = inner.probe_git(&folder).await;
+                    // Cloned: the panel keeps one, the sync reads the other.
+                    send(GitUpdate::Probe(probe.clone()));
+                    drop(guard);
+                    // A commit seen since the last look: synced (`sync`).
+                    inner.sync_seen(&folder, &probe);
+                    // What lies about in it, now and then (`heavy::EVERY`).
+                    inner.weigh(&folder, false);
                 }
                 Some(op) => {
                     let _guard = lock.lock().await;
                     send(GitUpdate::Busy(op.clone()));
                     let live = |p: Progress| send(GitUpdate::Progress(p));
-                    let result = alpaa_git::act_live(&folder, &op, &live).await;
+                    // A copy's work goes into its base branch only, never into another one the
+                    // user moved its repository to since.
+                    // TEMP: the main repository synced after Integrate, its conflicts resolved
+                    // rather than taken back (waits on: the work on Integrate, item 45).
+                    let result = match (&op, inner.copy_at_folder(&folder)) {
+                        (Op::Integrate, Some(copy)) => match copy.target_branch() {
+                            Some(into) => {
+                                alpaa_git::worktree::integrate(&folder, &copy.repo, into).await
+                            }
+                            None => Err(alpaa_git::GitError::NotACopy),
+                        },
+                        _ => alpaa_git::act_live(&folder, &op, &live).await,
+                    };
                     if let Err(e) = &result {
                         tracing::debug!("git {op:?} in {}: {e}", folder.display());
                     }
-                    let probe = alpaa_git::probe(&folder).await;
+                    let probe = inner.probe_git(&folder).await;
+                    // A copy integrated: tidied if the setting says so (it follows nothing, so
+                    // it is in step with nothing to pull or push).
+                    if op == Op::Integrate
+                        && result.is_ok()
+                        && let Probe::Repo(s) = &probe
+                        && let Some(copy) = inner.copy_at(&s.root)
+                    {
+                        inner.tidy_copy(copy.path, true);
+                    }
+                    // Put aside: once its Undo has had its time, it goes on to the system's
+                    // trash. Any action of the user's: the repository weighed again.
+                    if let (Op::SetAside { path, stamp }, Ok(())) = (&op, &result) {
+                        // Owned: the wait keeps the path.
+                        inner.trash_later(&folder, path.clone(), *stamp);
+                    }
+                    let asked = op != Op::Fetch;
+                    // A commit of the panel's is synced for its conversation; an Undo of a sync
+                    // that went through is said like its sync.
+                    let undone = matches!(op, Op::Unsync(_)) && result.is_ok();
+                    if let (Some(by), Probe::Repo(s), Op::Commit(_) | Op::CommitPush(_)) =
+                        (by, &probe, &op)
+                    {
+                        // Owned: the map keys the repository.
+                        let mut syncs = inner.git.syncs.lock();
+                        syncs.entry(s.root.clone()).or_default().by = Some(by);
+                    }
+                    // Cloned: the panel keeps one, the sync reads the other.
+                    let seen = probe.clone();
                     send(GitUpdate::Done { op, result, probe });
+                    drop(_guard);
+                    if let Probe::Repo(s) = &seen
+                        && undone
+                    {
+                        inner.sync_undone(&s.root);
+                        let end = std::sync::Arc::new(crate::git_sync::SyncEnd::undone());
+                        inner.tell_synced(&folder, &s.root, &end);
+                    }
+                    inner.sync_seen(&folder, &seen);
+                    if asked {
+                        inner.weigh(&folder, true);
+                    }
                 }
             }
         });
@@ -256,6 +356,8 @@ impl Engine {
             }
         });
         self.inner.emit_conversations();
+        // Its TEMP markers, for every front end (`unfinished`).
+        self.look_unfinished(id);
     }
 
     /// Unties a conversation from a folder; the folder itself is left as it is.
@@ -278,6 +380,8 @@ impl Engine {
         }
         self.inner.convs.lock().update(id, |m| m.folders = unique);
         self.inner.emit_conversations();
+        // A folder new to it: its TEMP markers, for every front end (`unfinished`).
+        self.look_unfinished(id);
     }
 }
 
@@ -360,7 +464,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let (engine, _events) = Engine::start(Options {
             paths: Paths::in_dir(dir.path()),
-            factory: Arc::new(|_: &crate::config::ConnectorConfig, _: &Paths| None),
+            factory: Arc::new(|_: &crate::config::ConnectorConfig, _: &crate::Build| None),
             pricer: Arc::new(|_: &alpaa_core::Pick, _: &alpaa_core::Usage| 0),
             features: Default::default(),
         })

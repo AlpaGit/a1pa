@@ -48,10 +48,7 @@ fn only_a_knock_bearing_the_folders_token_is_answered() {
     let mut raw = Raw::knock(&data, &token, 1);
     let welcome = raw.line().expect("welcomed");
     assert!(welcome.contains("Welcome") && !welcome.contains("sk-SECRET"));
-    let connectors = (0..10)
-        .filter_map(|_| raw.line())
-        .find(|l| l.contains("Connectors"))
-        .expect("the connectors");
+    let connectors = raw.until("the connectors", |l| l.contains("Connectors"));
     assert!(connectors.contains("perso") && !connectors.contains("sk-SECRET"));
     host.quit();
 }
@@ -64,15 +61,19 @@ fn two_windows_racing_for_a_terminals_folder_never_run_two_engines() {
     let (t, _tev) = front(dir.path(), 0);
     assert!(t.hosting());
     let (tx, rx) = mpsc::channel();
+    // Each window's thread, and what tells the one that hosts to let the folder go.
+    let mut windows = Vec::new();
     for _ in 0..2 {
         let (tx, dir) = (tx.clone(), dir.path().to_path_buf());
-        std::thread::spawn(move || match claim(&data(&dir), Who::Window) {
+        let (end, ended) = mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || match claim(&data(&dir), Who::Window) {
             Claim::Host(seat) => {
                 let (engine, _rx) = Engine::start(options(&dir, 1)()).unwrap();
                 let engine = Arc::new(engine);
                 let serving = seat.serve(engine.clone(), Who::Window, |_| {});
                 let _ = tx.send("host");
-                std::thread::sleep(Duration::from_secs(8));
+                // Hosts while the other window claims, until the test has both answers.
+                let _ = ended.recv_timeout(Duration::from_secs(40));
                 drop(serving);
                 engine.shutdown();
             }
@@ -86,13 +87,19 @@ fn two_windows_racing_for_a_terminals_folder_never_run_two_engines() {
                 let _ = tx.send("alone");
             }
         });
+        windows.push((thread, end));
     }
     let mut got: Vec<&str> = (0..2)
         .map(|_| rx.recv_timeout(Duration::from_secs(40)).expect("a claim"))
         .collect();
     got.sort();
-    assert_eq!(got, ["host", "shown"]);
     t.quit();
+    // The hosting window lets go and ends before the folder goes: its index closed with it.
+    for (thread, end) in windows {
+        drop(end);
+        thread.join().expect("the window's thread");
+    }
+    assert_eq!(got, ["host", "shown"]);
 }
 
 /// A client that reads nothing (suspended) while the engine says a lot is let go: the host's
@@ -290,6 +297,7 @@ fn approvals_end_with_their_turn_for_one_that_joins() {
             what: "echo hi".into(),
             why: None,
             input: serde_json::Value::Null,
+            covers: Default::default(),
         },
     });
     mirror.see(&EngineEvent::Turn {

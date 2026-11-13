@@ -31,6 +31,27 @@ words! {
     review_none { fr: "Relu par {model} : rien à redire", en: "Reviewed by {model}: nothing to fix" }
     review_one { fr: "Relu par {model} : 1 point", en: "Reviewed by {model}: 1 point" }
     review_many { fr: "Relu par {model} : {n} points", en: "Reviewed by {model}: {n} points" }
+    /// A command the user ran with `!` (`bang`): `{title}` is its first line.
+    shell_done { fr: "Commande « {title} »", en: "Command “{title}”" }
+    shell_code { fr: "Commande « {title} » : code {code}", en: "Command “{title}”: code {code}" }
+    shell_no_code {
+        fr: "Commande « {title} » : finie sans code de sortie",
+        en: "Command “{title}”: ended without an exit code",
+    }
+    shell_stopped { fr: "Commande « {title} » arrêtée", en: "Command “{title}” stopped" }
+    /// Under a command's output cut to its head and tail: where the whole of it is kept.
+    shell_kept { fr: "Sortie entière gardée : {path}", en: "Whole output kept: {path}" }
+    /// The same past the kept file's ceiling: its start and its end kept, `{mb}` megabytes of
+    /// its middle left out.
+    shell_part {
+        fr: "Sortie gardée, son début et sa fin ({mb} Mo du milieu laissés de côté) : {path}",
+        en: "Output kept, its start and its end ({mb} MB of its middle left out): {path}",
+    }
+    /// `{why}`: the system's words.
+    shell_unstarted {
+        fr: "Commande « {title} » : pas lancée ({why})",
+        en: "Command “{title}”: did not start ({why})",
+    }
     subchat_refused { fr: "le modèle a refusé", en: "the model refused" }
     subchat_signed_out { fr: "son connecteur est déconnecté", en: "its connector is signed out" }
     subchat_no_credit { fr: "sa clé n'a plus de crédit", en: "its key has no credit left" }
@@ -73,6 +94,9 @@ pub enum Said {
     /// a1pa's reviewer of a turn reported its findings (`review`): the turn it opens answers
     /// them, and is not reviewed again.
     Reviewed,
+    /// A command the user ran with `!` (`bang`): its title is the command's first line, its
+    /// words its output, its id empty.
+    Shell,
 }
 
 /// A report or a message of another conversation, read in its logged text: who sent it (its
@@ -87,6 +111,14 @@ pub struct Report<'a> {
     pub body: &'a str,
     pub model: &'a str,
     pub findings: Option<usize>,
+    /// How a command the user ran ended (`Said::Shell`); None for the others.
+    pub shell: Option<crate::bang::prompt::Ended<'a>>,
+    /// Where a command's output is kept when its message cut it (`files/<id>.txt`, from a1pa's
+    /// data folder); None for the others.
+    pub kept: Option<&'a str>,
+    /// The bytes of that output its kept file left out of the middle, past the ceiling (0: kept
+    /// whole, or none kept).
+    pub left_out: u64,
 }
 
 /// The heads the tools' messages start with after "[Title] Chat <id> ", with what each says.
@@ -120,6 +152,19 @@ pub fn read(kind: Kind, text: &str) -> Option<Report<'_>> {
     if let Some(r) = wake_of(text) {
         return Some(r);
     }
+    if let Some(ran) = crate::bang::prompt::read(text) {
+        return Some(Report {
+            said: Said::Shell,
+            title: ran.command.lines().next().unwrap_or_default(),
+            id: "",
+            body: ran.output,
+            model: "",
+            findings: None,
+            shell: Some(ran.ended),
+            kept: ran.kept,
+            left_out: ran.left_out,
+        });
+    }
     // The title may hold "] Chat ": each place it could end is tried, the first that reads wins.
     let mut from = 1;
     while let Some(at) = text[from..].find("] Chat ") {
@@ -139,6 +184,9 @@ pub fn read(kind: Kind, text: &str) -> Option<Report<'_>> {
                     body: &rest[head.len()..],
                     model: "",
                     findings: None,
+                    shell: None,
+                    kept: None,
+                    left_out: 0,
                 });
             }
         }
@@ -159,6 +207,9 @@ fn wake_of(text: &str) -> Option<Report<'_>> {
         body,
         model: "",
         findings: None,
+        shell: None,
+        kept: None,
+        left_out: 0,
     })
 }
 
@@ -182,7 +233,32 @@ fn review_of<'a>(title: &'a str, id: &'a str, rest: &'a str) -> Option<Report<'a
         body,
         model,
         findings,
+        shell: None,
+        kept: None,
+        left_out: 0,
     })
+}
+
+/// A report's words as the thread shows them: a command's output, then, when its message cut it,
+/// where the whole of it is kept, in the interface's language.
+pub fn body<'a>(r: &Report<'a>) -> std::borrow::Cow<'a, str> {
+    let Some(path) = r.kept else {
+        return std::borrow::Cow::Borrowed(r.body);
+    };
+    // Allocated: the output and its line, once per drawing of an open command's output.
+    let path = format!("`{path}`");
+    let line = match r.left_out {
+        0 => shell_kept().replace("{path}", &path),
+        left => shell_part()
+            .replace("{mb}", &megabytes(left).to_string())
+            .replace("{path}", &path),
+    };
+    std::borrow::Cow::Owned(format!("{}\n\n{line}", r.body))
+}
+
+/// `bytes` in whole megabytes, rounded up: a part left out is never said to be none.
+pub fn megabytes(bytes: u64) -> u64 {
+    bytes.div_ceil(1024 * 1024)
 }
 
 /// The quiet line a report shows as, in the interface's language.
@@ -209,6 +285,28 @@ pub fn line(r: &Report<'_>) -> String {
             Some(_) => review_many(),
             None => review_done(),
         },
+        Said::Shell => {
+            use crate::bang::prompt::Ended;
+            let words = match r.shell {
+                Some(Ended::Code(0)) | None => shell_done(),
+                Some(Ended::Code(_)) => shell_code(),
+                Some(Ended::NoCode) => shell_no_code(),
+                Some(Ended::Stopped) => shell_stopped(),
+                Some(Ended::Unstarted(_)) => shell_unstarted(),
+            };
+            let (code, why) = match r.shell {
+                // Allocated: the code, for the line that says one.
+                Some(Ended::Code(c)) => (c.to_string(), ""),
+                Some(Ended::Unstarted(why)) => (String::new(), why),
+                _ => (String::new(), ""),
+            };
+            // Allocated: the line, once per drawing of the row; the user's own command as typed,
+            // the system's words made plain.
+            return words
+                .replace("{title}", r.title.trim())
+                .replace("{code}", &code)
+                .replace("{why}", &crate::words::plain(why));
+        }
     };
     if r.said == Said::Reviewed {
         // A report with no model's name (its pick gone) says a1pa's.
@@ -254,6 +352,7 @@ pub(crate) fn said_name(said: Said) -> &'static str {
         Said::Mentioned => "mentioned",
         Said::UserRoom => "user_room",
         Said::Reviewed => "reviewed",
+        Said::Shell => "shell",
     }
 }
 
@@ -268,12 +367,12 @@ fn why(body: &str) -> &'static str {
     }
 }
 
-/// Whether the words under a report's line show by default: a task and a message are read; a
-/// reply, an approval and a reason fold under their line.
+/// Whether the words under a report's line show by default: a task, a message and a command's
+/// output are read; a reply, an approval and a reason fold under their line.
 pub fn open(said: Said) -> bool {
     matches!(
         said,
-        Said::Task | Said::Wrote | Said::Room | Said::Mentioned | Said::UserRoom
+        Said::Task | Said::Wrote | Said::Room | Said::Mentioned | Said::UserRoom | Said::Shell
     )
 }
 
@@ -290,6 +389,7 @@ pub fn has_body(said: Said) -> bool {
             | Said::Mentioned
             | Said::UserRoom
             | Said::Reviewed
+            | Said::Shell
     )
 }
 

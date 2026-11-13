@@ -28,14 +28,24 @@ impl<P: Port> App<P> {
                 self.mention_refresh();
             }
             Event::Mouse(m) => self.mouse(m),
-            Event::FocusGained => self.focused(),
+            Event::FocusGained => {
+                self.term_focused = true;
+                self.focused();
+                // Back in front: the TEMP markers of the conversation shown's folders, which an
+                // agent or an editor elsewhere may have changed (`unfinished`).
+                self.look_unfinished();
+            }
+            Event::FocusLost => self.term_focused = false,
             _ => {}
         }
+        self.settings_forget();
     }
 
     pub fn key(&mut self, k: KeyEvent) {
-        // Said until the user does something: then it has been read.
+        // Said until the user does something: then it has been read. Where the launch options
+        // asked to open, not found yet, gives way too: the screen never switches under the user.
         self.put_back = false;
+        self.start = None;
         // AltGr is Ctrl+Alt on Windows: with both, it is text ("@", "€").
         let ctrl =
             k.modifiers.contains(KeyModifiers::CONTROL) && !k.modifiers.contains(KeyModifiers::ALT);
@@ -45,8 +55,19 @@ impl<P: Port> App<P> {
                     self.quit = true;
                     return;
                 }
-                // In the side question's dialog, Ctrl+C is the dialog's (`side_key`).
-                KeyCode::Char('c') if !matches!(self.overlay, Some(Overlay::Side(_))) => {
+                // In the side question's dialog, the brief's, the messages to go to and an
+                // edit's, Ctrl+C is the dialog's.
+                KeyCode::Char('c')
+                    if !matches!(
+                        self.overlay,
+                        Some(
+                            Overlay::Side(_)
+                                | Overlay::Fresh(_)
+                                | Overlay::Goto(_)
+                                | Overlay::EditSent(_)
+                        )
+                    ) && !self.writing_in_dialog() =>
+                {
                     // Text selected in the thread and shown: Ctrl+C copies it, as a terminal does,
                     // even under a dialog.
                     if self.copy_selection() {
@@ -66,10 +87,7 @@ impl<P: Port> App<P> {
                 // The clipboard's image or files (a text is the terminal's own paste); none into
                 // a dialog of fields (a server's key, a connector's variables).
                 KeyCode::Char('v') => {
-                    if !matches!(
-                        self.overlay,
-                        Some(Overlay::Server(_) | Overlay::Instance(_))
-                    ) {
+                    if !self.fields_dialog() {
                         self.clipboard_files();
                     }
                     return;
@@ -82,6 +100,8 @@ impl<P: Port> App<P> {
                             // may have changed since the conversation was shown. Its quiet line
                             // has told where the action is.
                             self.look_instructions();
+                            // The project's scripts too, found by their words once typed.
+                            self.look_for_scripts();
                             if let Some(id) = &self.current {
                                 // Owned: the set keeps the conversation's id, once.
                                 self.offer_seen.insert(id.clone());
@@ -108,12 +128,41 @@ impl<P: Port> App<P> {
                     self.run(Action::NextUnseen);
                     return;
                 }
-                KeyCode::Char('r') if !matches!(self.overlay, Some(Overlay::Side(_))) => {
-                    self.reconnect();
+                // In the brief's dialog, Ctrl+R writes it again (`fresh_key`). Elsewhere it
+                // reconnects the account a card says is signed out, else opens the history (or
+                // closes it) where no other dialog holds the keys.
+                KeyCode::Char('r')
+                    if !matches!(self.overlay, Some(Overlay::Side(_) | Overlay::Fresh(_)))
+                        && (self.reconnectable().is_some()
+                            || matches!(
+                                self.overlay,
+                                None | Some(Overlay::Palette(_) | Overlay::Recall(_))
+                            )) =>
+                {
+                    match self.reconnectable() {
+                        Some(_) => self.reconnect(),
+                        None if matches!(self.overlay, Some(Overlay::Recall(_))) => {
+                            self.overlay = None;
+                        }
+                        None => self.open_recall(),
+                    }
                     return;
                 }
                 KeyCode::Char('o') => {
                     self.run(Action::UnfoldSteps);
+                    return;
+                }
+                // The messages sent in the conversation shown, to go to one; open, it closes.
+                KeyCode::Char('g')
+                    if matches!(
+                        self.overlay,
+                        None | Some(Overlay::Palette(_) | Overlay::Goto(_))
+                    ) =>
+                {
+                    match self.overlay {
+                        Some(Overlay::Goto(_)) => self.overlay = None,
+                        _ => self.run(Action::Goto),
+                    }
                     return;
                 }
                 // The editor's selection, joined to the draft.
@@ -128,16 +177,15 @@ impl<P: Port> App<P> {
                 }
                 // What was just undone with a notice (an unpinning, a side chat cleared), while it
                 // is offered.
+                // Never while a work list's field or form is written in: what was just changed of the
+                // list is not what the user is typing.
                 KeyCode::Char('z')
-                    if matches!(
+                    if (matches!(
                         self.overlay,
-                        None | Some(
-                            Overlay::Side(_)
-                                | Overlay::Track(_)
-                                | Overlay::Tasks(_)
-                                | Overlay::Worklists(_)
-                        )
-                    ) && self.undo() =>
+                        None | Some(Overlay::Side(_) | Overlay::Track(_) | Overlay::Tasks(_))
+                    ) || matches!(&self.overlay, Some(Overlay::Worklists(d)) if d.field.is_none() && d.form.is_none())
+                        || self.undo_in_dialog())
+                        && self.undo() =>
                 {
                     return;
                 }
@@ -173,6 +221,7 @@ impl<P: Port> App<P> {
                 KeyCode::Char(',') => Some(Action::StepBackModel),
                 KeyCode::Char('f' | 'F') => Some(Action::CycleSpeed),
                 KeyCode::Char('d' | 'D') => Some(Action::Dictate),
+                KeyCode::Char('e' | 'E') => Some(Action::Outside),
                 _ => None,
             };
             if let Some(action) = action {
@@ -369,6 +418,7 @@ impl<P: Port> App<P> {
         }
         if edited {
             self.typed(&id);
+            self.kept_if_emptied(&id);
         }
     }
 
@@ -402,9 +452,11 @@ impl<P: Port> App<P> {
                 // A section or a project: Enter folds or unfolds it, Right opens it, Left closes
                 // it (else goes back to the composer); the list keeps the focus.
                 let open = match &row {
-                    Some(Listed::Section { open, .. } | Listed::Project { open, .. }) => {
-                        Some(*open)
-                    }
+                    Some(
+                        Listed::Section { open, .. }
+                        | Listed::Project { open, .. }
+                        | Listed::More { open, .. },
+                    ) => Some(*open),
                     _ => None,
                 };
                 let fold = match (k.code, open) {

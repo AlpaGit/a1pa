@@ -75,6 +75,10 @@ pub(super) async fn turn(
     let mut cmd = platform::command(&bin);
     cmd.args(&agent.args)
         .envs(agent.env.iter().map(|(k, v)| (k, v)))
+        // Git takes long paths in a working copy deep in the data folder.
+        .envs(platform::deep_env(&cwd))
+        // a1pa's command line typed in its shell knows whose child it starts.
+        .envs(platform::a1pa_env(work.as_ref()))
         .current_dir(&cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -86,7 +90,11 @@ pub(super) async fn turn(
             return End::failed(classify::rejected(ask), why);
         }
     };
-    platform::guard(&child);
+    let conversation = work
+        .as_ref()
+        .and_then(|w| w.conversation_env())
+        .map(|(_, id)| id);
+    platform::guard_for(&child, conversation);
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -161,19 +169,34 @@ pub(super) async fn turn(
     if stray > 0 {
         tracing::debug!("acp: {stray} lines off the protocol");
     }
-    if stop.is_cancelled() {
+    // Read once: what follows ends the call one way or the other.
+    let stopped = stop.is_cancelled();
+    // What is below the agent, read before it is told: on its input closed it exits, and what
+    // it started is no longer below it (`platform::below_now`).
+    let below = match stopped {
+        true => Some(platform::below_now(&child).await),
+        false => None,
+    };
+    if stopped {
         // The agent is told (its waiting permissions answered, the prompt cancelled), what was
         // said written within a moment, then its tree ends: nothing it started outlives a stop.
         call.cancel();
         call.hang_up();
         let _ = tokio::time::timeout(std::time::Duration::from_millis(200), &mut writing).await;
+    } else {
+        // What it leaves running for the user (a dev server in a session of its own) dies with
+        // the app once it is gone (`platform::adopt`).
+        platform::adopt(&child).await;
     }
     writing.abort();
     drop(lines);
-    if stop.is_cancelled() || broken.is_some() {
-        platform::kill(&mut child).await;
+    // A stop ends all the call started; a broken call, the agent and its tree.
+    match below {
+        Some(below) => platform::stop_with(&mut child, below).await,
+        None if broken.is_some() => platform::kill(&mut child).await,
+        None => {}
     }
-    if stop.is_cancelled() {
+    if stopped {
         log_cut(events, call.updates.seen(), "stopped", Halt::Lost);
         let mut end = lost();
         end.left = call.left();

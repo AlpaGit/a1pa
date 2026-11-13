@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use crate::Engine;
 use crate::conversations::Meta;
 
+pub mod agents;
 #[cfg(test)]
 mod tests;
 

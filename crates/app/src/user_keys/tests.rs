@@ -23,7 +23,12 @@ fn rule(action: &str, keys: &[&str], line: usize) -> Rule {
 
 /// The action the window runs for `keys` in the window's own context, as GPUI resolves it.
 fn runs(keymap: &Keymap, keys: &str) -> Option<&'static str> {
-    let context = [KeyContext::parse("Workspace").unwrap()];
+    runs_in(keymap, keys, &["Workspace"])
+}
+
+/// The same with the focus in `path`, from the window down.
+fn runs_in(keymap: &Keymap, keys: &str, path: &[&str]) -> Option<&'static str> {
+    let context: Vec<KeyContext> = path.iter().map(|c| KeyContext::parse(c).unwrap()).collect();
     let input: Vec<Keystroke> = keys
         .split(' ')
         .map(|k| Keystroke::parse(k).unwrap())
@@ -110,8 +115,10 @@ fn every_line_of_the_template_uncommented_as_it_is_changes_nothing() {
             None => listed.push((short, vec![keys])),
         }
     }
-    let rows: Vec<(&str, &[String], Option<&str>)> =
-        listed.iter().map(|(n, k)| (*n, &k[..], None)).collect();
+    let rows: Vec<keys::Line> = listed
+        .iter()
+        .map(|(n, k)| keys::Line::Action(n, &k[..], None))
+        .collect();
     let text = keys::template("# head", &rows).replace("\n# ", "\n");
     let (rules, misread) = keys::read(&text);
     assert!(misread.is_empty(), "{misread:?}");
@@ -124,4 +131,42 @@ fn every_line_of_the_template_uncommented_as_it_is_changes_nothing() {
     after.sort();
     assert_eq!(before, after);
     assert!(layered.renamed.keys.is_empty());
+}
+
+#[test]
+fn a_bare_key_written_by_hand_never_takes_the_typing_of_a_field() {
+    // a1pa gives "New conversation" a key with a modifier: the user's bare one runs in the
+    // window, and in no text field, where it would take the typing.
+    let defaults = crate::actions::keymap();
+    let rules = [rule("NewConversation", &["n"], 1)];
+    let probe = defaults.clone();
+    let layered = layered(&rules, defaults, builder(&probe));
+    let keymap = Keymap::new(layered.bindings);
+    assert_eq!(runs(&keymap, "n"), Some("a1pa::NewConversation"));
+    let field = ["Workspace", "Composer", "TextArea"];
+    assert_eq!(runs_in(&keymap, "n", &field), None);
+}
+
+#[test]
+fn the_lines_left_out_are_said_again_only_when_they_change() {
+    let mut keys = UserKeys {
+        file: "keys.toml".into(),
+        applied: None,
+        asked: 0,
+        left_out: Vec::new(),
+        unread: false,
+        told: 0,
+        said: 0,
+        named: Vec::new(),
+    };
+    let oops = || vec![(3, Why::Shape)];
+    keys.applied(1, oops(), false, None);
+    assert_eq!((keys.told, keys.said), (1, 1));
+    // A change the section makes, the same line still left out: not said again.
+    keys.applied(2, oops(), false, Some(vec!["Undo".into()]));
+    assert_eq!((keys.told, keys.said), (2, 1));
+    // Put right, then no longer text: each said.
+    keys.applied(3, Vec::new(), false, None);
+    keys.applied(4, Vec::new(), true, None);
+    assert_eq!((keys.told, keys.said), (4, 3));
 }

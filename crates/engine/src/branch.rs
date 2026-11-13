@@ -65,16 +65,34 @@ impl Inner {
             Some(_) if !parent.folders.is_empty() => Some(alpaa_core::Mode::Plan),
             _ => parent.mode,
         };
+        // A branch the user goes on in keeps Plan as the user turned it on, the mode it goes
+        // back to with it; a message's answer on another model is in Plan by a1pa's doing.
+        let plan = match fan {
+            None if mode == Some(alpaa_core::Mode::Plan) => {
+                parent.plan.map(|p| crate::plus::plan::PlanWait {
+                    back: p.back,
+                    ready: None,
+                })
+            }
+            _ => None,
+        };
         let meta = if mode.is_some()
             || parent.profile.is_some()
             || goal.is_some()
             || parent.review.is_some()
+            || parent.web.is_some()
+            || parent.unreleased
         {
             self.convs
                 .lock()
                 .update(&meta.id, |m| {
                     m.mode = mode;
+                    m.plan = plan;
                     m.review = parent.review;
+                    // The user's word on the provider's web search: the branch keeps its
+                    // parent's tools, and so its cache.
+                    m.web = parent.web;
+                    m.unreleased = parent.unreleased;
                     // Cloned: the branch keeps its own (a connector's id and a profile's).
                     m.profile = parent.profile.clone();
                     m.goal = goal;

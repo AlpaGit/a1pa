@@ -96,7 +96,11 @@ pub fn start(root: &Path, ledger: &Arc<Ledger>) -> Result<Started, String> {
         // Cloned: the engine keeps the settings, the bench builds its provider from them.
         engine.add_connector(config.clone());
     }
-    let provider = factory(&config, &paths).ok_or("no provider for the account")?;
+    let build = alpaa_engine::Build {
+        paths: &paths,
+        long_cache: false,
+    };
+    let provider = factory(&config, &build).ok_or("no provider for the account")?;
     Ok(Started {
         engine,
         events,

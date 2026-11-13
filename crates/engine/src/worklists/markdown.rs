@@ -42,6 +42,28 @@ fn head(pair: [&'static str; 2]) -> String {
     }
 }
 
+/// The name of the file an export of list `l` goes to by default: its title, what a file's name
+/// can't hold made a space, `.md` after it. The same in every interface.
+pub fn file_name(l: &List) -> String {
+    let name: String = l
+        .title
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    // A title of nothing a name can hold: the untitled list's name.
+    let name = match name.trim() {
+        "" => said::untitled(),
+        n => n,
+    };
+    // Allocated: the file's name, once per export.
+    format!("{name}.md")
+}
+
 /// List `l` as Markdown.
 pub fn export(l: &List) -> String {
     // Allocated: the text, once per export.

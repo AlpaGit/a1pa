@@ -86,6 +86,8 @@ impl Reply {
 pub struct Got {
     pub path: String,
     pub headers: HashMap<String, String>,
+    /// Each header's name as sent, lowercase, in order: a name sent twice shows twice.
+    pub names: Vec<String>,
     pub body: Value,
     pub at: std::time::Instant,
 }
@@ -145,10 +147,12 @@ async fn serve(
         .nth(1)
         .unwrap_or_default()
         .to_string();
-    let headers: HashMap<String, String> = lines
+    let pairs: Vec<(String, String)> = lines
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
         .collect();
+    let names: Vec<String> = pairs.iter().map(|(k, _)| k.clone()).collect();
+    let headers: HashMap<String, String> = pairs.into_iter().collect();
     let len: usize = headers
         .get("content-length")
         .and_then(|v| v.parse().ok())
@@ -164,6 +168,7 @@ async fn serve(
     got.lock().unwrap().push(Got {
         path,
         headers,
+        names,
         body,
         at: std::time::Instant::now(),
     });
@@ -199,6 +204,8 @@ async fn serve(
 pub struct FakeTools {
     pub calls: Mutex<Vec<(String, Value)>>,
     pub inbox: Mutex<Option<UnboundedSender<Say>>>,
+    /// The conversation offers the provider's own web search.
+    pub web: std::sync::atomic::AtomicBool,
 }
 
 impl FakeTools {
@@ -206,11 +213,16 @@ impl FakeTools {
         Arc::new(FakeTools {
             calls: Mutex::new(Vec::new()),
             inbox: Mutex::new(inbox),
+            web: std::sync::atomic::AtomicBool::new(false),
         })
     }
 }
 
 impl ToolHost for FakeTools {
+    fn web_search(&self) -> bool {
+        self.web.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn specs(&self) -> Vec<ToolSpec> {
         vec![ToolSpec {
             name: "zoom".into(),

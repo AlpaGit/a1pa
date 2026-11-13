@@ -5,9 +5,11 @@
 //! resolves it with no answer: its card goes away.
 //!
 //! A message the user sends while a card waits answers it (`Decision::Answered`): the request is
-//! declined, the message goes to the same call. Only the running call's requests, and only those
-//! shown for `GUARD` at least: a card that appears as the user types never takes their Enter
-//! (AGENTS.md §3, "Focus").
+//! declined, the message goes to the same call. Only the cards the sending interface saw take a
+//! message (it names them: shown 1.5 s and 1.5 s without a keystroke there), only the running
+//! call's, and only those shown for `GUARD` at least here too: a card that appears as the user
+//! types never takes their Enter (AGENTS.md §3, "Focus"), and a message that names none (a
+//! queued one, one sent again or from an outbox, one a1pa sends for a gesture) answers none.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -46,6 +48,10 @@ pub(crate) struct Approvals {
     /// them again. Each one answers the first request of the same tool and action, once, and
     /// they go when that turn ends (`forget`).
     given: Mutex<HashMap<String, Vec<Given>>>,
+    /// The cards the next message a conversation's call takes answers, by conversation: named
+    /// by the interface that sent it (`mark`), declined when the call takes it
+    /// (`answer_by_message`), forgotten when the turn ends.
+    marked: Mutex<HashMap<String, Vec<String>>>,
 }
 
 /// A request waiting: the ask's own number (a request asked again under the same id replaces
@@ -77,6 +83,13 @@ impl Approvals {
         n
     }
 
+    /// Conversation `chat`'s call ended (its calls run one at a time): no call runs there now,
+    /// so a message sent before the next one answers no card, not even those of a process kept
+    /// after the call for its background work.
+    pub(crate) fn ended(&self, chat: &str) {
+        self.running.lock().remove(chat);
+    }
+
     /// Asks the user about `approval` in conversation `chat`, for call `asker` (None: a turn cut
     /// by a restart): resolves with their answer, however long they take. Dropped first, the
     /// request is withdrawn and the front ends told so. A request replaced by another under the
@@ -89,6 +102,7 @@ impl Approvals {
         approval: Approval,
         tell: Tell,
     ) -> BoxFuture<'static, Decision> {
+        // Owned: the request's key outlives the call that asked it (its withdrawal keeps it too).
         let key = (chat.to_string(), approval.id.clone());
         let nonce = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -98,8 +112,10 @@ impl Approvals {
             asker,
             at: Instant::now(),
         };
+        // Cloned: the map and the withdrawal each keep the key (a few bytes, once per request).
         self.pending.lock().insert(key.clone(), pending);
         tell(EngineEvent::Approval {
+            // Owned: the event crosses to the interfaces.
             id: chat.to_string(),
             approval,
         });
@@ -134,6 +150,7 @@ impl Approvals {
         approval: &str,
         decision: Decision,
     ) -> Option<Option<Decision>> {
+        // Allocated: the key looked up, once per answer the user gives (a click).
         let key = (chat.to_string(), approval.to_string());
         let p = self.pending.lock().remove(&key)?;
         Some(p.tx.send(decision).ok().map(|()| decision))
@@ -144,15 +161,22 @@ impl Approvals {
         self.pending.lock().keys().any(|(c, _)| c == chat)
     }
 
-    /// Whether a message the user sends to `chat` now answers a card: one of its running call,
-    /// or of a turn cut by a restart, shown for `GUARD` at least.
-    pub(crate) fn take_message(&self, chat: &str) -> bool {
+    /// Whether a message the user sends to `chat` now answers one of `cards` (those the sending
+    /// interface saw take a message): one of its running call, or of a turn cut by a restart,
+    /// shown for `GUARD` at least.
+    pub(crate) fn take_message(&self, chat: &str, cards: &[String]) -> bool {
         let running = self.running.lock().get(chat).copied();
         let guard = guard();
         self.pending
             .lock()
             .iter()
-            .any(|((c, _), p)| c == chat && answers(p, running, guard))
+            .any(|((c, id), p)| c == chat && cards.contains(id) && answers(p, running, guard))
+    }
+
+    /// `cards` of `chat` are the ones the next message its call takes answers.
+    pub(crate) fn mark(&self, chat: &str, cards: Vec<String>) {
+        // Owned: kept until the call takes the message.
+        self.marked.lock().insert(chat.to_string(), cards);
     }
 
     /// A message of the user's went to `chat`'s running call (`cut`: a turn cut by a restart,
@@ -172,12 +196,17 @@ impl Approvals {
                 None => return Vec::new(),
             }
         };
+        let Some(cards) = self.marked.lock().remove(chat) else {
+            return Vec::new();
+        };
         let guard = guard();
         let mut pending = self.pending.lock();
         // Allocated: the few keys answered, taken out of the map below.
         let keys: Vec<Key> = pending
             .iter()
-            .filter(|((c, _), p)| c == chat && p.asker == asker && p.at.elapsed() >= guard)
+            .filter(|((c, id), p)| {
+                c == chat && cards.contains(id) && p.asker == asker && p.at.elapsed() >= guard
+            })
             .map(|(k, _)| k.clone())
             .collect();
         keys.into_iter()
@@ -211,6 +240,7 @@ impl Approvals {
     /// The answers given before their requests in `chat` go: its turn ended.
     pub(crate) fn forget(&self, chat: &str) {
         self.given.lock().remove(chat);
+        self.marked.lock().remove(chat);
     }
 }
 
@@ -256,6 +286,7 @@ impl Drop for Withdraw {
             pending.remove(&self.key);
             drop(pending);
             (self.tell)(EngineEvent::Approved {
+                // Copied into the event, which crosses to the interfaces; the guard is going.
                 id: self.key.0.clone(),
                 approval: self.key.1.clone(),
                 decision: None,
@@ -277,6 +308,7 @@ mod tests {
             what: "echo hi".into(),
             why: None,
             input: serde_json::Value::Null,
+            covers: Default::default(),
         }
     }
 
@@ -284,6 +316,13 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let into = seen.clone();
         (Arc::new(move |ev| into.lock().push(ev)), seen)
+    }
+
+    /// The decision of a wait answered already: one left waiting fails here, never hangs.
+    async fn decided(wait: impl std::future::Future<Output = Decision>) -> Decision {
+        tokio::time::timeout(Duration::from_secs(20), wait)
+            .await
+            .expect("the wait decided by the answer given before it")
     }
 
     #[tokio::test]
@@ -304,7 +343,7 @@ mod tests {
             None,
             "answered already"
         );
-        assert_eq!(wait.await, Decision::AllowTurn);
+        assert_eq!(decided(wait).await, Decision::AllowTurn);
         assert_eq!(seen.lock().len(), 1, "an answer is told by whoever answers");
     }
 
@@ -341,7 +380,7 @@ mod tests {
             approvals.answer("c1", "p3", Decision::Allow),
             Some(Some(Decision::Allow))
         );
-        assert_eq!(second.await, Decision::Allow);
+        assert_eq!(decided(second).await, Decision::Allow);
     }
 
     #[tokio::test]
@@ -374,10 +413,16 @@ mod tests {
         p.at = Instant::now().checked_sub(ago).unwrap();
     }
 
-    /// A message answers the running call's cards shown for 1.5 s; a card that just came, one
-    /// of a process kept for its work after its call, or of another conversation, waits on.
+    /// The cards a message names.
+    fn cards(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A message answers the cards its interface names, of the running call, shown for 1.5 s;
+    /// a card it does not name, one that just came, one of a process kept for its work after
+    /// its call, or of another conversation, waits on.
     #[tokio::test]
-    async fn a_message_answers_the_running_calls_cards_once_they_show() {
+    async fn a_message_answers_the_running_calls_cards_it_names_once_they_show() {
         let approvals = Arc::new(Approvals::default());
         let (tell, _) = recorder();
         let kept = approvals.asker("c1");
@@ -385,22 +430,40 @@ mod tests {
         let old = approvals.ask("c1", Some(kept), approval("held"), tell.clone());
         let shown = approvals.ask("c1", Some(running), approval("p1"), tell.clone());
         let fresh = approvals.ask("c1", Some(running), approval("p2"), tell.clone());
+        let unnamed = approvals.ask("c1", Some(running), approval("p3"), tell.clone());
         let other = approvals.ask("c2", Some(approvals.asker("c2")), approval("p1"), tell);
-        assert!(!approvals.take_message("c1"), "nothing shown long enough");
-        aged(&approvals, "held", GUARD);
-        aged(&approvals, "p1", GUARD);
-        assert!(approvals.take_message("c1"));
+        let named = cards(&["held", "p1", "p2"]);
+        assert!(
+            !approvals.take_message("c1", &named),
+            "nothing shown long enough"
+        );
+        for id in ["held", "p1", "p3"] {
+            aged(&approvals, id, GUARD);
+        }
+        assert!(approvals.take_message("c1", &named));
+        assert!(
+            !approvals.take_message("c1", &cards(&["held"])),
+            "the kept process's"
+        );
+        // A message that names no card answers none.
+        assert!(approvals.answer_by_message("c1", false).is_empty());
+        approvals.mark("c1", named);
         assert_eq!(
             approvals.answer_by_message("c1", false),
             [("p1".to_string(), Some(Decision::Answered))]
         );
-        assert_eq!(shown.await, Decision::Answered);
+        assert_eq!(decided(shown).await, Decision::Answered);
         assert!(
-            !approvals.take_message("c1"),
-            "the kept process's card and the fresh one"
+            approvals.answer_by_message("c1", false).is_empty(),
+            "a name answers one message"
         );
         assert!(approvals.answer_by_message("c2", false).is_empty());
-        drop((old, fresh, other));
+        // Its call ended with no other after it: the process kept for its work asks on, and a
+        // message sent at rest answers none of its cards.
+        approvals.ended("c1");
+        aged(&approvals, "p2", GUARD);
+        assert!(!approvals.take_message("c1", &cards(&["p2", "p3"])));
+        drop((old, fresh, unnamed, other));
     }
 
     /// The cards of a turn cut by a restart, asked again, take a message once they show; the
@@ -411,9 +474,10 @@ mod tests {
         let (tell, _) = recorder();
         let again = approvals.ask("c1", None, approval("p1"), tell);
         aged(&approvals, "p1", GUARD);
-        assert!(approvals.take_message("c1"));
+        assert!(approvals.take_message("c1", &cards(&["p1"])));
+        approvals.mark("c1", cards(&["p1"]));
         assert!(approvals.answer_by_message("c1", false).is_empty());
         assert_eq!(approvals.answer_by_message("c1", true).len(), 1);
-        assert_eq!(again.await, Decision::Answered);
+        assert_eq!(decided(again).await, Decision::Answered);
     }
 }

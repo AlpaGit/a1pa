@@ -266,6 +266,7 @@ impl Event {
                         put_str(&mut out, by);
                     }
                     Phase::Answering => out.push(2),
+                    Phase::Stopped => out.push(3),
                 }
             }
             Event::Removed { item } => {
@@ -357,6 +358,7 @@ impl Event {
                     0 => Phase::None,
                     1 => Phase::Running(r.text()?),
                     2 => Phase::Answering,
+                    3 => Phase::Stopped,
                     _ => return None,
                 },
             },

@@ -112,6 +112,19 @@ impl Workspace {
                 .update(cx, |c, cx| c.slash_goal(&words, window, cx)),
             Cmd::Wake => self.slash_wake(&words, window, cx),
             Cmd::Schedule => self.slash_schedule(&words, window, cx),
+            Cmd::Copy => self.model.update(cx, |m, cx| {
+                match alpaa_engine::copies::said::from_words(&words) {
+                    Some(from) => m.work_in_copy(from, cx),
+                    None => {
+                        if let Some(id) = m.current.clone() {
+                            // Owned: the line says how to name what to copy.
+                            m.copy_said
+                                .insert(id, alpaa_engine::copies::said::which().to_string());
+                            cx.notify();
+                        }
+                    }
+                }
+            }),
             Cmd::Issue => match alpaa_engine::forge::said::number_in(&words) {
                 Some(n) => self.model.update(cx, |m, cx| m.join_forge_item(n, cx)),
                 None => self.model.update(cx, |m, cx| {

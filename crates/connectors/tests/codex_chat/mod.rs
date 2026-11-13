@@ -3,12 +3,13 @@
 
 use std::time::Duration;
 
+use alpaa_connectors::image_gen::CodexImage;
 use alpaa_connectors::{CodexCli, ResetOutcome};
 use alpaa_core::{Event, Kind, Stop};
 use serde_json::Value;
 
-use crate::fake_cli::{LIMIT_SECS, LOGIN_WORDS};
-use crate::{ask, call, config, entries, scratch_dirs, sign_in, work};
+use crate::fake_cli::{LIMIT_SECS, LOGIN_WORDS, image};
+use crate::{Stopped, ask, call, config, entries, scratch_gone, sign_in, work};
 
 pub async fn codex_tools() {
     let p = CodexCli::new(config("codex"));
@@ -28,17 +29,18 @@ pub async fn codex_tools() {
             .iter()
             .any(|e| matches!(e, Event::Usage(u) if u.input == 20 && u.cache_read == 100))
     );
-    assert!(scratch_dirs("codex").is_empty());
+    assert!(scratch_gone("codex").await, "the scratch dir is removed");
 }
 
 /// A chat on Codex: never asking, nothing written, and of the account's setup neither its MCP
-/// servers nor its notify program: our tools only.
+/// servers nor its notify program, nor Codex's own tools: our tools only, as tools of their own,
+/// with the code mode the account's setup turns off turned on.
 pub async fn codex_chat_setup() {
     let cfg = config("codex-chat-setup");
     sign_in(&cfg.config_dir, "chatgpt");
     std::fs::write(
         cfg.config_dir.join("config.toml"),
-        "[mcp_servers.docs]\ncommand = \"docs\"\n",
+        "[mcp_servers.docs]\ncommand = \"docs\"\n[features]\ncode_mode_host = false\n",
     )
     .expect("its config");
     let p = CodexCli::new(cfg.clone());
@@ -50,8 +52,13 @@ pub async fn codex_chat_setup() {
     assert!(end.ok, "{end:?}");
     let turn = work::recorded(&cfg.config_dir, "turn.json");
     assert_eq!(turn["serviceTier"], "priority");
-    let (end, _) = call(&p, ask("gpt-6.1-sol", "hello", true), |_, _| {}).await;
+    let (end, events) = call(&p, ask("gpt-6.1-sol", "tools", true), |_, _| {}).await;
     assert!(end.ok, "{end:?}");
+    assert_eq!(
+        entries(&events).first(),
+        Some(&(Kind::Tool, r#"zoom {"id":0,"n":2}"#.to_string())),
+        "our zoom reached"
+    );
     let turn = work::recorded(&cfg.config_dir, "turn.json");
     assert_eq!(turn["serviceTier"], "default");
     let got = work::recorded(&cfg.config_dir, "thread.json");
@@ -59,16 +66,16 @@ pub async fn codex_chat_setup() {
         .as_array()
         .map(|a| a.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    for c in [
-        r#"approval_policy="never""#,
-        "notify=[]",
-        "mcp_servers.docs.enabled=false",
-        "project_doc_max_bytes=0",
-    ] {
-        assert!(args.windows(2).any(|w| w == ["-c", c]), "{c}: {args:?}");
-    }
+    // The whole list is the arguments' own test (`codex_args`): here, that the account's setup
+    // reaches them, its server off and its code mode on again.
     assert!(
-        args.windows(2).any(|w| w == ["--disable", "shell_tool"]),
+        args.windows(2)
+            .any(|w| w == ["-c", "mcp_servers.docs.enabled=false"]),
+        "{args:?}"
+    );
+    assert!(
+        args.windows(2).any(|w| w == ["--disable", "shell_tool"])
+            && args.windows(2).any(|w| w == ["--enable", "code_mode_host"]),
         "{args:?}"
     );
     assert_eq!(got["params"]["approvalPolicy"], "never");
@@ -103,17 +110,19 @@ pub async fn codex_capacity() {
 }
 
 pub async fn codex_stop() {
-    let p = CodexCli::new(config("codex"));
-    let started = std::time::Instant::now();
-    let (end, _) = call(&p, ask("gpt-6.1-sol", "hang", false), |_, stop| {
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            stop.cancel();
-        });
+    let cfg = config("codex-stop");
+    sign_in(&cfg.config_dir, "chatgpt");
+    let p = CodexCli::new(cfg.clone());
+    let stopped = Stopped::default();
+    let stopping = stopped.clone();
+    // Its turn started: the fake recorded it.
+    let running = cfg.config_dir.join("turn.json");
+    let (end, _) = call(&p, ask("gpt-6.1-sol", "hang", false), move |_, stop| {
+        stopping.once_running(stop, running)
     })
     .await;
     assert_eq!(end.stop, Some(Stop::Lost));
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(stopped.at_once(), Ok(()));
 }
 
 pub async fn codex_api_key() {
@@ -245,5 +254,46 @@ pub async fn codex_resets() {
     assert!(why.contains("backend unavailable"), "{why}");
     let keys = std::fs::read_to_string(cfg.config_dir.join("consumed")).expect("the keys");
     assert_eq!(keys.lines().collect::<Vec<_>>(), ["k-1", "k-2", "k-3"]);
+    let _ = std::fs::remove_dir_all(&cfg.config_dir);
+}
+
+/// An image made by a ChatGPT account's Codex: a thread that keeps nothing, its image tool the
+/// only one left on, the shape said in words and the images by their paths, the light model at
+/// its effort and the normal tier; the turn interrupted once the image came, Codex's copy read
+/// and removed. A limit says when it lifts, a refusal is the content's in the tool's words, a
+/// turn that made no image passes to the next connector, its words said.
+pub async fn codex_image() {
+    let cfg = config("codex-image");
+    sign_in(&cfg.config_dir, "chatgpt");
+    let p = CodexCli::new(cfg.clone());
+    let ask = |prompt: &str| CodexImage {
+        prompt: prompt.into(),
+        size: Some("1536x1024".into()),
+        start: vec![std::path::PathBuf::from("C:/files/start.png")],
+        model: "gpt-6-luna".into(),
+        effort: Some("low".into()),
+    };
+    let made = p.make_image(&ask("a red bicycle")).await.expect("made");
+    assert_eq!(made.bytes, image::PNG);
+    assert_eq!(made.model, alpaa_connectors::image_gen::CODEX_MODEL);
+    assert!(!cfg.config_dir.join("generated_images").exists());
+    assert!(cfg.config_dir.join("interrupted").exists());
+    let turn = work::recorded(&cfg.config_dir, "image-turn.json");
+    let text = turn["input"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("a red bicycle"), "{text}");
+    assert!(text.contains("Shape: landscape"), "{text}");
+    assert!(text.contains("- C:/files/start.png"), "{text}");
+    assert_eq!(turn["model"], "gpt-6-luna");
+    assert_eq!(turn["effort"], "low");
+    assert_eq!(turn["serviceTier"], "default");
+    let limit = p.make_image(&ask("limit")).await.err().expect("limited");
+    assert_eq!(limit.back, Some(image::RESETS_AT * 1000));
+    assert!(!limit.passing() && !limit.refused() && !limit.lacking);
+    let refused = p.make_image(&ask("refuse")).await.err().expect("refused");
+    assert!(refused.refused(), "{}", refused.why);
+    assert!(refused.why.contains("safety system"), "{}", refused.why);
+    let none = p.make_image(&ask("no tool")).await.err().expect("no tool");
+    assert!(!none.passing() && !none.refused(), "{}", none.why);
+    assert!(none.why.contains("cannot make images"), "{}", none.why);
     let _ = std::fs::remove_dir_all(&cfg.config_dir);
 }

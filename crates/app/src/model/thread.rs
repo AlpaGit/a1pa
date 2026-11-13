@@ -77,6 +77,11 @@ pub struct Thread {
     pub spreads: alpaa_engine::context::Last,
     /// What its coding agent runs in the background now (`EngineEvent::Jobs`).
     pub jobs: Vec<alpaa_core::Job>,
+    /// The agent's own list in the turn at work (`EngineEvent::Todos`), gone once it ends.
+    pub todos: Vec<alpaa_core::Todo>,
+    /// Its CLI's own subagents (`cli_agents`): as told, and those kept beside it once read.
+    pub agents: Vec<alpaa_engine::cli_agents::CliAgent>,
+    pub(super) agents_read: bool,
 }
 
 impl Thread {
@@ -127,10 +132,29 @@ impl Thread {
             return;
         }
         let a = match lo.checked_sub(1) {
-            Some(before) => self
-                .items
-                .partition_point(|it| it.first() <= before)
-                .saturating_sub(1),
+            Some(before) => {
+                let a = self
+                    .items
+                    .partition_point(|it| it.first() <= before)
+                    .saturating_sub(1);
+                // A result may go back past the user's messages to the steps whose call it ends
+                // (`answered_steps`), and the steps that took such results hold messages after
+                // those messages: the rebuild starts at them, so those results go back again.
+                let mut k = a;
+                while k > 0 && matches!(self.items.get(k), Some(Item::User { .. })) {
+                    k -= 1;
+                }
+                match self.items.get(k) {
+                    Some(Item::Steps { last, activity, .. })
+                        if k < a
+                            && (activity.running() > 0
+                                || self.items.get(k + 1).is_some_and(|u| *last > u.first())) =>
+                    {
+                        k
+                    }
+                    _ => a,
+                }
+            }
             None => 0,
         };
         let b = self
@@ -268,7 +292,12 @@ impl Thread {
         if let Some(i) = start {
             self.turn_start = Some((i, sent));
         }
-        if roots.iter().any(|r| r.kind != Kind::User) {
+        // What the call wrote is logged: its live text goes. Mail logged meanwhile (a command
+        // the user ran, a report) is no part of the reply being written, which stays.
+        if roots
+            .iter()
+            .any(|r| !matches!(r.kind, Kind::User | Kind::Work))
+        {
             self.streaming.clear();
             self.thinking.clear();
             self.stream_gen += 1;

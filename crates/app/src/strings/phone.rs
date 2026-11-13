@@ -5,12 +5,8 @@
 use alpaa_engine::lang::{self, Lang};
 
 alpaa_engine::texts! {
-    /// The foot of the list, while no phone is paired: the code beside it.
+    /// The foot's phone icon, while no phone is paired.
     phone_entry_title { fr: "Connecter ton téléphone", en: "Connect your phone" }
-    phone_entry_body { fr: "Scanne-le avec l'appareil photo", en: "Scan it with the phone's camera" }
-    /// Over the foot's code, blurred until a first click opens the local route.
-    phone_reveal { fr: "Afficher", en: "Show" }
-    phone_reveal_body { fr: "Clique pour afficher le code", en: "Click to show the code" }
     /// The foot's phone icon, once a phone is paired.
     phones_linked_one { fr: "1 téléphone connecté", en: "1 phone connected" }
     phones_linked_many { fr: "{n} téléphones connectés", en: "{n} phones connected" }
@@ -18,7 +14,6 @@ alpaa_engine::texts! {
     phones_list_head { fr: "Les téléphones connectés à ce PC.", en: "The phones connected to this PC." }
     /// A foot row's menu, and what the notice says after.
     entry_hide { fr: "Masquer", en: "Hide" }
-    entry_hidden_phone { fr: "« Connecter ton téléphone » masqué", en: "\"Connect your phone\" hidden" }
     entry_hidden_phone_icon { fr: "Icône du téléphone masquée", en: "Phone icon hidden" }
     entries_hidden_many { fr: "{n} lignes masquées", en: "{n} rows hidden" }
     /// The palette, while a foot row is hidden.

@@ -25,7 +25,7 @@ pub enum KeyCheck {
 
 /// Words a provider answers a bad key with under another status than 401 or 403 (a 400 with
 /// `API_KEY_INVALID`, for one).
-const BAD_KEY: [&str; 4] = [
+pub(crate) const BAD_KEY: [&str; 4] = [
     "api_key_invalid",
     "api key not valid",
     "invalid api key",
@@ -73,7 +73,7 @@ pub async fn check_key(
 }
 
 /// The message of the first error of a body that is a list of them.
-fn listed(body: &str) -> Option<String> {
+pub(crate) fn listed(body: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     // Owned: the message outlives the parsed body.
     v.pointer("/0/error/message")?.as_str().map(str::to_string)

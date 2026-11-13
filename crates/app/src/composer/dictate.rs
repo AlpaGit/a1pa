@@ -61,7 +61,12 @@ impl Composer {
     pub(super) fn send_when_written(&mut self, cx: &mut Context<Self>) -> bool {
         let pane = self.pane;
         let dictating = self.model.read(cx).dictating.clone();
-        dictating.update(cx, |d, _| d.send_when_written(pane))
+        let held = dictating.update(cx, |d, _| d.send_when_written(pane));
+        // The cards it answers are decided now, as Enter was pressed.
+        if held && let Some(id) = self.draft_of.as_deref() {
+            self.model.update(cx, |m, _| m.decide_answer(id));
+        }
+        held
     }
 
     /// Enter while it listens: what was said is written, nothing is sent.

@@ -22,9 +22,10 @@ fn a_stale_copy_never_overwrites_what_the_other_process_changed() {
     let base = meta(serde_json::json!({}));
     let window = meta(serde_json::json!({"draft": "brouillon"}));
     let disk = meta(serde_json::json!({"title": "Plan", "updated": 5,
-            "pick": {"connector": "c", "model": "m"}}));
+            "pick": {"connector": "c", "model": "m"}, "unreleased": true}));
     let m = merge_meta(Some(&base), &window, &disk).meta;
     assert_eq!(m.title, "Plan");
+    assert!(m.unreleased, "its feature still not in production");
     assert_eq!(m.pick.map(|p| p.model), Some("m".into()));
     assert_eq!(m.draft, "brouillon");
     assert_eq!(m.updated, 5);
@@ -61,6 +62,32 @@ fn the_mode_merges_like_the_other_fields() {
     let ours = meta(serde_json::json!({"mode": "edits"}));
     let mine = merge_meta(Some(&base), &ours, &disk).meta;
     assert_eq!(mine.mode, Some(alpaa_core::Mode::Edits), "set here");
+}
+
+/// One process turns Plan off while the other's turn in Plan writes its plan as ready (and the
+/// other way round): the mode and Plan's record always come from the same side.
+#[test]
+fn the_mode_and_plans_record_never_mix_two_sides() {
+    use crate::plus::plan::PlanWait;
+    use alpaa_core::Mode;
+    let base = meta(serde_json::json!({"mode": "plan", "plan": ["edits", null]}));
+    let off = meta(serde_json::json!({"mode": "edits"}));
+    let ready = meta(serde_json::json!({"mode": "plan", "plan": ["edits", 7]}));
+    let pair = |m: &Meta| (m.mode, m.plan);
+    let plan_ready = Some(PlanWait {
+        back: Some(Mode::Edits),
+        ready: Some(7),
+    });
+    // Nothing changed here, the disk turned Plan off: the disk's, record gone with the mode.
+    let m = merge_meta(Some(&base), &base, &off).meta;
+    assert_eq!(pair(&m), (Some(Mode::Edits), None));
+    // Ours wrote the plan (its record only), the disk turned Plan off: ours, whole, never the
+    // disk's mode with our record.
+    let m = merge_meta(Some(&base), &ready, &off).meta;
+    assert_eq!(pair(&m), (Some(Mode::Plan), plan_ready));
+    // Ours turned Plan off, the disk wrote the plan: ours, whole.
+    let m = merge_meta(Some(&base), &off, &ready).meta;
+    assert_eq!(pair(&m), (Some(Mode::Edits), None));
 }
 
 #[test]
@@ -150,6 +177,18 @@ fn connectors_merge_by_id_and_a_key_added_elsewhere_stays() {
         .collect();
     assert_eq!(ids, vec![("a", "2"), ("c", "3")]);
     assert!(m.default_pick.is_some());
+
+    // An MCP server turned off here, another written by hand in the file meanwhile: both stay.
+    let mut ours = base.clone();
+    ours.mcp = "[docs]\noff = true\n".parse().unwrap();
+    let mut disk = base.clone();
+    disk.mcp = "[mine]\ncommand = \"my-mcp\"\n".parse().unwrap();
+    let m = merge_config(Some(&base), &ours, &disk);
+    assert!(
+        m.mcp.contains_key("docs") && m.mcp.contains_key("mine"),
+        "{:?}",
+        m.mcp
+    );
 }
 
 /// A window this process deleted (a limit that ended) stays deleted, unless another process

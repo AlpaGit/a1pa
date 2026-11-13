@@ -2,10 +2,12 @@
 //! in force at the left, the effort in force in bold in the middle and back to the defaults at
 //! the right; the model's name right under the level, what the faster speed costs under it, the
 //! slider of the model's levels in dashes and the letter o (the level in force a capital O, the
-//! part up to it in the signature on a 24-bit terminal, like the level), and the panel's keys.
+//! part up to it in the signature on a 24-bit terminal, like the level), for a model that searches
+//! its memory on its own only from some effort, from which (`effort::recall_note`), and the
+//! panel's keys.
 
 use alpaa_engine::connect::Offering;
-use alpaa_engine::effort::{effort_none, level_name};
+use alpaa_engine::effort::{effort_none, level_name, recall_note};
 use alpaa_engine::speed;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -146,7 +148,7 @@ pub fn panel<P: Port>(
     .flatten()
     .collect();
     let keys = keys.join("  ");
-    let lines = vec![
+    let mut lines = vec![
         Line::from(top),
         model,
         Line::styled(price, theme::faint()),
@@ -156,9 +158,20 @@ pub fn panel<P: Port>(
         } else {
             slider
         },
-        Line::default(),
-        Line::styled(wrap::truncate(&keys, w), theme::faint()),
     ];
+    // From which effort the model searches its memory on its own, when the catalog knows: said
+    // whatever the level, so stepping it never moves the panel's lines.
+    let compacts = app
+        .smart()
+        .map_or_else(|| app.port.smart_compact(), |(on, _)| on);
+    if let Some(note) = o.and_then(|o| recall_note(&o, &pick.model, compacts)) {
+        lines.push(Line::default());
+        for line in wrap::wrap_plain(&note, theme::faint(), w, &[], &[]) {
+            lines.push(centered(line.spans, w).0);
+        }
+    }
+    lines.push(Line::default());
+    lines.push(Line::styled(wrap::truncate(&keys, w), theme::faint()));
     let room = dialog(f, area, width, lines.len(), texts::model());
     super::draw_lines(f.buffer_mut(), room.area, &lines);
     let (x, y) = (room.area.x, room.area.y);

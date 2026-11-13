@@ -29,11 +29,16 @@ fn quiet(words: &str, indent: usize, width: usize) -> Line<'static> {
 /// The dock's lines for that work: none while none runs. Counted, the job whose output the
 /// palette opened still shows, with its output, above the line that counts them.
 pub(super) fn lines<P: Port>(app: &App<P>, width: usize) -> Vec<Line<'static>> {
-    let list = app.jobs_shown();
+    // Allocated: the work shown, a few, copied for `jobs::line`, which counts a slice of jobs; a
+    // subagent of the CLI's shows in the track instead.
+    let list: Vec<alpaa_core::Job> = (app.jobs_shown().iter())
+        .filter(|j| j.agent.is_none())
+        .cloned()
+        .collect();
     let counted = list.len() > SHOWN;
     // Allocated: a few lines, drawn once a frame while work runs.
     let mut out = Vec::new();
-    for j in list {
+    for j in &list {
         let open = app
             .jobs
             .open
@@ -56,7 +61,7 @@ pub(super) fn lines<P: Port>(app: &App<P>, width: usize) -> Vec<Line<'static>> {
         out.push(quiet(&words, 0, width));
     }
     if counted {
-        out.push(quiet(&jobs::line(list), 0, width));
+        out.push(quiet(&jobs::line(&list), 0, width));
     }
     out
 }

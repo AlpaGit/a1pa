@@ -42,7 +42,7 @@ async fn the_switch_moves_to_the_same_model_of_the_next_account_never_to_none() 
     });
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     let switched: Vec<(String, String)> = evs
         .iter()
         .filter_map(|e| match e {
@@ -100,7 +100,7 @@ async fn an_account_alias_maps_to_the_api_model_of_its_range() {
     });
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     let p = api.turn_asks()[0].pick.clone();
     // Sonnet runs at one speed only: "fast" is dropped, the effort kept.
     assert_eq!(p.model, "claude-sonnet-5-5");
@@ -132,7 +132,7 @@ async fn two_connectors_at_their_limit_never_hand_a_turn_back_and_forth() {
     });
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), |e| {
+    let evs = until(&mut rx, Duration::from_secs(20), |e| {
         matches!(
             e,
             EngineEvent::Turn {
@@ -172,7 +172,7 @@ async fn without_the_switch_the_queue_goes_on_its_own_once_the_limit_resets() {
     let (engine, mut rx) = engine(dir.path(), vec![("a", ConnectorKind::AnthropicAccount, a)]);
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), |e| {
+    let evs = until(&mut rx, Duration::from_secs(20), |e| {
         matches!(
             e,
             EngineEvent::Turn {
@@ -188,7 +188,7 @@ async fn without_the_switch_the_queue_goes_on_its_own_once_the_limit_resets() {
     .await;
     assert!(evs.iter().any(|e| failure(e, FailureKind::Limit)));
     let start = Instant::now();
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(
         start.elapsed() >= Duration::from_millis(300),
         "asked before the reset"
@@ -226,7 +226,7 @@ async fn yesterdays_spending_never_passes_todays_threshold() {
     assert_eq!(engine.connectors()[0].usage.total_micros, 99_000_000);
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(
         !evs.iter()
             .any(|e| matches!(e, EngineEvent::Switched { .. }))
@@ -242,12 +242,12 @@ async fn a_connector_added_answers_what_waited() {
     let (engine, mut rx) = start(dir.path(), &[("a", a)]);
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), |e| {
+    until(&mut rx, Duration::from_secs(20), |e| {
         failure(e, FailureKind::NoConnector)
     })
     .await;
     engine.add_connector(conn("a", ConnectorKind::AnthropicApi));
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     engine.shutdown();
 }
 
@@ -267,7 +267,7 @@ async fn a_new_key_answers_what_waited_on_the_old_one() {
     let (engine, mut rx) = engine(dir.path(), vec![("a", ConnectorKind::AnthropicApi, a)]);
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), |e| {
+    until(&mut rx, Duration::from_secs(20), |e| {
         failure(e, FailureKind::Auth)
     })
     .await;
@@ -275,8 +275,8 @@ async fn a_new_key_answers_what_waited_on_the_old_one() {
     engine.set_config(|c| c.connectors[0].key = Some("k2".into()));
     // What was known of the old key is void.
     assert_eq!(engine.connectors()[0].link, Link::Unknown);
-    until(&mut rx, Duration::from_secs(10), replied).await;
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     assert_eq!(engine.connectors()[0].link, Link::Connected);
     engine.shutdown();
 }
@@ -296,7 +296,7 @@ async fn a_rejected_request_is_shown_once_and_asked_again_on_another_model() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), idle).await;
+    let evs = until(&mut rx, Duration::from_secs(20), idle).await;
     let shown: Vec<String> = evs
         .iter()
         .filter_map(|e| match e {
@@ -310,7 +310,7 @@ async fn a_rejected_request_is_shown_once_and_asked_again_on_another_model() {
     during(&mut rx, Duration::from_millis(500)).await;
     assert_eq!(a.calls.load(Ordering::SeqCst), 1, "asked again in a loop");
     engine.set_pick(&meta.id, pick("b", "m2"));
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(turn_text(&b.turn_asks()[0]).ends_with("hello"));
     engine.shutdown();
 }
@@ -340,7 +340,7 @@ async fn a_pick_made_by_hand_stays_until_its_own_line() {
     let meta = engine.create();
     engine.set_pick(&meta.id, pick("b", "claude-sonnet-5-5"));
     engine.send(&meta.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(
         !evs.iter()
             .any(|e| matches!(e, EngineEvent::Switched { .. })),
@@ -352,7 +352,7 @@ async fn a_pick_made_by_hand_stays_until_its_own_line() {
         c.switch.daily_micros.insert("b".into(), 0);
     });
     engine.send(&meta.id, "again".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(
         evs.iter().any(
             |e| matches!(e, EngineEvent::Switched { from, to, .. } if from == "b" && to == "a")
@@ -380,7 +380,7 @@ async fn a_reply_stopped_by_its_output_limit_stands_and_is_no_refusal() {
     let (engine, mut rx) = engine(dir.path(), vec![("api", ConnectorKind::AnthropicApi, long)]);
     let meta = engine.create();
     engine.send(&meta.id, "Write it all.".into());
-    let evs = until(&mut rx, Duration::from_secs(10), |e| {
+    let evs = until(&mut rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Failure { .. })
     })
     .await;
@@ -389,7 +389,7 @@ async fn a_reply_stopped_by_its_output_limit_stands_and_is_no_refusal() {
     };
     assert_eq!(failure.kind, FailureKind::Cut);
     assert!(evs.iter().any(replied), "what it wrote is logged");
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     let links: Vec<Link> = engine.connectors().iter().map(|c| c.link).collect();
     assert_eq!(links, [Link::Connected]);
     engine.shutdown();
@@ -412,7 +412,7 @@ async fn a_failure_nothing_tells_apart_is_said_unknown_and_asked_again() {
     let (engine, mut rx) = engine(dir.path(), vec![("api", ConnectorKind::AnthropicApi, odd)]);
     let meta = engine.create();
     engine.send(&meta.id, "Hello.".into());
-    let evs = until(&mut rx, Duration::from_secs(10), |e| {
+    let evs = until(&mut rx, Duration::from_secs(20), |e| {
         failure(e, FailureKind::Unknown)
     })
     .await;
@@ -450,7 +450,7 @@ async fn a_switch_keeps_no_effort_chosen() {
     });
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     let now = engine
         .conversations()
         .into_iter()

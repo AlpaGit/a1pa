@@ -11,7 +11,51 @@ use super::side_rows::{Layout, grouped, placed, projects_of, unfolded};
 use super::sidebar::SideRow;
 use crate::family::Family;
 
+/// A digest of what places the list's rows beyond their records: each conversation at work,
+/// waiting on an approval, showing a failure, or marked unseen. A streamed word changes none of
+/// it; a turn's start or end, a failure, a mark do.
+fn facts(model: &crate::model::Model) -> u64 {
+    use std::hash::{Hash, Hasher};
+    // The ids in their order: the maps' own order differs from one run to the next.
+    let mut states: Vec<(&str, bool, bool, bool)> = model
+        .threads
+        .iter()
+        .map(|(id, t)| {
+            (
+                id.as_str(),
+                t.at_work(),
+                t.asks.waits(),
+                t.failure.is_some(),
+            )
+        })
+        .filter(|&(_, a, b, c)| a || b || c)
+        // Allocated: a few borrowed rows, once per change of a thread.
+        .collect();
+    states.sort_unstable();
+    let mut marks: Vec<(&str, bool)> = model
+        .seen
+        .iter()
+        .map(|(id, u)| (id.as_str(), u == alpaa_engine::unseen::Unseen::Failed))
+        // Allocated: as above.
+        .collect();
+    marks.sort_unstable();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    states.hash(&mut h);
+    marks.hash(&mut h);
+    h.finish()
+}
+
 impl Workspace {
+    /// A thread changed: when what places the rows changed with it (`facts`), the list is laid
+    /// out again; held under the pointer, it keeps its order and takes the projects' new marks.
+    pub(super) fn follow_side_facts(&mut self, cx: &mut Context<Self>) {
+        let now = facts(self.model.read(cx));
+        if now != self.side_facts {
+            self.side_facts = now;
+            self.relist(cx);
+        }
+    }
+
     /// What calls the user in the tracks, risen to the conversations of the list, made again.
     pub(super) fn follow_risen(&mut self, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
@@ -54,6 +98,7 @@ impl Workspace {
             days: config.put_away_days(),
             now,
             open: &self.side_open,
+            more: &self.side_more,
         };
         // The list as it would be laid out now: held, it still says which conversations a folded
         // section or a closed project hides, so that they are not taken for new ones.
@@ -96,6 +141,7 @@ impl Workspace {
             }
         };
         self.listed_current = current;
+        self.side_facts = facts(model);
         let old = &self.side_rows;
         let head = old.iter().zip(&rows).take_while(|(a, b)| a == b).count();
         let tail = old
@@ -105,9 +151,23 @@ impl Workspace {
             .take_while(|(a, b)| a == b)
             .count()
             .min(old.len().min(rows.len()) - head);
+        // At the top, the list stays at the top: GPUI keeps the first row it shows in place when
+        // rows come above it (a pinned conversation, a new one), which would scroll a list that
+        // was read from its start.
+        let top = self.side_list.logical_scroll_top();
+        let at_top = top.item_ix == 0 && top.offset_in_item <= gpui::px(0.);
+        // The rows moved under a card: it would stand beside another row.
+        if head != old.len() || tail != old.len() {
+            self.side_card = None;
+        }
         self.side_list
             .splice(head..old.len() - tail, rows.len() - head - tail);
+        if at_top {
+            self.side_list.scroll_to(gpui::ListOffset::default());
+        }
         self.side_rows = rows;
+        self.follow_project_icons(cx);
+        self.follow_row_times(cx);
     }
 }
 
@@ -142,9 +202,39 @@ pub(super) fn held(
                     rows.push(SideRow::Conversation(Box::new(now)));
                 }
             }
-            // Copied: a heading, a section or a project stays as it was drawn.
+            // A project where it was, with what it holds as it is now (its badge).
+            SideRow::Project { key, .. } => rows.push(
+                fresh
+                    .iter()
+                    .find(|r| matches!(r, SideRow::Project { key: k, .. } if k == key))
+                    .unwrap_or(row)
+                    // Copied: the row drawn, from the layout of now when it has it.
+                    .clone(),
+            ),
+            // Copied: a heading, a section, a copy's line or "Show more" stays as it was drawn.
             other => rows.push(other.clone()),
         }
+    }
+    // A copy's line counts the rows of its copy that follow it still; none left, it goes.
+    let mut k = 0;
+    while k < rows.len() {
+        if let SideRow::Copy { copy, .. } = &rows[k] {
+            let under = rows[k + 1..]
+                .iter()
+                .take_while(|r| {
+                    matches!(r, SideRow::Conversation(f)
+                        if f.latest.in_copy().is_some_and(|c| c.path == *copy))
+                })
+                .count();
+            if under == 0 {
+                rows.remove(k);
+                continue;
+            }
+            if let SideRow::Copy { count, .. } = &mut rows[k] {
+                *count = under;
+            }
+        }
+        k += 1;
     }
     // A day heading with no conversation under it goes.
     let mut k = 0;

@@ -15,6 +15,8 @@ import {
   modeLabel,
   modelLabel,
   duration,
+  inCopy,
+  rowTimeSentence,
   sameModel,
   speedsOf,
   t,
@@ -23,6 +25,22 @@ import {
 } from "./ui.js";
 
 let current = null;
+
+/** The head of a conversation's sheet, as the window's card over its row: its project and
+ * folder, its working copy's branch and pull request, its model, when it was last active. */
+function cardOf(m) {
+  if (!m) return null;
+  const folder = m.folders && m.folders[0];
+  const copy = inCopy(m);
+  const key = copy ? copy.repo : folder;
+  const lines = [];
+  if (key) lines.push(self.A1paSections.projectName(S.projects, self.A1paSections.projectOf(S.projects, key)));
+  if (folder) lines.push(folder);
+  if (copy) lines.push(copy.pr ? `${copy.branch}, #${copy.pr}` : copy.branch);
+  if (m.pick && m.pick.model) lines.push(modelLabel(m.pick.model));
+  lines.push(rowTimeSentence(m.updated, Date.now()));
+  return el("div.sheet-card", null, ...lines.map((text) => el("p", { text })));
+}
 
 /** A sheet over the screen: closed by a tap outside, a swipe down, Escape or Back. */
 export function openSheet(title, body, { onClose, label } = {}) {
@@ -104,7 +122,7 @@ export function sheetOpen() {
 // The picker.
 
 /** Model ids a connector offers, from the engine's catalog, else from what is known of it. */
-function modelsOf(view) {
+export function modelsOf(view) {
   const id = view.config.id;
   const seen = [];
   const add = (p) => p && p.connector === id && p.model && seen.push(p.model);
@@ -424,6 +442,7 @@ export function openActions(id, { onTrashed } = {}) {
   const body = el(
     "div.actions",
     null,
+    cardOf(m0.id ? m0 : null),
     el("button.action-row", { type: "button", onclick: () => openRename(id) }, icon("pencil"), el("span", { text: t("action_rename") })),
     snoozed
       ? actionRow("bell", t("wake"), () => rest(id, { snoozed: null }))

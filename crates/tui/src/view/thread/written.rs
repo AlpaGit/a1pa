@@ -150,7 +150,7 @@ impl Written {
                 self.put(&mut plan.above, vec![title], Links::default(), 0, true);
             }
         }
-        cache.reset_for(id, width);
+        cache.reset_for(id, width, t.map_or(0, |t| t.window));
         let Some(t) = t else {
             return plan;
         };
@@ -175,6 +175,7 @@ impl Written {
         let around = Around {
             roots: &t.roots,
             folders,
+            data: app.port.data(),
             unfolded: app.steps_open,
             over: idle,
             begans: &t.begans,
@@ -182,12 +183,14 @@ impl Written {
                 Item::Agent { first, .. } => Some(*first),
                 _ => None,
             }),
+            edge: None,
         };
         for item in &t.items {
             cache.item(item, &around, width);
         }
-        // Its last page arrived (or it has none): the items are its own, not a turn's alone.
-        let loaded = t.count == Some(0) || t.roots.contains_key(&t.loaded_from);
+        // Its last page arrived (or it has none): the items are its own, not a turn's alone. Never
+        // a window (one the full screen left goes back to the end first, `Inline::draw`).
+        let loaded = !t.held() && (t.count == Some(0) || t.roots.contains_key(&t.loaded_from));
         let ready = alpaa_engine::stream::ready_len(&t.streaming);
         // Written for good: every item once the turn is over or its next reply is being written,
         // else all but the last, which may still change.
@@ -238,6 +241,36 @@ impl Written {
                 item.first(),
                 true,
             );
+            plan.revealed = true;
+        } else if let Some(at) = t.reveal.filter(|_| loaded)
+            && let Some(found) = t.found.as_ref()
+        {
+            // Not loaded (the end is): the message alone, asked for it (`App::load_around`).
+            let item = crate::items::items(found)
+                .into_iter()
+                .rev()
+                .find(|i| i.first() <= at);
+            let around = Around {
+                roots: found,
+                folders,
+                data: app.port.data(),
+                unfolded: app.steps_open,
+                over: true,
+                begans: &t.begans,
+                last_reply: None,
+                edge: None,
+            };
+            if let Some(item) = &item {
+                cache.item(item, &around, width);
+            }
+            if let Some((_, lines, links)) = item.and_then(|i| cache.items.get(&i.first())) {
+                let said = quiet_linked("◇", texts::found_by_search(), width).0;
+                self.put(&mut plan.above, said, Links::default(), 0, true);
+                // Copied: written once for good, the cache keeps its own.
+                let first = lines.clone();
+                self.put(&mut plan.above, first, slice(links, 0), at, true);
+            }
+            // Written, or nothing there to write: looked for no more.
             plan.revealed = true;
         }
         // Written already past what is final now (a stream told again): nothing to write.
@@ -360,6 +393,18 @@ impl Written {
         let (thinking, thinking_links) =
             turn_lines(t, id, live.is_empty(), approval.is_some(), clock, width);
         pend(&mut plan, thinking, thinking_links, 0, false);
+        // The agent's own list of the turn, under what it writes (in the foot: it changes).
+        pend(
+            &mut plan,
+            super::super::todos::lines(
+                if t.turn.is_some() { &t.todos } else { &[] },
+                app.steps_open,
+                width,
+            ),
+            Links::default(),
+            0,
+            false,
+        );
         pend(
             &mut plan,
             elsewhere_lines(t, queued, width),

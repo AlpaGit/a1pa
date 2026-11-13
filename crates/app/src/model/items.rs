@@ -95,6 +95,20 @@ pub(super) fn items_in(roots: &BTreeMap<u64, Root>, range: impl RangeBounds<u64>
     for r in roots.range(range).map(|(_, r)| r) {
         if matches!(r.kind, Kind::Tool | Kind::Echo) {
             flush(&mut open, &mut out);
+            // The result of a call made before a message the user sent during it (a message
+            // that answered its card, docs/CONNECTORS.md §6.3) stays with that call: its steps
+            // say how it ended, and no line of results alone follows the message.
+            if r.kind == Kind::Echo
+                && let Some(k) = answered_steps(&out)
+                && let Some(Item::Steps { last, activity, .. }) = out.get_mut(k)
+            {
+                *last = r.i;
+                if !open_more(roots, r.i) {
+                    // Built in this pass too (the rebuild starts at it): nothing else holds it.
+                    Arc::make_mut(activity).result(&r.text);
+                }
+                continue;
+            }
             if !matches!(out.last(), Some(Item::Steps { .. })) {
                 out.push(Item::Steps {
                     first: r.i,
@@ -133,6 +147,17 @@ pub(super) fn items_in(roots: &BTreeMap<u64, Root>, range: impl RangeBounds<u64>
     }
     flush(&mut open, &mut out);
     out
+}
+
+/// The steps a result goes back to: the last item is a message of the user's, sent while the
+/// steps just before it still waited on results. None: the result starts or joins the last steps.
+pub(super) fn answered_steps(out: &[Item]) -> Option<usize> {
+    let k = out
+        .iter()
+        .rposition(|it| !matches!(it, Item::User { .. }))?;
+    (k + 1 < out.len())
+        .then_some(k)
+        .filter(|&k| matches!(&out[k], Item::Steps { activity, .. } if activity.running() > 0))
 }
 
 /// Whether the message before `i` was logged as one with it.

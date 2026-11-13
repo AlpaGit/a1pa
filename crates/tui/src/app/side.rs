@@ -112,7 +112,7 @@ impl<P: Port> App<P> {
                 // Typed in the field: Ctrl+Z is no longer the clearing's, and what comes on its
                 // own waits (AGENTS.md §3).
                 if edit_field(&mut d.input, k, ctrl) {
-                    self.typed_at = Some(std::time::Instant::now());
+                    self.keystroke(std::time::Instant::now());
                     self.undo = None;
                 }
             }

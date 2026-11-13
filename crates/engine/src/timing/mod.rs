@@ -120,7 +120,9 @@ pub fn run_part(act: &Act) -> Part {
         Act::Change(_) => Part::Code,
         Act::Command(line) => command::part(line),
         Act::Read(_) | Act::Search(_) | Act::Web(_) | Act::Memory => Part::Read,
-        Act::Agent(_) | Act::Chat(..) | Act::Other(_) => Part::Other,
+        // The agent writing down what it means to do: part of its thinking.
+        Act::List => Part::Think,
+        Act::Agent(_) | Act::Chat(..) | Act::Image(_) | Act::Other(_) => Part::Other,
     }
 }
 

@@ -117,7 +117,13 @@ fn wire(thread: &Entity<ThreadView>, composer: &Entity<Composer>, cx: &mut Conte
             });
         }));
         let w = weak.clone();
+        let c = own.clone();
         t.on_selection = Some(std::rc::Rc::new(move |used, text, window, cx| {
+            // A command a reply writes goes to this pane's own field, as an edit does.
+            if used == crate::hooks::SelectionUse::Command {
+                c.update(cx, |c, cx| c.put_command(&text, window, cx)).ok();
+                return;
+            }
             w.update(cx, |this, cx| this.use_selection(used, text, window, cx))
                 .ok();
         }));
@@ -188,6 +194,11 @@ fn wire(thread: &Entity<ThreadView>, composer: &Entity<Composer>, cx: &mut Conte
                     .ok();
             });
         }));
+        let th = own_thread.clone();
+        c.on_goto = Some(Box::new(move |id, first, words, cx| {
+            // The words typed, marked on the message in this pane's thread once it shows it.
+            th.update(cx, |t, cx| t.flash(id, first, words, cx)).ok();
+        }));
         let w = weak.clone();
         c.on_branch = Some(Box::new(move |id, first, out, also, window, cx| {
             // The composer asks while it is being updated: the branch, shown and focused,
@@ -221,6 +232,7 @@ impl Workspace {
         self.page == super::Page::Thread
             && self.palette.is_none()
             && self.side.is_none()
+            && self.fresh.is_none()
             && self.import_pick.is_none()
     }
 
@@ -268,6 +280,7 @@ impl Workspace {
             // closes (kept in the engine).
             if self.composer_key != active {
                 self.close_side(cx);
+                self.close_fresh(cx);
             }
             self.composer_key = active;
         }
@@ -321,7 +334,11 @@ impl Workspace {
     /// Alt+1 to 4 (Ctrl on macOS): pane `k`, from the conversations or another page, never from
     /// under what is open over them (the palette, a dialog).
     pub(super) fn pane_key(&mut self, k: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.is_none() && self.side.is_none() && self.import_pick.is_none() {
+        if self.palette.is_none()
+            && self.side.is_none()
+            && self.fresh.is_none()
+            && self.import_pick.is_none()
+        {
             self.focus_pane(k, window, cx);
         }
     }
@@ -356,6 +373,7 @@ impl Workspace {
         self.keep_rename(cx);
         // The side question was beside the conversation shown: it closes (kept in the engine).
         self.close_side(cx);
+        self.close_fresh(cx);
         self.close_import();
         let from = self.model.read(cx).current.clone();
         self.history.visit(from.as_deref(), id);
@@ -378,6 +396,7 @@ impl Workspace {
     ) {
         self.keep_rename(cx);
         self.close_side(cx);
+        self.close_fresh(cx);
         let from = self.model.read(cx).current.clone();
         self.history.visit(from.as_deref(), id);
         self.model.update(cx, |m, cx| m.put_in_pane(k, id, cx));
@@ -408,6 +427,7 @@ impl Workspace {
         // The side question beside its conversation goes with it.
         if was_active {
             self.close_side(cx);
+            self.close_fresh(cx);
         }
         self.follow_panes(window, cx);
         self.follow_looking(cx);

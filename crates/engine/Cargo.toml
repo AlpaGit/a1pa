@@ -46,6 +46,9 @@ serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
 tokio-util = "0.7"
+# The built-in browser's DevTools protocol (`browser::cdp`): the WebSocket client the relay already
+# uses, same version and feature (accepted, AGENTS.md §5).
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # The config file (AGENTS.md §5).
 toml = "0.9"
 # Imports: Codex's archived sessions are zstd-compressed (the same crate the memory uses).
@@ -54,7 +57,7 @@ tracing = "0.1"
 # Dictation (src/dictation): the transcription engine of the speech models dictation runs
 # (transcribe.cpp, MIT, by the authors of the models' GGUF files; built from C++ by CMake), and the
 # machine's microphone (cpal, Apache-2.0, RustAudio: WASAPI, CoreAudio, ALSA). Decided in
-# AGENTS.md (Décisions, 2026-11-09).
+# docs/DECISIONS.md (2026-11-09).
 transcribe-cpp = "=0.4.1"
 cpal = "0.18"
 # The editor open beside a1pa (src/editor): its IDE extension serves MCP over a WebSocket on
@@ -72,6 +75,8 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 transcribe-cpp = { version = "=0.4.1", features = ["dynamic-backends"] }
 
 [dev-dependencies]
-tempfile = "3"
+# The tests' folders, named for their process and swept once it ends (AGENTS.md §9):
+# `tempfile::tempdir()` and `TempDir` as before, under a1pa's rule (crates/testdir).
+tempfile = { package = "testdir", path = "../testdir" }
 # A simulated clock for the tests that wait (AGENTS.md §9: no real waits).
 tokio = { version = "1", features = ["test-util"] }

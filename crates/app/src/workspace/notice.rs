@@ -23,7 +23,6 @@ use super::notice_view::Shown;
 pub(super) use super::press::{GitStarts, OncePerPress};
 pub use super::undoable::Undoable;
 use crate::clock::Countdown;
-use crate::strings as s;
 
 /// How long an action stays undoable from its notice (AGENTS.md §3).
 const UNDO_FOR: Duration = Duration::from_secs(5);
@@ -93,132 +92,6 @@ impl Notice {
 }
 
 impl Workspace {
-    /// Moves a conversation and all its branches to the trash, at once; the notice can undo it.
-    pub(super) fn trash_conversation(&mut self, id: String, cx: &mut Context<Self>) {
-        // A rename in progress ends first (its name kept): it may name a conversation leaving.
-        self.keep_rename(cx);
-        let (engine, family, current) = {
-            let m = self.model.read(cx);
-            (m.engine.clone(), m.family_of(&id), m.current.clone())
-        };
-        let members = family
-            .map(|f| f.members)
-            .unwrap_or_else(|| vec![id.clone()]);
-        for m in &members {
-            engine.trash(m);
-        }
-        let shown = current.filter(|c| members.contains(c));
-        let next = self
-            .model
-            .read(cx)
-            .families()
-            .into_iter()
-            .find(|f| f.members.iter().all(|m| !members.contains(m)))
-            .map(|f| f.latest.id);
-        // The panes that showed it close; the last one shows the next conversation.
-        let panes = self
-            .model
-            .update(cx, |m, cx| m.went(&members, next.as_deref(), cx));
-        let undo = Undoable::Trash {
-            ids: members,
-            shown,
-            panes,
-        };
-        self.notify(s::deleted(), Some(undo), cx);
-    }
-
-    /// Removes a connector at once; the notice can put it back where it was.
-    pub(super) fn remove_connector(&mut self, id: &str, cx: &mut Context<Self>) {
-        let engine = self.model.read(cx).engine.clone();
-        let removed = engine
-            .config()
-            .connectors
-            .iter()
-            .enumerate()
-            .find(|(_, c)| c.id == id)
-            .map(|(at, c)| (at, c.clone()));
-        engine.remove_connector(id);
-        if let Some((at, config)) = removed {
-            self.notify(
-                s::connector_removed(),
-                Some(Undoable::Connector {
-                    config: Box::new(config),
-                    at,
-                }),
-                cx,
-            );
-        }
-    }
-
-    /// Removes a model from a server at once; the notice can put it back where it was.
-    pub(super) fn remove_server_model(
-        &mut self,
-        connector: &str,
-        model: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let engine = self.model.read(cx).engine.clone();
-        let mut removed = None;
-        engine.set_config(|cfg| {
-            let Some(s) = cfg
-                .connectors
-                .iter_mut()
-                .find(|c| c.id == connector)
-                .and_then(|c| c.server.as_mut())
-            else {
-                return;
-            };
-            if let Some(at) = s.models.iter().position(|m| m.id == model) {
-                removed = Some((at, s.models.remove(at)));
-            }
-        });
-        if let Some((at, settings)) = removed {
-            // Owned: the notice keeps what it can put back.
-            let connector = connector.to_string();
-            let undo = Undoable::ServerModel {
-                connector,
-                settings,
-                at,
-            };
-            self.notify(s::server_model_removed(), Some(undo), cx);
-        }
-    }
-
-    /// Stops a wake-up of a conversation at once; the notice can bring it back.
-    pub(super) fn stop_wake(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
-        let removed = self.model.read(cx).engine.remove_wake(id, name);
-        if let Some((at, wake)) = removed {
-            let undo = Undoable::Wake {
-                // Owned: the notice keeps the conversation it goes back to.
-                id: id.to_string(),
-                at,
-                wake: Box::new(wake),
-            };
-            self.notify(alpaa_engine::wake::said::wake_stopped(), Some(undo), cx);
-        }
-    }
-
-    /// Removes a preset at once; the notice can put it back at its place.
-    pub(super) fn remove_preset(&mut self, name: &str, cx: &mut Context<Self>) {
-        let removed = self.model.read(cx).engine.remove_preset(name);
-        if let Some((at, preset)) = removed {
-            let undo = Undoable::Preset {
-                at,
-                preset: Box::new(preset),
-            };
-            self.notify(alpaa_engine::presets::preset_removed(), Some(undo), cx);
-        }
-    }
-
-    /// Removes a phone at once (its connections close, it is refused from now on); the
-    /// notice can let it in again (AGENTS.md §3: undo rather than confirm).
-    pub(super) fn remove_phone(&mut self, key: &str, cx: &mut Context<Self>) {
-        let removed = self.model.read(cx).engine.remove_phone(key);
-        if let Some(phone) = removed {
-            self.notify(s::phone_removed(), Some(Undoable::Phone(phone)), cx);
-        }
-    }
-
     pub(super) fn notify(&mut self, text: &str, undo: Option<Undoable>, cx: &mut Context<Self>) {
         let text = SharedString::from(text.to_string());
         // A line that only tells, while undos are offered: over them for a moment, never in
@@ -251,15 +124,17 @@ impl Workspace {
     }
 
     /// The user's keys file changed and left lines out: a line that says which, with "Open" (the
-    /// file as a text). Said once per change; over undos still offered, the line alone.
+    /// file as a text). Said once each time what is left out changes (never again for a change
+    /// of the Shortcuts section that leaves the same out); over undos still offered, the line
+    /// alone.
     pub(super) fn follow_keys(&mut self, cx: &mut Context<Self>) {
-        let Some((told, line)) = crate::user_keys::left_out(cx) else {
+        let Some((said, line)) = crate::user_keys::left_out(cx) else {
             return;
         };
-        if told == self.keys_told {
+        if said == self.keys_told {
             return;
         }
-        self.keys_told = told;
+        self.keys_told = said;
         match line {
             Some(text) => {
                 self.notify(&text, None, cx);
@@ -275,9 +150,7 @@ impl Workspace {
 
     /// The keys file, opened from the notice that said lines of it were left out.
     pub(super) fn open_keys(&mut self, cx: &mut Context<Self>) {
-        // What the palette calls each action, beside its name in the file.
-        let labels = crate::palette::action_labels(&self.model, cx);
-        crate::user_keys::edit(labels, cx);
+        crate::user_keys::edit(cx);
         self.drop_notice(cx);
     }
 
@@ -416,8 +289,25 @@ impl Workspace {
         let trash = group
             .iter()
             .any(|(_, u)| matches!(u, Undoable::Trash { .. }));
+        // Rules added in a row are taken back in one go, the last first, so each finds the file as
+        // it left it (undone apart, they would race). Allocated: their writes, in their order.
+        let mut rules: Vec<alpaa_engine::tool_rules::add::Added> = Vec::new();
+        // Keys changed in a row: the file as it was before the first, written once.
+        let mut keys_before = None;
         for (_, undo) in group.into_iter().rev() {
-            self.undo_one(undo, cx);
+            match undo {
+                Undoable::Rules(added) => {
+                    rules.splice(0..0, added);
+                }
+                Undoable::Keys { action, before } => keys_before = Some((action, before)),
+                undo => self.undo_one(undo, cx),
+            }
+        }
+        if !rules.is_empty() {
+            self.model.update(cx, |m, cx| m.tool_rules_undo(rules, cx));
+        }
+        if let Some((action, before)) = keys_before {
+            self.restore_keys(action, before, cx);
         }
         if trash && let Some(id) = shown.or(first) {
             self.select(&id, window, cx);

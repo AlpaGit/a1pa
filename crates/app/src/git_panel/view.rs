@@ -14,7 +14,6 @@ use gpui::{
     Stateful, StatefulInteractiveElement, Styled, Svg, Window, div, prelude::FluentBuilder, svg,
 };
 
-use super::rows::folder_name;
 use super::{GitPanel, GitPanelEvent, MenuKind};
 use crate::model::Repo;
 use crate::strings as s;
@@ -68,27 +67,54 @@ impl GitPanel {
                 cx,
             )
         };
+        // A folder git does not take still has what is left to do in it and its scripts, at the
+        // panel's foot as in a repository's view.
+        // What is left to do and the project's scripts, out of a repository: the foot's column,
+        // which scrolls rather than cut a block.
+        let with_scripts = |top: gpui::AnyElement| {
+            let Some(foot) = self.render_foot(window, cx) else {
+                return top;
+            };
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(top)
+                .child(div().flex_1())
+                // Its rows' text lines up with the notes above (their padding holds the hover).
+                .child(div().mx(-space::S2).min_h_0().flex().flex_col().child(foot))
+                .into_any_element()
+        };
         match repo.and_then(|r| r.probe.as_ref()) {
             None => div().into_any_element(),
-            Some(Probe::Missing) => column()
-                .child(note(s::git_missing().into()))
-                .child(change(cx))
-                .into_any_element(),
-            Some(Probe::NoGit) => note(s::git_not_installed().into()).into_any_element(),
+            Some(Probe::Missing) => with_scripts(
+                column()
+                    .child(note(s::git_missing().into()))
+                    .child(change(cx))
+                    .into_any_element(),
+            ),
+            Some(Probe::NoGit) => {
+                with_scripts(note(s::git_not_installed().into()).into_any_element())
+            }
             // Git's own words: an untrusted folder, a damaged repository... never "make one".
-            Some(Probe::Error(text)) => column()
-                .child(note(text.clone()))
-                .child(change(cx))
-                .into_any_element(),
-            Some(Probe::NotRepo) => column()
-                .child(note(s::git_not_repo().into()))
-                .child(button(
-                    "git-init",
-                    s::git_init(),
-                    |this, cx| this.run(Op::Init, cx),
-                    cx,
-                ))
-                .into_any_element(),
+            Some(Probe::Error(text)) => with_scripts(
+                column()
+                    .child(note(text.clone()))
+                    .child(change(cx))
+                    .into_any_element(),
+            ),
+            Some(Probe::NotRepo) => with_scripts(
+                column()
+                    .child(note(s::git_not_repo().into()))
+                    .child(button(
+                        "git-init",
+                        s::git_init(),
+                        |this, cx| this.run(Op::Init, cx),
+                        cx,
+                    ))
+                    .into_any_element(),
+            ),
             Some(Probe::Repo(status)) => match repo {
                 Some(repo) => self.render_repo(status, repo, window, cx),
                 None => div().into_any_element(),
@@ -211,7 +237,7 @@ impl Render for GitPanel {
         let m = self.model.read(cx);
         let (repo, folder) = (m.repo(), m.folder());
         let title = match &folder {
-            Some(f) => self.render_switcher(folder_name(f), window, cx),
+            Some(f) => self.render_switcher(m.folder_shown_name(f), window, cx),
             None => div()
                 .px(space::S2)
                 .text_scale(TextSize::Sm)

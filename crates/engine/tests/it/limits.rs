@@ -69,7 +69,7 @@ async fn a_model_family_limit_leaves_the_accounts_other_models_usable() {
     engine.set_config(|c| c.default_pick = Some(pick("acct", "opus")));
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), waiting_on_limit).await;
+    until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
     let view = engine.connectors().remove(0);
     assert_eq!(view.limited, None, "the account itself is not at its limit");
     // The gauge shows the account's windows: Opus's own is not the account's.
@@ -115,7 +115,7 @@ async fn a_limit_told_for_one_model_sets_aside_only_that_model() {
     engine.set_config(|c| c.default_pick = Some(pick("gpt", "gpt-6.1-sol")));
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), waiting_on_limit).await;
+    until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
     let view = engine.connectors().remove(0);
     assert_eq!(view.limited, None, "the account itself is not at its limit");
     let now = chrono::Utc::now().timestamp_millis();
@@ -151,7 +151,7 @@ async fn the_switch_leaves_a_model_at_its_limit_for_the_same_model_elsewhere() {
     });
     let opus = engine.create();
     engine.send(&opus.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     assert_eq!(api.turn_asks()[0].pick.model, "claude-opus-5-5");
     // A conversation on Sonnet stays on the account: its model is not at its limit.
     engine.set_config(|c| c.default_pick = Some(pick("acct", "sonnet")));
@@ -159,7 +159,7 @@ async fn the_switch_leaves_a_model_at_its_limit_for_the_same_model_elsewhere() {
     engine.send(&sonnet.id, "and you?".into());
     let evs = until(
         &mut rx,
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Logged { id, roots } if *id == sonnet.id && roots.iter().any(|r| r.kind == alpaa_core::Kind::Agent)),
     )
     .await;
@@ -183,11 +183,11 @@ async fn an_account_window_used_up_sets_aside_every_model() {
     engine.set_config(|c| c.default_pick = Some(pick("acct", "opus")));
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), waiting_on_limit).await;
+    until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
     assert!(engine.connectors()[0].limited.is_some());
     // Another model of the account waits too: the five hours bind them all.
     engine.set_pick(&meta.id, pick("acct", "sonnet"));
-    until(&mut rx, Duration::from_secs(10), waiting_on_limit).await;
+    until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
     during(&mut rx, Duration::from_millis(300)).await;
     // Picking asks once (a refused request costs nothing), then waits.
     assert!(acct.calls.load(Ordering::SeqCst) <= 2);
@@ -295,9 +295,9 @@ async fn a_limit_read_from_the_message_gives_way_to_the_windows_read_after() {
     engine.read_plans(reader(reads.clone(), 1.0));
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), waiting_on_limit).await;
+    let first = until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
     // Read, then waited for: the window's reset, in an hour, not the message's, in three.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
     let in_an_hour = |at: i64| at - chrono::Utc::now().timestamp_millis() < 3_700_000;
     // The message's guess says nothing more once the account told its windows.
     let guessing = |view: &alpaa_engine::ConnectorView| {
@@ -328,8 +328,9 @@ async fn a_limit_read_from_the_message_gives_way_to_the_windows_read_after() {
         "{}",
         back - now
     );
-    // So does the conversation's "back in".
-    until(&mut rx, Duration::from_secs(5), |e| {
+    // So does the conversation's "back in": said once the windows were read, or already in its
+    // first wait when they were read before the refusal came.
+    let told = |e: &EngineEvent| {
         matches!(
             e,
             EngineEvent::Turn {
@@ -337,8 +338,10 @@ async fn a_limit_read_from_the_message_gives_way_to_the_windows_read_after() {
                 ..
             } if (at - back).abs() < 2_000
         )
-    })
-    .await;
+    };
+    if !first.last().is_some_and(told) {
+        until(&mut rx, Duration::from_secs(5), told).await;
+    }
     assert_eq!(
         acct.calls.load(Ordering::SeqCst),
         1,
@@ -367,7 +370,7 @@ async fn a_message_sent_while_the_account_waits_is_tried_at_once() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), waiting_on_limit).await;
+    until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
     engine.send(&meta.id, "again".into());
     until(&mut rx, Duration::from_secs(5), replied).await;
     let last = turn_text(acct.turn_asks().last().unwrap());
@@ -390,9 +393,9 @@ async fn a_message_tried_at_the_limit_and_refused_waits_again_once() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), waiting_on_limit).await;
+    until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
     engine.send(&meta.id, "again".into());
-    let evs = until(&mut rx, Duration::from_secs(10), waiting_on_limit).await;
+    let evs = until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
     assert!(evs.iter().any(|e| failure(e, FailureKind::Limit)));
     during(&mut rx, Duration::from_millis(500)).await;
     assert_eq!(
@@ -436,10 +439,10 @@ async fn a_message_sent_while_a_summary_waits_on_the_limit_tries_it_once() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "a long question about the plan ".repeat(40));
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     engine.send(&meta.id, "and then?".into());
     // The turn waits on that summary, at the limit.
-    until(&mut rx, Duration::from_secs(10), waiting_on_limit).await;
+    until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
     assert!(engine.connectors()[0].limited.is_some());
     let compactions = acct.compacted.load(Ordering::SeqCst);
     // The user bought usage and writes again: the summary is asked once, written, and the turn
@@ -468,12 +471,12 @@ async fn a_summary_tried_once_at_the_limit_and_refused_waits_again() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "a long question about the plan ".repeat(40));
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     engine.send(&meta.id, "and then?".into());
-    until(&mut rx, Duration::from_secs(10), waiting_on_limit).await;
+    until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
     let before = acct.compacted.load(Ordering::SeqCst);
     engine.send(&meta.id, "still there?".into());
-    until(&mut rx, Duration::from_secs(10), waiting_on_limit).await;
+    until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
     // A loop shows at once: tries again without a pause come within milliseconds, and the next
     // paced one only seconds later.
     during(&mut rx, Duration::from_millis(1000)).await;

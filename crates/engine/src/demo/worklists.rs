@@ -1,6 +1,6 @@
 //! A work list, for the screenshots (`worklists`): a conversation that coordinates it, five
-//! items in their states (one verified, one in progress in a child, one done, one after another,
-//! one to do), two children that hold theirs, and the question one of them asks the user, its card
+//! items in their states (one verified, one in progress in a child, one done whose review the user
+//! stopped, one after another, one to do), two children that hold theirs, and the question one of them asks the user, its card
 //! in the coordinator. Paused: the demo's connector never starts chats of its own for it.
 
 use alpaa_core::{Choice, Kind, Question};
@@ -8,7 +8,7 @@ use alpaa_memory::NewMsg;
 
 use crate::Engine;
 use crate::questions::Asker;
-use crate::worklists::{Edit, Event, NewItem, State};
+use crate::worklists::{Edit, Event, NewItem, Phase, State};
 
 pub(super) fn worklists(engine: &Engine) {
     let schema = engine.create();
@@ -104,6 +104,12 @@ pub(super) fn worklists(engine: &Engine) {
     ] {
         engine.worklist_edit(&list, edit);
     }
+    // The done item's review, stopped by the user before its end: it waits to be asked again.
+    let stopped = vec![Event::Review {
+        item: 3,
+        phase: Phase::Stopped,
+    }];
+    engine.inner.worklists.change(&list, |_| (stopped, ()));
     // The question the script's chat asks, as `ask_user` asks it: a card in the coordinator,
     // headed by its item, and the item waiting for the answer.
     let question = Question {

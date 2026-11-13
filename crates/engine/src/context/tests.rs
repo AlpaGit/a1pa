@@ -71,6 +71,8 @@ fn the_count_tells_what_the_cli_added() {
         cache_read: 40_000,
         cache_write: 1_500,
         output: 0,
+        web_searches: 0,
+        cache_write_long: 0,
     };
     let last = Usage {
         cache_read: 50_000,

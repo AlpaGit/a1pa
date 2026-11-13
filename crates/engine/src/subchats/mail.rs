@@ -41,6 +41,14 @@ pub fn tests_deliver(engine: &crate::Engine, id: &str) {
     arm(&engine.inner, id, Duration::ZERO);
 }
 
+/// Tests only: whether conversation `id`'s mail is being delivered. Its messages are told logged
+/// a moment before they are handed to its turns: a test that acts on what follows them waits
+/// for this to end.
+#[doc(hidden)]
+pub fn tests_delivering(engine: &crate::Engine, id: &str) -> bool {
+    engine.inner.subchats.delivering.lock().contains_key(id)
+}
+
 fn quiet() -> Duration {
     match TEST_QUIET.load(Ordering::Relaxed) {
         0 => QUIET,
@@ -52,11 +60,32 @@ impl Inner {
     /// Mail for conversation `to`, kept in its meta, delivered after the quiet. In the trash, it
     /// is kept for an Undo to deliver (`restored`). False: no such conversation.
     pub(crate) fn post_mail(self: &Arc<Self>, to: &str, text: String) -> bool {
+        self.post_mail_from(to, text, None)
+    }
+
+    /// As `post_mail`, for the end of a command client call `from` ran (`bang`): in the same write
+    /// of the meta, the call leaves the commands at work for the mail that ends it, so a call
+    /// sent again to the next host finds one or the other (`chat::again`).
+    pub(crate) fn post_mail_from(
+        self: &Arc<Self>,
+        to: &str,
+        text: String,
+        from: Option<(u64, u64)>,
+    ) -> bool {
         let posted = {
             let mut convs = self.convs.lock();
             match convs.get(to).map(|m| m.trashed.is_none()) {
                 Some(live) => {
-                    convs.update(to, |m| m.mail.push(Mail { at: None, text }));
+                    convs.update(to, |m| {
+                        if let Some(call) = from {
+                            m.ran.retain(|r| *r != call);
+                        }
+                        m.mail.push(Mail {
+                            at: None,
+                            text,
+                            from,
+                        });
+                    });
                     Some(live)
                 }
                 None => None,
@@ -124,22 +153,46 @@ async fn deliver(inner: &Arc<Inner>, to: &str) {
         }
     }
     // One delivery at a time per conversation: another under way, this one comes after it.
-    if !inner.subchats.delivering.lock().insert(to.to_string()) {
-        arm(inner, to, quiet());
-        return;
+    {
+        let mut delivering = inner.subchats.delivering.lock();
+        if delivering.contains_key(to) {
+            drop(delivering);
+            arm(inner, to, quiet());
+            return;
+        }
+        // Owned: the key, kept while the delivery lasts.
+        delivering.insert(to.to_string(), false);
     }
-    deliver_now(inner, to).await;
-    inner.subchats.delivering.lock().remove(to);
+    let placed = deliver_now(inner, to).await;
+    delivered(inner, to, placed);
 }
 
-async fn deliver_now(inner: &Arc<Inner>, to: &str) {
+/// A delivery to `to` ended, its mail logged at `placed` (None: it logged none). The opening's
+/// look at what an earlier run left, put off while it placed and logged its own (`recover`), is
+/// done under the same lock as the delivery's end: an opening never asks for a look that no one
+/// makes, and no delivery starts in between.
+fn delivered(inner: &Arc<Inner>, to: &str, placed: Option<u64>) {
+    // Shared: the chat, read before the deliveries' lock (it is open: the delivery opened it).
+    let chat = inner.chats.lock().get(to).map(Arc::clone);
+    let left = {
+        let mut delivering = inner.subchats.delivering.lock();
+        let look = delivering.remove(to).unwrap_or(false);
+        look && chat.is_some_and(|chat| recover_now(inner, &chat, placed))
+    };
+    if left {
+        arm(inner, to, Duration::ZERO);
+    }
+}
+
+/// Logs `to`'s mail not placed yet; where it placed it, once logged (None: nothing logged).
+async fn deliver_now(inner: &Arc<Inner>, to: &str) -> Option<u64> {
     let Some(chat) = inner.chat(to).await else {
         tracing::warn!("conversation {to}: not open, its mail tried again in a minute");
         arm(inner, to, REOPEN);
-        return;
+        return None;
     };
     if inner.leaving() {
-        return;
+        return None;
     }
     // Where they go, on disk for good before they go there (`Meta::mail`); none for a
     // conversation trashed meanwhile.
@@ -149,15 +202,19 @@ async fn deliver_now(inner: &Arc<Inner>, to: &str) {
     {
         let mut convs = inner.convs.lock();
         if convs.get(to).is_none_or(|m| m.trashed.is_some()) {
-            return;
+            return None;
         }
+        // Placed at the journal's end already (by a run that stopped before logging it): nothing
+        // is logged there yet, so it is not; it goes with the rest, and the wait for the flush
+        // below takes it out with them, never one this delivery did not log.
+        let unplaced = |x: &Mail| x.at.is_none_or(|at| at == count);
         convs.update(to, |m| {
             // A child tidied out of its track that gets work again comes back to it: it never
             // works hidden among the settled ones.
-            if m.launched_by.is_some() && m.mail.iter().any(|x| x.at.is_none()) {
+            if m.launched_by.is_some() && m.mail.iter().any(unplaced) {
                 m.settled = false;
             }
-            for x in m.mail.iter_mut().filter(|x| x.at.is_none()) {
+            for x in m.mail.iter_mut().filter(|x| unplaced(x)) {
                 x.at = Some(count);
                 // Copied: the meta keeps its own until the journal holds it for good.
                 texts.push(x.text.clone());
@@ -165,7 +222,7 @@ async fn deliver_now(inner: &Arc<Inner>, to: &str) {
         });
     }
     if texts.is_empty() {
-        return;
+        return None;
     }
     sync_meta(inner, to).await;
     // Trashed while the meta went to the disk: kept for an Undo, not logged.
@@ -176,7 +233,7 @@ async fn deliver_now(inner: &Arc<Inner>, to: &str) {
         .is_none_or(|m| m.trashed.is_some())
     {
         unplace(inner, to, count);
-        return;
+        return None;
     }
     // Allocated: the journal owns what it logs.
     let msgs = texts
@@ -190,13 +247,23 @@ async fn deliver_now(inner: &Arc<Inner>, to: &str) {
             // flag per message logged, a few.
             // So does the report of a work list's item to its coordinator: a1pa leads that work,
             // the user reads it there (`worklists`).
-            let quiet: Vec<bool> = if ranges.len() == texts.len() {
+            // A command the user ran opens no turn either, but waits whole for their next
+            // message (`bang`).
+            let quiet: Vec<How> = if ranges.len() == texts.len() {
                 texts
                     .iter()
-                    .map(|t| found_nothing(t) || inner.worklist_report(to, t))
+                    .map(|t| {
+                        if found_nothing(t) || inner.worklist_report(to, t) {
+                            How::Quiet
+                        } else if crate::bang::prompt::read(t).is_some() {
+                            How::Waits
+                        } else {
+                            How::Opens
+                        }
+                    })
                     .collect()
             } else {
-                vec![false; ranges.len()]
+                vec![How::Opens; ranges.len()]
             };
             inner.emit(EngineEvent::Logged {
                 // Owned: the event outlives this borrow.
@@ -209,17 +276,25 @@ async fn deliver_now(inner: &Arc<Inner>, to: &str) {
             let (shared, id) = (Arc::clone(inner), to.to_string());
             inner.rt.spawn(async move {
                 flushed.await;
-                shared
-                    .convs
-                    .lock()
-                    .update(&id, |m| m.mail.retain(|x| x.at != Some(count)));
+                shared.convs.lock().update(&id, |m| {
+                    // Logged: a client's call whose command it ends, asked again here, runs no
+                    // more.
+                    for x in m.mail.iter().filter(|x| x.at == Some(count)) {
+                        if let Some(from) = x.from {
+                            shared.logged_calls.lock().add(from);
+                        }
+                    }
+                    m.mail.retain(|x| x.at != Some(count));
+                });
             });
             hand(inner, &chat, ranges, &quiet);
+            Some(count)
         }
         Err(e) => {
             tracing::warn!("conversation {to}: mail not logged: {e}; tried again shortly");
             unplace(inner, to, count);
             arm(inner, to, RELOG);
+            None
         }
     }
 }
@@ -270,17 +345,31 @@ fn found_nothing(text: &str) -> bool {
         .is_some_and(|r| r.said == super::said::Said::Reviewed && r.findings == Some(0))
 }
 
-/// Hands what was logged to the call at work, else to the next turn; `quiet`, for each, that it
-/// opens no turn of its own (it is read with the next one).
-fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[bool]) {
+/// What a message logged from the mail does when no call takes it. A tag: copied freely.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    /// It waits whole for the next turn, and opens one.
+    Opens,
+    /// The next turn reads it in its view; it opens none.
+    Quiet,
+    /// It waits whole for the next turn, and opens none (a command the user ran).
+    Waits,
+}
+
+/// Hands what was logged to the call at work, else to the next turn; `quiet`, for each, how it
+/// waits for that turn and whether it opens one. After the user's Stop, what would open a turn
+/// waits whole for their next message instead, as a command they ran does: no call takes it,
+/// and a turn that is ending (the one stopped) never gives it back nor drops it.
+fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[How]) {
     let Some(&(first, _)) = ranges.first() else {
         return;
     };
+    let held = inner.subchats.held.lock().contains(&chat.id);
     // Read before the chat's lock, as a user's message is (`chat::send`): their texts and images
     // are read from the disk.
     let (running, mut reader, call) = {
         let st = chat.st.lock();
-        (st.inbox.is_some(), st.reader, st.calls)
+        (st.inbox.is_some() && !held, st.reader, st.calls)
     };
     let says: Vec<alpaa_core::Say> = if running && chat.mem.whole(first) == first {
         // Allocated: one message each, handed to the call.
@@ -303,10 +392,17 @@ fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[bool]
             && says
                 .next()
                 .is_some_and(|say| st.inbox.as_ref().is_some_and(|i| i.send(say).is_ok()));
+        let how = match quiet.get(k).copied().unwrap_or(How::Opens) {
+            How::Opens if held => How::Waits,
+            how => how,
+        };
         if given {
             st.sent.push(range);
-        } else if quiet.get(k).copied().unwrap_or(false) {
+        } else if how == How::Quiet {
             // In the journal: the next turn reads it in its view.
+        } else if how == How::Waits {
+            // Whole with the next call, whatever starts it; it starts none itself.
+            st.carry.push(range);
         } else {
             // In the journal's order: a user's message logged meanwhile may wait already.
             let at = st.wait.partition_point(|r| r.0 < range.0);
@@ -315,25 +411,52 @@ fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[bool]
         }
     }
     drop(st);
-    // After the user's Stop, they wait for the user's next message rather than start a turn.
-    if waits && !inner.subchats.held.lock().contains(&chat.id) {
+    if waits {
         kick(inner, chat);
     }
 }
 
 /// At its opening, what an earlier run left in a conversation's mail: what its journal holds since
-/// the place written for it is done, the rest goes (at once: its quiet passed long ago).
+/// the place written for it is done, the rest goes (at once: its quiet passed long ago). A
+/// delivery of this run may be under way already (it found the conversation open before this):
+/// the places it wrote are its own, not an earlier run's, so the look waits for its end.
 pub(crate) fn recover(inner: &Arc<Inner>, chat: &Arc<Chat>) {
+    let id = &chat.id;
+    let mut delivering = inner.subchats.delivering.lock();
+    if let Some(look) = delivering.get_mut(id) {
+        *look = true;
+        return;
+    }
+    // Held through the look: a delivery that starts now waits for it (`deliver`).
+    let left = recover_now(inner, chat, None);
+    drop(delivering);
+    if left {
+        arm(inner, id, Duration::ZERO);
+    }
+}
+
+/// `recover`'s look, no delivery of this run under way: whether mail is left to deliver. The mail
+/// this run's last delivery logged at `own` stays to its wait for the journal's flush, which
+/// takes it out once the journal holds it for good.
+fn recover_now(inner: &Inner, chat: &Chat, own: Option<u64>) -> bool {
     let id = &chat.id;
     let mut left = false;
     {
         let mut convs = inner.convs.lock();
         if convs.get(id).is_none_or(|m| m.mail.is_empty()) {
-            return;
+            return false;
         }
         convs.update(id, |m| {
             m.mail.retain_mut(|x| match x.at {
-                Some(at) if logged_since(&chat.mem, at, &x.text) => false,
+                Some(at) if Some(at) == own && logged_since(&chat.mem, at, &x.text) => true,
+                Some(at) if logged_since(&chat.mem, at, &x.text) => {
+                    // Logged: a client's call whose command it ends, asked again here, runs
+                    // no more.
+                    if let Some(from) = x.from {
+                        inner.logged_calls.lock().add(from);
+                    }
+                    false
+                }
                 _ => {
                     x.at = None;
                     left = true;
@@ -342,9 +465,7 @@ pub(crate) fn recover(inner: &Arc<Inner>, chat: &Arc<Chat>) {
             });
         });
     }
-    if left {
-        arm(inner, id, Duration::ZERO);
-    }
+    left
 }
 
 /// Whether `text` was logged as a `work` message from `at` on.
@@ -367,3 +488,6 @@ fn logged_since(mem: &Memory, at: u64, text: &str) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests;

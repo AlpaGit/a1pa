@@ -1,7 +1,8 @@
 //! The track of the conversation shown's children (`alpaa_engine::subchats::track`): what each one
 //! does, as the dock's line, the palette and the track's dialog say it, and what the user does
 //! with them (open one, tidy the finished ones, stop all, detach one, go to the one that started
-//! it), a tidying and a detaching undone by Ctrl+Z.
+//! it), a tidying and a detaching undone by Ctrl+Z. Its CLI's own subagents follow the children
+//! in the dialog (`subagents`): Enter opens one's thread, read only.
 
 use alpaa_engine::conversations::Meta;
 use alpaa_engine::subchats::track::{self, Child, Facts, State};
@@ -115,31 +116,38 @@ impl<P: Port> App<P> {
         }
     }
 
-    /// The track's dialog, open on its first child; nothing without children.
+    /// The track's dialog, open on its first row; nothing without children or subagents.
     pub(crate) fn open_track(&mut self) {
-        let has = self
-            .current
-            .as_deref()
-            .is_some_and(|id| !track::children(&self.list, id).is_empty());
+        let has = self.current.as_deref().is_some_and(|id| {
+            !track::children(&self.list, id).is_empty() || !self.agents_shown(id).is_empty()
+        });
         if has {
             self.overlay = Some(super::overlay::Overlay::Track(TrackDialog { sel: 0 }));
         }
     }
 
-    /// A key in the track's dialog: the arrows move, Enter opens the child (its latest branch),
-    /// D detaches it, T tidies the finished ones, S stops them all, Escape closes.
+    /// A key in the track's dialog: the arrows move, Enter opens the child (its latest branch) or
+    /// the subagent's thread, D detaches a child, T tidies the finished ones, S stops them all,
+    /// Escape closes.
     pub(super) fn track_key(&mut self, k: crossterm::event::KeyEvent, ctrl: bool) {
         use crossterm::event::KeyCode;
         let Some(parent) = self.current.clone() else {
             self.overlay = None;
             return;
         };
-        // Owned: the rows' ids outlive the list's borrow while the dialog acts (a few).
-        let rows: Vec<(String, String)> = self
+        // Owned: the rows' ids outlive the list's borrow while the dialog acts (a few): a child's
+        // root and latest branch, then each subagent's call.
+        let mut rows: Vec<(String, String)> = self
             .track_of(&parent)
             .into_iter()
             .map(|(c, _)| (c.root.id.clone(), c.latest.id.clone()))
             .collect();
+        let children = rows.len();
+        rows.extend(
+            self.agents_shown(&parent)
+                .into_iter()
+                .map(|a| (String::new(), a.call.clone())),
+        );
         let Some(super::overlay::Overlay::Track(d)) = &mut self.overlay else {
             return;
         };
@@ -152,11 +160,19 @@ impl<P: Port> App<P> {
         match k.code {
             KeyCode::Up => d.sel = sel.saturating_sub(1),
             KeyCode::Down | KeyCode::Tab => d.sel = (sel + 1).min(rows.len() - 1),
+            KeyCode::Enter if sel >= children => {
+                // Moved: the row's call, the dialog closing.
+                let call = rows.swap_remove(sel).1;
+                self.open_agent(parent, call);
+            }
             KeyCode::Enter => {
                 self.overlay = None;
                 self.select(&rows[sel].1);
             }
-            KeyCode::Char('d' | 'D') if !ctrl => self.detach(rows[sel].0.clone()),
+            KeyCode::Char('d' | 'D') if !ctrl && sel < children => self.detach(rows[sel].0.clone()),
+            // On a subagent's row, D does nothing: never a letter typed in the composer under
+            // the dialog.
+            KeyCode::Char('d' | 'D') if !ctrl => {}
             KeyCode::Char('t' | 'T') if !ctrl => self.tidy_children(),
             KeyCode::Char('s' | 'S') if !ctrl => self.stop_children(),
             KeyCode::Esc => self.overlay = None,
@@ -175,7 +191,7 @@ impl<P: Port> App<P> {
             return;
         };
         let track = self.track_of(id);
-        if !track.is_empty() {
+        if !track.is_empty() || !self.agents_shown(id).is_empty() {
             out.push(Action::Track);
         }
         if track.iter().any(|(_, s)| *s == State::AtRest) {

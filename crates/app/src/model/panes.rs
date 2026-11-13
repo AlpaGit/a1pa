@@ -13,8 +13,13 @@ impl Model {
         // Copied: `current` is the active pane's conversation, read everywhere.
         self.current = self.panes.current().cloned();
         self.engine.keep_panes(self.panes.layout());
-        // What "Optimize the instructions" offers there, looked at again.
+        // What "Optimize the instructions" offers there, looked at again; its project's scripts
+        // too, for the palette (a few seconds apart at most for the same conversation).
         self.look_instructions(cx);
+        self.look_for_scripts(false, cx);
+        // Its folders' TEMP markers, looked at again (the engine leaves a folder alone a few
+        // seconds after its last look).
+        self.look_unfinished(self.current.as_deref());
         cx.emit(Change::Panes);
         cx.notify();
     }
@@ -64,9 +69,13 @@ impl Model {
         self.panes_changed(cx);
         // Copied: the event names the conversation.
         if let Some(id) = self.current.clone() {
-            // Looked at now: what ended there unseen is seen. The views that follow the one shown
-            // (the git panel, the list's mark) are told it is another.
+            // Looked at now: what ended there unseen is seen, a card waiting there counts its
+            // 1.5 s from here. The views that follow the one shown (the git panel, the list's
+            // mark) are told it is another.
             self.seen.looked(&id);
+            if let Some(t) = self.threads.get_mut(&id) {
+                t.asks.shown();
+            }
             cx.emit(Change::Thread(id));
         }
         cx.emit(Change::List);

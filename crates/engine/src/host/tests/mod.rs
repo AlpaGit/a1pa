@@ -5,6 +5,7 @@
 
 mod again;
 mod bounds;
+mod commands;
 mod losses;
 mod raw;
 mod shape;
@@ -39,6 +40,19 @@ fn data(dir: &Path) -> std::path::PathBuf {
     Paths::in_dir(dir).data
 }
 
+/// A window's claim on the folder, `WAIT` at most: the window knocks until the host lets the
+/// folder go, as it should, so a host that never does fails here rather than hangs.
+fn window_claim(dir: &Path) -> Claim {
+    let (tx, rx) = mpsc::channel();
+    // Owned: the thread that knocks keeps the folder's path.
+    let data = data(dir);
+    std::thread::spawn(move || {
+        let _ = tx.send(claim(&data, Who::Window));
+    });
+    rx.recv_timeout(WAIT)
+        .expect("the window took the folder in time")
+}
+
 /// What a front end got.
 struct Seen(Receiver<FrontEvent>);
 
@@ -48,10 +62,17 @@ impl Seen {
         loop {
             let left = end.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "never came: {what}");
-            if let Ok(ev) = self.0.recv_timeout(left)
-                && let Some(t) = f(&ev)
-            {
-                return t;
+            match self.0.recv_timeout(left) {
+                Ok(ev) => {
+                    if let Some(t) = f(&ev) {
+                        return t;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                // Never a loop that spins to the end of the wait.
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("the front end went before: {what}")
+                }
             }
         }
     }
@@ -247,7 +268,7 @@ fn a_window_starting_takes_over_from_a_terminal_host_with_a_turn_queued() {
     });
 
     // A window starts on the folder: the terminal lets it go.
-    let Claim::Host(seat) = claim(&data(dir.path()), Who::Window) else {
+    let Claim::Host(seat) = window_claim(dir.path()) else {
         panic!("the window must host");
     };
     let (engine, mut wrx) = Engine::start(options(dir.path(), 0)()).unwrap();
@@ -300,6 +321,25 @@ fn the_host_quitting_hands_over_to_a_client() {
     client.quit();
 }
 
+/// A host the user quits on purpose tells its clients so (a waiting command stops on it); one
+/// that just goes does not.
+#[test]
+fn a_host_the_user_quits_says_so_to_its_clients() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, _hev) = front(dir.path(), 0);
+    let (client, cev) = front(dir.path(), 0);
+    cev.link(LinkState::Connected);
+    host.quit_by_user();
+    cev.link(LinkState::Hosting);
+    assert!(client.host_quit_by_user());
+    let (other, oev) = front(dir.path(), 0);
+    oev.link(LinkState::Connected);
+    client.quit();
+    oev.link(LinkState::Hosting);
+    assert!(!other.host_quit_by_user());
+    other.quit();
+}
+
 #[test]
 fn a_host_of_another_build_is_told_then_replaced_once_it_goes() {
     let dir = tempfile::tempdir().unwrap();
@@ -333,6 +373,66 @@ fn a_host_of_another_build_is_told_then_replaced_once_it_goes() {
 }
 
 #[test]
+fn a_front_end_that_joins_sees_the_agents_list_until_the_turn_ends() {
+    use alpaa_core::{Todo, TodoState};
+    let mut mirror = hub::Mirror::default();
+    mirror.see(&EngineEvent::Todos {
+        id: "c1".into(),
+        todos: vec![Todo {
+            text: "Fix".into(),
+            state: TodoState::Doing,
+            doing: None,
+        }],
+    });
+    let told = mirror.catch_up();
+    assert!(
+        matches!(&told[..], [EngineEvent::Todos { todos, .. }] if todos.len() == 1),
+        "{told:?}"
+    );
+    mirror.see(&EngineEvent::Turn {
+        id: "c1".into(),
+        state: crate::TurnState::Idle,
+        began: None,
+    });
+    assert!(mirror.catch_up().is_empty(), "the list is the turn's");
+}
+
+/// One that joins sees the subagents that run (across turns: one in the background outlives its
+/// turn), and no longer one that ended.
+#[test]
+fn a_front_end_that_joins_sees_the_subagents_that_run() {
+    let mut mirror = hub::Mirror::default();
+    let agent = |call: &str, ended: Option<i64>| EngineEvent::CliAgent {
+        id: "c1".into(),
+        agent: crate::cli_agents::CliAgent {
+            call: call.into(),
+            what: "Run the tests".into(),
+            kind: String::new(),
+            started: 1,
+            ended,
+            ok: ended.is_some(),
+            background: true,
+            cli: "Codex".into(),
+        },
+    };
+    mirror.see(&agent("a1", None));
+    mirror.see(&agent("a2", None));
+    mirror.see(&EngineEvent::Turn {
+        id: "c1".into(),
+        state: crate::TurnState::Idle,
+        began: None,
+    });
+    mirror.see(&agent("a1", Some(2)));
+    let told = mirror.catch_up();
+    assert!(
+        matches!(&told[..], [EngineEvent::CliAgent { agent, .. }] if agent.call == "a2"),
+        "{told:?}"
+    );
+    mirror.see(&agent("a2", Some(3)));
+    assert!(mirror.catch_up().is_empty());
+}
+
+#[test]
 fn a_front_end_that_joins_sees_the_approvals_waiting() {
     use alpaa_core::{Approval, Decision, Need};
     let approval = |id: &str| Approval {
@@ -342,6 +442,7 @@ fn a_front_end_that_joins_sees_the_approvals_waiting() {
         what: "echo hi".into(),
         why: None,
         input: serde_json::Value::Null,
+        covers: Default::default(),
     };
     let mut mirror = hub::Mirror::default();
     for id in ["p1", "p2"] {

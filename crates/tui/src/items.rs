@@ -10,7 +10,7 @@ use alpaa_engine::Root;
 use alpaa_engine::activity::Activity;
 use alpaa_engine::conversations::Meta;
 use alpaa_engine::projects::Projects;
-use alpaa_engine::sections::{self, Choices, Grouping, Placed, Row, Section};
+use alpaa_engine::sections::{self, Choices, Grouping, Placed, Row, Section, Urgent};
 use chrono::NaiveDate;
 
 use crate::texts;
@@ -30,7 +30,9 @@ pub enum Item {
         first: u64,
         last: u64,
         seen: usize,
-        activity: Activity,
+        // Boxed: far larger than the other items' fields (its files, its images), and one per
+        // steps' line only.
+        activity: Box<Activity>,
         live: bool,
     },
     /// Another author: a subagent's report, an imported AI, a note.
@@ -75,21 +77,40 @@ pub fn items(roots: &BTreeMap<u64, Root>) -> Vec<Item> {
     for r in roots.values() {
         if matches!(r.kind, Kind::Tool | Kind::Echo) {
             flush(&mut open, &mut out);
+            let next_page = r.i > 0
+                && roots
+                    .get(&(r.i - 1))
+                    .is_some_and(|p| p.more && p.kind == r.kind);
+            // The result of a call made before a message the user sent during it (a message that
+            // answered its card, docs/CONNECTORS.md §6.3) stays with that call: its steps say
+            // how it ended, and no line of results alone follows the message.
+            if r.kind == Kind::Echo
+                && let Some(k) = answered_steps(&out)
+                && let Some(Item::Steps {
+                    last,
+                    seen,
+                    activity,
+                    ..
+                }) = out.get_mut(k)
+            {
+                *last = r.i;
+                if !next_page {
+                    *seen += 1;
+                    activity.result(&r.text);
+                }
+                continue;
+            }
             if !matches!(out.last(), Some(Item::Steps { .. })) {
                 out.push(Item::Steps {
                     first: r.i,
                     last: r.i,
                     seen: 0,
-                    activity: Activity::default(),
+                    activity: Box::default(),
                     live: false,
                 });
             }
             // The pages of one call (or result) are one: only its first page counts, and a
             // call's name and target come first in it.
-            let next_page = r.i > 0
-                && roots
-                    .get(&(r.i - 1))
-                    .is_some_and(|p| p.more && p.kind == r.kind);
             if let Some(Item::Steps { last, .. }) = out.last_mut() {
                 *last = r.i;
             }
@@ -122,6 +143,17 @@ pub fn items(roots: &BTreeMap<u64, Root>) -> Vec<Item> {
     }
     flush(&mut open, &mut out);
     out
+}
+
+/// The steps a result goes back to: the last item is a message of the user's, sent while the
+/// steps just before it still waited on results. None: the result starts or joins the last steps.
+fn answered_steps(out: &[Item]) -> Option<usize> {
+    let k = out
+        .iter()
+        .rposition(|it| !matches!(it, Item::User { .. }))?;
+    (k + 1 < out.len())
+        .then_some(k)
+        .filter(|&k| matches!(&out[k], Item::Steps { activity, .. } if activity.running() > 0))
 }
 
 /// The branches that grew from one conversation: the list shows one row per family, its most
@@ -192,15 +224,19 @@ pub enum Listed {
         open: bool,
     },
     /// A project: its key and the name shown, how many conversations it holds (none: pinned,
-    /// with nothing active), whether it is open, and how many of them wait for the user;
-    /// folded, the conversations it holds (each family's members), for its mark.
+    /// with nothing active), whether it is open, and the most pressing of what it holds.
     Project {
         key: PathBuf,
         name: String,
         count: usize,
         open: bool,
-        waiting: usize,
-        held: Vec<String>,
+        urgent: Option<Urgent>,
+    },
+    /// A project's "Show more": how many it hides, whether they show.
+    More {
+        key: PathBuf,
+        hidden: usize,
+        open: bool,
     },
 }
 
@@ -223,14 +259,23 @@ pub struct Layout<'a> {
     pub days: u32,
     pub now: i64,
     pub open: &'a HashMap<Section, bool>,
+    /// The projects whose "Show more" is open.
+    pub more: &'a std::collections::HashSet<PathBuf>,
 }
 
-/// Each family's project: the one of its latest member's first folder.
+/// Each family's project: the one of its latest member's first folder; in a working copy, the
+/// repository it was made from.
 pub fn projects_of(families: &[Family], projects: &Projects) -> Vec<Option<PathBuf>> {
     families
         .iter()
         // Owned: the placings borrow them while the families move on (a short path each).
-        .map(|f| Some(projects.of(f.latest.folders.first()?).to_path_buf()))
+        .map(|f| {
+            let folder = match f.latest.in_copy() {
+                Some(copy) => &copy.repo,
+                None => f.latest.folders.first()?,
+            };
+            Some(projects.of(folder).to_path_buf())
+        })
         .collect()
 }
 
@@ -246,10 +291,12 @@ pub fn listed(families: Vec<Family>, placed: &[Placed], layout: &Layout) -> Vec<
         .iter()
         .filter_map(|(key, s)| Some((key.as_path(), s.pinned?)))
         .collect();
+    let more = |key: &Path| layout.more.contains(key);
     let choices = Choices {
         section: &section,
         project: &project,
         pinned: &pinned,
+        more: &more,
     };
     let rows = sections::rows(placed, layout.grouping, layout.days, layout.now, &choices);
     // The families move into their rows: no copy (each row takes its family once).
@@ -269,27 +316,22 @@ pub fn listed(families: Vec<Family>, placed: &[Placed], layout: &Layout) -> Vec<
                 key,
                 count,
                 open,
-                waiting,
+                urgent,
+                ..
             } => Some(Listed::Project {
                 name: layout.projects.name(&key),
-                // Folded, the ids of what it holds, for its mark (open, its rows show them).
-                // Those families are never rows of their own then: still in their slots.
-                held: match open {
-                    true => Vec::new(),
-                    false => slots
-                        .iter()
-                        .zip(placed)
-                        .filter(|(_, p)| sections::held_by(p, &key, layout.days, layout.now))
-                        .filter_map(|(f, _)| f.as_ref())
-                        .flat_map(|f| f.members.iter().cloned())
-                        .collect(),
-                },
                 key,
                 count,
                 open,
-                waiting,
+                urgent,
             }),
-            Row::Family(k) => Some(Listed::Family(Box::new(slots.get_mut(k)?.take()?))),
+            Row::More { key, hidden, open } => Some(Listed::More { key, hidden, open }),
+            // A shared copy's line: the terminal keeps its rows together, its branch on the
+            // highlighted row's line.
+            Row::Copy { .. } => None,
+            Row::Family(k) | Row::InCopy(k) => {
+                Some(Listed::Family(Box::new(slots.get_mut(k)?.take()?)))
+            }
         })
         .collect()
 }

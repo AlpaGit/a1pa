@@ -36,6 +36,7 @@ pub(super) fn ends<P: Port>(app: &App<P>, id: &str, width: usize) -> Ends {
             app.approvals_waiting().saturating_sub(1),
             app.choice,
             reachable,
+            app.threads.get(id).is_some_and(|t| t.at_work()),
             width,
         )
     });
@@ -126,6 +127,10 @@ pub(super) fn notes_of(
             texts::smart_turned_off()
         };
         notes.push((at, quiet_linked("◇", line, width)));
+    }
+    // Under a window around a far message, what is said past it is not drawn.
+    if let Some(to) = t.loaded_to {
+        notes.retain(|(at, _)| *at < to);
     }
     notes.sort_by_key(|(at, _)| *at);
     notes

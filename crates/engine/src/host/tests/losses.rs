@@ -115,7 +115,7 @@ fn a_message_waiting_for_a_limit_survives_a_takeover() {
     };
     tev.engine("waiting at the limit", waits);
 
-    let Claim::Host(seat) = claim(&data(dir.path()), Who::Window) else {
+    let Claim::Host(seat) = window_claim(dir.path()) else {
         panic!("the window must host");
     };
     let (engine, mut wrx) = Engine::start(options(dir.path(), 0)()).unwrap();
@@ -197,11 +197,9 @@ fn a_message_asked_twice_is_logged_once() {
                 files: Vec::new(),
             },
         });
-        while let Some(line) = raw.line() {
-            if matches!(serde_json::from_str(&line), Ok(Out::Reply { n: 1, .. })) {
-                break;
-            }
-        }
+        raw.until("the answer to call 1", |line| {
+            matches!(serde_json::from_str(line), Ok(Out::Reply { n: 1, .. }))
+        });
     }
     hev.engine("the reply", reply_logged(&id));
     // A second message would have been logged by now.
@@ -444,12 +442,12 @@ fn a_message_sent_again_after_its_host_went_is_logged_once() {
     next.shutdown();
 }
 
-/// An edit and an account added, each asked again of the next host after its host went before
-/// answering: each takes effect once. The branch the first made is the one answered, the account
-/// it added is not added twice (failed on the code the review found: a second branch, a second
-/// account).
+/// An edit, a fresh start and an account added, each asked again of the next host after its host
+/// went before answering: each takes effect once. The branch or the conversation the first made
+/// is the one answered, the account it added is not added twice (failed on the code the review
+/// found: a second branch, a second account).
 #[test]
-fn an_edit_or_an_account_sent_again_takes_effect_once() {
+fn an_edit_an_account_or_a_fresh_start_sent_again_takes_effect_once() {
     use super::super::commands::{At, Command};
     let dir = tempfile::tempdir().unwrap();
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -509,6 +507,24 @@ fn an_edit_or_an_account_sent_again_takes_effect_once() {
         .filter(|m| m.parent.as_ref().is_some_and(|p| p.id == id))
         .count();
     assert_eq!(branches, 1);
+    // A fresh start sent again: the conversation it made is the one answered.
+    let fresh = || Command::fresh_start {
+        id: id.clone(),
+        brief: "Key points.".into(),
+    };
+    let first = run(fresh(), 3, None);
+    let again = run(fresh(), 3, Some(since));
+    assert!(first["id"].is_string(), "{first}");
+    assert_eq!(first["id"], again["id"], "the same fresh start answered");
+    let carried = engine
+        .inner
+        .convs
+        .lock()
+        .list()
+        .into_iter()
+        .filter(|m| m.carries_on.as_deref() == Some(id.as_str()))
+        .count();
+    assert_eq!(carried, 1);
     let add = || Command::add_account {
         kind: crate::config::ConnectorKind::AnthropicAccount,
         name: "Claude".into(),

@@ -46,6 +46,18 @@ export function cutTurnLine(text) {
   return null;
 }
 
+/** A note that opens a fresh start (`fresh::read_note`): the title it names (null: untitled) and
+ * the brief; null for any other note. */
+export function freshNote(text) {
+  // The engine's own words (`notes.fresh`): its head, what follows the title, the untitled name.
+  const [head, tail, untitled] = NOTES.fresh || [];
+  if (!head || !text.startsWith(head)) return null;
+  const at = text.indexOf(tail, head.length);
+  if (at < 0) return null;
+  const title = text.slice(head.length, at);
+  return { title: title === untitled ? null : title, brief: text.slice(at + tail.length) };
+}
+
 /** An element: `el("div.row", { onclick }, child, "text")`. */
 export function el(spec, attrs, ...kids) {
   const [tag, ...classes] = spec.split(".");
@@ -113,6 +125,7 @@ const PATHS = {
   eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   "message-square": '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  "git-branch": '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   "folder-open":
     '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
   "folder-minus":
@@ -139,6 +152,7 @@ const PATHS = {
   "corner-down-right": '<path d="m15 10 5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/>',
   terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
   monitor: '<rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
   asterisk: '<path d="M12 6v12"/><path d="M17.196 9 6.804 15"/><path d="m6.804 9 10.392 6"/>',
   "qr-code":
     '<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>',
@@ -183,6 +197,11 @@ export function tokens(n) {
   if (n < 1e6) return decimal(n / 1e3, 1) + " k";
   if (n < 1e9) return decimal(n / 1e6, 1) + " M";
   return decimal(n / 1e9, 1) + (language() === "fr" ? " Md" : " B");
+}
+
+/** A count, its thousands apart: `1 043` in French, `1,043` in English (`tally::said::count`). */
+export function count(n) {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, language() === "fr" ? " " : ",");
 }
 
 /** A size in bytes: `512 o`, `1,5 Ko` in French, `1.5 KB` in English (`tally::said::bytes`). */
@@ -311,6 +330,13 @@ export function effortInForce(connector, model, chosen) {
   // The PC says each model's default; without it, the engine's own rule: "medium", else the
   // middle level (the lower of two).
   return levels.find((l) => l.id === "medium") || levels[Math.floor((levels.length - 1) / 2)];
+}
+
+/** The effort level from which a model searches a conversation's memory on its own, as the PC
+ * lists it (`{ id, label }`); null when the PC knows of no such floor. */
+export function recallOf(connector, model) {
+  const m = lineOf(models[connector], model);
+  return (m && m.recall && effortsOf(connector, model).find((l) => l.id === m.recall)) || null;
 }
 
 /** A word with its first letter up ("Élevé"). */
@@ -513,4 +539,28 @@ export function debounce(fn, ms) {
 /** Whether the user asked the system for less motion. */
 export function reducedMotion() {
   return matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/** When a conversation last active at `updated` was, at its row's end (`sections::said::row_time`). */
+export function rowTime(updated, now) {
+  const minutes = Math.floor(Math.max(0, now - updated) / 60000);
+  // Nothing under a minute: the row reads as just now.
+  if (minutes < 1) return "";
+  if (minutes < 60) return t("ago_minutes").replace("{n}", minutes);
+  if (minutes < 1440) return t("ago_hours").replace("{n}", Math.floor(minutes / 60));
+  if (minutes < 10080) return t("ago_days").replace("{n}", Math.floor(minutes / 1440));
+  const d = new Date(updated);
+  return t("row_date").replace("{day}", d.getDate()).replace("{month}", t("analytics.month_" + d.getMonth()));
+}
+
+/** The same moment in a sentence, for the head of a conversation's sheet. */
+export function rowTimeSentence(updated, now) {
+  const compact = rowTime(updated, now);
+  if (!compact) return t("ago_now_prose");
+  return /^\d/.test(compact) ? t("ago_prose").replace("{ago}", compact) : compact;
+}
+
+/** The working copy a conversation works in: its record while its first folder is that copy. */
+export function inCopy(m) {
+  return m && m.copy && m.folders && m.folders[0] === m.copy.path ? m.copy : null;
 }

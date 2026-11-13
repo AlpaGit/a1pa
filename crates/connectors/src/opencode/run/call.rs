@@ -300,6 +300,8 @@ impl Call<'_> {
                     cache_read: n(&t["cache"]["read"]),
                     cache_write: n(&t["cache"]["write"]),
                     output: n(&t["output"]) + n(&t["reasoning"]),
+                    web_searches: 0,
+                    cache_write_long: 0,
                 }));
             }
             _ => {}

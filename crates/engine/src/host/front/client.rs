@@ -196,6 +196,10 @@ impl Link {
                 self.st.lock().grace = Some(Instant::now() + GRACE);
                 None
             }
+            Out::QuitByUser => {
+                self.st.lock().quit_by_user = true;
+                None
+            }
         }
     }
 

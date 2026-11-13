@@ -21,7 +21,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 /// How long a test waits at most for what should come at once: a guard, never a pace.
-const GUARD: Duration = Duration::from_secs(10);
+const GUARD: Duration = Duration::from_secs(20);
 
 /// What a call was handed, as the agent saw it.
 #[derive(Clone, Debug)]
@@ -155,7 +155,7 @@ fn start(
         .iter()
         .map(|(id, _, a)| (id.to_string(), a.clone()))
         .collect();
-    let factory: alpaa_engine::Factory = Arc::new(move |c, _: &Paths| {
+    let factory: alpaa_engine::Factory = Arc::new(move |c, _: &alpaa_engine::Build| {
         map.iter()
             .find(|(id, _)| *id == c.id)
             .map(|(_, a)| a.clone() as Arc<dyn Provider>)

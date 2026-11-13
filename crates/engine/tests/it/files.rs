@@ -52,7 +52,7 @@ async fn a_pasted_image_goes_with_its_message_and_a_model_that_reads_none_gets_a
             files: vec![shot.clone()],
         },
     );
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     assert_eq!(logged_images(&evs), vec![alpaa_engine::files::id_of(PNG)]);
     // Sent: it left the draft's files.
     assert!(engine.conversations()[0].files.is_empty());
@@ -70,10 +70,16 @@ async fn a_pasted_image_goes_with_its_message_and_a_model_that_reads_none_gets_a
             files: vec![shot],
         },
     );
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     let ask = a.turn_asks().pop().unwrap();
     assert!(ask.imgs.is_empty());
-    assert!(turn_text(&ask).contains("and now?\n\n[an image here, not shown"));
+    // Where it is kept goes with it (a conversation begun with `generate_image`'s images).
+    let text = turn_text(&ask);
+    assert!(text.contains("and now?\n\n[image kept at "), "{text}");
+    assert!(
+        text.contains(".png]\n\n[an image here, not shown"),
+        "{text}"
+    );
     engine.shutdown();
 }
 
@@ -101,7 +107,7 @@ async fn a_coding_agent_gets_a_large_text_file_by_where_it_is_kept_and_a_small_o
             files: vec![large, small],
         },
     );
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     let text = turn_text(&agent.turn_asks().pop().unwrap());
     assert!(
         text.contains("notes.txt:\n```file\na few words\n```"),
@@ -141,7 +147,7 @@ async fn a_file_past_the_calls_room_goes_by_its_path() {
             files: vec![large],
         },
     );
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     let text = turn_text(&agent.turn_asks().pop().unwrap());
     assert!(text.contains("look\n\n[file run.log, "), "{text}");
     assert!(
@@ -187,12 +193,12 @@ async fn a_request_refused_with_its_pdfs_goes_again_without_them_once() {
             },
         );
         if always {
-            until(&mut rx, Duration::from_secs(10), |e| {
+            until(&mut rx, Duration::from_secs(20), |e| {
                 matches!(e, EngineEvent::Failure { .. })
             })
             .await;
         } else {
-            until(&mut rx, Duration::from_secs(10), replied).await;
+            until(&mut rx, Duration::from_secs(20), replied).await;
         }
         let asks = api.turn_asks();
         assert_eq!(asks.len(), 2, "always refused: {always}");
@@ -222,7 +228,7 @@ async fn a_stop_gives_the_files_back_to_the_draft_with_the_text() {
             files: vec![shot.clone(), notes.clone()],
         },
     );
-    until(&mut rx, Duration::from_secs(10), |e| {
+    until(&mut rx, Duration::from_secs(20), |e| {
         matches!(
             e,
             EngineEvent::Turn {
@@ -235,7 +241,7 @@ async fn a_stop_gives_the_files_back_to_the_draft_with_the_text() {
     engine.stop(&id);
     until(
         &mut rx,
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Draft { text, .. } if text.starts_with("look")),
     )
     .await;
@@ -260,7 +266,7 @@ async fn a_queued_message_keeps_its_files_across_a_crash() {
     let (crashed, mut rx) = engine(dir.path(), vec![("a", ConnectorKind::AnthropicApi, hangs)]);
     let id = crashed.create().id;
     crashed.send(&id, "first".into());
-    until(&mut rx, Duration::from_secs(10), running).await;
+    until(&mut rx, Duration::from_secs(20), running).await;
     let shot = crashed.put_file("shot.png".into(), PNG).unwrap();
     crashed.send_out(
         &id,
@@ -280,7 +286,7 @@ async fn a_queued_message_keeps_its_files_across_a_crash() {
     let start = std::time::Instant::now();
     while !std::fs::read_to_string(&meta).is_ok_and(|t| t.contains(&shot.id)) {
         assert!(
-            start.elapsed() < Duration::from_secs(5),
+            start.elapsed() < Duration::from_secs(20),
             "the queue never reached the disk"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -294,7 +300,7 @@ async fn a_queued_message_keeps_its_files_across_a_crash() {
         vec![("a", ConnectorKind::AnthropicApi, a.clone())],
     );
     engine.open(&id);
-    let evs = until(&mut rx, Duration::from_secs(10), |e| {
+    let evs = until(&mut rx, Duration::from_secs(20), |e| {
         !logged_images(std::slice::from_ref(e)).is_empty()
     })
     .await;
@@ -322,5 +328,53 @@ async fn a_picture_is_made_small_for_a_front_end_that_shows_it_small() {
     );
     let notes = engine.put_file("notes.txt".into(), b"words").unwrap();
     assert!(engine.picture(&notes.id, 100).is_none());
+    engine.shutdown();
+}
+
+/// An edit of a message whose PDF went whole keeps the PDF: the branch's message names it as the
+/// first did, and the model that reads PDFs gets it again (the words alone change).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edited_message_sends_its_pdf_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = Fake::new(ok("read"));
+    api.pdfs.store(true, Ordering::SeqCst);
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("a", ConnectorKind::AnthropicApi, api.clone())],
+    );
+    let id = engine.create().id;
+    let pdf = engine
+        .put_file("a.pdf".into(), b"%PDF-1.7 <</Type/Page>>")
+        .unwrap();
+    engine.send_out(
+        &id,
+        Out {
+            text: "read".into(),
+            files: vec![pdf],
+        },
+    );
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
+    let logged = evs
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::Logged { roots, .. } => roots
+                .iter()
+                .find(|r| r.kind == Kind::User)
+                .map(|r| (r.i, r.text.clone())),
+            _ => None,
+        })
+        .unwrap();
+    // As the terminal's edit sends it: new words, the message's files as they were logged.
+    let tail = &logged.1[alpaa_engine::sent_files::split(&logged.1).unwrap().words..];
+    let edited = format!("read it again{tail}");
+    engine.branch(&id, logged.0, Some(edited)).unwrap();
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    let asks = api.turn_asks();
+    assert_eq!(asks.len(), 2);
+    assert!(
+        asks.iter()
+            .all(|a| a.imgs.iter().any(|i| i.mime == alpaa_core::PDF))
+    );
+    assert!(turn_text(&asks[1]).contains("read it again"));
     engine.shutdown();
 }

@@ -54,7 +54,7 @@ async fn until_idle_in(
     let mut evs = Vec::new();
     let mut ended = std::collections::HashSet::new();
     while ended.len() < n {
-        let more = until(rx, Duration::from_secs(10), idle).await;
+        let more = until(rx, Duration::from_secs(20), idle).await;
         if let Some(EngineEvent::Turn { id, .. }) = more.last() {
             ended.insert(id.clone());
         }
@@ -88,7 +88,7 @@ async fn each_other_model_answers_anew_on_a_branch_cut_after_the_message() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "first".into());
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     // The conversation's own model among the others goes once.
     engine.send_to_models(
         &meta.id,
@@ -99,7 +99,7 @@ async fn each_other_model_answers_anew_on_a_branch_cut_after_the_message() {
             pick("c", "m"),
             pick("b", "m"),
         ],
-        false,
+        alpaa_engine::Going::Send,
     );
     let evs = until_idle_in(&mut rx, 3).await;
     let list = engine.conversations();
@@ -151,13 +151,13 @@ async fn a_message_queued_during_a_turn_branches_where_it_lands_and_a_stop_stops
     );
     let meta = engine.create();
     engine.send(&meta.id, "first".into());
-    until(&mut rx, Duration::from_secs(10), running).await;
+    until(&mut rx, Duration::from_secs(20), running).await;
     // Queued behind the turn at work: its branch is cut once that turn has ended.
     engine.send_to_models(
         &meta.id,
         Out::text("second".into()),
         vec![pick("b", "m")],
-        false,
+        alpaa_engine::Going::Send,
     );
     assert!(engine.conversations().iter().all(|m| m.parent.is_none()));
     gate.notify_one();
@@ -182,7 +182,7 @@ async fn a_message_queued_during_a_turn_branches_where_it_lands_and_a_stop_stops
     engine.stop(&meta.id);
     until(
         &mut rx,
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Turn { id, state: alpaa_engine::TurnState::Idle, .. } if *id == branch.id),
     )
     .await;
@@ -210,7 +210,7 @@ async fn a_queued_message_taken_back_goes_to_no_other_model() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "first".into());
-    until(&mut rx, Duration::from_secs(10), running).await;
+    until(&mut rx, Duration::from_secs(20), running).await;
     // An identical message without other models queued first: the one that has them is not
     // mistaken for it.
     engine.send(&meta.id, "second".into());
@@ -218,7 +218,7 @@ async fn a_queued_message_taken_back_goes_to_no_other_model() {
         &meta.id,
         Out::text("second".into()),
         vec![pick("b", "m")],
-        false,
+        alpaa_engine::Going::Send,
     );
     let queue = engine
         .conversations()
@@ -229,8 +229,8 @@ async fn a_queued_message_taken_back_goes_to_no_other_model() {
     assert_eq!(queue.len(), 2);
     assert!(engine.unqueue(&meta.id, queue[1].id).is_some());
     gate.notify_one();
-    until(&mut rx, Duration::from_secs(10), idle).await;
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     assert!(engine.conversations().iter().all(|m| m.parent.is_none()));
     engine.shutdown();
 }

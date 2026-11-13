@@ -21,6 +21,9 @@ use crate::strings as s;
 pub enum StashNews {
     /// The draft was put aside: how to take it back.
     Put,
+    /// The draft was put aside for a command now in the field: how to take it back once the
+    /// field is empty again.
+    PutForCommand,
     /// Nothing is put aside: how to put a draft aside.
     Empty,
     /// One was thrown away from the list: the notice can bring it back.
@@ -42,15 +45,6 @@ pub fn stash_key() -> Option<String> {
     alpaa_ui::shown_keys("secondary-s").map(|k| alpaa_ui::shortcut_text(&k))
 }
 
-/// The draft put aside, after what the field holds (never over it).
-fn joined(field: &str, back: &str) -> String {
-    if field.trim().is_empty() {
-        back.to_string()
-    } else {
-        format!("{field}\n\n{back}")
-    }
-}
-
 impl Composer {
     /// Cmd/Ctrl+S: puts the draft aside and empties the field, or takes one back if it is empty.
     /// A message being edited is not a draft: it stays.
@@ -63,12 +57,23 @@ impl Composer {
             self.take_back(window, cx);
             return;
         }
+        self.put_aside(text, StashNews::Put, window, cx);
+    }
+
+    /// Puts draft `text` aside and empties the field; `news` is what the notice says of it.
+    pub(super) fn put_aside(
+        &mut self,
+        text: String,
+        news: StashNews,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.model.read(cx).engine.stash(text);
         self.held_back = None;
         self._held_until_pause = None;
         self.input.update(cx, |i, cx| i.set_text(String::new(), cx));
         self.save_draft(cx);
-        self.tell(StashNews::Put, window, cx);
+        self.tell(news, window, cx);
         cx.notify();
     }
 
@@ -85,6 +90,8 @@ impl Composer {
                 // One menu at a time above the field.
                 self.close_model_menus(window, cx);
                 self.close_mode_menu(window, cx);
+                self.recall = None;
+                self.goto = None;
                 self.stash_menu = Some(StashMenu { list, sel: 0 });
             }
         }
@@ -103,7 +110,8 @@ impl Composer {
         let Some(back) = self.model.read(cx).engine.unstash(at) else {
             return;
         };
-        let text = joined(&self.draft_text(cx), &back);
+        // After what the field holds, never over it: the rule every interface follows.
+        let text = alpaa_engine::history::joined(&self.draft_text(cx), &back);
         self.held_back = None;
         self._held_until_pause = None;
         self.show(text, cx);
@@ -254,18 +262,5 @@ impl Composer {
                 })
                 .into_any_element(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A draft taken back comes after what the field holds, never over it.
-    #[test]
-    fn a_draft_taken_back_keeps_the_field() {
-        assert_eq!(joined("", "mis de côté"), "mis de côté");
-        assert_eq!(joined("  \n", "mis de côté"), "mis de côté");
-        assert_eq!(joined("en cours", "mis de côté"), "en cours\n\nmis de côté");
     }
 }

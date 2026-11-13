@@ -13,11 +13,16 @@ fn all_open(_: &Path) -> bool {
     true
 }
 
+fn none_more(_: &Path) -> bool {
+    false
+}
+
 fn laid(families: &[Placed], grouping: Grouping) -> Vec<Row> {
     let choices = Choices {
         section: &none,
         project: &all_open,
         pinned: &[],
+        more: &none_more,
     };
     rows(families, grouping, 7, NOW, &choices)
 }
@@ -89,9 +94,18 @@ fn rooms_have_their_own_section() {
     let mut by_project = rooms.clone();
     by_project.push(Row::Family(0));
     assert_eq!(laid(&families, Grouping::Projects), by_project);
-    let mut flat = rooms;
-    flat.extend([heading(Section::Active, 1, true), Row::Family(0)]);
-    assert_eq!(laid(&families, Grouping::Flat), flat);
+    // By status, the rooms after the statuses; a pinned one goes by its status.
+    assert_eq!(
+        laid(&families, Grouping::Status),
+        vec![
+            heading(Section::Done, 2, true),
+            Row::Family(3),
+            Row::Family(0),
+            heading(Section::Rooms, 2, true),
+            Row::Family(2),
+            Row::Family(1),
+        ]
+    );
 }
 
 /// Projects hold their active conversations, each project by its latest activity, a working
@@ -129,14 +143,14 @@ fn conversations_go_under_their_project() {
                 key: site.into(),
                 count: 1,
                 open: true,
-                waiting: 0
+                urgent: Some(Urgent::Working),
             },
             Row::Family(1),
             Row::Project {
                 key: app.into(),
                 count: 2,
                 open: true,
-                waiting: 1
+                urgent: Some(Urgent::Waiting),
             },
             Row::Family(0),
             Row::Family(3),
@@ -151,6 +165,7 @@ fn conversations_go_under_their_project() {
         section: &none,
         project: &closed,
         pinned: &[],
+        more: &none_more,
     };
     let rows = rows(&families, Grouping::Projects, 7, NOW, &choices);
     let k = rows
@@ -166,11 +181,6 @@ fn conversations_go_under_their_project() {
         }
     ));
     assert_eq!(rows[k + 1], heading(Section::Conversations, 1, true));
-    // What it holds, for its mark: its active and working ones, not the snoozed one.
-    let held: Vec<usize> = (0..families.len())
-        .filter(|&k| held_by(&families[k], app, 7, NOW))
-        .collect();
-    assert_eq!(held, [0, 3]);
 }
 
 /// A pinned project comes first, before one more recently active; a pinned project with nothing
@@ -200,13 +210,14 @@ fn pinned_projects_come_first_and_stay() {
         key: key.into(),
         count,
         open: true,
-        waiting: 0,
+        urgent: None,
     };
     let pinned = [(app, 1), (old, 2)];
     let choices = Choices {
         section: &none,
         project: &all_open,
         pinned: &pinned,
+        more: &none_more,
     };
     assert_eq!(
         rows(&families, Grouping::Projects, 7, NOW, &choices),
@@ -228,10 +239,11 @@ fn pinned_projects_come_first_and_stay() {
     assert_eq!(rows[0], heading(Section::Projects, 2, true));
 }
 
-/// Flat: Pinned, Active, Working folded, Snoozed, Settled; a snoozed conversation that waits
-/// for the user comes back early, one past its time is back; settled by hand stays settled.
+/// By status: what needs the user, what failed, what ended unseen, what works, the rest, each
+/// with its pinned first; a snoozed conversation that waits for the user comes back early, one
+/// past its time is back; settled by hand stays settled.
 #[test]
-fn the_flat_list_has_the_working_and_waiting_sections() {
+fn the_list_by_status_has_its_sections() {
     let families = [
         at(NOW - DAY),
         Placed {
@@ -255,24 +267,151 @@ fn the_flat_list_has_the_working_and_waiting_sections() {
             snoozed: Some(NOW + 2 * DAY),
             ..at(NOW)
         },
+        Placed {
+            failed_unseen: true,
+            ..at(NOW - 4 * DAY)
+        },
+        Placed {
+            done_unseen: true,
+            ..at(NOW - 5 * DAY)
+        },
+        Placed {
+            pinned: Some(1),
+            ..at(NOW - 6 * DAY)
+        },
+        Placed {
+            working: true,
+            done_unseen: true,
+            ..at(NOW - 7 * 3_600_000)
+        },
     ];
     assert_eq!(
-        laid(&families, Grouping::Flat),
+        laid(&families, Grouping::Status),
         vec![
-            heading(Section::Active, 3, true),
+            heading(Section::Yours, 1, true),
+            Row::Family(2),
+            heading(Section::Failed, 1, true),
+            Row::Family(6),
+            heading(Section::Review, 1, true),
+            Row::Family(7),
+            heading(Section::Working, 2, true),
+            Row::Family(1),
+            Row::Family(9),
+            heading(Section::Done, 3, true),
+            Row::Family(8),
             Row::Family(0),
             Row::Family(3),
-            Row::Family(2),
-            heading(Section::Working, 1, false),
             heading(Section::Snoozed, 1, false),
             heading(Section::Settled, 1, false),
         ]
     );
 }
 
-/// What waits for the user is never out of sight: not among the working ones folded, nor
-/// settled; what works is never settled for its inactivity; one brought back from the settled
-/// ones counts its inactivity from then.
+/// A project shows its latest conversations, then only those still to see and the one shown,
+/// "Show more" saying how many it hides; open, it shows them all, then "Show less". Those
+/// sharing a working copy come together under the copy's line.
+#[test]
+fn a_long_project_shows_more_on_demand_and_groups_a_shared_copy() {
+    let (app, copy) = (Path::new("C:/work/app"), Path::new("C:/data/copies/calm"));
+    let mut families: Vec<Placed> = (0..10)
+        .map(|k| Placed {
+            project: Some(app),
+            ..at(NOW - (k + 1) * 60_000)
+        })
+        .collect();
+    families[8].working = true;
+    families[9].shown = true;
+    let project = |count, urgent| Row::Project {
+        key: app.into(),
+        count,
+        open: true,
+        urgent,
+    };
+    let mut folded = vec![
+        heading(Section::Projects, 1, true),
+        project(10, Some(Urgent::Working)),
+    ];
+    folded.extend((0..7).map(Row::Family));
+    folded.extend([
+        Row::Family(8),
+        Row::Family(9),
+        Row::More {
+            key: app.into(),
+            hidden: 1,
+            open: false,
+        },
+    ]);
+    assert_eq!(laid(&families, Grouping::Projects), folded);
+    let open_more = |_: &Path| true;
+    let choices = Choices {
+        section: &none,
+        project: &all_open,
+        pinned: &[],
+        more: &open_more,
+    };
+    // Open: its button stays where it was, the row it showed comes after it.
+    let rows_open = rows(&families, Grouping::Projects, 7, NOW, &choices);
+    assert_eq!(rows_open.len(), 2 + 10 + 1);
+    assert_eq!(
+        rows_open[rows_open.len() - 2..],
+        [
+            Row::More {
+                key: app.into(),
+                hidden: 1,
+                open: true,
+            },
+            Row::Family(7)
+        ]
+    );
+    // Two of the first three share a copy: its line where the first comes, both under it.
+    families[1].copy = Some(copy);
+    families[2].copy = Some(copy);
+    assert_eq!(
+        laid(&families[..3], Grouping::Projects),
+        vec![
+            heading(Section::Projects, 1, true),
+            project(3, None),
+            Row::Family(0),
+            Row::Copy {
+                copy: copy.into(),
+                count: 2,
+            },
+            Row::InCopy(1),
+            Row::InCopy(2),
+        ]
+    );
+}
+
+/// When a row was last active, compact, then its date past a week; in a sentence for a card.
+#[test]
+fn a_rows_time_reads_compact_then_as_its_date() {
+    crate::lang::set(crate::lang::Lang::En);
+    let min = 60_000;
+    assert_eq!(said::row_time(NOW - 20_000, NOW), "");
+    assert_eq!(said::row_time(NOW - 5 * min, NOW), "5m");
+    assert_eq!(said::row_time(NOW - 3 * 60 * min, NOW), "3h");
+    assert_eq!(said::row_time(NOW - 2 * DAY, NOW), "2d");
+    assert!(
+        said::row_time(NOW - 9 * DAY, NOW)
+            .chars()
+            .any(|c| c.is_ascii_alphabetic())
+    );
+    assert_eq!(said::row_time_sentence(NOW - 5 * min, NOW), "5m ago");
+    assert_eq!(said::row_time_sentence(NOW, NOW), "just now");
+    // A date says itself, without "ago", in either language.
+    crate::lang::set(crate::lang::Lang::Fr);
+    let date = said::row_time(NOW - 9 * DAY, NOW);
+    assert!(
+        date.chars().next().is_some_and(|c| c.is_ascii_digit()),
+        "{date}"
+    );
+    assert_eq!(said::row_time_sentence(NOW - 9 * DAY, NOW), date);
+    assert_eq!(said::row_time_sentence(NOW - 5 * min, NOW), "il y a 5 min");
+    crate::lang::set(crate::lang::Lang::En);
+}
+
+/// What waits for the user is never out of sight: not settled; what works is never settled for
+/// its inactivity; one brought back from the settled ones counts its inactivity from then.
 #[test]
 fn what_waits_or_works_stays_in_sight() {
     let families = [
@@ -297,13 +436,15 @@ fn what_waits_or_works_stays_in_sight() {
         at(NOW - 30 * DAY),
     ];
     assert_eq!(
-        laid(&families, Grouping::Flat),
+        laid(&families, Grouping::Status),
         vec![
-            heading(Section::Active, 3, true),
+            heading(Section::Yours, 2, true),
             Row::Family(0),
             Row::Family(2),
+            heading(Section::Working, 1, true),
+            Row::Family(1),
+            heading(Section::Done, 1, true),
             Row::Family(3),
-            heading(Section::Working, 1, false),
             heading(Section::Settled, 1, false),
         ]
     );

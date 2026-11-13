@@ -449,6 +449,11 @@ pub fn analytics<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, a: &Analytics
         left.spans.extend(right.spans);
         lines.push((Some(k), left));
     }
+    lines.extend(
+        super::reviews::period(&data.reviews, w)
+            .into_iter()
+            .map(|l| (None, l)),
+    );
     finish(f, area, lines, a.sel)
 }
 

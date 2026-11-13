@@ -25,6 +25,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A menu opens: a row's card goes.
+        self.side_card = None;
         if let Some(open) = self.row_menu.take() {
             open.menu.close(window, cx);
         }
@@ -139,6 +141,55 @@ impl Workspace {
                     .into(),
             );
         }
+        // Copied: the item's handler owns the id it starts fresh from, and its own handle.
+        let (fresh_id, w7) = (rename_id.clone(), cx.entity().downgrade());
+        // A fresh start from a conversation that holds something (as far as this window knows)
+        // and is no room.
+        let model = self.model.read(cx);
+        let count = model.threads.get(&fresh_id).and_then(|t| t.count);
+        let fresh = model
+            .meta(&fresh_id)
+            .is_some_and(|m| alpaa_engine::fresh::offered(m, count));
+        if fresh {
+            entries.push(
+                MenuItem::new(alpaa_engine::fresh::said::fresh_action())
+                    .icon(IconName::MessageSquarePlus)
+                    .on_select(move |window, cx| {
+                        w7.update(cx, |_, cx| {
+                            // Once the menu is closed (it runs this item): the conversation shown,
+                            // then its brief's dialog, which takes the focus.
+                            let id = fresh_id.clone();
+                            cx.defer_in(window, move |this, window, cx| {
+                                this.select(&id, window, cx);
+                                this.open_fresh(window, cx);
+                            });
+                        })
+                        .ok();
+                    })
+                    .into(),
+            );
+        }
+        // Copied: the item's handler owns the id it exports, and its own handle.
+        let (export_id, w8) = (rename_id.clone(), cx.entity().downgrade());
+        entries.push(
+            MenuItem::new(alpaa_engine::export::said::export_action())
+                .icon(IconName::Download)
+                .on_select(move |window, cx| {
+                    w8.update(cx, |_, cx| {
+                        // Once the menu is closed: the conversation shown, then its dialog,
+                        // which takes the focus.
+                        let id = export_id.clone();
+                        cx.defer_in(window, move |this, window, cx| {
+                            this.select(&id, window, cx);
+                            // Opened for this conversation, whatever was open (never toggled shut).
+                            this.close_export();
+                            this.open_export(window, cx);
+                        });
+                    })
+                    .ok();
+                })
+                .into(),
+        );
         entries.extend([
             MenuItem::new(s::rename())
                 .icon(IconName::Pencil)

@@ -26,15 +26,21 @@ fn options(dir: &std::path::Path) -> impl Fn() -> Options + Send + Sync + 'stati
     }
 }
 
-/// Feeds the app what comes (and its timers) until `done`, 20 s at most.
-fn drive(app: &mut App<FrontPort>, rx: &Receiver<Msg>, done: impl Fn(&App<FrontPort>) -> bool) {
+/// Feeds the app what comes (and its timers, on a clock `ahead` of the real one) until `done`,
+/// 20 s at most.
+fn drive(
+    app: &mut App<FrontPort>,
+    rx: &Receiver<Msg>,
+    ahead: Duration,
+    done: impl Fn(&App<FrontPort>) -> bool,
+) {
     let start = Instant::now();
     while !done(app) {
         assert!(start.elapsed() < Duration::from_secs(20), "never came");
         if let Ok(msg) = rx.recv_timeout(Duration::from_millis(20)) {
             app.handle(msg);
         }
-        app.tick(Instant::now());
+        app.tick(Instant::now() + ahead);
     }
 }
 
@@ -106,7 +112,7 @@ fn the_terminal_writes_through_the_host_and_both_see_it() {
         KeyCode::Enter,
         KeyModifiers::NONE,
     )));
-    drive(&mut app, &rx, |a| {
+    drive(&mut app, &rx, Duration::ZERO, |a| {
         a.thread()
             .is_some_and(|t| t.items.iter().any(|i| matches!(i, Item::Agent { .. })))
     });
@@ -133,9 +139,10 @@ fn the_terminal_writes_through_the_host_and_both_see_it() {
             .any(|l| l.contains("module de synchronisation"))
     );
 
-    // The host's front end types a draft there: the terminal's composer, empty, takes it in.
+    // The host's front end types a draft there: the terminal's composer, empty, takes it in
+    // once the user paused (the pause told by the clock the app is given, not waited out).
     host.set_draft(id.clone(), "typed in the window".into());
-    drive(&mut app, &rx, |a| {
+    drive(&mut app, &rx, alpaa_tui::app::TYPING, |a| {
         a.composer()
             .is_some_and(|c| c.text == "typed in the window")
     });

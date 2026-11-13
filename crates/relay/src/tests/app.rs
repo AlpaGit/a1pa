@@ -1,8 +1,7 @@
 //! The web app's bundles served by the relay (docs/MOBILE.md §2.1): content-addressed paths,
 //! media types, tags and 304s, the policy, and nothing outside a checked bundle.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::Path;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -11,27 +10,7 @@ use crate::app;
 use crate::client::app_on_relay;
 
 /// A folder of its own under the system's temporary one, removed when dropped.
-struct Folder(PathBuf);
-
-impl Folder {
-    fn new() -> Folder {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "a1pa-relay-app-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Folder(dir)
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+type Folder = tempfile::TempDir;
 
 const FILES: [(&str, &[u8]); 4] = [
     ("index.html", b"<!doctype html><title>a1pa</title>"),
@@ -86,14 +65,14 @@ async fn get(relay: &TestRelay, path: &str, extra: &str) -> Answer {
 
 async fn relay_on(folder: &Folder) -> TestRelay {
     let mut c = config();
-    c.app_dir = Some(folder.0.clone());
+    c.app_dir = Some(folder.path().to_path_buf());
     TestRelay::start(c).await
 }
 
 #[tokio::test]
 async fn a_bundle_is_served_at_its_address_with_its_types_and_tags() {
-    let folder = Folder::new();
-    let id = write_bundle(&folder.0, &FILES);
+    let folder = tempfile::tempdir().unwrap();
+    let id = write_bundle(folder.path(), &FILES);
     let mut relay = relay_on(&folder).await;
 
     let page = get(&relay, &format!("/app/{id}/"), "").await;
@@ -158,14 +137,14 @@ async fn a_bundle_is_served_at_its_address_with_its_types_and_tags() {
 
 #[tokio::test]
 async fn nothing_outside_a_checked_bundle_is_served() {
-    let folder = Folder::new();
-    let id = write_bundle(&folder.0, &FILES);
+    let folder = tempfile::tempdir().unwrap();
+    let id = write_bundle(folder.path(), &FILES);
     // A file in the folder that the manifest does not list, and one beside the folders.
-    std::fs::write(folder.0.join(&id).join("extra.js"), b"x").unwrap();
-    std::fs::write(folder.0.join("secret.txt"), b"x").unwrap();
+    std::fs::write(folder.path().join(&id).join("extra.js"), b"x").unwrap();
+    std::fs::write(folder.path().join("secret.txt"), b"x").unwrap();
     // A bundle whose file was changed after the fact.
-    let other = write_bundle(&folder.0, &[("app.js", b"one")]);
-    std::fs::write(folder.0.join(&other).join("app.js"), b"two").unwrap();
+    let other = write_bundle(folder.path(), &[("app.js", b"one")]);
+    std::fs::write(folder.path().join(&other).join("app.js"), b"two").unwrap();
     let mut relay = relay_on(&folder).await;
 
     let unknown = "AAAAAAAAAAAAAAAAAAAAAA";
@@ -201,15 +180,15 @@ async fn nothing_outside_a_checked_bundle_is_served() {
 
 #[tokio::test]
 async fn the_pc_learns_whether_the_relay_has_its_bundle() {
-    let folder = Folder::new();
-    let id = write_bundle(&folder.0, &FILES);
+    let folder = tempfile::tempdir().unwrap();
+    let id = write_bundle(folder.path(), &FILES);
     let mut relay = relay_on(&folder).await;
     let wait = std::time::Duration::from_secs(5);
     assert_eq!(app_on_relay(&relay.url, &id, wait).await, Ok(true));
     let missing = "AAAAAAAAAAAAAAAAAAAAAA";
     assert_eq!(app_on_relay(&relay.url, missing, wait).await, Ok(false));
     // A bundle deployed while the relay runs is found at once.
-    let later = write_bundle(&folder.0, &[("app.js", b"later")]);
+    let later = write_bundle(folder.path(), &[("app.js", b"later")]);
     assert_eq!(app_on_relay(&relay.url, &later, wait).await, Ok(true));
     assert!(app_on_relay("nope://x", &id, wait).await.is_err());
     relay.stop().await;

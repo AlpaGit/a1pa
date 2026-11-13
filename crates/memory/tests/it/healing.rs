@@ -56,14 +56,17 @@ fn long(k: u64) -> NewMsg {
 async fn idle(mem: &Memory) {
     let start = Instant::now();
     loop {
-        let s = mem.snapshot();
-        if s.building == 0 && s.waiting == 0 {
-            return;
+        // The cheap look first: a snapshot copies every line of the view, under the lock the
+        // builders take, and a look that spins on it slows them down.
+        if mem.idle() {
+            let s = mem.snapshot();
+            if s.building == 0 && s.waiting == 0 {
+                return;
+            }
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "still building: {s:?}"
-        );
+        if start.elapsed() >= Duration::from_secs(20) {
+            panic!("still building: {:?}", mem.snapshot());
+        }
         // A timer would round each look up to the system tick (about 16 ms on Windows).
         tokio::task::yield_now().await;
     }
@@ -242,6 +245,20 @@ async fn close_frees_the_folder_at_once_even_with_a_call_that_hangs() {
         .await
         .expect("close waits for no hanging call");
     // The handle still lives, the folder is free.
+    let again = Memory::open(dir.path(), Arc::new(Quick)).unwrap();
+    assert_eq!(again.count(), 1);
+    assert!(matches!(mem.push(vec![long(1)]), Err(StoreError::Closed)));
+    again.close().await;
+}
+
+/// Let go on the caller's thread (a test's engine dropped), a call under way: the folder is free
+/// on the spot, and a later write fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn let_go_frees_the_folder_on_the_spot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mem = Memory::open(dir.path(), Arc::new(Hang)).unwrap();
+    mem.push(vec![long(0)]).unwrap();
+    mem.let_go();
     let again = Memory::open(dir.path(), Arc::new(Quick)).unwrap();
     assert_eq!(again.count(), 1);
     assert!(matches!(mem.push(vec![long(1)]), Err(StoreError::Closed)));

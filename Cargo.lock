@@ -117,6 +117,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 name = "app"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "chrono",
  "core",
  "embed-resource",
@@ -125,10 +126,12 @@ dependencies = [
  "image",
  "memory",
  "raw-window-handle",
- "tempfile",
+ "testdir",
  "tokio",
  "tracing",
  "ui",
+ "x11rb",
+ "zbus",
 ]
 
 [[package]]
@@ -1114,6 +1117,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "testdir",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -1902,9 +1906,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
+ "testdir",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "tokio-util",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
@@ -2470,7 +2475,7 @@ dependencies = [
 name = "git"
 version = "0.1.0"
 dependencies = [
- "tempfile",
+ "testdir",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -3779,7 +3784,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
- "tempfile",
+ "testdir",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -5320,6 +5325,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "testdir",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -6523,6 +6529,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "testdir"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6975,7 +6988,7 @@ dependencies = [
  "pulldown-cmark",
  "ratatui",
  "serde_json",
- "tempfile",
+ "testdir",
  "tracing",
  "unicode-segmentation",
  "unicode-width",

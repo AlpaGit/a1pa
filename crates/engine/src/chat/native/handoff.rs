@@ -236,14 +236,24 @@ pub(crate) fn select(newest: Vec<Said>, first: Option<Said>, budget: usize) -> V
     chosen
 }
 
-/// The handoff of the messages in `[from, end)` (the chat before what the session is sent now)
-/// within `budget` bytes; empty if there are none. `resumed`: the session took part in the
-/// chat before these (they came while it was away), else it is new.
-pub(crate) fn handoff(mem: &Memory, from: u64, end: u64, budget: usize, resumed: bool) -> String {
+/// Who reads a handoff (a tag: copied freely).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reader {
+    /// A session of an agent, which has the recall tool. `resumed`: it took part in the chat
+    /// before these messages (they came while it was away), else it is new.
+    Session { resumed: bool },
+    /// A call with no tool (a side question, a fresh start's brief, a goal's review): its head
+    /// names no tool it lacks.
+    Aside,
+}
+
+/// The handoff of the messages in `[from, end)` (the chat before what the call is sent now)
+/// within `budget` bytes, for `reader`; empty if there are none.
+pub(crate) fn handoff(mem: &Memory, from: u64, end: u64, budget: usize, reader: Reader) -> String {
     if end <= from {
         return String::new();
     }
-    let head = head(from, end, resumed);
+    let head = head(from, end, reader);
     // Each excerpt counts the mark before it; one more may close the handoff.
     let room = budget.saturating_sub(head.len() + MARK);
     let candidates = newest(mem, from, end, SCAN, READ * budget as u64, budget as u64);
@@ -252,13 +262,25 @@ pub(crate) fn handoff(mem: &Memory, from: u64, end: u64, budget: usize, resumed:
 }
 
 /// What a handoff starts with.
-fn head(from: u64, end: u64, resumed: bool) -> String {
+fn head(from: u64, end: u64, reader: Reader) -> String {
     let last = end - 1;
     // Allocated: the handoff's opening line, then its head, once per handoff.
-    let what = if resumed {
-        format!("Messages {from} to {last} of this chat came since this session last took part.")
-    } else {
-        format!("This chat began before this session: messages {from} to {last} came first.")
+    let what = match reader {
+        Reader::Session { resumed: true } => {
+            format!(
+                "Messages {from} to {last} of this chat came since this session last took part."
+            )
+        }
+        Reader::Session { resumed: false } => {
+            format!("This chat began before this session: messages {from} to {last} came first.")
+        }
+        // No tool reads the others: none is named.
+        Reader::Aside => {
+            return format!(
+                "Messages {from} to {last} of this chat came first. Some of them follow, whole, \
+                 oldest first.\n\n"
+            );
+        }
     };
     format!(
         "{what} Some of them follow, whole, oldest first; the recall tool reads any of them word \

@@ -1,14 +1,14 @@
 //! What the Analytics page shows, from the tally: every day of the year shown (the grid and
 //! the chart), and for the chosen period its totals by model and connector, the conversations
 //! that consumed most (or whose agents built and tested the longest), what turns, Smart-Compact
-//! summaries and the rest each took, and where the agents' time went, each conversation's own
-//! share too, as the engine counted them (`timing`).
+//! summaries and the rest each took, where the agents' time went, each conversation's own
+//! share too, as the engine counted them (`timing`), and the reviews a1pa started (`reviews`).
 
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{DayNo, Purpose, Share, Tally, Tokens, month_of, month_start, weekday};
+use super::{DayNo, Purpose, Reviews, Share, Tally, Tokens, month_of, month_start, weekday};
 use crate::timing::{Part, Rank, Times};
 
 /// How many conversations the ranking lists.
@@ -74,6 +74,9 @@ pub struct Analytics {
     /// The agents' time in the period, by part (`timing`).
     #[serde(default)]
     pub time: Times,
+    /// The reviews a1pa started in the period, their findings, those taken up.
+    #[serde(default)]
+    pub reviews: Reviews,
 }
 
 /// The first day the grid of the year shows: the Monday 52 weeks before this week's, or the one
@@ -161,6 +164,7 @@ impl Tally {
         for d in &days {
             if (from..=to).contains(&d.day) {
                 out.time.add_all(d.time);
+                out.reviews.add(d.reviews);
                 for (name, t) in &d.convs {
                     times.entry(d.named(*name)).or_default().add_all(*t);
                 }

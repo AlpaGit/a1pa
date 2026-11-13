@@ -184,7 +184,7 @@ async fn answer(
             },
         ),
     };
-    aside(inner, id, turn, &settling, &|said| {
+    aside(inner, id, turn, History::Handoff, &settling, &|said| {
         let Some(text) = said else {
             // A new attempt starts over: what the failed one wrote goes.
             *told.lock() = None;
@@ -220,15 +220,40 @@ async fn answer(
     .map_err(Some)
 }
 
+/// How much of the history a call aside reads with Smart-Compact off, where no view holds it
+/// (a tag: copied freely).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum History {
+    /// The handoff's budget of the settings, as a new session gets it: a side question.
+    Handoff,
+    /// As much as half the model's window holds, up to the handoff's largest and never less
+    /// than the settings say: a fresh start's brief, drawn from the whole chat.
+    Widest,
+}
+
+/// The bytes of history `History::Widest` reads, the settings' `budget` at least, for a model
+/// of `context` tokens (0: not told, a small window counted).
+pub(super) fn widest(budget: usize, context: u64) -> usize {
+    let context = match context {
+        0 => alpaa_connectors::UNKNOWN_CONTEXT,
+        c => c,
+    };
+    let half = context.saturating_mul(crate::chat::fit::TOKEN_BYTES) / 2;
+    let half = usize::try_from(half).unwrap_or(usize::MAX);
+    budget.max(half.min(crate::chat::native::HANDOFF_MAX))
+}
+
 /// A call of a turn of the hidden branch at the end of conversation `id` (docs/MEMORY.md §8
 /// bis), with `turn` as its messages (after `HEAD`): the conversation's model at its speed, the
 /// same system prompt and view, no tool, nothing logged. `settling` hears when it starts
 /// waiting for the summaries (true) and stops (false); `send` hears the text as it streams (None:
-/// a new attempt starts over). A side question, and the brief of a fresh start (`fresh`).
+/// a new attempt starts over). A side question, and the brief of a fresh start (`fresh`), which
+/// reads the `history` it asks for when Smart-Compact is off.
 pub(crate) async fn aside(
     inner: &Arc<Inner>,
     id: &str,
     turn: String,
+    history: History,
     settling: &impl Fn(bool),
     send: &impl Fn(Option<&str>),
 ) -> Result<String, SideFailure> {
@@ -243,7 +268,8 @@ pub(crate) async fn aside(
         return Err(SideFailure::Down);
     };
     let end = chat.mem.count();
-    let (system, context) = if inner.compacts(id) {
+    let smart = inner.compacts(id);
+    let (system, context) = if smart {
         // What the conversation holds, summarized as a turn would read it; not waited on long.
         let mut settle = Box::pin(chat.mem.settle(end));
         if futures::FutureExt::now_or_never(&mut settle).is_none() {
@@ -272,7 +298,12 @@ pub(crate) async fn aside(
             let config = inner.config.read();
             (config.rules.as_str().into(), config.handoff())
         };
-        let text = crate::chat::native::handoff(&chat.mem, 0, end, budget, false);
+        let budget = match history {
+            History::Handoff => budget,
+            History::Widest => widest(budget, provider.caps(&pick.model).context),
+        };
+        let reader = crate::chat::native::Reader::Aside;
+        let text = crate::chat::native::handoff(&chat.mem, 0, end, budget, reader);
         // The call's blocks, the handoff the only one (none when the conversation is empty).
         let blocks = if text.is_empty() {
             Vec::new()
@@ -287,7 +318,7 @@ pub(crate) async fn aside(
     spread.add(Part::System, system.len());
     spread.add_view(&context);
     // Allocated: the turn's state, once per question.
-    let state = crate::coding::state(None);
+    let state = crate::coding::state(None, smart);
     spread.add(Part::State, state.len());
     spread.add(Part::Messages, turn.len());
     let ask = call(pick, system, context, state, turn);

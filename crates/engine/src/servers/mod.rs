@@ -136,6 +136,8 @@ pub(crate) fn config(c: &ConnectorConfig) -> ServerConfig {
         api: ApiConfig {
             key: c.key.clone().unwrap_or_default(),
             base_url: c.base_url.clone(),
+            // A server says nothing of a longer cache it would keep.
+            long_cache: false,
         },
         protocol: s.protocol,
         headers: s.headers.into_iter().collect(),

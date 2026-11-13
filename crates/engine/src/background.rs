@@ -1,7 +1,7 @@
-//! What keeps a1pa working once its window is closed (AGENTS.md Décisions, point 8 of the third
+//! What keeps a1pa working once its window is closed (docs/DECISIONS.md, point 8 of the third
 //! list of reprises): a turn at work or messages waiting in a queue, a turn waiting to ask again
-//! on its own (a usage limit, an outage), a wake-up or a scheduled task that will run, a paired
-//! phone that reaches this PC. While any of these holds, closing the window leaves the engine
+//! on its own (a usage limit, an outage), a wake-up or a scheduled task that will run, a project's
+//! service at work (`scripts`), a paired phone that reaches this PC. While any of these holds, closing the window leaves the engine
 //! hosting in the background, shown by a sign the user sees and stops (the notification area's
 //! icon: Open, Quit); with none of them, closing quits as it always did, and a window closed
 //! earlier lets the process go once the last of them is over. What waits on the user alone (an
@@ -11,7 +11,7 @@
 use crate::{Engine, Inner};
 
 /// What keeps a1pa working in the background, counted.
-// Copy: five small numbers, compared and told as they are.
+// Copy: six small numbers and a flag, compared and told as they are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Background {
     /// Conversations at work: a turn running, messages being logged or queued behind it, a
@@ -26,14 +26,28 @@ pub struct Background {
     /// Conversations whose coding agent runs work in the background (a command left running,
     /// `jobs`): it lives as long as a1pa does.
     pub jobs: usize,
+    /// A project's services at work (`scripts`): a dev server lives as long as a1pa does.
+    pub services: usize,
     /// A phone is paired with this PC: it reaches it only while a1pa runs.
     pub phones: bool,
+    /// Conversations that wait for the user's answer (an approval, a CLI's question) while a
+    /// command of the command line waits on them (`command_line::AWAITED`): it shows the request,
+    /// and is answered through a1pa, which must still run.
+    pub awaited: usize,
 }
 
 impl Background {
     /// Whether anything keeps a1pa working.
     pub fn any(&self) -> bool {
-        self.working + self.waiting + self.wakes + self.tasks + self.jobs > 0 || self.phones
+        self.working
+            + self.waiting
+            + self.wakes
+            + self.tasks
+            + self.jobs
+            + self.services
+            + self.awaited
+            > 0
+            || self.phones
     }
 
     /// What the sign says, in the interface's language: the work first, then what waits.
@@ -62,7 +76,13 @@ impl Background {
             said::bg_waiting_many(),
             self.waiting,
         );
+        part(said::bg_asks_one(), said::bg_asks_many(), self.awaited);
         part(said::bg_jobs_one(), said::bg_jobs_many(), self.jobs);
+        part(
+            said::bg_service_one(),
+            said::bg_services_many(),
+            self.services,
+        );
         part(said::bg_task_one(), said::bg_tasks_many(), self.tasks);
         part(said::bg_wake_one(), said::bg_wakes_many(), self.wakes);
         if what.is_empty() {
@@ -71,7 +91,7 @@ impl Background {
                 false => String::new(),
             };
         }
-        let head = match self.working {
+        let head = match self.working + self.services {
             0 => said::bg_waits(),
             _ => said::bg_works(),
         };
@@ -117,6 +137,10 @@ impl Inner {
                 (st.busy, st.asking.is_some(), st.judge.is_some())
             });
             if s.asks || asking || self.approvals.waits(&s.id) {
+                // Waiting for the user keeps nothing, unless a command waits on it.
+                if self.awaited(&s.id) {
+                    b.awaited += 1;
+                }
                 continue;
             }
             let logging = self.lanes.lock().get(&s.id).is_some_and(|l| !l.is_empty());
@@ -129,6 +153,7 @@ impl Inner {
         }
         b.tasks = self.schedules.running();
         b.jobs = self.jobs.any();
+        b.services = self.services_running();
         b.phones = self.phones.any_paired();
         b
     }
@@ -147,10 +172,17 @@ pub mod said {
         bg_works { fr: "a1pa travaille : {what}", en: "a1pa is working: {what}" }
         bg_waits { fr: "a1pa reste prêt : {what}", en: "a1pa stays ready: {what}" }
         bg_phone { fr: "a1pa reste prêt pour ton téléphone", en: "a1pa stays ready for your phone" }
+        /// Started by the command line, the minute nothing else keeps it (`command_line::hosted`).
+        bg_command_line {
+            fr: "a1pa reste prêt pour la ligne de commande",
+            en: "a1pa stays ready for the command line"
+        }
         bg_working_one { fr: "1 conversation", en: "1 conversation" }
         bg_working_many { fr: "{n} conversations", en: "{n} conversations" }
         bg_waiting_one { fr: "1 conversation en attente", en: "1 conversation waiting" }
         bg_waiting_many { fr: "{n} conversations en attente", en: "{n} conversations waiting" }
+        bg_asks_one { fr: "1 conversation attend ta réponse", en: "1 conversation waits for your answer" }
+        bg_asks_many { fr: "{n} conversations attendent ta réponse", en: "{n} conversations wait for your answer" }
         bg_jobs_one {
             fr: "1 conversation avec du travail en arrière-plan",
             en: "1 conversation with work in the background"
@@ -159,6 +191,8 @@ pub mod said {
             fr: "{n} conversations avec du travail en arrière-plan",
             en: "{n} conversations with work in the background"
         }
+        bg_service_one { fr: "1 service", en: "1 service" }
+        bg_services_many { fr: "{n} services", en: "{n} services" }
         bg_task_one { fr: "1 tâche planifiée", en: "1 scheduled task" }
         bg_tasks_many { fr: "{n} tâches planifiées", en: "{n} scheduled tasks" }
         bg_wake_one { fr: "1 réveil", en: "1 wake-up" }
@@ -171,6 +205,11 @@ pub mod said {
         bg_first_body {
             fr: "{what}. Son icône, près de l'horloge, le rouvre ou le quitte.",
             en: "{what}. Its icon, by the clock, opens or quits it."
+        }
+        /// The same on Linux, where the tray is wherever the desktop puts it.
+        bg_first_body_tray {
+            fr: "{what}. Son icône, dans la barre du bureau, le rouvre ou le quitte.",
+            en: "{what}. Its icon, in the desktop's bar, opens or quits it."
         }
     }
 }
@@ -223,7 +262,9 @@ mod tests {
                 wakes: 1,
                 tasks: 1,
                 jobs: 0,
+                services: 0,
                 phones: false,
+                awaited: 0,
             }
         );
         // A turn waiting to ask again at its time (a usage limit): waiting, not working.
@@ -244,6 +285,7 @@ mod tests {
             what: "ls".into(),
             why: None,
             input: serde_json::Value::Null,
+            covers: Default::default(),
         };
         let tell: crate::approvals::Tell = Arc::new(|_| {});
         let asked = e.inner.approvals.ask(&held, None, approval, tell);

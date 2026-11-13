@@ -2,6 +2,7 @@
 //! views' state, a lock. Opening repairs what a crash or damage left; it never refuses, but for a
 //! live owner's lock.
 
+pub mod agents;
 mod flush;
 mod index;
 mod io;
@@ -83,7 +84,7 @@ impl DiskBytes {
 
 /// The open files; dropped at close, which frees the conversation for another owner at once.
 struct Live {
-    _lock: File,
+    lock: File,
     main: Stream,
     tree: Stream,
     main_idx: Index,
@@ -113,6 +114,25 @@ fn damaged(e: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
 }
 
+/// The messages logged in the conversation folder `dir`, the last first, read only (no lock, no
+/// repair, nothing written: `stream::read_back`), until `each` has enough (false). A message
+/// logged again later (its record written twice) is given once, by its last record, as the index
+/// keeps it.
+pub fn messages_back(
+    dir: &Path,
+    mut each: impl FnMut(u64, MsgRecord) -> bool,
+) -> std::io::Result<()> {
+    // Allocated: the ids given, as many as `each` takes.
+    let mut given = std::collections::HashSet::new();
+    stream::read_back(&dir.join("main"), |payload| {
+        match MsgRecord::decode(payload) {
+            Ok((i, rec)) if given.insert(i) => each(i, rec),
+            // A base record, a node's, or a message given already.
+            _ => true,
+        }
+    })
+}
+
 impl Store {
     /// Opens a conversation's folder, creating it if needed.
     pub fn open(dir: &Path) -> Result<(Store, Option<Saved>, Opening), StoreError> {
@@ -129,6 +149,21 @@ impl Store {
             Err(std::fs::TryLockError::WouldBlock) => return Err(StoreError::Locked),
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
+        Store::open_held(dir, lock)
+    }
+
+    /// `open` with the folder's lock already held (`into_lock`), or taken here.
+    pub(crate) fn open_holding(
+        dir: &Path,
+        held: Option<File>,
+    ) -> Result<(Store, Option<Saved>, Opening), StoreError> {
+        match held {
+            Some(lock) => Store::open_held(dir, lock),
+            None => Store::open(dir),
+        }
+    }
+
+    fn open_held(dir: &Path, lock: File) -> Result<(Store, Option<Saved>, Opening), StoreError> {
         let (main, main_rep) = Stream::open(&dir.join("main"))?;
         let (tree, tree_rep) = Stream::open(&dir.join("tree"))?;
         let saved = Saved::read(dir);
@@ -152,7 +187,7 @@ impl Store {
         let mut store = Store {
             dir: dir.to_path_buf(),
             live: Some(Live {
-                _lock: lock,
+                lock,
                 main,
                 tree,
                 main_idx: Index::open(&main_path, resume.is_none())?,
@@ -448,5 +483,12 @@ impl Store {
     /// Lets the conversation go: its files closed and its lock freed. Every later call fails.
     pub fn close(&mut self) {
         self.live = None;
+    }
+
+    /// Lets the conversation's files go but keeps its lock, for `open_holding`: a lock let go
+    /// then taken again can be refused to its own process, since a child process started
+    /// meanwhile holds the lock's descriptor until it runs its program (`flock`, on Linux).
+    pub(crate) fn into_lock(mut self) -> Result<File, StoreError> {
+        self.live.take().map(|l| l.lock).ok_or(StoreError::Closed)
     }
 }

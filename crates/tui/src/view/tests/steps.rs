@@ -118,3 +118,63 @@ fn unfolded_steps_and_a_resumed_turn_in_english_wide() {
         assert!(has(&lines, "it goes on here"), "{lines:#?}");
     });
 }
+
+/// The provider's web search unfolds with every page it read under it, each its title and its
+/// address.
+#[test]
+fn a_web_search_unfolds_with_the_pages_it_read() {
+    in_lang(Lang::Fr, || {
+        let mut a = in_folder();
+        let pages: String = (1..=7)
+            .map(|n| format!("https://site{n}.org/notes Page {n}\n"))
+            .collect();
+        a.apply(EngineEvent::Messages {
+            id: "a".into(),
+            from: 2,
+            roots: vec![
+                root(2, Kind::User, "Quoi de neuf dans Rust ?"),
+                root(3, Kind::Tool, r#"web_search {"query":"Rust 1.95"}"#),
+                root(4, Kind::Echo, pages.trim_end()),
+                root(5, Kind::Agent, "Rust 1.95 est sorti."),
+            ],
+        });
+        a.steps_open = true;
+        let (lines, _) = draw(&mut a, 80, 24);
+        show("fr 80x24 a web search unfolded", &lines);
+        assert!(has(&lines, "Web : Rust 1.95"), "{lines:#?}");
+        // Unfolded, every page shows, each under its search, its address a link.
+        assert!(has(&lines, "Page 1  https://site1.org/notes"), "{lines:#?}");
+        assert!(has(&lines, "Page 7  https://site7.org/notes"), "{lines:#?}");
+    });
+}
+
+/// An image a1pa had made shows under the steps' line, folded or not: its path, a link the
+/// system opens.
+#[test]
+fn an_image_made_shows_its_path_under_the_steps() {
+    in_lang(Lang::Fr, || {
+        let mut a = in_folder();
+        let path = "/data/files/5f1c0e9a2b7d4c3e8a6b1d0f9e2c7a4b.png";
+        let said = format!(
+            "Made the image (gpt-image-2.5-flare, on \"Clé OpenAI\"), kept at {path}. It shows in the chat: the user sees it."
+        );
+        a.apply(EngineEvent::Messages {
+            id: "a".into(),
+            from: 2,
+            roots: vec![
+                root(2, Kind::User, "Fais-moi un logo"),
+                root(
+                    3,
+                    Kind::Tool,
+                    r#"generate_image {"prompt":"A soft mountain logo"}"#,
+                ),
+                root(4, Kind::Echo, &said),
+                root(5, Kind::Agent, "Voici le logo."),
+            ],
+        });
+        let (lines, _) = draw(&mut a, 80, 24);
+        show("fr 80x24 an image made", &lines);
+        assert!(has(&lines, "1 image"), "{lines:#?}");
+        assert!(has(&lines, &format!("Image : {path}")), "{lines:#?}");
+    });
+}

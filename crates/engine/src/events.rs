@@ -116,6 +116,10 @@ pub struct ConnectorView {
     /// the folders' own (`slash::folders`), offered there in place of `commands`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub in_folders: Vec<crate::slash::FolderCommands>,
+    /// It makes the images an agent asks for (`image_gen::maker_of`, read on the host: a client
+    /// is sent no key).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub images: bool,
 }
 
 impl ConnectorView {
@@ -140,6 +144,12 @@ pub enum EngineEvent {
     Conversations(Vec<Meta>),
     /// The list's projects changed: a folder's was found, the user said something of one.
     Projects(crate::projects::Projects),
+    /// A judgment of the rules a project keeps in one tool only ended (`tool_rules::judge`): what
+    /// "Optimize the instructions" offers is looked at again.
+    RulesJudged,
+    /// The folders a CLI last worked in on this machine (`import::worked`), read once by the
+    /// engine for every front end: the empty state's suggestions, the recent folders.
+    Worked(Vec<std::path::PathBuf>),
     /// The scheduled tasks changed: one set, edited, run, removed (`schedules`).
     Schedules(Vec<crate::schedules::Schedule>),
     /// The work lists changed: an item added, taken, done, verified, a list started (`worklists`).
@@ -242,6 +252,28 @@ pub enum EngineEvent {
         id: String,
         jobs: Vec<alpaa_core::Job>,
     },
+    /// One of conversation `id`'s CLI's own subagents started, went on in the background, ended
+    /// or was given more to do (`cli_agents`): its row, put in the place of the one of the same
+    /// call.
+    CliAgent {
+        id: String,
+        agent: crate::cli_agents::CliAgent,
+    },
+    /// A running subagent of conversation `id` wrote entry `n` of its thread (`cli_agents`): a
+    /// front end that read the thread already has those before it.
+    CliAgentEntry {
+        id: String,
+        call: String,
+        n: usize,
+        entry: crate::cli_agents::ThreadEntry,
+    },
+    /// The agent's own list of what it does in the turn at work of conversation `id`, whole, as
+    /// it now stands (`alpaa_core::todos`): a discreet card checked as it goes, gone once the turn
+    /// ends.
+    Todos {
+        id: String,
+        todos: Vec<alpaa_core::Todo>,
+    },
     /// The coding agent could not work in the conversation's mode (a setting of the user's, or
     /// the system, forbids full access) and works in `mode`: the conversation switched to it,
     /// and says so in one calm line.
@@ -270,6 +302,25 @@ pub enum EngineEvent {
         id: String,
         update: crate::fresh::BriefUpdate,
     },
+    /// A working copy's work that no interface asked for (a copy given back by Undo, made again
+    /// at the start, prepared again past a setup a1pa's closing cut short) came to this: each
+    /// interface says it under the composer of conversations `ids` (`copies::said::aside_line`).
+    CopyAside {
+        ids: Vec<String>,
+        aside: crate::copies::Aside,
+    },
+    /// A sync with no gesture of a repository came to this (`sync`): each interface says it
+    /// under the composer of conversations `ids`, those that work in it (`sync::said::line`).
+    Synced {
+        ids: Vec<String>,
+        said: crate::git_sync::SyncSaid,
+    },
+    /// The projects' scripts as they run (`scripts`): every run at work or ended since the app
+    /// started, told whole at each change (a start, an end, a service's health).
+    Scripts(Vec<crate::scripts::Run>),
+    /// A linked folder's TEMP markers, found again and changed (`unfinished`): every front end
+    /// keeps each folder's list, the same seen from every conversation of the project.
+    Unfinished(crate::unfinished::Marks),
     /// Git Bash as the settings show it under the agents' shell, on Windows: a1pa's own copy
     /// being fetched or unpacked, a failed try, none (`own_git`).
     GitBash(crate::own_git::GitBash),

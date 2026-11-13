@@ -9,12 +9,21 @@ use crate::Engine;
 pub use crate::chat::switch::change::SwitchChange;
 use crate::config::DEFAULT_PUT_AWAY_DAYS;
 
+mod all;
+mod held;
+pub mod words;
+
+pub use all::{ALL, NOT_SETTINGS};
+pub use held::{group_of, held};
+
 /// A setting, as the settings page shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Setting {
     Connectors,
     /// The user's presets of a model, its effort, speed and mode (`presets`).
     Presets,
+    /// The ready-made agents an agent starts by name (`ready`).
+    ReadyAgents,
     HiddenModels,
     Theme,
     TextSize,
@@ -28,6 +37,8 @@ pub enum Setting {
     AutoSwitch,
     SmartCompact,
     ResumeTurns,
+    /// An API key's cache kept an hour where its provider offers it (`Config::long_cache`).
+    LongCache,
     /// The system's notifications while a1pa is not in front (`notify`).
     Notifications,
     /// The scheduled tasks: a new conversation at fixed times (`schedules`).
@@ -40,14 +51,20 @@ pub enum Setting {
     Review,
     /// The Auto mode of agents' questions: the recommended choice taken at once (`questions`).
     AutoAnswers,
+    /// Working copies tidied once their work is merged (`Config::tidy_copies`).
+    TidyCopies,
     /// Claude Code or Codex started outside a1pa, tied to its conversations (`outside`).
     OutsideAgents,
+    /// The user's MCP servers in a1pa's own turns (`user_mcp`).
+    McpServers,
     DefaultMode,
     CommitModel,
     /// What reviews the conversations' goals (`goal`).
     GoalJudge,
     /// What reviews a turn's work (`review`).
     ReviewModel,
+    /// Which connector makes the images an agent asks for, in what order (`image_gen`).
+    ImageModel,
     Import,
     /// The phones (docs/MOBILE.md): connect one, the paired ones, their routes.
     Phone,
@@ -55,17 +72,20 @@ pub enum Setting {
     TerminalTheme,
     /// Dictation: its language, its model, how long it stays loaded, the user's words.
     Dictation,
+    /// The window's keys, each action's (`keys`).
+    Keys,
+    /// a1pa's version, its update, the diagnostic to copy, the folder of its logs.
+    About,
 }
 
 /// The settings page's sections, grouped by subject, in the page's order: its index lists them,
 /// and the terminal orders its settings the same way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
+    /// The providers, their accounts and keys, and the automatic switch between them.
     Connectors,
-    /// The models hidden from the picker, the model of commit messages.
+    /// The models hidden from the picker, the models of commit messages, reviews and images.
     Models,
-    /// The automatic switch between connectors.
-    Switch,
     /// Theme, accent color, text size, language (and the terminal's colors).
     Appearance,
     /// The conversation list: how it is laid out, when it puts conversations away.
@@ -77,17 +97,20 @@ pub enum Section {
     /// The user's instructions, the coding agents' default mode and shell.
     Agents,
     Skills,
-    /// Smart-Compact, turns resumed after a restart.
+    /// Smart-Compact, turns resumed after a restart, the cache kept an hour.
     Memory,
     Phone,
     Import,
+    /// The window's keys, each action's, changed by pressing them (`keys`).
+    Keys,
+    /// a1pa's version, its update, its diagnostic and logs.
+    About,
 }
 
 /// Every section, in the page's order.
-pub const SECTIONS: [Section; 12] = [
+pub const SECTIONS: [Section; 13] = [
     Section::Connectors,
     Section::Models,
-    Section::Switch,
     Section::Appearance,
     Section::Conversations,
     Section::Schedules,
@@ -97,18 +120,20 @@ pub const SECTIONS: [Section; 12] = [
     Section::Memory,
     Section::Phone,
     Section::Import,
+    Section::Keys,
+    Section::About,
 ];
 
 /// The section a setting is shown in.
 pub fn section_of(setting: Setting) -> Section {
     match setting {
-        Setting::Connectors => Section::Connectors,
+        Setting::Connectors | Setting::AutoSwitch => Section::Connectors,
         Setting::Presets
         | Setting::HiddenModels
         | Setting::CommitModel
         | Setting::GoalJudge
-        | Setting::ReviewModel => Section::Models,
-        Setting::AutoSwitch => Section::Switch,
+        | Setting::ReviewModel
+        | Setting::ImageModel => Section::Models,
         Setting::Theme
         | Setting::Signature
         | Setting::TextSize
@@ -123,28 +148,42 @@ pub fn section_of(setting: Setting) -> Section {
         | Setting::AgentShell
         | Setting::Review
         | Setting::AutoAnswers
-        | Setting::OutsideAgents => Section::Agents,
+        | Setting::TidyCopies
+        | Setting::ReadyAgents
+        | Setting::OutsideAgents
+        | Setting::McpServers => Section::Agents,
         Setting::Skills => Section::Skills,
-        Setting::SmartCompact | Setting::ResumeTurns => Section::Memory,
+        Setting::SmartCompact | Setting::ResumeTurns | Setting::LongCache => Section::Memory,
         Setting::Phone => Section::Phone,
         Setting::Import => Section::Import,
+        Setting::Keys => Section::Keys,
+        Setting::About => Section::About,
     }
 }
 
-/// The sections' names, in French and in English (AGENTS.md §9).
-mod said {
+/// The sections' names, and a setting's words both interfaces show, in French and in English
+/// (AGENTS.md §9).
+pub mod said {
     crate::texts! {
             section_connectors { fr: "Connecteurs", en: "Connectors" }
             section_models { fr: "Modèles", en: "Models" }
-            section_switch { fr: "Bascule automatique", en: "Automatic switch" }
             section_appearance { fr: "Apparence", en: "Appearance" }
             section_conversations { fr: "Conversations", en: "Conversations" }
             section_dictation { fr: "Dictée", en: "Dictation" }
             section_agents { fr: "Agents", en: "Agents" }
             section_memory { fr: "Mémoire", en: "Memory" }
             section_phone { fr: "Téléphone", en: "Phone" }
-            section_import { fr: "Importer", en: "Import"
-        }
+            section_import { fr: "Importer", en: "Import" }
+            section_keys { fr: "Raccourcis", en: "Shortcuts" }
+            section_about { fr: "À propos", en: "About" }
+            /// The cache kept an hour (`Setting::LongCache`), as the settings page names it.
+            long_cache { fr: "Cache d'une heure des clés Anthropic", en: "One-hour cache for Anthropic keys" }
+            long_cache_body {
+                fr: "Une pause de moins d'une heure ne fait plus expirer le cache : le tour suivant le relit au lieu de le réécrire. Chaque écriture coûte 2 fois l'entrée au lieu de 1,25 fois.",
+                en: "A pause under an hour no longer lets the cache expire: the next turn reads it rather than writing it again. Each write costs 2 times the input instead of 1.25 times.",
+            }
+            long_cache_on { fr: "Garder le cache une heure (clés Anthropic)", en: "Keep the cache an hour (Anthropic keys)" }
+            long_cache_off { fr: "Ne plus garder le cache une heure", en: "Stop keeping the cache an hour" }
     }
 }
 
@@ -153,7 +192,6 @@ pub fn section_name(section: Section) -> &'static str {
     match section {
         Section::Connectors => said::section_connectors(),
         Section::Models => said::section_models(),
-        Section::Switch => said::section_switch(),
         Section::Appearance => said::section_appearance(),
         Section::Conversations => said::section_conversations(),
         Section::Schedules => crate::schedules::said::schedules_title(),
@@ -163,6 +201,8 @@ pub fn section_name(section: Section) -> &'static str {
         Section::Memory => said::section_memory(),
         Section::Phone => said::section_phone(),
         Section::Import => said::section_import(),
+        Section::Keys => said::section_keys(),
+        Section::About => said::section_about(),
     }
 }
 
@@ -177,259 +217,6 @@ pub struct About {
     pub window: bool,
     pub terminal: bool,
 }
-
-const fn about(
-    setting: Setting,
-    words: &'static str,
-    keys: &'static [&'static str],
-    window: bool,
-    terminal: bool,
-) -> About {
-    About {
-        setting,
-        words,
-        keys,
-        window,
-        terminal,
-    }
-}
-
-/// Every setting, in the settings page's order.
-pub const ALL: &[About] = &[
-    about(
-        Setting::Connectors,
-        "connecteurs connectors comptes accounts cle key api ajouter add abonnement subscription",
-        &["connector"],
-        true,
-        true,
-    ),
-    about(
-        Setting::Presets,
-        "prereglages presets profils profiles quand l'utiliser when to use modele model agents",
-        &["preset"],
-        true,
-        false,
-    ),
-    about(
-        Setting::HiddenModels,
-        "modeles masques hidden models afficher show selecteur picker",
-        &["hidden_models"],
-        true,
-        true,
-    ),
-    about(
-        Setting::CommitModel,
-        "modele des messages de commit commit message model git",
-        &["commit_model"],
-        true,
-        true,
-    ),
-    about(
-        Setting::GoalJudge,
-        "modele du juge d'objectif goal reviewer judge model objectif",
-        &["goal_judge"],
-        true,
-        false,
-    ),
-    about(
-        Setting::ReviewModel,
-        "modele du relecteur reviewer model revue adversariale adversarial review relecture",
-        &["review_model"],
-        true,
-        false,
-    ),
-    about(
-        Setting::AutoSwitch,
-        "bascule automatique automatic switch comptes accounts seuil threshold limite limit",
-        &["switch"],
-        true,
-        true,
-    ),
-    about(
-        Setting::Theme,
-        "theme apparence appearance sombre dark clair light systeme system couleurs colors",
-        &["theme"],
-        true,
-        true,
-    ),
-    about(
-        Setting::Signature,
-        "couleur d'accent accent color signature rouge red",
-        &["signature"],
-        true,
-        true,
-    ),
-    about(
-        Setting::TextSize,
-        "taille du texte text size police font zoom",
-        &["text_scale"],
-        true,
-        false,
-    ),
-    about(
-        Setting::Language,
-        "langue language francais french anglais english interface",
-        &["language"],
-        true,
-        true,
-    ),
-    about(
-        Setting::TerminalTheme,
-        "theme du terminal terminal theme couleurs colors",
-        &["tui"],
-        false,
-        true,
-    ),
-    about(
-        Setting::ThreadView,
-        "fil thread tours replies turns folded complet full detail details etapes steps",
-        &["thread_view"],
-        true,
-        true,
-    ),
-    about(
-        Setting::ListGrouping,
-        "liste des conversations conversation list projets projects plate flat groupement grouping dossiers folders",
-        &["list_grouping"],
-        true,
-        true,
-    ),
-    about(
-        Setting::PutAway,
-        "conversations inactives inactive ranger put away jours days anciennes old",
-        &["put_away_days"],
-        true,
-        true,
-    ),
-    about(
-        Setting::Notifications,
-        "notifications systeme system notify alerte alert fin de tour turn ended attend waits bureau desktop",
-        &["notifications"],
-        true,
-        false,
-    ),
-    about(
-        Setting::Schedules,
-        "taches planifiees scheduled tasks planifier schedule cron heure fixe fixed time chaque jour every day automatique",
-        &[],
-        true,
-        true,
-    ),
-    about(
-        Setting::Dictation,
-        "dictee dictation dicter dictate voix voice micro microphone parole speech modele model transcription mots words",
-        &["dictation"],
-        true,
-        false,
-    ),
-    about(
-        Setting::Rules,
-        "instructions consignes regles rules prompt personnelles personal",
-        &["rules"],
-        true,
-        true,
-    ),
-    about(
-        Setting::DefaultMode,
-        "agents de code coding agents mode supervise supervised modifications edits auto acces complet full access",
-        &["default_mode"],
-        true,
-        true,
-    ),
-    about(
-        Setting::AgentShell,
-        "shell des agents agents shell bash powershell git bash windows terminal commandes commands",
-        &["agent_shell"],
-        cfg!(windows),
-        cfg!(windows),
-    ),
-    about(
-        Setting::Review,
-        "revue adversariale adversarial review verifier verify relire check agents de code coding agents",
-        &["review"],
-        true,
-        true,
-    ),
-    about(
-        Setting::AutoAnswers,
-        "decisions questions auto automatique automatic recommandation recommended choix choice reponses answers",
-        &["auto_answers"],
-        true,
-        true,
-    ),
-    about(
-        Setting::OutsideAgents,
-        "agents hors d'a1pa outside agents claude code codex terminal mcp serveur server lire read ecrire write conversations relier tie",
-        &[],
-        true,
-        false,
-    ),
-    about(
-        Setting::Skills,
-        "skills competences consignes guidance frontend design rust testing tests ecriture writing",
-        &["skills"],
-        true,
-        true,
-    ),
-    about(
-        Setting::SmartCompact,
-        "smart-compact smart compact compaction resumes summaries memoire memory contexte context oubli forget",
-        &["smart_compact"],
-        true,
-        true,
-    ),
-    about(
-        Setting::ResumeTurns,
-        "reprendre les tours apres un redemarrage resume turns after a restart crash plantage mise a jour update coupe cut",
-        &["resume_turns"],
-        true,
-        false,
-    ),
-    about(
-        Setting::Phone,
-        "telephone phone mobile connecter connect appairer pair qr code relais relay reseau local network",
-        &["phone"],
-        true,
-        false,
-    ),
-    about(
-        Setting::Import,
-        "importer import conversations claude code codex chatgpt export historique history",
-        &[],
-        true,
-        true,
-    ),
-];
-
-/// The settings file keys that are no setting a page sets, and why.
-pub const NOT_SETTINGS: &[(&str, &str)] = &[
-    (
-        "mcp",
-        "the user's MCP servers, written in the file or found in the CLIs' settings",
-    ),
-    (
-        "git_panel",
-        "the panel's state, opened and closed where it shows",
-    ),
-    (
-        "default_pick",
-        "the model picked last in the composer, which new conversations take",
-    ),
-    (
-        "compactor",
-        "written by hand for now; the fallbacks pick themselves",
-    ),
-    ("prices", "the user's own prices, written by hand"),
-    ("favorite_models", "starred in the model picker"),
-    (
-        "hidden_entries",
-        "rows of the list's foot hidden by a right click; the notice and the palette show them again",
-    ),
-    (
-        "handoff",
-        "written by hand: the bytes of earlier messages a new session gets with Smart-Compact off",
-    ),
-];
 
 /// What a setting is found by.
 pub fn about_of(setting: Setting) -> Option<&'static About> {
@@ -448,6 +235,8 @@ pub enum Change {
     AutoSwitch(bool),
     SmartCompact(bool),
     ResumeTurns(bool),
+    /// An API key's cache kept an hour where its provider offers it.
+    LongCache(bool),
     Notifications(bool),
     AgentShell(crate::config::AgentShell),
     DefaultMode(Mode),
@@ -455,8 +244,14 @@ pub enum Change {
     Review(bool),
     /// The Auto mode of agents' questions, for the conversations that follow the settings.
     AutoAnswers(bool),
+    TidyCopies(bool),
     /// The terminal in its own scrollback (`[tui] inline`), or on a screen of its own.
     TerminalInline(bool),
+    /// The interfaces' theme (the terminal's too, in a1pa's colors), chosen in a terminal: the
+    /// window follows it.
+    Theme(crate::config::ThemeChoice),
+    /// The interfaces' language, chosen in a terminal: the window follows it.
+    Language(crate::lang::LanguageChoice),
 }
 
 impl Engine {
@@ -474,6 +269,8 @@ impl Engine {
             Change::AutoSwitch(on) => self.set_switch(on),
             Change::SmartCompact(on) => self.set_smart_compact(on),
             Change::ResumeTurns(on) => self.set_config(|c| c.resume_turns = (!on).then_some(false)),
+            // The connectors are built again with it (`Inner::set_config`).
+            Change::LongCache(on) => self.set_config(|c| c.long_cache = on.then_some(true)),
             Change::Notifications(on) => self.set_config(|c| c.notifications = on.then_some(true)),
             Change::AgentShell(shell) => {
                 self.set_config(|c| c.agent_shell = shell);
@@ -489,6 +286,7 @@ impl Engine {
             }
             Change::DefaultMode(mode) => self.set_config(|c| c.default_mode = mode),
             Change::Review(on) => self.set_config(|c| c.review = (!on).then_some(false)),
+            Change::TidyCopies(on) => self.set_config(|c| c.tidy_copies = on.then_some(true)),
             Change::AutoAnswers(on) => {
                 self.set_config(|c| c.auto_answers = on.then_some(true));
                 // Turned on: the questions waiting in the conversations that follow it take
@@ -499,7 +297,14 @@ impl Engine {
                 c.tui.inline = on;
                 c.unknown.forget_tui_inline();
             }),
+            Change::Theme(theme) => self.set_config(|c| c.theme = theme),
+            Change::Language(language) => self.set_config(|c| c.language = language),
         }
+    }
+
+    /// The model that writes commit messages: one picked, or automatic (None).
+    pub fn set_commit_model(&self, pick: Option<alpaa_core::Pick>) {
+        self.set_config(|c| c.commit_model = pick);
     }
 
     /// The automatic switch on or off; turned on the first time, it goes through every
@@ -561,7 +366,9 @@ mod tests {
             resume_turns: _,
             review: _,
             notifications: _,
+            long_cache: _,
             auto_answers: _,
+            tidy_copies: _,
             agent_shell: _,
             handoff: _,
             rules: _,
@@ -579,12 +386,14 @@ mod tests {
             commit_model: _,
             goal_judge: _,
             review_model: _,
+            image_order: _,
             skills: _,
             text_scale: _,
             signature: _,
             phone: _,
             dictation: _,
             presets: _,
+            agents: _,
             mcp: _,
             unknown: _,
         } = Config::default();
@@ -598,7 +407,9 @@ mod tests {
             "resume_turns",
             "review",
             "notifications",
+            "long_cache",
             "auto_answers",
+            "tidy_copies",
             "agent_shell",
             "handoff",
             "rules",
@@ -616,12 +427,14 @@ mod tests {
             "commit_model",
             "goal_judge",
             "review_model",
+            "image_order",
             "skills",
             "text_scale",
             "signature",
             "phone",
             "dictation",
             "preset",
+            "agent",
             "mcp",
         ];
         for field in fields {

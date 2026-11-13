@@ -137,8 +137,10 @@ impl Workspace {
         // The side question was beside the conversation left: it closes (kept in the engine).
         if self.model.read(cx).current.as_deref() != Some(id) {
             self.close_side(cx);
+            self.close_fresh(cx);
         }
         self.close_import();
+        self.close_export();
         self.model.update(cx, |m, cx| m.select(id, cx));
         self.page = Page::Thread;
         // In a narrow window the list made room for the choice; the conversation takes it back.
@@ -154,7 +156,9 @@ impl Workspace {
     pub(super) fn new_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_rename(cx);
         self.close_side(cx);
+        self.close_fresh(cx);
         self.close_import();
+        self.close_export();
         // An empty conversation already shown is reused: no pile of empty ones.
         let reuse = {
             let m = self.model.read(cx);

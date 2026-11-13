@@ -4,9 +4,6 @@
 //! request read by its number. Nothing without the CLI: the git panel says how to install it.
 //! Nothing here waits on a prompt (each CLI is told it may not ask), nor shows a window.
 
-// TEMP: a pull request opened as a working copy, and the copy tidied after its merge (waits for:
-// the working copies, item 9 of the Paseo list and item 45 of the first list).
-
 mod engine;
 mod parse;
 mod run;
@@ -145,6 +142,15 @@ pub struct Item {
     pub body: String,
 }
 
+/// A pull request's head, to make a working copy of it (`copies`): its branch, whether it comes
+/// from a fork, whether it is still open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrHead {
+    pub branch: String,
+    pub fork: bool,
+    pub open: bool,
+}
+
 /// Why an action of the forge did not go through.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ForgeError {
@@ -234,4 +240,21 @@ pub async fn item(root: &Path, number: u64) -> Result<(ForgeKind, Item), ForgeEr
     let program = run::program(kind).ok_or(ForgeError::Missing(kind))?;
     let item = run::item(&program, kind, root, number).await?;
     Ok((kind, item))
+}
+
+/// Pull request `number` of `root`'s forge: its forge, and its head.
+pub async fn head(root: &Path, number: u64) -> Result<(ForgeKind, PrHead), ForgeError> {
+    let (kind, _) = located(root).await?;
+    let program = run::program(kind).ok_or(ForgeError::Missing(kind))?;
+    let head = run::head(&program, kind, root, number).await?;
+    Ok((kind, head))
+}
+
+/// The remote's ref that holds pull request `number`'s head, as each forge publishes it.
+pub fn head_ref(kind: ForgeKind, number: u64) -> String {
+    // Allocated: the ref's name, once per copy.
+    match kind {
+        ForgeKind::Gitlab => format!("merge-requests/{number}/head"),
+        ForgeKind::Github | ForgeKind::Gitea => format!("pull/{number}/head"),
+    }
 }

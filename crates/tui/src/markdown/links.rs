@@ -77,6 +77,52 @@ impl Links {
     }
 }
 
+/// `lead` then `label` drawn as a link to `url` (a file a1pa keeps, opened by the system), cut
+/// into lines as `wrap::wrap` cuts it, in `style`: the lines, and their link. A target that
+/// can't be carried leaves the label as text.
+pub fn labeled_link(
+    lead: &str,
+    label: &str,
+    url: &str,
+    style: Style,
+    width: usize,
+    indent: (&[Span<'static>], &[Span<'static>]),
+) -> (Vec<Line<'static>>, Links) {
+    let mut links = Links::default();
+    // Allocated: the line's two pieces, owned by the lines.
+    let mut pieces: Vec<(Span<'static>, Option<u16>)> =
+        vec![(Span::styled(lead.to_string(), style), None)];
+    match carried(url) {
+        Some(url) => {
+            // Shared from here: the target goes with the lines, and with the click that may come.
+            links.urls.push(url.into());
+            let link = Span::styled(label.to_string(), style.patch(theme::link()));
+            pieces.push((link, Some(0)));
+        }
+        None => pieces.push((Span::styled(label.to_string(), style), None)),
+    }
+    let wrapped = wrap::wrap_tagged(
+        pieces.iter().map(|(s, tag)| (s, *tag)),
+        width,
+        indent.0,
+        indent.1,
+    );
+    links.places = wrapped.places;
+    links.cuts = wrapped.cuts;
+    (wrapped.lines, links)
+}
+
+/// The `file:` address of `path`, as a terminal's link opens it: its separators as slashes, a
+/// drive's path after a third slash, its blanks escaped.
+pub fn file_url(path: &str) -> String {
+    let path = path.replace('\\', "/").replace(' ', "%20");
+    // Allocated: the address, once per file named.
+    match path.starts_with('/') {
+        true => format!("file://{path}"),
+        false => format!("file:///{path}"),
+    }
+}
+
 /// Plain text (the user's own words, never read as Markdown) cut into lines as `wrap::wrap`
 /// cuts it, in `style`, its bare web addresses drawn as links: the lines, and their links.
 pub fn plain_linked(

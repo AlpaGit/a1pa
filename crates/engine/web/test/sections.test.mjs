@@ -5,13 +5,13 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { rows, heldBy, snoozeUntil } = require("../sections.js");
+const { rows, snoozeUntil } = require("../sections.js");
 
 const DAY = 86400000;
 const NOW = 100 * DAY;
 const at = (updated, more = {}) => ({ project: null, pinned: null, updated, working: false, waiting: false, snoozed: null, settled: false, ...more });
-const laid = (families, grouping, pinned = [], project = () => true) =>
-  rows(families, grouping, 7, NOW, { section: () => undefined, project, pinned });
+const laid = (families, grouping, pinned = [], project = () => true, more = () => false) =>
+  rows(families, grouping, 7, NOW, { section: () => undefined, project, pinned, more });
 const heading = (section, count, open) => ({ section, count, open });
 const fam = (family) => ({ family });
 
@@ -25,7 +25,8 @@ test("rooms have their own section", () => {
   const families = [at(NOW - DAY), room(NOW - 2 * DAY), room(NOW), room(NOW - 3 * DAY, { pinned: 5 })];
   const rooms = [heading("Pinned", 1, true), fam(3), heading("Rooms", 2, true), fam(2), fam(1)];
   assert.deepEqual(laid(families, "projects"), [...rooms, fam(0)]);
-  assert.deepEqual(laid(families, "flat"), [...rooms, heading("Active", 1, true), fam(0)]);
+  // By status, the rooms after the statuses; a pinned one goes by its status.
+  assert.deepEqual(laid(families, "status"), [heading("Done", 2, true), fam(3), fam(0), heading("Rooms", 2, true), fam(2), fam(1)]);
 });
 
 test("conversations go under their project", () => {
@@ -38,9 +39,9 @@ test("conversations go under their project", () => {
   ];
   assert.deepEqual(laid(families, "projects"), [
     heading("Projects", 2, true),
-    { project: "C:/work/site", count: 1, open: true, waiting: 0 },
+    { project: "C:/work/site", count: 1, open: true, urgent: "Working" },
     fam(1),
-    { project: "C:/work/app", count: 2, open: true, waiting: 1 },
+    { project: "C:/work/app", count: 2, open: true, urgent: "Waiting" },
     fam(0),
     fam(3),
     heading("Conversations", 1, true),
@@ -49,10 +50,8 @@ test("conversations go under their project", () => {
   ]);
   const closed = laid(families, "projects", [], (k) => k !== "C:/work/app");
   const k = closed.findIndex((r) => r.project === "C:/work/app");
-  assert.deepEqual(closed[k], { project: "C:/work/app", count: 2, open: false, waiting: 1 });
+  assert.deepEqual(closed[k], { project: "C:/work/app", count: 2, open: false, urgent: "Waiting" });
   assert.deepEqual(closed[k + 1], heading("Conversations", 1, true));
-  // What it holds, for its mark: its active and working ones, not the snoozed one.
-  assert.deepEqual(families.flatMap((p, k) => (heldBy(p, "C:/work/app", 7, NOW) ? [k] : [])), [0, 3]);
 });
 
 test("pinned projects come first and stay", () => {
@@ -60,17 +59,17 @@ test("pinned projects come first and stay", () => {
   const pinned = [["C:/work/app", 1], ["C:/work/old", 2]];
   assert.deepEqual(laid(families, "projects", pinned), [
     heading("Projects", 3, true),
-    { project: "C:/work/app", count: 1, open: true, waiting: 0 },
+    { project: "C:/work/app", count: 1, open: true, urgent: null },
     fam(1),
-    { project: "C:/work/site", count: 1, open: true, waiting: 0 },
+    { project: "C:/work/site", count: 1, open: true, urgent: null },
     fam(0),
-    { project: "C:/work/old", count: 0, open: true, waiting: 0 },
+    { project: "C:/work/old", count: 0, open: true, urgent: null },
     heading("Settled", 1, false),
   ]);
   assert.deepEqual(laid([families[2]], "projects", pinned)[0], heading("Projects", 2, true));
 });
 
-test("the flat list has the working and waiting sections", () => {
+test("the list by status has its sections", () => {
   const families = [
     at(NOW - DAY),
     at(NOW, { working: true }),
@@ -78,15 +77,51 @@ test("the flat list has the working and waiting sections", () => {
     at(NOW - 2 * DAY, { snoozed: NOW - 1 }),
     at(NOW, { settled: true }),
     at(NOW, { snoozed: NOW + 2 * DAY }),
+    at(NOW - 4 * DAY, { failedUnseen: true }),
+    at(NOW - 5 * DAY, { doneUnseen: true }),
+    at(NOW - 6 * DAY, { pinned: 1 }),
+    at(NOW - 7 * 3600000, { working: true, doneUnseen: true }),
   ];
-  assert.deepEqual(laid(families, "flat"), [
-    heading("Active", 3, true),
+  assert.deepEqual(laid(families, "status"), [
+    heading("Yours", 1, true),
+    fam(2),
+    heading("Failed", 1, true),
+    fam(6),
+    heading("Review", 1, true),
+    fam(7),
+    heading("Working", 2, true),
+    fam(1),
+    fam(9),
+    heading("Done", 3, true),
+    fam(8),
     fam(0),
     fam(3),
-    fam(2),
-    heading("Working", 1, false),
     heading("Snoozed", 1, false),
     heading("Settled", 1, false),
+  ]);
+});
+
+test("a long project shows more on demand and groups a shared copy", () => {
+  const app = "C:/work/app";
+  const families = Array.from({ length: 10 }, (_, k) => at(NOW - (k + 1) * 60000, { project: app }));
+  families[8].working = true;
+  families[9].shown = true;
+  const project = (count, urgent) => ({ project: app, count, open: true, urgent });
+  const folded = [heading("Projects", 1, true), project(10, "Working"), ...[0, 1, 2, 3, 4, 5, 6].map(fam), fam(8), fam(9), { more: app, hidden: 1, open: false }];
+  assert.deepEqual(laid(families, "projects"), folded);
+  const opened = laid(families, "projects", [], () => true, () => true);
+  assert.equal(opened.length, 2 + 10 + 1);
+  // Open: its button stays where it was, the row it showed comes after it.
+  assert.deepEqual(opened.slice(-2), [{ more: app, hidden: 1, open: true }, fam(7)]);
+  families[1].copy = "C:/data/copies/calm";
+  families[2].copy = "C:/data/copies/calm";
+  assert.deepEqual(laid(families.slice(0, 3), "projects"), [
+    heading("Projects", 1, true),
+    project(3, null),
+    fam(0),
+    { copy: "C:/data/copies/calm", count: 2 },
+    { inCopy: 1 },
+    { inCopy: 2 },
   ]);
 });
 
@@ -98,12 +133,14 @@ test("what waits or works stays in sight", () => {
     at(NOW - 30 * DAY, { back: NOW - DAY }),
     at(NOW - 30 * DAY),
   ];
-  assert.deepEqual(laid(families, "flat"), [
-    heading("Active", 3, true),
+  assert.deepEqual(laid(families, "status"), [
+    heading("Yours", 2, true),
     fam(0),
     fam(2),
+    heading("Working", 1, true),
+    fam(1),
+    heading("Done", 1, true),
     fam(3),
-    heading("Working", 1, false),
     heading("Settled", 1, false),
   ]);
 });

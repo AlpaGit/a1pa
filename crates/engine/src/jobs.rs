@@ -66,6 +66,22 @@ impl Jobs {
             .unwrap_or_default()
     }
 
+    /// What conversation `id`'s agent left running, without the commands the user runs
+    /// (`bang`): what a turn is told of.
+    pub(crate) fn left_by_agent(&self, id: &str) -> Vec<Job> {
+        // Cloned: what a turn is told of, a few short strings a job, once per turn.
+        self.held
+            .lock()
+            .get(id)
+            .map(|held| {
+                held.iter()
+                    .filter(|h| h.source != crate::bang::SOURCE)
+                    .flat_map(|h| h.jobs.iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Process `source` of conversation `id` holds `jobs` now; what the conversation runs.
     fn set(&self, id: &str, source: u64, jobs: Vec<Job>, control: Arc<dyn JobControl>) {
         // An output read for a job gone from this process goes with it.
@@ -110,6 +126,11 @@ impl Jobs {
     /// How many conversations run work in the background.
     pub(crate) fn any(&self) -> usize {
         self.held.lock().len()
+    }
+
+    /// Whether conversation `id` runs work in the background.
+    pub(crate) fn runs(&self, id: &str) -> bool {
+        self.held.lock().contains_key(id)
     }
 }
 
@@ -256,6 +277,34 @@ pub fn tail(out: &str, lines: usize) -> &str {
         end = &end[k + 1..];
     }
     end
+}
+
+/// What a turn reads after the view while work an earlier turn left in the background still
+/// runs (decision of the user, 2026-11-11): only then, a job a line, in English as every prompt;
+/// its end comes as a report (`ToolHost::job_ended`). None: nothing runs.
+pub(crate) fn still_running(jobs: &[Job]) -> Option<String> {
+    use std::fmt::Write as _;
+    if jobs.is_empty() {
+        return None;
+    }
+    // Allocated: the block, owned by the call (a line a job, once per turn while work runs).
+    let mut out = String::from(
+        "Still running in the background, left by an earlier turn (each one's end reaches you \
+         as a message starting \"[Background]\"):\n",
+    );
+    for j in jobs {
+        let kind = match j.kind {
+            JobKind::Command => "command",
+            JobKind::Monitor => "watch",
+            JobKind::Agent => "subagent",
+            JobKind::Other => "work",
+        };
+        let what = j.what.lines().next().unwrap_or_default();
+        // Writing into a String cannot fail.
+        let _ = writeln!(out, "- {kind}: {what}");
+    }
+    out.push('\n');
+    Some(out)
 }
 
 /// The line near the composer: one job by what it does, more counted ("2 commandes en

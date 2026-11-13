@@ -43,6 +43,19 @@ static ATTRIBUTES_ANSWER: AtomicBool = AtomicBool::new(false);
 /// The terminal tells Shift+Enter from Enter (kitty's protocol): its flags were pushed.
 static ENHANCED: AtomicBool = AtomicBool::new(false);
 
+/// The terminal said at start it has the keyboard protocol: taken back from an editor
+/// (`take_back`), its flags are pushed again.
+static PROTOCOL: AtomicBool = AtomicBool::new(false);
+
+/// The keys' thread is asked to stop reading (an editor run in the terminal takes the keys),
+/// and says it stopped.
+static PAUSE: AtomicBool = AtomicBool::new(false);
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// How long the keys' thread waits for a key before it looks whether it is asked to stop (a
+/// few wakes a second on an idle terminal, a pause heard within a moment).
+const LOOK: Duration = Duration::from_millis(200);
+
 /// The thread that draws: a panic there takes the process down.
 static MAIN: OnceLock<ThreadId> = OnceLock::new();
 
@@ -84,9 +97,23 @@ pub fn take(inline: bool) -> io::Result<Term> {
         return Err(e);
     }
     request_paste_and_focus(&mut out);
+    crate::tab::keep_title(&mut out);
     let protocol = crossterm::terminal::supports_keyboard_enhancement();
     ATTRIBUTES_ANSWER.store(protocol.is_ok(), Ordering::Relaxed);
-    if matches!(protocol, Ok(true))
+    PROTOCOL.store(matches!(protocol, Ok(true)), Ordering::Relaxed);
+    enhance(&mut out);
+    match Terminal::new(CrosstermBackend::new(out)) {
+        Ok(t) => Ok(t),
+        Err(e) => {
+            give_back();
+            Err(e)
+        }
+    }
+}
+
+/// Shift+Enter told from Enter, where the terminal said it can.
+fn enhance(out: &mut Stdout) {
+    if PROTOCOL.load(Ordering::Relaxed)
         && execute!(
             out,
             PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
@@ -95,13 +122,68 @@ pub fn take(inline: bool) -> io::Result<Term> {
     {
         ENHANCED.store(true, Ordering::Relaxed);
     }
-    match Terminal::new(CrosstermBackend::new(out)) {
-        Ok(t) => Ok(t),
-        Err(e) => {
-            give_back();
-            Err(e)
+}
+
+/// Lends the terminal to an editor (`own_editor`): the keys' thread stops reading, the keyboard
+/// protocol, the mouse and the alternate screen go, the cursor shows. Raw mode stays: an editor
+/// in the terminal sets its own and gives it back, and a Ctrl+C typed while an editor in a window
+/// is open is a key, never a signal that would end a1pa.
+pub fn lend() {
+    pause_input();
+    let mut out = io::stdout();
+    // The tab as it was while the editor holds the terminal (told again once it is back).
+    crate::tab::give_back(&mut out);
+    if ENHANCED.swap(false, Ordering::Relaxed) {
+        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    }
+    if FULL.swap(false, Ordering::Relaxed) {
+        let _ = execute!(out, DisableMouseCapture, LeaveAlternateScreen);
+    }
+    let _ = execute!(out, Show);
+}
+
+/// Takes the terminal back from an editor (`lend`), as `take` took it: what was typed in it
+/// meanwhile (for an editor in a window) is dropped, never sent or run as a key here. The caller
+/// draws the screen anew.
+pub fn take_back(inline: bool) -> io::Result<()> {
+    // Read here, the keys' thread being paused: a few events at most.
+    for _ in 0..4096 {
+        if !matches!(event::poll(Duration::ZERO), Ok(true)) || event::read().is_err() {
+            break;
         }
     }
+    // Raw again where an editor left it cooked (Windows sets the console's mode each time; elsewhere
+    // the mode set at start stands, and the one before it stays the one given back at quit).
+    let raw = enable_raw_mode();
+    let mut out = io::stdout();
+    let screen = match inline {
+        true => execute!(out, crossterm::cursor::Hide),
+        false => full(&mut out),
+    };
+    request_paste_and_focus(&mut out);
+    crate::tab::keep_title(&mut out);
+    enhance(&mut out);
+    resume_input();
+    raw.and(screen)
+}
+
+/// Stops the keys' thread reading, for an editor run in the terminal (it takes the keys):
+/// waits until it stopped, a second at most (the log says if it did not). `resume_input`
+/// starts it again.
+fn pause_input() {
+    PAUSE.store(true, Ordering::SeqCst);
+    let end = Instant::now() + 5 * LOOK;
+    while !PAUSED.load(Ordering::SeqCst) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !PAUSED.load(Ordering::SeqCst) {
+        tracing::warn!("the keys' thread did not stop reading before the editor opened");
+    }
+}
+
+/// The keys' thread reads again (`pause_input`).
+fn resume_input() {
+    PAUSE.store(false, Ordering::SeqCst);
 }
 
 /// The alternate screen and the mouse: the full screen.
@@ -137,6 +219,8 @@ pub(crate) fn foot_at(at: Option<u16>) {
 /// Gives the terminal back as it was. Safe to call more than once.
 pub fn give_back() {
     let mut out = io::stdout();
+    // The tab as it was: no progress, its title before.
+    crate::tab::give_back(&mut out);
     // In the terminal's own scrollback, the foot goes: the shell's prompt follows the thread.
     if let Some(up) = FOOT.swap(0, Ordering::Relaxed).checked_sub(1) {
         use crossterm::cursor::{MoveToColumn, MoveUp};
@@ -202,9 +286,24 @@ pub fn read_input(tx: Sender<Msg>, asked: Asked) {
                 let Some(ev) = ready.pop_front() else {
                     let ev = match ahead.pop_front() {
                         Some(ev) => ev,
-                        None => match event::read() {
-                            Ok(ev) => ev,
-                            // Input gone (the terminal closed): nothing more will come.
+                        // Asked to stop (an editor holds the keys): nothing read until asked
+                        // again.
+                        None if PAUSE.load(Ordering::SeqCst) => {
+                            PAUSED.store(true, Ordering::SeqCst);
+                            while PAUSE.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            PAUSED.store(false, Ordering::SeqCst);
+                            continue;
+                        }
+                        // Waited for a while at most, to look whether it is asked to stop.
+                        None => match event::poll(LOOK) {
+                            Ok(false) => continue,
+                            Ok(true) => match event::read() {
+                                Ok(ev) => ev,
+                                // Input gone (the terminal closed): nothing more will come.
+                                Err(_) => return,
+                            },
                             Err(_) => return,
                         },
                     };

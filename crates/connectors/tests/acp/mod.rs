@@ -24,6 +24,10 @@ pub const TESTS: &[Test] = &[
         || Box::pin(supervised()),
     ),
     (
+        "acp: a message answers a request, the prompt cancelled and the message going on",
+        || Box::pin(answered_by_message()),
+    ),
+    (
         "acp: full access answers by itself; a chat refuses without asking",
         || Box::pin(unasked()),
     ),
@@ -68,9 +72,14 @@ pub const TESTS: &[Test] = &[
 
 async fn signs_in() {
     let opened = Mutex::new(Vec::new());
-    let open = |url: &str| opened.lock().expect("opened").push(url.to_string());
+    // The page open: the fake agent's user signs in there, and only then is it answered.
+    let page = folder("signs-in").join("opened");
+    let open = |url: &str| {
+        opened.lock().expect("opened").push(url.to_string());
+        std::fs::write(&page, url).expect("the page open");
+    };
     let with = AcpConfig {
-        env: vec![("FAKE_ACP_AUTH".into(), "1".into())],
+        env: vec![("FAKE_ACP_AUTH".into(), page.display().to_string())],
         ..agent()
     };
     let stop = tokio_util::sync::CancellationToken::new();
@@ -99,8 +108,8 @@ fn agent() -> AcpConfig {
 
 /// A folder of its own for a test (the agent works in it).
 fn folder(name: &str) -> PathBuf {
-    // Named as the bench sweeps them at its end (`cli.rs`): the process id between dashes.
-    let dir = std::env::temp_dir().join(format!("a1pa-test-acp-{}-{name}", std::process::id()));
+    // Named for this process: the bench removes it at its end (`cli.rs`).
+    let dir = tempfile::named(&format!("acp-{name}")).expect("the folder's name");
     std::fs::create_dir_all(&dir).expect("the folder");
     dir
 }
@@ -209,7 +218,9 @@ async fn supervised() {
         input: 10,
         cache_read: 40,
         cache_write: 0,
-        output: 3
+        output: 3,
+        web_searches: 0,
+        cache_write_long: 0,
     })));
     // Denied: the journal says the user declined it.
     let host = Host::new(
@@ -222,6 +233,31 @@ async fn supervised() {
         Kind::Echo,
         "error: User declined tool execution.".to_string()
     )));
+}
+
+/// A message sent while a request waits answers it: declined, the prompt cancelled at once, and
+/// the message goes on in the same session, in the same call.
+async fn answered_by_message() {
+    let host = Host::new(
+        Work::new(vec![folder("answered")], Mode::Supervised),
+        Decision::Answered,
+        None,
+    );
+    let p = AcpAgent::new(agent());
+    let (end, events) = call(
+        &p,
+        ask("default", "run tools by message", &host),
+        |inbox, _| {
+            inbox
+                .send(alpaa_core::Say::text("keep the logs"))
+                .expect("the inbox is open");
+        },
+    )
+    .await;
+    assert!(end.ok, "{}", end.text);
+    assert!(end.text.ends_with("keep the logs"), "{}", end.text);
+    assert!(end.left.is_empty(), "the call took it");
+    assert!(entries(&events).contains(&(Kind::Echo, format!("error: {}", alpaa_core::ANSWERED))));
 }
 
 async fn unasked() {
@@ -297,17 +333,18 @@ async fn stopped() {
     let stop = tokio_util::sync::CancellationToken::new();
     // Stopped once the reply has begun to show, however long the agent took to start.
     let stopping = stop.clone();
+    let stopped = crate::Stopped::default();
+    let marking = stopped.clone();
     let watched = tokio::spawn(async move {
         let mut seen = Vec::new();
         while let Some(e) = rx.recv().await {
             if matches!(e, Event::Text(_)) {
-                stopping.cancel();
+                marking.now(&stopping);
             }
             seen.push(e);
         }
         seen
     });
-    let started = std::time::Instant::now();
     let end = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         p.call(ask("default", "be slow", &host), tx, in_rx, stop),
@@ -316,7 +353,7 @@ async fn stopped() {
     .expect("the call ends");
     let events = watched.await.expect("the events");
     assert_eq!(end.stop, Some(Stop::Lost));
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(stopped.at_once(), Ok(()));
     assert_eq!(
         entries(&events),
         [(

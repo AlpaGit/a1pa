@@ -52,7 +52,9 @@ actions!(
     ]
 );
 
-pub(crate) const KEY_CONTEXT: &str = "TextArea";
+/// The key context of every text field: a key bound outside of it (`!TextArea`) never takes its
+/// typing.
+pub const KEY_CONTEXT: &str = "TextArea";
 
 pub(crate) fn init(cx: &mut App) {
     let c = Some(KEY_CONTEXT);

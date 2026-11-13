@@ -17,7 +17,7 @@ use super::{
 pub const COMMAND: &str = "echo hi";
 pub const PRINTED: &str = "hi";
 
-fn record(dir: &Path, name: &str, v: &Value) {
+pub(super) fn record(dir: &Path, name: &str, v: &Value) {
     let _ = std::fs::write(dir.join(name), v.to_string());
 }
 
@@ -28,7 +28,7 @@ fn cwd() -> String {
 }
 
 /// The next message on the input; None: it closed.
-fn next(lines: &mut Lines<StdinLock<'static>>) -> Option<Value> {
+pub(super) fn next(lines: &mut Lines<StdinLock<'static>>) -> Option<Value> {
     loop {
         let line = lines.next()?.ok()?;
         if let Ok(v) = serde_json::from_str::<Value>(&line) {
@@ -138,6 +138,29 @@ pub fn claude(args: &[String], dir: &Path) -> i32 {
                 out(
                     json!({"type": "user", "message": {"content": [result]}, "parent_tool_use_id": null}),
                 );
+                // Declined by the user's message: the host interrupts the turn, which ends as
+                // Claude Code ends an interrupted one, with no reply.
+                let by_message = answer["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("answered with a message"));
+                if by_message {
+                    loop {
+                        let Some(m) = next(&mut lines) else { return 9 };
+                        if m["type"] == "control_request" && m["request"]["subtype"] == "interrupt"
+                        {
+                            out(
+                                json!({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {}}}),
+                            );
+                            break;
+                        }
+                    }
+                    record(dir, "interrupted.json", &json!(true));
+                    out(
+                        json!({"type": "result", "subtype": "error_during_execution", "is_error": true}),
+                    );
+                    turn += 1;
+                    continue;
+                }
             }
             "question" => {
                 // AskUserQuestion: its permission request, answered with the answers in its
@@ -224,6 +247,47 @@ pub fn claude(args: &[String], dir: &Path) -> i32 {
                         }
                         _ => ok(json!({})),
                     }
+                }
+                return 0;
+            }
+            "background agent" => {
+                // A subagent launched in the background (Claude Code 2.1.322's frames), the turn
+                // answered while it runs; held, its own messages come, then its notification.
+                out(
+                    json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a1", "name": "Agent", "input": {"description": "Run the tests", "subagent_type": "general-purpose", "prompt": "Run cargo test."}}]}, "parent_tool_use_id": null}),
+                );
+                out(
+                    json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a1", "content": "Async agent launched successfully."}]}, "parent_tool_use_id": null, "tool_use_result": {"status": "async_launched"}}),
+                );
+                out(
+                    json!({"type": "system", "subtype": "task_started", "task_id": "t1", "tool_use_id": "a1", "description": "Run the tests", "task_type": "local_agent", "is_backgrounded": true}),
+                );
+                out(
+                    json!({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "t1", "task_type": "local_agent", "description": "Run the tests"}]}),
+                );
+                claude_reply("started");
+                out(
+                    json!({"type": "result", "subtype": "success", "is_error": false, "result": "started"}),
+                );
+                for m in [
+                    json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Running cargo test."}, {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "cargo test"}}]}, "parent_tool_use_id": "a1"}),
+                    json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "content": "test result: ok"}]}, "parent_tool_use_id": "a1"}),
+                    json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "All tests pass."}]}, "parent_tool_use_id": "a1"}),
+                    json!({"type": "system", "subtype": "task_notification", "task_id": "t1", "status": "completed", "summary": "All tests pass"}),
+                    json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []}),
+                ] {
+                    out(m);
+                }
+                while let Some(m) = next(&mut lines) {
+                    if m["type"] != "control_request" {
+                        continue;
+                    }
+                    if m["request"]["subtype"] == "interrupt" {
+                        record(dir, "interrupted.json", &m);
+                    }
+                    out(
+                        json!({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {"output": "", "truncated": false}}}),
+                    );
                 }
                 return 0;
             }
@@ -460,6 +524,20 @@ pub fn app_server(args: &[String], dir: &Path) -> i32 {
                 };
                 out(json!({"id": id, "result": {"thread": {"id": "th-1", "turns": turns}}}));
             }
+            // A thread taken off (a sub-agent's, once its call is over): said in the order asked;
+            // as Codex, `thread/delete` takes only an archived thread.
+            Some(method @ ("thread/archive" | "thread/delete")) => {
+                let thread = msg["params"]["threadId"].as_str().unwrap_or_default();
+                let mut said = std::fs::read_to_string(dir.join("tidied.txt")).unwrap_or_default();
+                let archived = said.contains(&format!("thread/archive {thread}\n"));
+                if method == "thread/delete" && !archived {
+                    out(json!({"id": id, "error": {"code": -32600, "message": "not archived"}}));
+                    continue;
+                }
+                said.push_str(&format!("{method} {thread}\n"));
+                let _ = std::fs::write(dir.join("tidied.txt"), said);
+                out(json!({"id": id, "result": {}}));
+            }
             Some("skills/extraRoots/set") => {
                 record(dir, "roots.json", &msg["params"]);
                 out(json!({"id": id, "result": {}}));
@@ -488,7 +566,7 @@ pub fn app_server(args: &[String], dir: &Path) -> i32 {
                     .unwrap_or_default()
                     .to_string();
                 unread = text.ends_with(", unread");
-                if !play(&mut lines, &turn, &text) {
+                if !play(&mut lines, &turn, &text, code_mode_host(args, dir)) {
                     return 9;
                 }
             }
@@ -498,8 +576,22 @@ pub fn app_server(args: &[String], dir: &Path) -> i32 {
     0
 }
 
-/// Plays a turn; false: the input closed before it could.
-fn play(lines: &mut Lines<StdinLock<'static>>, turn: &str, text: &str) -> bool {
+/// Whether Codex's code-mode host runs, as Codex 0.166 decides: on by default, off when the
+/// account's `config.toml` turns it off, the command line's last word on it deciding.
+fn code_mode_host(args: &[String], dir: &Path) -> bool {
+    let said = args.windows(2).rev().find_map(|w| match w[0].as_str() {
+        "--enable" if w[1] == "code_mode_host" => Some(true),
+        "--disable" if w[1] == "code_mode_host" => Some(false),
+        _ => None,
+    });
+    said.unwrap_or_else(|| {
+        !std::fs::read_to_string(dir.join("config.toml"))
+            .is_ok_and(|c| c.contains("code_mode_host = false"))
+    })
+}
+
+/// Plays a turn (`host`: Codex's code-mode host runs); false: the input closed before it could.
+fn play(lines: &mut Lines<StdinLock<'static>>, turn: &str, text: &str, host: bool) -> bool {
     match text {
         "hang" => std::thread::sleep(Duration::from_secs(600)),
         "approve" | "approve-hang" => {
@@ -652,8 +744,17 @@ fn play(lines: &mut Lines<StdinLock<'static>>, turn: &str, text: &str) -> bool {
             "turn/completed",
             json!({"threadId": "th-1", "turn": {"id": turn, "status": "failed", "items": [], "error": {"message": usage_limit(), "codexErrorInfo": "usageLimitExceeded"}}}),
         ),
-        // Credit, though Codex tags it as a usage limit: the words decide, as for every path.
-        // A chat's call of our tool, through our MCP server.
+        // A chat's call of our tool, as a model Codex 0.166 lists as `code_mode_only` makes it: a
+        // function inside the code mode's `exec`, whose call fails without the code-mode host,
+        // Codex warning so; the model then answers without the tool.
+        t if t.ends_with("tools") && !host => {
+            note(
+                "warning",
+                json!({"threadId": "th-1", "message": "Code Mode is unavailable because the code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`."}),
+            );
+            codex_reply(turn, "codex reply");
+        }
+        // With the host, its call goes through our MCP server.
         t if t.ends_with("tools") => {
             let item = json!({"id": "mcp-1", "type": "mcpToolCall", "server": "a1pa", "tool": "zoom", "arguments": {"id": 0, "n": 2}, "status": "inProgress"});
             note(
@@ -683,10 +784,21 @@ fn play(lines: &mut Lines<StdinLock<'static>>, turn: &str, text: &str) -> bool {
             eprintln!("trace: the user wrote {t}");
             std::process::exit(3);
         }
+        // Credit, though Codex tags it as a usage limit: the words decide, as for every path.
         "credit" => note(
             "turn/completed",
             json!({"threadId": "th-1", "turn": {"id": turn, "status": "failed", "items": [], "error": {"message": "Your workspace is out of credits.", "codexErrorInfo": "usageLimitExceeded"}}}),
         ),
+        // Codex's own sub-agent, started on the turn's thread, then the turn's reply.
+        "sub-agent" => {
+            let item = json!({"type": "subAgentActivity", "id": "call_1", "kind": "started",
+                "agentThreadId": "th-sub", "agentPath": "/root/look_around"});
+            note(
+                "item/started",
+                json!({"threadId": "th-1", "turnId": turn, "item": item}),
+            );
+            codex_reply(turn, "codex reply");
+        }
         _ => codex_reply(turn, "codex reply"),
     }
     true

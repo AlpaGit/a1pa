@@ -9,11 +9,17 @@ mod diff;
 mod file_keys;
 mod file_menu;
 mod folders;
+mod foot;
+mod heavy;
+mod heavy_keys;
 mod message;
 mod pr;
 mod repo;
 mod resolve;
 mod rows;
+mod scripts;
+mod synced;
+mod unfinished;
 mod view;
 
 use std::collections::HashMap;
@@ -138,8 +144,29 @@ pub struct GitPanel {
     /// The file whose lines the window shows beside the panel, while it does: marked in the
     /// list, and the arrows show the file they move to.
     diff_mark: Option<(PathBuf, String)>,
+    /// The script whose output shows above its row (`scripts`), the end of it as last read, and
+    /// the task that reads it again each second.
+    script_out: scripts::ScriptOut,
+    _script_read: Option<Task<()>>,
+    /// The folder's TEMP markers unfolded (`unfinished`): folded at first, the panel calm; the
+    /// block as a tab stop, and its cursor (a row, or None: the head).
+    unfinished_open: bool,
+    unfinished_focus: FocusHandle,
+    unfinished_cursor: Option<usize>,
+    /// What turns left heavy unfolded (`heavy`): folded at first; the block as a tab stop, and
+    /// its cursor (None: the head).
+    heavy_open: bool,
+    heavy_focus: FocusHandle,
+    heavy_cursor: Option<heavy_keys::HeavyCursor>,
+    /// The scrolls of the blocks over the actions (`foot`).
+    scrolls: foot::Scrolls,
+    /// The actions that offer their Undo once they went through (an entry put aside, a commit
+    /// taken back): each one's folder, the action, what the notice says, and its Undo. A few.
+    undoing: Vec<(PathBuf, Op, String, Op)>,
     /// The resolution whose end the window's notice said (its request's number): said once.
     announced: Option<u64>,
+    /// The detail of how the last sync ended, unfolded by a click on its line.
+    sync_open: bool,
     /// The last refused Undo the window was told of.
     refusal_said: Option<std::time::Instant>,
     done: Option<(PathBuf, Op)>,
@@ -197,7 +224,25 @@ impl GitPanel {
                 .submit_on_enter(true)
                 .text_size(TextSize::Sm)
         });
+        let (unfinished_focus, heavy_focus) = (
+            cx.focus_handle().tab_stop(true),
+            cx.focus_handle().tab_stop(true),
+        );
         let subs = vec![
+            // A block of the foot the keyboard reaches comes into sight when its column hides it
+            // (a click focuses it too: the column never moves between the press and the release).
+            cx.on_focus_in(&unfinished_focus, window, |this, _, cx| {
+                if alpaa_ui::focus_visible(cx) {
+                    this.reveal_foot(foot::FootBlock::Unfinished, cx);
+                    cx.notify();
+                }
+            }),
+            cx.on_focus_in(&heavy_focus, window, |this, _, cx| {
+                if alpaa_ui::focus_visible(cx) {
+                    this.reveal_foot(foot::FootBlock::Heavy, cx);
+                    cx.notify();
+                }
+            }),
             // Drawn again only when what it shows changed: the conversation's folders, the one
             // shown, or that folder's repository (a message streamed in a thread is not that).
             cx.subscribe(&model, |this: &mut GitPanel, _, ch: &Change, cx| {
@@ -269,7 +314,18 @@ impl GitPanel {
             change_cursor: None,
             changes_scroll: gpui::UniformListScrollHandle::new(),
             diff_mark: None,
+            script_out: Default::default(),
+            _script_read: None,
+            unfinished_open: false,
+            unfinished_focus,
+            unfinished_cursor: None,
+            heavy_open: false,
+            heavy_focus,
+            heavy_cursor: None,
+            scrolls: foot::Scrolls::default(),
+            undoing: Vec::new(),
             announced: None,
+            sync_open: false,
             refusal_said: None,
             done: None,
             _done_clear: None,
@@ -424,6 +480,8 @@ impl GitPanel {
             self.message.update(cx, |m, cx| m.set_text(back, cx));
             self.shown = shown;
             self.branches_open = false;
+            // An output open was the folder shown before's.
+            self.close_script();
             changed = true;
         }
         // A menu lists what was there when it opened.
@@ -450,12 +508,16 @@ impl GitPanel {
             self.run(Op::Refresh, cx);
             self.look_pr(cx);
         }
+        self.model.update(cx, |m, cx| m.look_for_scripts(true, cx));
     }
 
     /// A repository changed: a branch just made can be taken back, and a commit that went
     /// through takes its message with it.
     fn on_repo(&mut self, cx: &mut Context<Self>) {
         self.on_created(cx);
+        self.on_undoable(cx);
+        // The project's scripts looked for with its repository, a few seconds apart at most.
+        self.model.update(cx, |m, cx| m.look_for_scripts(false, cx));
         let Some((folder, sent)) = self.committing.clone() else {
             return;
         };

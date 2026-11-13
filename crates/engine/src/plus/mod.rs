@@ -14,14 +14,11 @@
 //! and joins the key points of the one picked.
 
 pub mod context;
+pub mod files;
 pub mod folders;
 pub mod mention;
 pub mod plan;
 pub mod said;
-
-use std::collections::HashMap;
-
-use alpaa_core::Mode;
 
 pub use said::*;
 
@@ -76,34 +73,6 @@ pub fn label(entry: Entry) -> &'static str {
         Entry::Folder => plus_folder(),
         Entry::Goal => crate::goal::said::goal_title(),
         Entry::Plan => plus_plan(),
-    }
-}
-
-/// The mode each conversation had before Plan, so turning the "+" menu's Plan off goes back to
-/// it rather than to the settings' mode (a Supervised conversation never lands in full access
-/// that way). Kept in memory by each interface, a few bytes per conversation; one put in Plan
-/// elsewhere (another interface, an earlier run) goes back to the settings' mode.
-#[derive(Debug, Default)]
-pub struct BeforePlan(HashMap<String, Option<Mode>>);
-
-impl BeforePlan {
-    /// Conversation `id`'s mode changes from `was` to `now` (None: as the settings say).
-    pub fn note(&mut self, id: &str, was: Option<Mode>, now: Option<Mode>) {
-        match (was, now) {
-            (Some(Mode::Plan), Some(Mode::Plan)) => {}
-            (_, Some(Mode::Plan)) => {
-                // Copied: the map outlives the id's borrow (one entry per conversation in Plan).
-                self.0.insert(id.to_string(), was);
-            }
-            _ => {
-                self.0.remove(id);
-            }
-        }
-    }
-
-    /// The mode conversation `id` goes back to when Plan is turned off.
-    pub fn back(&self, id: &str) -> Option<Mode> {
-        self.0.get(id).copied().flatten()
     }
 }
 

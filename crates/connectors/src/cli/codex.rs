@@ -84,6 +84,15 @@ impl CodexCli {
         inner.account.windows.read(read, every).await
     }
 
+    /// The image `ask` describes, made by the account's Codex with its own image tool
+    /// (`codex_image`): one short turn of its app server, billed to the subscription.
+    pub async fn make_image(
+        &self,
+        ask: &crate::image_gen::CodexImage,
+    ) -> Result<crate::image_gen::Made, crate::image_gen::Unmade> {
+        super::codex_image::make(&self.inner, ask).await
+    }
+
     /// Spends one of the account's banked resets under `key` (one attempt: the same key when
     /// it is tried again), then reads its windows again: only on the user's gesture, never on
     /// its own (a reserve that does not come back). It goes through the account's auth gate,

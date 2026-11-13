@@ -78,9 +78,9 @@ pub async fn version_answer(bin: &Path, env: Vec<(OsString, OsString)>, limit: D
             }
         }
     };
-    // Ended whatever it did: an npm shim's node, or a program that did not know `--version` and
-    // went on with something else.
-    platform::kill(&mut child).await;
+    // Ended whatever it did, with all it started: an npm shim's node, or a program that did not
+    // know `--version` and went on with something else.
+    platform::stop(&mut child).await;
     answer
 }
 

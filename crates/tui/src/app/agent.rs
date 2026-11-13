@@ -59,9 +59,9 @@ impl<P: Port> App<P> {
         let Some(id) = self.current.clone() else {
             return;
         };
-        let was = self.meta(&id).and_then(|m| m.mode);
-        self.before_plan.note(&id, was, mode);
+        // Plan's record follows on the list's copy, as the engine keeps it.
         if let Some(m) = self.list.iter_mut().find(|m| m.id == id) {
+            m.plan = alpaa_engine::plus::plan::on_mode(m.plan, m.mode, mode);
             m.mode = mode;
         }
         self.port.set_mode(&id, mode);
@@ -89,9 +89,30 @@ impl<P: Port> App<P> {
         let shown = self.approval().map(|a| a.id.clone());
         match (&self.card_since, shown) {
             (Some((id, _)), Some(s)) if *id == s => {}
-            (_, Some(s)) => self.card_since = Some((s, now)),
-            (_, None) => self.card_since = None,
+            (_, Some(s)) => {
+                self.card_since = Some((s, now));
+                self.card_armed = None;
+            }
+            (_, None) => {
+                self.card_since = None;
+                self.card_armed = None;
+            }
         }
+    }
+
+    /// A keystroke at `now`: the card on screen, if it showed `TYPING` without one up to now,
+    /// takes the user's message from then on (`card_takes_message`).
+    pub(super) fn keystroke(&mut self, now: Instant) {
+        if let Some((id, at)) = &self.card_since
+            && self.card_armed.as_ref() != Some(id)
+            && quiet(*at, self.typed_at, now)
+        {
+            // Copied: kept while that card shows.
+            self.card_armed = Some(id.clone());
+        }
+        self.typed_at = Some(now);
+        // Typed since a send was held back: it decides anew when it goes.
+        self.card_decided = None;
     }
 
     /// Whether the card's keys (← → and Enter, in an empty composer) answer it at `now`: it has
@@ -107,13 +128,53 @@ impl<P: Port> App<P> {
     }
 
     /// Whether a message sent now answers the card shown (the engine declines it for the user,
-    /// docs/CONNECTORS.md §6.3): it has shown a moment. Enter then sends rather than queue.
+    /// docs/CONNECTORS.md §6.3): it showed `TYPING` without a keystroke since it came up. Enter
+    /// then sends rather than queue; else the message waits in the queue and the card stays.
     pub fn card_takes_message(&self, now: Instant) -> bool {
         self.approval().is_some()
-            && self
-                .card_since
-                .as_ref()
-                .is_some_and(|(_, at)| now.saturating_duration_since(*at) >= TYPING)
+            && self.card_since.as_ref().is_some_and(|(id, at)| {
+                self.card_armed.as_deref() == Some(id.as_str()) || quiet(*at, self.typed_at, now)
+            })
+    }
+
+    /// Tests: the card on screen and the last keystroke two seconds older, as after a pause.
+    #[cfg(test)]
+    pub(crate) fn tests_pause(&mut self) {
+        let back = |t: Instant| {
+            t.checked_sub(std::time::Duration::from_secs(2))
+                .unwrap_or(t)
+        };
+        self.card_since = self.card_since.take().map(|(id, t)| (id, back(t)));
+        self.typed_at = self.typed_at.map(back);
+        self.now = Instant::now();
+    }
+
+    /// The cards a message sent now to conversation `id` answers, named to the engine
+    /// (`Going::Answer`): those decided when a held send was asked, else the card on screen if
+    /// it takes a message.
+    pub(super) fn cards_for(&mut self, id: &str, now: Instant) -> Vec<String> {
+        if let Some((of, cards)) = self.card_decided.take()
+            && of == id
+        {
+            return cards;
+        }
+        match self.card_takes_message(now) {
+            // Copied: the id travels with the message to the engine.
+            true => self
+                .approval()
+                .map(|a| vec![a.id.clone()])
+                .unwrap_or_default(),
+            false => Vec::new(),
+        }
+    }
+
+    /// A send to conversation `id` is held back for its files: the cards it answers are decided
+    /// now, as Enter was pressed.
+    pub(super) fn decide_cards(&mut self, id: &str, now: Instant) {
+        self.card_decided = None;
+        let cards = self.cards_for(id, now);
+        // Owned: kept until the held send goes.
+        self.card_decided = Some((id.to_string(), cards));
     }
 
     /// When the card's keys will answer it, if they wait (the screen says so then).
@@ -162,6 +223,13 @@ impl<P: Port> App<P> {
     /// A key that does something else than typing (Enter in a list, an answer): what comes on
     /// its own waits for the user's pause all the same.
     pub(super) fn pressed(&mut self) {
-        self.typed_at = Some(Instant::now());
+        self.keystroke(Instant::now());
     }
+}
+
+/// Whether `TYPING` went by without a keystroke from a card's coming up at `came` (or the last
+/// keystroke after it, at `typed`) to `now`.
+fn quiet(came: Instant, typed: Option<Instant>, now: Instant) -> bool {
+    let from = typed.map_or(came, |t| t.max(came));
+    now.saturating_duration_since(from) >= TYPING
 }

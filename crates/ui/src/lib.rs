@@ -25,6 +25,7 @@ pub use assets::Assets;
 pub use brand::{Brand, BrandMark};
 pub use components::button::{Button, ButtonSize, ButtonVariant};
 pub use components::divider::Divider;
+pub use components::dropdown::Dropdown;
 pub use components::gauge::Gauge;
 pub use components::hairline::{fading_hairline, signature_edge};
 pub use components::icon_button::{IconButton, IconButtonShape};
@@ -33,10 +34,14 @@ pub use components::kbd::shortcut_text;
 pub use components::menu::{Menu, MenuDismissed, MenuEntry, MenuItem};
 pub use components::one_line::OneLine;
 pub use components::pointer_menu::{Pointed, PointerMenu, context_menu_open, point_at, pointed};
-pub use components::popover::{Popover, floating, floating_above};
+pub use components::popover::{
+    Popover, floating, floating_above, floating_above_end, floating_end,
+};
 pub use components::scroll_area::ScrollArea;
+pub use components::segmented::Segmented;
 pub use components::step_slider::StepSlider;
 pub use components::swatch::Swatch;
+pub use components::switch::Switch;
 pub use components::toast::Toast;
 pub use components::tooltip::Tooltip;
 pub use focus::{FocusNavigation, focus_visible};
@@ -64,5 +69,6 @@ pub fn init(cx: &mut App) {
 pub fn bind_keys(cx: &mut App) {
     focus::bind(cx);
     components::menu::init(cx);
+    components::segmented::init(cx);
     text_area::init(cx);
 }

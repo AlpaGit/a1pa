@@ -10,15 +10,18 @@
 //! own and leaves the rest. Then each conversation's own share of that time:
 //! `count | 5 | (conversation's name | seconds of each part) per conversation`, the conversations
 //! in the order of their names' numbers, one whose seconds are all 0 left out; a reader that knows
-//! no such share stops before it. What a later version adds comes after them (`0` for a time or a
-//! list a day has none of). A year's file is a header, then its days' blocks in the order they
-//! ended; the day under way is the same block alone in `day.bin`.
+//! no such share stops before it. Then a day a1pa reviewed agents' work has its reviews:
+//! `3 | started | findings | addressed` (`Reviews`), a time or a list it lacks written `0` before
+//! them; a reader that knows fewer counts reads its own and leaves the rest. What a later
+//! version adds comes after them (`0` for a time or a list a day has none of). A year's file is a
+//! header, then its days' blocks in the order they ended; the day under way is the same block
+//! alone in `day.bin`.
 
 use std::collections::{BTreeMap, HashMap};
 
 use alpaa_memory::store::record::{framed_len, get_varint, put_varint, unframe};
 
-use super::{DayNo, Key, Purpose, Share, Tokens};
+use super::{DayNo, Key, Purpose, Reviews, Share, Tokens};
 use crate::timing::{PARTS, Times};
 
 /// The first bytes of every tally file: what it is, and its version.
@@ -41,6 +44,8 @@ pub(crate) struct Day {
     /// Each conversation's share of it, by its name's number (`name`), in ms; ordered, so the
     /// same day writes the same bytes.
     pub(super) convs: BTreeMap<u32, Times>,
+    /// The reviews a1pa started that day, their findings, those addressed.
+    pub(super) reviews: Reviews,
 }
 
 impl Day {
@@ -51,6 +56,7 @@ impl Day {
             rows: HashMap::new(),
             time: Times::default(),
             convs: BTreeMap::new(),
+            reviews: Reviews::default(),
         }
     }
 
@@ -73,7 +79,10 @@ impl Day {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.rows.is_empty() && self.time.is_empty() && self.convs.is_empty()
+        self.rows.is_empty()
+            && self.time.is_empty()
+            && self.convs.is_empty()
+            && self.reviews.is_empty()
     }
 
     /// Its block, framed: rows in a steady order (the same day writes the same bytes).
@@ -112,11 +121,19 @@ impl Day {
             .iter()
             .filter(|(_, t)| t.0.iter().any(|ms| secs(*ms) > 0))
             .collect();
+        let reviews = !self.reviews.is_empty();
         if !self.time.is_empty() || !convs.is_empty() {
             put_varint(&mut raw, PARTS as u64);
             for ms in self.time.0 {
                 put_varint(&mut raw, secs(ms));
             }
+        } else if reviews {
+            // No time: a time of no parts, for the reviews after it.
+            put_varint(&mut raw, 0);
+        }
+        if reviews && convs.is_empty() {
+            // No conversation's share: a list of none.
+            put_varint(&mut raw, 0);
         }
         if !convs.is_empty() {
             put_varint(&mut raw, convs.len() as u64);
@@ -126,6 +143,13 @@ impl Day {
                 for ms in t.0 {
                     put_varint(&mut raw, secs(ms));
                 }
+            }
+        }
+        if reviews {
+            let fields = self.reviews.fields();
+            put_varint(&mut raw, fields.len() as u64);
+            for v in fields {
+                put_varint(&mut raw, v);
             }
         }
         // zstd fails only for want of memory: said, and the day kept to be written later.
@@ -200,12 +224,26 @@ impl Day {
                 }
             }
         }
+        // The reviews, if the day has any: the counts this version knows, a later one's left.
+        // Bytes it cannot read there cost the reviews alone, never the day.
+        let mut reviews = Reviews::default();
+        if r.at < raw.len()
+            && let Some(fields) = r.varint()
+        {
+            for k in 0..fields {
+                let Some(v) = r.varint() else {
+                    break;
+                };
+                reviews.set(k, v);
+            }
+        }
         Some(Day {
             day: DayNo::try_from(day).ok()?,
             names,
             rows,
             time,
             convs,
+            reviews,
         })
     }
 }

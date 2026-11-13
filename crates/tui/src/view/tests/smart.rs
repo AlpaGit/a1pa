@@ -114,3 +114,30 @@ fn the_palette_turns_the_review_off_here_and_in_the_settings() {
         ));
     });
 }
+
+/// The API keys' cache kept an hour, a setting of the memory: the palette turns it on, in each
+/// language.
+#[test]
+fn the_palette_keeps_the_cache_an_hour() {
+    for (l, typed, entry) in [
+        (
+            Lang::Fr,
+            "cache",
+            "Garder le cache une heure (clés Anthropic)",
+        ),
+        (Lang::En, "cache", "Keep the cache an hour (Anthropic keys)"),
+    ] {
+        in_lang(l, || {
+            let mut a = app();
+            a.input(ctrl('k'));
+            type_text(&mut a, typed);
+            for (w, h) in [(120, 40), (80, 24)] {
+                let (lines, _) = draw(&mut a, w, h);
+                show(&format!("{l:?} {w}x{h} palette long cache"), &lines);
+                assert!(has(&lines, entry), "{lines:#?}");
+            }
+            a.input(key(KeyCode::Enter));
+            assert!(a.port.took("long_cache true"));
+        });
+    }
+}

@@ -17,7 +17,7 @@ use gpui::{
 };
 
 use crate::model::{Change, Model};
-pub(crate) use crate::phone_code::{Modules, blurred, painted};
+pub(crate) use crate::phone_code::{Modules, painted};
 use crate::strings as s;
 
 /// With the code shown this long and no phone having loaded the page, the page says what may

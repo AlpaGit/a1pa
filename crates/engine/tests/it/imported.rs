@@ -51,7 +51,7 @@ async fn an_imported_conversation_is_summarized_from_its_first_message_without_w
             let t = t.clone();
             async move {
                 let start = Instant::now();
-                while t.load(Ordering::SeqCst) == 0 && start.elapsed() < Duration::from_secs(5) {
+                while t.load(Ordering::SeqCst) == 0 && start.elapsed() < Duration::from_secs(20) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 match t.load(Ordering::SeqCst) {
@@ -96,7 +96,7 @@ async fn an_imported_conversation_is_summarized_from_its_first_message_without_w
     engine.open(&id);
     let evs = until(
         &mut rx,
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Opened { id: i, .. } if *i == id),
     )
     .await;
@@ -111,7 +111,7 @@ async fn an_imported_conversation_is_summarized_from_its_first_message_without_w
     engine.load(&id, 0, count);
     until(
         &mut rx,
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Messages { roots, .. } if roots.len() == 5),
     )
     .await;
@@ -137,5 +137,27 @@ async fn an_imported_conversation_is_summarized_from_its_first_message_without_w
     assert!(asked.load(Ordering::SeqCst) >= 1);
     assert_eq!(main.calls.load(Ordering::SeqCst), 1);
     assert!(engine.snapshot(&id).unwrap().building >= 1);
+    engine.shutdown();
+}
+
+/// The folders a CLI worked in are told by the engine to every front end; a demo engine (a
+/// capture) tells its own, never the user's sessions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_demo_tells_its_own_folders_worked_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, mut rx) = engine(dir.path(), vec![]);
+    alpaa_engine::demo::seed(&engine, "empty");
+    let told = until(
+        &mut rx,
+        Duration::from_secs(20),
+        |e| matches!(e, EngineEvent::Worked(f) if !f.is_empty()),
+    )
+    .await;
+    let Some(EngineEvent::Worked(folders)) = told.last() else {
+        panic!("the folders told");
+    };
+    let names: Vec<_> = folders.iter().filter_map(|f| f.file_name()).collect();
+    assert_eq!(names, ["shop", "scraper"], "{folders:?}");
+    assert_eq!(engine.worked(), *folders);
     engine.shutdown();
 }

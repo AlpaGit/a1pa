@@ -21,6 +21,8 @@ impl DiffView {
         };
         // Shares of the texts made when the file was read: no copy per frame.
         let open = head.open.is_some();
+        // Its words name the editor it opens in, else the system's app (made once per read).
+        let open_label = head.open_label.clone();
         div()
             .flex_none()
             .flex()
@@ -92,13 +94,17 @@ impl DiffView {
                     )
                     .when(open, |d| {
                         d.child(
-                            IconButton::new("diff-open", IconName::ExternalLink, s::diff_open())
+                            IconButton::new("diff-open", IconName::ExternalLink, open_label)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    // Read when clicked: the path stays the head's.
-                                    if let Some(path) =
-                                        this.head.as_ref().and_then(|h| h.open.as_ref())
+                                    // Read when clicked: the path stays the head's. Copied: the
+                                    // opening owns the file and its repository.
+                                    if let Some((path, root)) =
+                                        this.head.as_ref().and_then(|h| h.open.clone())
                                     {
-                                        cx.open_with_system(path);
+                                        this.model.update(cx, |m, cx| {
+                                            let key = m.project_key();
+                                            m.open_file(path, Some(root), key, cx);
+                                        });
                                     }
                                 })),
                         )

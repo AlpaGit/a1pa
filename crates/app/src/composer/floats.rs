@@ -1,5 +1,5 @@
 //! What floats over the composer's card, one at a time in practice: the model list and panel, the
-//! mode menu, the `/` commands, the drafts put aside, and what the "+" button opens. Each is
+//! mode menu, the `/` commands, the drafts put aside, the history, the messages to go to, and what the "+" button opens. Each is
 //! anchored to the card's top (over the folder chip too, when it shows), so none ever covers
 //! what is being written.
 
@@ -67,10 +67,13 @@ impl Composer {
             self.render_panel(window, cx)
                 .map(|panel| float(panel, lift)),
         );
-        out.extend(
-            self.render_mode_menu(window, cx)
-                .map(|menu| float(menu, lift)),
-        );
+        // From the plan's line, the menu opens above its chevron (`render_plan`).
+        if !self.plan_menu_open() {
+            out.extend(
+                self.render_mode_menu(window, cx)
+                    .map(|menu| float(menu, lift)),
+            );
+        }
         out.extend(
             self.render_dictation_offer(cx)
                 .map(|offer| above(offer, lift)),
@@ -82,6 +85,36 @@ impl Composer {
                     .id("stash")
                     .pb(space::S2)
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_stash(cx)))
+                    .child(menu),
+                lift,
+            ));
+        }
+        if let Some(menu) = self.render_recall(window, cx) {
+            out.push(float(
+                div()
+                    .id("recall")
+                    .pb(space::S2)
+                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                        // A click on its filter's context menu stays inside.
+                        if !alpaa_ui::context_menu_open() {
+                            this.close_recall(window, cx)
+                        }
+                    }))
+                    .child(menu),
+                lift,
+            ));
+        }
+        if let Some(menu) = self.render_goto(window, cx) {
+            out.push(float(
+                div()
+                    .id("goto")
+                    .pb(space::S2)
+                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                        // A click on its filter's context menu stays inside.
+                        if !alpaa_ui::context_menu_open() {
+                            this.close_goto(window, cx)
+                        }
+                    }))
                     .child(menu),
                 lift,
             ));

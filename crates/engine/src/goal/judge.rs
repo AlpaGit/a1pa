@@ -121,10 +121,13 @@ pub(crate) fn review_after(inner: &Arc<Inner>, chat: &Arc<Chat>) {
             let ours = st.judge.as_ref().is_some_and(|(k, _)| *k == n);
             if ours {
                 st.judge = None;
+                // What the verdict leads to (a report, a reviewer) counted in the same hold.
+                st.following += 1;
             }
             ours
         };
         if ours {
+            let _following = crate::chat::Following(Arc::clone(&chat));
             apply(&inner, &chat, goal.id, verdict);
         }
     });
@@ -161,6 +164,9 @@ fn apply(inner: &Arc<Inner>, chat: &Arc<Chat>, goal: i64, verdict: Option<Verdic
             log(inner, chat, Kind::Work, prompt::met(&reason));
             forget_met(inner, id, goal);
             inner.goal_judged(chat);
+            // Its rounds ran unreviewed: their work is reviewed once, now (`review`). The goal is
+            // named by when it was set.
+            inner.review_goal(chat, goal);
         }
         Verdict::Continue(reason, next) => {
             // The user's limit: reviewed to its last round, then paused rather than relaunched.
@@ -190,8 +196,10 @@ fn apply(inner: &Arc<Inner>, chat: &Arc<Chat>, goal: i64, verdict: Option<Verdic
                 g.why = Some(reason.clone()).filter(|r| !r.is_empty());
                 g.next = None;
             });
-            // It waits for the user now: back from its snooze for good, as for an approval.
+            // It waits for the user now: back from its snooze for good, as for an approval. Its
+            // turns from now on are reviewed each as they end.
             inner.wake_early(id);
+            inner.goal_work.lock().remove(id);
             log(inner, chat, Kind::Work, prompt::blocked(&reason));
             inner.goal_judged(chat);
         }
@@ -251,7 +259,13 @@ async fn review(inner: &Arc<Inner>, chat: &Arc<Chat>, goal: i64) -> Option<Verdi
             (config.rules.as_str().into(), config.handoff())
         };
         let start = opened.min(end);
-        let text = crate::chat::native::handoff(&chat.mem, 0, start, budget, false);
+        let text = crate::chat::native::handoff(
+            &chat.mem,
+            0,
+            start,
+            budget,
+            crate::chat::native::Reader::Aside,
+        );
         let latest = latest(&chat.mem, start, end);
         // The call's blocks: the history before the turn, the goal, then the turn whole.
         let mut blocks = Vec::with_capacity(4);

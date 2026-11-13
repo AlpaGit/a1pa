@@ -16,6 +16,25 @@ fn note(s: &mut AppStream, method: &str, p: Value) -> Option<Outcome> {
 }
 
 #[test]
+fn its_plan_is_told_as_it_stands_for_its_turn_only() {
+    let (mut s, mut rx) = stream();
+    let plan = |turn: &str| {
+        json!({"threadId": "th", "turnId": turn, "explanation": null, "plan": [
+            {"step": "Look", "status": "completed"},
+            {"step": "Fix", "status": "inProgress"},
+        ]})
+    };
+    note(&mut s, "turn/plan/updated", plan("other"));
+    assert!(drain(&mut rx).is_empty(), "another turn's plan");
+    note(&mut s, "turn/plan/updated", plan("tu"));
+    let told = drain(&mut rx);
+    assert!(
+        matches!(&told[..], [Event::Todos(t)] if t[1].state == alpaa_core::TodoState::Doing),
+        "{told:?}"
+    );
+}
+
+#[test]
 fn a_turn_with_a_command() {
     let (mut s, mut rx) = stream();
     let cmd = json!({"id": "c1", "type": "commandExecution", "command": "cargo test", "cwd": "D:/p", "commandActions": [], "status": "inProgress"});
@@ -83,7 +102,9 @@ fn a_turn_with_a_command() {
                 input: 200,
                 cache_read: 1000,
                 cache_write: 0,
-                output: 30
+                output: 30,
+                web_searches: 0,
+                cache_write_long: 0,
             }),
         ],
         "the call logged as it starts, the usage counted once"

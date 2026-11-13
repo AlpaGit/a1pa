@@ -7,6 +7,7 @@
 //! - `read`: a conversation's journal, open or not.
 //! - `find`: a query's hits, their snippets read from the journals.
 //! - `within`: one conversation's messages holding the words typed (the thread's find).
+//! - `sent`: the messages the user sent, whole (the composer's history).
 //! - `text`: words typed, folding, snippets.
 //!
 //! Branches: a branch's messages before its cut are its parent's, indexed once, under the
@@ -16,6 +17,7 @@ mod db;
 mod find;
 mod index;
 pub(crate) mod read;
+mod sent;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -31,6 +33,8 @@ use parking_lot::Mutex;
 use tokio::sync::Notify;
 
 pub(crate) use find::find;
+pub(crate) use sent::{Sent, holds, sent};
+pub(crate) use text::{excerpt, searchable};
 pub use text::{fold, matches};
 pub use within::Within;
 pub(crate) use within::find_in;
@@ -110,7 +114,8 @@ impl Search {
 
     /// Starts the indexer on the engine's runtime.
     pub(crate) fn start(inner: &Arc<Inner>) {
-        let (weak, search) = (Arc::downgrade(inner), inner.search.clone());
+        // Shared with the indexer's task, which lives as long as the engine.
+        let (weak, search) = (Arc::downgrade(inner), Arc::clone(&inner.search));
         inner.rt.spawn(index::run(weak, search));
     }
 
@@ -134,12 +139,18 @@ impl Search {
 
     /// At quit: the indexer stops; the index closes on a thread of its own, its log emptied into
     /// the file, so that quitting never waits on it (cut short, the log is read at the next
-    /// start; what was not indexed yet is too).
+    /// start; what was not indexed yet is too). In a test, at once and unshrunk (`let_go`).
     pub(crate) fn close(self: &Arc<Self>) {
+        if crate::saver::tested() {
+            self.let_go();
+            return;
+        }
         self.closed.store(true, Ordering::Relaxed);
         self.wake.notify_one();
-        let search = self.clone();
+        // Shared with the thread that closes it, which outlives this call.
+        let search = Arc::clone(self);
         let closing = std::thread::Builder::new()
+            // Allocated: the thread's name, once at quit.
             .name("alpaa-search-close".into())
             .spawn(move || {
                 if let Some(db) = search.db.lock().take()
@@ -151,6 +162,16 @@ impl Search {
         if let Err(e) = closing {
             tracing::debug!("search index at quit: {e}");
         }
+    }
+
+    /// The indexer stops and the index's file closes now, on the caller's thread, after any
+    /// call under way: a test's engine closed or dropped (`close`, `Engine`'s drop). SQLite opens
+    /// the file without letting it be deleted: still open when the test's temporary folder went,
+    /// the folder stayed in the system's temporary folder (some 70 a pass of the engine's tests).
+    pub(crate) fn let_go(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        self.wake.notify_one();
+        drop(self.db.lock().take());
     }
 
     /// The index's bytes on disk (docs/STORAGE.md §6; the diagnostic).

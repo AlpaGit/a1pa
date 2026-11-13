@@ -98,7 +98,7 @@ fn renames_removals_and_a_gone_connector() {
     e.put_preset(at, gone);
     assert_eq!(names(&e), ["A 2", "A"]);
 
-    let said = for_agents(&e.config());
+    let said = for_agents(&e.config(), true);
     assert!(said.contains("\"A 2\": demo"), "{said}");
     assert!(
         said.contains("When to use it: when it 'matters'\n"),
@@ -109,6 +109,41 @@ fn renames_removals_and_a_gone_connector() {
     assert_eq!(usable(&e.config()).count(), 1);
     e.apply_preset(Some(&id), "A 2");
     assert_eq!(meta(&e, &id).pick, Some(pick("low")));
+}
+
+/// A run of the command line chooses for the conversation it makes, never for new ones: the
+/// model named on the line, which keeps a preset's effort on the preset's connector (not a speed
+/// it does not take), and the preset's mode; the model alone, without a preset.
+#[test]
+fn the_command_line_chooses_for_its_conversation_alone() {
+    let (_rt, _dir, e) = engine();
+    let from = e.create().id;
+    let unheard = Pick {
+        speed: Some("unheard".into()),
+        ..pick("high")
+    };
+    e.set_pick(&from, unheard);
+    e.set_mode(&from, Some(Mode::Plan));
+    let name = e.save_preset(Some(&from)).unwrap();
+    e.set_pick(&from, pick("low"));
+    let line = Pick {
+        model: demo::LIMITED.into(),
+        effort: None,
+        ..pick("low")
+    };
+
+    let as_preset = e.create().id;
+    e.cli_pick(&as_preset, Some(&name), Some(line.clone()));
+    let m = meta(&e, &as_preset);
+    let kept = Pick {
+        effort: Some("high".into()),
+        ..line.clone()
+    };
+    assert_eq!((m.pick, m.mode), (Some(kept), Some(Mode::Plan)));
+    let alone = e.create().id;
+    e.cli_pick(&alone, None, Some(line.clone()));
+    assert_eq!(meta(&e, &alone).pick, Some(line));
+    assert_eq!(e.config().default_pick, Some(pick("low")));
 }
 
 /// In the settings file: none written without a preset; a key a newer version wrote in one, and

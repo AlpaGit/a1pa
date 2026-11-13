@@ -119,7 +119,8 @@ impl Bottom {
                 files,
             };
         }
-        // While an `@` is typed, the conversations it finds take the queue's place as well.
+        // While an `@` is typed, the files and conversations it finds take the queue's place as
+        // well.
         if let Some(found) = app.mention_list() {
             queue.extend(mention::lines(found, app.mention.sel, room, width));
             return Bottom {
@@ -140,8 +141,15 @@ impl Bottom {
         }
         // Who started it, then the children it started: what each does, in words (the palette
         // opens one, tidies, stops them).
+        let (fresh_from, fresh_next) = fresh_lines(app, width);
+        // A hard cutover on, said quietly (`alpaa_engine::cutover`).
+        let cutover = alpaa_engine::cutover::reminder(app.cutover().cut)
+            .map(|words| dock_line(words, theme::faint(), width));
         for line in [
+            cutover,
             lineage_line(app, width),
+            fresh_from,
+            fresh_next,
             track_line(app, width),
             app.room_members_line()
                 .map(|words| dock_line(&words, theme::faint(), width)),
@@ -323,14 +331,36 @@ fn lineage_line<P: Port>(app: &App<P>, width: usize) -> Option<Line<'static>> {
     Some(dock_line(&words, theme::faint(), width))
 }
 
-/// The track's line: the children of the conversation, what they do, in words ("2 au travail,
-/// 1 attend"), as the window's button says it.
+/// A fresh start's lines: the conversation the one shown carries on from, the one that carries
+/// it on (the palette opens each).
+fn fresh_lines<P: Port>(
+    app: &App<P>,
+    width: usize,
+) -> (Option<Line<'static>>, Option<Line<'static>>) {
+    use alpaa_engine::fresh::said;
+    let line = |words: &str, m: &alpaa_engine::conversations::Meta| {
+        // Allocated: the line's words (the title made plain), once per drawing.
+        let title = match m.title.trim() {
+            "" => said::fresh_untitled().to_string(),
+            t => alpaa_engine::words::plain(t),
+        };
+        dock_line(&words.replace("{title}", &title), theme::faint(), width)
+    };
+    let (from, next) = app.fresh_links();
+    (
+        from.map(|m| line(said::fresh_from(), m)),
+        next.map(|m| line(said::fresh_next(), m)),
+    )
+}
+
+/// The track's line: the children of the conversation and its CLI's own subagents, what they do,
+/// in words ("2 au travail, 1 attend"), as the window's button says it.
 fn track_line<P: Port>(app: &App<P>, width: usize) -> Option<Line<'static>> {
     use alpaa_engine::subchats::track;
     let id = app.current.as_deref()?;
     // Allocated: the states, a few at most, once per drawing.
     let states: Vec<track::State> = app.track_of(id).into_iter().map(|(_, s)| s).collect();
-    let words = track::line(&states)?;
+    let words = track::agents::line(track::line(&states), &app.agents_shown(id))?;
     Some(dock_line(&words, theme::text(), width))
 }
 
@@ -341,7 +371,11 @@ fn plan_line<P: Port>(app: &App<P>, width: usize) -> Option<Line<'static>> {
         return None;
     }
     let ready = plan_ready();
-    let room = width.saturating_sub(INSET + 1 + ready.chars().count() + 3 + "Ctrl+K ".len());
+    // The palette opens on it, first: Ctrl+K, then Enter.
+    // Allocated: the keys' words, once per drawing while the plan waits.
+    let keys = format!("Ctrl+K, {}", texts::key_enter());
+    let room =
+        width.saturating_sub(INSET + 1 + ready.chars().count() + 3 + keys.chars().count() + 1);
     // Allocated: the line's spans and its cut words, once per drawing while the plan waits.
     let mut spans = vec![
         Span::styled(BAR, theme::edge()),
@@ -349,7 +383,7 @@ fn plan_line<P: Port>(app: &App<P>, width: usize) -> Option<Line<'static>> {
         Span::styled(ready, theme::text()),
         Span::raw("   "),
     ];
-    spans.extend(super::hint("Ctrl+K", &wrap::truncate(plan_run(), room)));
+    spans.extend(super::hint(&keys, &wrap::truncate(plan_run(), room)));
     Some(Line::from(spans))
 }
 

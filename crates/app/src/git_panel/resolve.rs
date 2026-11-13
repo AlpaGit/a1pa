@@ -26,7 +26,7 @@ use crate::strings as s;
 const LEFT_NAMED: usize = 5;
 
 impl GitPanel {
-    /// Whether a model resolves the conflicts of the folder shown now.
+    /// Whether a model resolves the conflicts of the folder shown now, from the panel.
     pub fn resolving(&self, cx: &App) -> bool {
         self.model
             .read(cx)
@@ -35,20 +35,35 @@ impl GitPanel {
             .is_some_and(resolving)
     }
 
-    /// Stops the resolution running: what is resolved stays (Undo takes it back).
+    /// Whether a model resolves them, from the panel or for a sync: what a Stop of the user's
+    /// (its button, Escape, the palette) stops. Typing in the commit field stops only the
+    /// panel's own: nobody waits on a sync's, and the user's message is no stop of it.
+    pub fn any_resolving(&self, cx: &App) -> bool {
+        self.resolving(cx)
+            || self.model.read(cx).repo().is_some_and(|r| {
+                matches!(
+                    r.syncing,
+                    Some(alpaa_engine::git_sync::Syncing::Resolving { .. })
+                )
+            })
+    }
+
+    /// Stops the resolution running: what is resolved stays (Undo takes it back); a sync's
+    /// takes its integration back.
     pub fn stop_resolving(&mut self, cx: &mut Context<Self>) {
-        if self.resolving(cx) {
+        if self.any_resolving(cx) {
             self.model.update(cx, |m, cx| m.stop_resolving(cx));
         }
     }
 
     /// Whether "Resolve conflicts" can run now: the repository shown is in conflict and nothing
-    /// else runs on it.
+    /// else runs on it (a sync resolves its own).
     pub fn can_resolve(&self, cx: &App) -> bool {
         self.model.read(cx).repo().is_some_and(|r| {
             r.busy
                 .as_ref()
                 .is_none_or(|op| *op == Op::Fetch)
+                && r.syncing.is_none()
                 && !r.resolve.as_ref().is_some_and(resolving)
                 && matches!(&r.probe, Some(alpaa_engine::git::Probe::Repo(st)) if st.conflicts() > 0)
         })
@@ -177,7 +192,7 @@ impl GitPanel {
                 .ghost()
                 .small()
                 .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(crate::actions::OpenSettings), cx)
+                    window.dispatch_action(Box::new(crate::actions::ShowSettings), cx)
                 })
         });
         let actions = undo.is_some() || settings.is_some();

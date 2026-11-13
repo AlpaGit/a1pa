@@ -86,7 +86,9 @@ async fn a_text_reply_with_its_usage_and_windows() {
             input: 10,
             cache_write: 2000,
             cache_read: 30000,
-            output: 7
+            output: 7,
+            web_searches: 0,
+            cache_write_long: 0,
         }]
     );
     assert!(events.iter().any(|e| matches!(e, Event::Window { name, used, resets_in: Some(_) } if name == "tokens" && (*used - 0.1).abs() < 1e-6)));
@@ -114,6 +116,37 @@ async fn a_text_reply_with_its_usage_and_windows() {
     assert_eq!(content[2]["cache_control"], json!({"type": "ephemeral"}));
     assert_eq!(body["output_config"]["effort"], "high");
     assert!(body.get("tools").is_none(), "no tool host: no tools");
+}
+
+/// The longer cache (docs/CONNECTORS.md §6.20): every mark asks for an hour, and the part of the
+/// writes kept an hour is read, to be priced as such.
+#[tokio::test]
+async fn the_longer_cache_asks_an_hour_and_counts_its_writes() {
+    let mut first = start(10, 2000, 0);
+    first["message"]["usage"]["cache_creation"] =
+        json!({"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 2000});
+    let mut events = vec![
+        first,
+        block(0, json!({"type": "text", "text": "ok"})),
+        stop_block(0),
+    ];
+    events.extend(end("end_turn", 1));
+    let server = Server::start(vec![Reply::sse(&events)]).await;
+    let long = AnthropicApi::with_flights(
+        ApiConfig::new("k")
+            .with_base_url(&server.url)
+            .with_long_cache(true),
+        Flights::new(Duration::from_secs(8)),
+    );
+    let (end, events) = run(&long, ask("claude-opus-5-5", None), vec![]).await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(usages(&events)[0].cache_write_long, 2000);
+    let hour = json!({"type": "ephemeral", "ttl": "1h"});
+    assert_eq!(
+        server.requests()[0].body["system"][0]["cache_control"],
+        hour
+    );
+    assert_eq!(long.caps("claude-opus-5-5").cache.ttl_ms, 3_600_000);
 }
 
 #[tokio::test]
@@ -882,4 +915,167 @@ async fn a_recorded_thinking_stream_shows_its_thoughts_and_logs_only_the_reply()
         )],
         "thoughts are never logged"
     );
+}
+
+/// The provider's own web search, as its stream sends it (platform.claude.com, web search tool,
+/// read 2026-11-12): offered when the conversation asks, its call and its pages logged, and its
+/// blocks sent back as they came in the next request of the call.
+#[tokio::test]
+async fn the_providers_web_search_is_offered_logged_and_sent_back() {
+    let mut first = vec![
+        start(10, 0, 100),
+        block(
+            0,
+            json!({"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {}}),
+        ),
+        delta(
+            0,
+            json!({"type": "input_json_delta", "partial_json": "{\"query\": \"rust 1.95\"}"}),
+        ),
+        stop_block(0),
+        block(
+            1,
+            json!({"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [
+                {"type": "web_search_result", "url": "https://blog.rust-lang.org/", "title": "Rust Blog", "encrypted_content": "EqgfCio", "page_age": "November 6, 2026"}
+            ]}),
+        ),
+        stop_block(1),
+        block(2, json!({"type": "text", "text": ""})),
+        text(2, "Rust 1.95 is out."),
+        delta(
+            2,
+            json!({"type": "citations_delta", "citation": {"type": "web_search_result_location", "url": "https://blog.rust-lang.org/", "title": "Rust Blog", "encrypted_index": "Eo8B", "cited_text": "Rust 1.95"}}),
+        ),
+        stop_block(2),
+        block(
+            3,
+            json!({"type": "tool_use", "id": "toolu_1", "name": "zoom", "input": {}}),
+        ),
+        delta(
+            3,
+            json!({"type": "input_json_delta", "partial_json": "{\"id\": 0, \"n\": 1}"}),
+        ),
+        stop_block(3),
+    ];
+    // The searches it ran and bills, told with the output.
+    first.extend([
+        json!({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null},
+            "usage": {"output_tokens": 20, "server_tool_use": {"web_search_requests": 1}}}),
+        json!({"type": "message_stop"}),
+    ]);
+    let server = Server::start(vec![Reply::sse(&first), reply("Done.")]).await;
+    let tools = FakeTools::new(None);
+    tools.web.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (end, events) = run(
+        &connector(&server),
+        ask("claude-opus-5-5", Some(tools)),
+        vec![],
+    )
+    .await;
+    assert!(end.ok, "{end:?}");
+    let reqs = server.requests();
+    let defs = reqs[0].body["tools"].as_array().unwrap();
+    assert_eq!(
+        defs.last(),
+        Some(&json!({"type": "web_search_20250305", "name": "web_search"}))
+    );
+    let got = entries(&events);
+    for want in [
+        (
+            Kind::Tool,
+            r#"web_search {"query":"rust 1.95"}"#.to_string(),
+        ),
+        (
+            Kind::Echo,
+            "https://blog.rust-lang.org/ Rust Blog".to_string(),
+        ),
+        (Kind::Agent, "Rust 1.95 is out.".to_string()),
+    ] {
+        assert!(got.contains(&want), "{want:?} in {got:?}");
+    }
+    let back = &reqs[1].body["messages"][1]["content"];
+    assert_eq!(back[1]["content"][0]["encrypted_content"], "EqgfCio");
+    assert_eq!(back[2]["citations"][0]["encrypted_index"], "Eo8B");
+    let searched: Vec<u64> = usages(&events).iter().map(|u| u.web_searches).collect();
+    assert_eq!(searched, [1, 0], "the search counts in its own request");
+}
+
+/// A request the provider refuses for its own web search (an organization that turned it off):
+/// sent again at once without it, and the call answers.
+#[tokio::test]
+async fn a_web_search_refused_goes_again_without_it() {
+    let refused = Reply::error(
+        400,
+        json!({"type": "error", "error": {"type": "invalid_request_error", "message": "Web search is not enabled for this organization."}}),
+    );
+    let server = Server::start(vec![refused, reply("Done.")]).await;
+    let tools = FakeTools::new(None);
+    tools.web.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (end, _) = run(
+        &connector(&server),
+        ask("claude-opus-5-5", Some(tools)),
+        vec![],
+    )
+    .await;
+    assert!(end.ok, "{end:?}");
+    let reqs = server.requests();
+    let named = |k: usize| -> Vec<String> {
+        reqs[k].body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    assert!(named(0).contains(&"web_search".to_string()));
+    assert!(!named(1).contains(&"web_search".to_string()));
+}
+
+/// Turned off for the conversation, the search is not offered; a search that failed is logged as
+/// a failed call, its code its words, and is not billed (`web_search_requests` 0).
+#[tokio::test]
+async fn a_search_turned_off_is_not_offered_and_a_failed_one_is_logged_as_failed() {
+    let mut events = vec![
+        start(10, 0, 100),
+        block(
+            0,
+            json!({"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "x"}}),
+        ),
+        stop_block(0),
+        block(
+            1,
+            json!({"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1",
+                "content": {"type": "web_search_tool_result_error", "error_code": "max_uses_exceeded"}}),
+        ),
+        stop_block(1),
+        block(2, json!({"type": "text", "text": ""})),
+        text(2, "No search left."),
+        stop_block(2),
+    ];
+    events.extend([
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+            "usage": {"output_tokens": 5, "server_tool_use": {"web_search_requests": 0}}}),
+        json!({"type": "message_stop"}),
+    ]);
+    let server = Server::start(vec![Reply::sse(&events)]).await;
+    let (end, got) = run(
+        &connector(&server),
+        ask("claude-opus-5-5", Some(FakeTools::new(None))),
+        vec![],
+    )
+    .await;
+    assert!(end.ok, "{end:?}");
+    let tools = server.requests()[0].body["tools"].clone();
+    assert!(
+        tools
+            .as_array()
+            .is_none_or(|t| t.iter().all(|d| d["name"] != "web_search")),
+        "{tools}"
+    );
+    let logged = entries(&got);
+    assert!(
+        logged.contains(&(Kind::Echo, "error: max_uses_exceeded".to_string())),
+        "{logged:?}"
+    );
+    assert_eq!(usages(&got)[0].web_searches, 0);
 }

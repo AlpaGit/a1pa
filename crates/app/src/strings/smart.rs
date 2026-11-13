@@ -3,7 +3,6 @@
 //! name is the same in both languages.
 
 alpaa_engine::texts! {
-    smart_compact { fr: "Smart-Compact", en: "Smart-Compact" }
     /// Under the setting, word for word as docs/MEMORY.md §9 bis says it.
     smart_compact_body {
         fr: "a1pa résume la conversation au fil de l'eau : elle ne se remplit jamais et n'oublie rien. Coupé, l'agent gère son propre contexte.",

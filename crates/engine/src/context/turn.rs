@@ -147,6 +147,9 @@ impl Inner {
         let alone = self.sends_alone(pick);
         let key = self.rate_key(pick);
         let (bytes, tokens) = (spread.text_bytes(), first.prefix());
+        // The pages a web search of the provider's read count as input of the request that ran
+        // it: none of a1pa's bytes, so nothing to learn a rate from either.
+        let files = files || first.web_searches > 0;
         if alone && !files {
             self.rates.learn(&key, bytes, tokens);
         }

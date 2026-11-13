@@ -3,16 +3,13 @@
 //! the local network (open once a phone is paired).
 
 use alpaa_engine::phone::{RelayApp, RouteState};
-use alpaa_ui::{
-    ActiveTheme, Button, ButtonVariant, IconName, StyledExt, TextArea, TextAreaEvent, TextSize,
-    radius, space,
-};
+use alpaa_ui::{Button, ButtonVariant, TextArea, TextAreaEvent, TextSize, space};
 use gpui::{
-    AppContext, Context, Div, Entity, ParentElement, SharedString, Styled, Subscription, Window,
-    div, prelude::FluentBuilder,
+    AnyElement, AppContext, Context, Div, Entity, IntoElement, ParentElement, SharedString, Styled,
+    Subscription, Window, div,
 };
 
-use super::{Settings, SettingsEvent};
+use super::{Settings, SettingsEvent, rows};
 use crate::actions::ConnectPhone;
 use crate::model::Model;
 use crate::strings as s;
@@ -61,76 +58,52 @@ fn default_relay() -> &'static str {
 }
 
 impl Settings {
+    /// Two cards: the phones (each paired one a row with its removal, then the row that connects
+    /// one, the section's main action until one is paired), and the two routes to this PC, each
+    /// a row with its switch, the relay's address under its row while it is on.
     pub(super) fn render_phone(&self, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
         // Copies out of the model: the section's buttons borrow the context below (a few
         // phones, the settings' small `[phone]` table).
         let view = self.model.read(cx).phones.clone();
         let cfg = self.model.read(cx).engine.phone_config();
-        let mut section = Self::untitled();
-        if view.phones.is_empty() {
-            section = section.child(
-                div()
-                    .text_scale(TextSize::Md)
-                    .text_color(theme.text_muted)
-                    .child(s::phones_empty()),
-            );
-        }
+        // Allocated: a row per phone and the connecting one, once per frame.
+        let mut phones: Vec<AnyElement> = Vec::with_capacity(view.phones.len() + 1);
         for phone in &view.phones {
             // The button's own copy of its phone's key (its handler runs at each click).
             let key = phone.key.clone();
-            section = section.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S3)
-                    .px(space::S4)
-                    .py(space::S2)
-                    .rounded(radius::MD)
-                    .bg(theme.bg_surface)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_scale(TextSize::Md)
-                            .text_color(theme.text)
-                            .child(s::phone_paired_on(phone.since)),
-                    )
-                    .when(phone.online, |d| {
-                        d.child(
-                            div()
-                                .text_scale(TextSize::Sm)
-                                .text_color(theme.success)
-                                .child(s::phone_online()),
-                        )
-                    })
-                    .child(
-                        Button::new(
-                            // A stable id per phone, built once per frame of the page.
-                            SharedString::from(format!("remove-phone-{key}")),
-                            s::phone_remove(),
-                        )
-                        .variant(ButtonVariant::Ghost)
-                        .small()
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SettingsEvent::RemovePhone(key.clone()))
-                        })),
-                    ),
+            let remove = Button::new(
+                // A stable id per phone, built once per frame of the page.
+                SharedString::from(format!("remove-phone-{key}")),
+                s::phone_remove(),
+            )
+            .variant(ButtonVariant::Ghost)
+            .small()
+            .on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::RemovePhone(key.clone()))),
+            );
+            let online = phone
+                .online
+                .then(|| SharedString::new_static(s::phone_online()));
+            phones.push(
+                rows::row_owned(s::phone_paired_on(phone.since).into(), online, remove, cx)
+                    .into_any_element(),
             );
         }
-        section = section.child(
-            // Sized to its label, not to the column.
-            div().flex().child(
-                // The section's main action until a phone is paired; quieter after.
-                Button::new("connect-phone", s::connect_phone())
-                    .variant(if view.phones.is_empty() {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .small()
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ConnectPhone), cx)),
-            ),
+        let none = view.phones.is_empty();
+        let connect = Button::new("connect-phone", s::connect_phone())
+            // The section's main action until a phone is paired; quieter after.
+            .variant(match none {
+                true => ButtonVariant::Primary,
+                false => ButtonVariant::Secondary,
+            })
+            .small()
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(ConnectPhone), cx));
+        phones.push(
+            match none {
+                true => rows::row(s::phones_none(), Some(s::phones_empty()), connect, cx),
+                false => rows::under(div().flex().child(connect)),
+            }
+            .into_any_element(),
         );
         let relay_line = match (cfg.relay, view.relay) {
             (false, _) => None,
@@ -146,30 +119,28 @@ impl Settings {
             }
         };
         let relay_on = cfg.relay;
-        section = section.child(self.route(
-            "phone-relay",
-            s::relay_title(),
-            s::relay_body().into(),
-            relay_on,
-            relay_line.map(SharedString::from),
-            move |this, cx| {
-                this.model
-                    .read(cx)
-                    .engine
-                    .set_config(|c| c.phone.relay = !relay_on);
-            },
-            cx,
-        ));
+        // Allocated: the routes' rows, once per frame.
+        let mut routes: Vec<AnyElement> = Vec::with_capacity(3);
+        routes.push(
+            self.route(
+                "phone-relay",
+                s::relay_title(),
+                s::relay_body().into(),
+                relay_on,
+                relay_line.map(SharedString::new_static),
+                move |this, cx| {
+                    this.model
+                        .read(cx)
+                        .engine
+                        .set_config(|c| c.phone.relay = !relay_on);
+                },
+                cx,
+            )
+            .into_any_element(),
+        );
         if relay_on {
-            section = section.child(
-                div()
-                    .px(space::S4)
-                    .py(space::S2)
-                    .rounded(radius::MD)
-                    .bg(theme.bg_surface)
-                    // A handle on the field (not a copy of it).
-                    .child(self.relay.clone()),
-            );
+            // A handle on the field (a count), drawn where it is placed.
+            routes.push(rows::under(rows::field(self.relay.clone(), cx)).into_any_element());
         }
         let any = !view.phones.is_empty();
         let lan_on = cfg.lan_on(any);
@@ -183,23 +154,32 @@ impl Settings {
             _ if cfg.lan == Some(false) => s::lan_off().into(),
             _ => s::lan_auto().into(),
         };
-        section.child(self.route(
-            "phone-lan",
-            s::lan_title(),
-            lan_line,
-            lan_on,
-            None,
-            move |this, cx| {
-                this.model
-                    .read(cx)
-                    .engine
-                    .set_config(|c| c.phone.lan = Some(!lan_on));
-            },
-            cx,
-        ))
+        routes.push(
+            self.route(
+                "phone-lan",
+                s::lan_title(),
+                lan_line,
+                lan_on,
+                None,
+                move |this, cx| {
+                    this.model
+                        .read(cx)
+                        .engine
+                        .set_config(|c| c.phone.lan = Some(!lan_on));
+                },
+                cx,
+            )
+            .into_any_element(),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::S6)
+            .child(rows::card(None, phones, cx))
+            .child(rows::card(Some(s::phone_routes()), routes, cx))
     }
 
-    /// A route: its name and what it is, its state, and its switch.
+    /// A route: its name, what it is and its state under it, its switch on the right.
     #[allow(clippy::too_many_arguments)]
     fn route(
         &self,
@@ -211,54 +191,15 @@ impl Settings {
         toggle: impl Fn(&mut Settings, &mut Context<Settings>) + 'static,
         cx: &Context<Self>,
     ) -> Div {
-        let theme = cx.theme();
-        div()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(
-                        div()
-                            .text_scale(TextSize::Md)
-                            .text_color(theme.text)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_scale(TextSize::Sm)
-                            .text_color(theme.text_muted)
-                            .child(body),
-                    )
-                    .when_some(state, |d, state| {
-                        d.child(
-                            div()
-                                .text_scale(TextSize::Sm)
-                                .text_color(theme.text_faint)
-                                .child(state),
-                        )
-                    }),
-            )
-            .child(
-                // A box ticked or not, as the imports' (no accent: the section's one main
-                // action is "Connect a phone"), the same button either way.
-                Button::new(id, s::route_enable())
-                    .variant(ButtonVariant::Secondary)
-                    .small()
-                    .icon(if on {
-                        IconName::SquareCheck
-                    } else {
-                        IconName::Square
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        toggle(this, cx);
-                        cx.notify();
-                    })),
-            )
+        // A switch, as every setting on or off.
+        let switch = alpaa_ui::Switch::new(id, on)
+            .tooltip(s::route_enable())
+            .on_toggle(cx.listener(move |this, _: &bool, _, cx| {
+                toggle(this, cx);
+                cx.notify();
+            }));
+        rows::row(title, None, switch, cx)
+            .child(rows::hint_line(body, cx))
+            .children(state.map(|state| rows::hint_line(state, cx)))
     }
 }

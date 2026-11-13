@@ -1,7 +1,8 @@
 //! The colors: the terminal's own or a1pa's, the signature color, as the settings say and as
 //! chosen here; and what the settings say beside them, looked at once a second.
 
-use alpaa_engine::config::TuiTheme;
+use alpaa_engine::config::{ThemeChoice, TuiTheme};
+use alpaa_engine::lang::LanguageChoice;
 use alpaa_engine::palette::Signature;
 
 use super::App;
@@ -22,6 +23,23 @@ impl<P: Port> App<P> {
         self.look_asked = Some((theme, std::time::Instant::now()));
         self.port.set_tui_theme(theme);
         self.looked();
+    }
+
+    /// The interfaces' theme, chosen here: kept in the settings (the window follows it), drawn
+    /// at once; held until the settings say it, a few seconds at most.
+    pub(super) fn ask_theme(&mut self, theme: ThemeChoice) {
+        self.look.0 = theme;
+        self.theme_asked = Some((theme, std::time::Instant::now()));
+        self.looked();
+    }
+
+    /// The interfaces' language, chosen here or in the settings: spoken at once (the window
+    /// follows the settings), unless a capture fixed one.
+    pub(super) fn speak(&mut self, language: LanguageChoice) {
+        self.language = language;
+        if std::env::var_os("A1PA_LANG").is_none() {
+            alpaa_engine::lang::set(alpaa_engine::lang::resolve(language));
+        }
     }
 
     /// The colors' settings changed: what now decides them and is not known yet is asked.
@@ -67,10 +85,26 @@ impl<P: Port> App<P> {
         }
         let switch = self.port.switch();
         self.follow_switch(switch, now);
-        let (app, mut tui, own) = self.port.look();
+        let (mut app, mut tui, own) = self.port.look();
         match self.look_asked {
             Some((asked, at)) if asked != tui && now < at + super::LOOK_ASKED => tui = asked,
             _ => self.look_asked = None,
+        }
+        match self.theme_asked {
+            Some((asked, at)) if asked != app && now < at + super::LOOK_ASKED => app = asked,
+            _ => self.theme_asked = None,
+        }
+        // The language another interface chose (the window, another terminal); one chosen
+        // here holds until the settings say it.
+        let mut language = self.port.language();
+        match self.language_asked {
+            Some((asked, at)) if asked != language && now < at + super::LOOK_ASKED => {
+                language = asked
+            }
+            _ => self.language_asked = None,
+        }
+        if language != self.language {
+            self.speak(language);
         }
         if self.look != (app, tui, own) {
             self.look = (app, tui, own);

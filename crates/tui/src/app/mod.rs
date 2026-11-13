@@ -11,13 +11,18 @@ mod actions;
 pub mod adds;
 mod agent;
 mod colors;
+mod copies;
 pub mod decisions;
 mod dialog_keys;
 mod dictation;
 mod drafts;
 mod events;
+pub mod export;
 mod files;
+mod fresh;
 mod goal;
+mod goto;
+mod images;
 pub mod imports;
 mod instance;
 pub mod jobs;
@@ -25,30 +30,44 @@ mod keys;
 pub mod layout;
 mod link_list;
 mod list;
+pub mod machine;
+mod mcp;
 pub mod mention;
 mod models;
 mod mouse;
 mod open;
 mod optimize;
 mod overlay;
+mod own_editor;
 pub mod panel;
 mod phone;
 mod picker;
+mod presets;
 mod providers;
+mod ready;
+mod recall;
 mod registry;
 mod rest;
 mod rooms;
+mod scripts;
 mod select;
 mod server;
+mod settings;
 mod shells;
 mod side;
 mod skills;
 pub mod slash;
+mod start;
+mod subagents;
 mod switch;
+mod synced;
+mod tab;
 mod tasks;
 mod thread;
 mod track;
+mod unfinished;
 mod usage;
+mod window;
 mod worklists;
 
 use std::collections::{HashMap, HashSet};
@@ -64,27 +83,40 @@ use ratatui::layout::Rect;
 
 pub use alpaa_engine::side::SideChat;
 pub use decisions::{DecisionRow, DecisionsDialog};
+pub use export::{ExportDialog, ExportRow};
+pub use fresh::FreshDialog;
 pub use goal::{GoalDialog, GoalRow};
+pub use goto::{EditDialog, GotoDialog, Missed};
 pub use imports::ImportPick;
 pub use instance::{InstanceDialog, InstanceField};
 pub use link_list::LinkList;
 pub use list::{UNDO, Undo};
+pub use mcp::McpDialog;
 pub use models::{SPEED_KEY, STEP_BACK_KEY, STEP_KEY};
 pub use overlay::{
     Action, Entry, Modes, Overlay, Palette, PickRow, Picker, Signatures, mode_detail, mode_label,
 };
 pub use phone::PhoneDialog;
+pub use presets::{PresetEdit, PresetsDialog};
 pub use providers::{Providers, provider_runs};
+pub use ready::{
+    Choice as ReadyChoice, Field as ReadyField, Open as ReadyOpen, ReadyDialog, Value as ReadyValue,
+};
+pub use recall::RecallDialog;
 pub use registry::RegistryDialog;
+pub use scripts::{ScriptAct, ScriptsDialog};
 pub use select::{Selection, Spot};
 pub use server::{ServerDialog, ServerField, ServerForm, rows as server_rows};
+pub use settings::{Line as SettingLine, SettingsDialog};
 pub use shells::{CHOICES, Shells};
 pub use side::SideDialog;
 pub use skills::SkillsDialog;
+pub use subagents::AgentDialog;
 pub use switch::{SwitchDialog, SwitchRow, pct, rows as switch_rows};
-pub use thread::{Scroll, Thread};
+pub use thread::{Asked, Scroll, Thread};
+pub use unfinished::UnfinishedList;
 pub use usage::{AnalyticsDialog, UsageDialog};
-pub use worklists::{WorklistsDialog, Writes};
+pub use worklists::{More, WorklistsDialog, Writes};
 
 use crate::composer::Composer;
 use crate::items::{self, Family};
@@ -163,6 +195,10 @@ pub struct App<P: Port> {
     pub worklists: Vec<alpaa_engine::worklists::List>,
     /// An item verified, said in the status line a moment (`worklist`).
     pub worklist_line: Option<(String, Instant)>,
+    /// A conversation's export is being made or written: said under the composer until it is.
+    pub exporting: bool,
+    /// Where the export on its way is saved (None: it is copied).
+    pub export_file: Option<std::path::PathBuf>,
     pub connectors: Vec<ConnectorView>,
     pub default_pick: Option<Pick>,
     /// The starred and hidden models, as the picker orders them (read with the settings).
@@ -181,6 +217,8 @@ pub struct App<P: Port> {
     /// without activity a conversation is settled, and how the list is laid out (the settings',
     /// read with the colors).
     pub side_open: HashMap<alpaa_engine::sections::Section, bool>,
+    /// The projects whose "Show more" is open, while the terminal runs.
+    pub side_more: std::collections::HashSet<std::path::PathBuf>,
     pub put_away_days: u32,
     pub grouping: alpaa_engine::sections::Grouping,
     /// How a thread shows its turns (the settings', read with the colors; one chosen here holds
@@ -197,6 +235,10 @@ pub struct App<P: Port> {
     pub steps_open: bool,
     /// The side chats as the engine told them, by conversation (`side`).
     pub sides: HashMap<String, SideChat>,
+    /// The briefs of a fresh start as the engine told them, by conversation (`fresh`), and what
+    /// the user typed in one, kept as typed until the new conversation starts.
+    pub briefs: HashMap<String, alpaa_engine::fresh::Brief>,
+    pub fresh_typed: HashMap<String, String>,
     /// What Ctrl+Z undoes, and when it was done (`list::UNDO`).
     undo: Option<(Undo, Instant)>,
     /// A banked reset counting down (its account, since when): its own slot, so typing or
@@ -205,8 +247,6 @@ pub struct App<P: Port> {
     /// The Analytics dialog as it was when a conversation was opened from it: opened again, it
     /// comes back so (its period, its order, its row).
     analytics_kept: Option<crate::app::AnalyticsDialog>,
-    /// The mode each conversation had before Plan, for Plan turned off (`adds`).
-    before_plan: alpaa_engine::plus::BeforePlan,
     /// What spending a banked reset came to, and when it was said (`usage`).
     reset_line: Option<(String, Instant)>,
     /// The account CLIs found on the machine while no connector is set up (None: not known yet),
@@ -217,6 +257,9 @@ pub struct App<P: Port> {
     /// provider is highlighted in the providers' dialog: None, one with no program.
     pub programs: HashMap<String, Option<alpaa_engine::providers::seen::Seen>>,
     pub overlay: Option<Overlay>,
+    /// The settings' dialog, kept aside while a dialog it opened shows: its Escape comes
+    /// back to it (`settings`).
+    pub settings_back: Option<SettingsDialog>,
     /// What the coding agents wait on the user for, by conversation, in the order asked.
     pub approvals: HashMap<String, Vec<Approval>>,
     /// The answer highlighted on the card shown (an index in `ANSWERS`).
@@ -228,10 +271,22 @@ pub struct App<P: Port> {
     pub now: Instant,
     /// The approval card on screen and when it came up (its keys wait a moment).
     pub card_since: Option<(String, Instant)>,
+    /// The card on screen once it showed 1.5 s without a keystroke since it came up: a message
+    /// sent answers it from then on (AGENTS.md §3, "Focus").
+    card_armed: Option<String>,
+    /// The cards a send held back for its files answers, decided when Enter was pressed, with
+    /// the conversation it goes to; a keystroke since forgets them.
+    card_decided: Option<(String, Vec<String>)>,
     /// Dark or light (the window's setting) and the terminal's colors setting, as they stand.
     pub look: crate::look::Look,
     /// The colors setting changed here, until the settings say so too.
     look_asked: Option<(TuiTheme, Instant)>,
+    /// The interfaces' theme and language changed here, until the settings say so too.
+    theme_asked: Option<(alpaa_engine::config::ThemeChoice, Instant)>,
+    language_asked: Option<(alpaa_engine::lang::LanguageChoice, Instant)>,
+    /// The interfaces' language as the settings said it last (the one spoken, unless a capture
+    /// fixed one).
+    pub language: alpaa_engine::lang::LanguageChoice,
     /// What was found of the terminal and the system, for the colors.
     pub setup: crate::look::Setup,
     /// What the screen's loop asks next: the terminal's colors, the system's appearance.
@@ -249,6 +304,16 @@ pub struct App<P: Port> {
     /// number of the last read asked for: an answer to an earlier one is dropped.
     pub skills: alpaa_engine::skills::Skills,
     pub skills_asked: u64,
+    /// The user's MCP servers for the conversation shown, as last read (None: not read yet),
+    /// and the number of the last read asked (`mcp`).
+    pub mcp: Option<alpaa_engine::user_mcp::McpList>,
+    pub mcp_asked: u64,
+    /// The number of the history's latest look (`recall`): an earlier answer is dropped.
+    pub recall_asked: u64,
+    /// The number of the latest look of the messages to go to (`goto`); what was typed in the
+    /// edit of a message left with Escape, by conversation (its message's first id, the words).
+    pub goto_asked: u64,
+    pub edits_typed: HashMap<String, (u64, String)>,
     /// Going round the conversation's recent models (Alt+M, `actions`).
     recent_cycle: alpaa_engine::recent::Cycle,
     pub quit: bool,
@@ -286,6 +351,34 @@ pub struct App<P: Port> {
     /// A line that tells under the field (why the last `/wake` set nothing, a preset saved),
     /// until the next such line or the next send.
     pub said_line: Option<std::borrow::Cow<'static, str>>,
+    /// What the user asked of their own editor (Alt+E), for the screen's loop, which holds the
+    /// terminal (`own_editor`).
+    pub outside: Option<crate::own_editor::Ask>,
+    /// A draft's file left open in the user's editor (it came back at once): its conversation
+    /// and the file, whose text the next Alt+E takes.
+    outside_open: Option<(String, std::path::PathBuf)>,
+    /// The terminal has the focus (as its focus events say; true until one says otherwise).
+    pub term_focused: bool,
+    /// The terminal shows notifications (`tab::shows_notifications`, told by the screen's
+    /// loop): the moments that call the user back are kept only then.
+    pub term_calls: bool,
+    /// The approvals a notification already told (a relink tells them again): told once.
+    asked_told: HashSet<String>,
+    /// The conversations the user sent a message to from this terminal in this run: theirs to
+    /// call back for, and the tab's (`tab`).
+    sent_here: HashSet<String>,
+    /// The moments that may call the user back, each with when it is due (`tab`).
+    calls: Vec<(String, alpaa_engine::notify::Moment, Instant)>,
+    /// What waits for a conversation's end to come back, asked under a window (`window`).
+    after_end: Option<(String, window::AfterEnd)>,
+    /// Where the launch options asked to open, until the list holds it or the user acts first
+    /// (`start`).
+    pub start: Option<crate::launch::Start>,
+    /// The list is the engine's: hosting, or a client linked to its host (`start`).
+    pub list_told: bool,
+    /// The fresh conversation opened at start for want of any (a client not linked yet): never
+    /// the conversation used last.
+    pub fresh_start: Option<String>,
     /// The background work's output that shows in the dock (`jobs`).
     pub jobs: jobs::JobsState,
     /// What a conversation took since it began, as last read (the context dialog's head).
@@ -315,6 +408,21 @@ pub struct App<P: Port> {
     /// where it is, and goes (calm first, AGENTS.md §3).
     offer_seen: std::collections::HashSet<String>,
     optimize_line: Option<(String, String)>,
+    /// What "Work in a copy" says in the status line of a conversation (its id), until a send.
+    copy_line: Option<(String, String)>,
+    /// What the last sync with no gesture of a conversation's repository came to (its id), in
+    /// its status line until a send (`synced`).
+    sync_line: Option<(String, alpaa_engine::git_sync::SyncSaid)>,
+    /// The projects' scripts as they run, as the host told them (`alpaa_engine::scripts`); what
+    /// the conversation shown declares, and the output that shows (`scripts`).
+    pub(crate) script_runs: Vec<alpaa_engine::scripts::Run>,
+    /// Each linked folder's TEMP markers as the host told them (`alpaa_engine::unfinished`), none
+    /// kept for a folder that has none.
+    pub(crate) unfinished:
+        std::collections::HashMap<std::path::PathBuf, alpaa_engine::unfinished::Marks>,
+    pub scripts: scripts::ScriptsState,
+    /// The machine's memory in use, read every few seconds (`machine`).
+    pub load: machine::LoadState,
     /// A send made while files were still being kept: its conversation, and whether it goes
     /// now; it goes once the last is kept (`files`).
     pub send_when_joined: Option<(String, bool)>,
@@ -337,6 +445,7 @@ impl<P: Port> App<P> {
         let switch = port.switch();
         let look = port.look();
         let signature = port.signature();
+        let language = port.language();
         let now = Instant::now();
         let mut app = App {
             port,
@@ -345,6 +454,8 @@ impl<P: Port> App<P> {
             schedules: Vec::new(),
             worklists: Vec::new(),
             worklist_line: None,
+            exporting: false,
+            export_file: None,
             connectors,
             default_pick,
             order,
@@ -355,6 +466,7 @@ impl<P: Port> App<P> {
             list_shown: true,
             list_sel: 0,
             side_open: HashMap::new(),
+            side_more: Default::default(),
             put_away_days,
             grouping,
             thread_view,
@@ -363,23 +475,30 @@ impl<P: Port> App<P> {
             fold_whole: None,
             steps_open: false,
             sides: HashMap::new(),
+            briefs: HashMap::new(),
+            fresh_typed: HashMap::new(),
             undo: None,
             reset_wait: None,
             analytics_kept: None,
-            before_plan: Default::default(),
             reset_line: None,
             found: None,
             programs: HashMap::new(),
             found_at: None,
             overlay: None,
+            settings_back: None,
             approvals: HashMap::new(),
             choice: 0,
             default_mode,
             started: now,
             now,
             card_since: None,
+            card_armed: None,
+            card_decided: None,
             look,
             look_asked: None,
+            theme_asked: None,
+            language_asked: None,
+            language,
             setup: crate::look::Setup::default(),
             asks: crate::look::Asks::default(),
             next_look: now + LOOK,
@@ -389,6 +508,11 @@ impl<P: Port> App<P> {
             switch_asked: None,
             skills: Default::default(),
             skills_asked: 0,
+            mcp: None,
+            mcp_asked: 0,
+            recall_asked: 0,
+            goto_asked: 0,
+            edits_typed: HashMap::new(),
             recent_cycle: Default::default(),
             quit: false,
             areas: Areas::default(),
@@ -409,6 +533,14 @@ impl<P: Port> App<P> {
             join_failed: None,
             editor_miss: None,
             said_line: None,
+            outside: None,
+            outside_open: None,
+            term_focused: true,
+            term_calls: false,
+            asked_told: HashSet::new(),
+            sent_here: HashSet::new(),
+            calls: Vec::new(),
+            after_end: None,
             jobs: Default::default(),
             used: None,
             slash: slash::Slash::default(),
@@ -421,16 +553,29 @@ impl<P: Port> App<P> {
             context_empty: None,
             instructions: None,
             optimize_line: None,
+            copy_line: None,
+            sync_line: None,
+            script_runs: Vec::new(),
+            unfinished: Default::default(),
+            scripts: Default::default(),
+            load: Default::default(),
             offer_seen: std::collections::HashSet::new(),
             send_when_joined: None,
             selection: None,
             copied: None,
             copied_at: None,
+            start: None,
+            list_told: false,
+            fresh_start: None,
         };
         // The last conversation used, as the window does; none: a fresh one.
         match app.families().first().map(|f| f.latest.id.clone()) {
             Some(id) => app.select(&id),
-            None => app.new_conversation(),
+            None => {
+                app.new_conversation();
+                // Copied: the id, to tell it from the conversation used last once the list comes.
+                app.fresh_start = app.current.clone();
+            }
         }
         app.look_for_clis(now);
         app
@@ -503,6 +648,8 @@ mod tests_models;
 mod tests_phone;
 #[cfg(test)]
 mod tests_recent;
+#[cfg(test)]
+mod tests_scripts;
 #[cfg(test)]
 mod tests_server;
 #[cfg(test)]

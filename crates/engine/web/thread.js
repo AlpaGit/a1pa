@@ -8,11 +8,12 @@
 import { S, answer, cachedPages, loadOlder, pendingSends, pictureOf, thread } from "./state.js";
 import { openPicker } from "./sheet.js";
 import { render as markdown } from "./md.js";
-import { clean, cutTurnLine, el, fill, icon, iconButton, isAccount, isMemoryCall, modeLabel, modelLabel, switchWhy, t } from "./ui.js";
-import { atWork, changesIn, elapsed, kept, verbName } from "./waiting.js";
+import { clean, cutTurnLine, el, fill, freshNote, icon, iconButton, isAccount, isMemoryCall, modeLabel, modelLabel, switchWhy, t } from "./ui.js";
+import { atWork, changesIn, elapsed, kept, madeIn, verbName } from "./waiting.js";
 import { sentFiles } from "./sent.js";
 import { readReport, reportHasBody, reportLine, reportOpen } from "./track.js";
 import { answersShown, decisionsCard } from "./decisions.js";
+import { drawTodos } from "./todos.js";
 
 const { readyLen } = self.A1paStream;
 
@@ -44,14 +45,31 @@ export function entries(th) {
       // A call's later pages are the same call; its first page names it.
       const before = th.roots.get(r.i - 1);
       const call = r.kind === "tool" && !(before && before.more && before.kind === "tool");
+      const result = r.kind === "echo" && !(before && before.more && before.kind === "echo");
       const last = out[out.length - 1];
+      // The result of a call made before a message the user sent during it (a message that
+      // answered its card) stays with that call while it waits on results: no line of results
+      // alone after the message (the window's and the terminal's rule).
+      if (r.kind === "echo" && last && last.type === "user") {
+        let k = out.length - 1;
+        while (k >= 0 && out[k].type === "user") k--;
+        if (k >= 0 && out[k].type === "steps" && out[k].calls > out[k].results) {
+          if (result) out[k].results++;
+          continue;
+        }
+      }
       if (last && last.type === "steps") {
         if (call) {
           last.calls++;
           last.memory = last.memory && isMemoryCall(r.text);
+          last.names.push(callName(r.text));
+        }
+        if (result) {
+          last.results++;
+          if (last.names[last.results - 1] === IMAGE_TOOL) last.images.push(...madeIn(r.text));
         }
       } else {
-        out.push({ key: "s" + r.i, type: "steps", first: r.i, calls: call ? 1 : 0, memory: !call || isMemoryCall(r.text) });
+        out.push({ key: "s" + r.i, type: "steps", first: r.i, calls: call ? 1 : 0, results: result ? 1 : 0, memory: !call || isMemoryCall(r.text), names: call ? [callName(r.text)] : [], images: [] });
       }
       continue;
     }
@@ -131,14 +149,24 @@ function sentChips(sent) {
   return el("div.sent-files", null, el("div.files.sent-row", null, chips), words);
 }
 
+/** The tool by which a1pa makes an image (`image_gen::TOOL`). */
+const IMAGE_TOOL = "generate_image";
+
+/** A logged call's tool name: what comes before its input. */
+const callName = (text) => text.split(/[\s{]/, 1)[0];
+
 /** A message's images, as squares above its bubble: each one asked of the PC once. */
 function pictures(images) {
   if (!images || !images.length) return null;
+  return squares(images.map((bytes) => bytes.map((b) => b.toString(16).padStart(2, "0")).join("")));
+}
+
+/** Images by their ids in the PC's store, as squares: each one asked of the PC once. */
+function squares(ids) {
   return el(
     "div.pictures",
     null,
-    images.map((bytes) => {
-      const hex = bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
+    ids.map((hex) => {
       const img = el("img.picture", { alt: t("image") });
       const show = () => {
         const url = pictureOf(hex, show);
@@ -163,10 +191,12 @@ export function makeThread({ onBack, onMore, onOpen }) {
   const older = el("div.older", { hidden: true });
   const items = el("div.items");
   const live = el("div.msg.agent.live");
+  // The agent's own list of the turn at work, under what it writes.
+  const todos = el("div.todos", { hidden: true });
   const tail = el("div.tail");
   const empty = el("div.empty", { hidden: true });
   const spacer = el("div.spacer", { "aria-hidden": "true" });
-  const column = el("div.column", null, older, empty, items, live, tail, spacer);
+  const column = el("div.column", null, older, empty, items, live, todos, tail, spacer);
   const scroller = el("div.scroll", { tabindex: "-1" }, column);
   const toBottom = el("button.to-bottom", { type: "button", hidden: true, onclick: () => goBottom(true) }, icon("arrow-down"), el("span", { text: t("to_bottom") }));
   const body = el("div.thread-body", null, scroller, toBottom);
@@ -259,10 +289,10 @@ export function makeThread({ onBack, onMore, onOpen }) {
   }
 
   function item(e) {
-    const sig = e.type === "steps" ? `${e.calls}${e.memory}` : `${e.text.length}:${e.took || ""}`;
+    const sig = e.type === "steps" ? `${e.calls}${e.memory}${e.images.length}` : `${e.text.length}:${e.took || ""}`;
     const had = nodes.get(e.key);
     if (had && had.sig === sig) return had.node;
-    let node;
+    let node, fresh;
     if (e.type === "user") {
       // Its images, the files that end it as chips, then its own words, if any.
       const words = e.sent ? e.sent.words : e.text.replace(/\s+$/, "");
@@ -274,9 +304,13 @@ export function makeThread({ onBack, onMore, onOpen }) {
       // A long turn this reply ended keeps its duration under it.
       node = el("div.msg.agent", { "data-first": e.first }, el("div.md", null, markdown(e.text)), e.took ? el("div.took", { text: elapsed(e.took) }) : null);
     } else if (e.type === "steps") {
-      // Steps that only opened the memory say so; others say how many calls they made.
-      const [one, many] = e.memory ? ["steps_one", "steps_many"] : ["calls_one", "calls_many"];
-      node = el("div.quiet", { "data-first": e.first }, icon("search"), el("span", { text: e.calls > 1 ? t(many, { n: e.calls }) : t(one) }));
+      // Steps that only opened the memory say so, steps that only made images count them (each
+      // call made its own); others say how many calls they made.
+      const onlyImages = e.calls > 0 && e.images.length === e.calls && e.names.every((n) => n === IMAGE_TOOL);
+      const [one, many] = e.memory ? ["steps_one", "steps_many"] : onlyImages ? ["images_one", "images_many"] : ["calls_one", "calls_many"];
+      const line = el("div.quiet", { "data-first": e.first }, icon(onlyImages ? "image" : "search"), el("span", { text: e.calls > 1 ? t(many, { n: e.calls }) : t(one) }));
+      // The images its calls made, under the line, as the agent's own.
+      node = e.images.length ? el("div.made", { "data-first": e.first }, line, squares(e.images)) : line;
     } else if (e.kind === "work" && readReport("work", e.text)) {
       // A report or a message of another conversation: one quiet line that names who sent it,
       // its words under it (a task, a message open; a reply, an approval folded), and a way to it.
@@ -285,6 +319,11 @@ export function makeThread({ onBack, onMore, onOpen }) {
       // A turn cut when a1pa closed goes on after its note, or stays cut: one quiet line, never
       // the words the model got.
       node = el("div.quiet", { "data-first": e.first }, icon("clock"), el("span", { text: cutTurnLine(e.text) }));
+    } else if (e.kind === "note" && (fresh = freshNote(e.text))) {
+      // The note that opens a fresh start: its head in the page's language, the brief under it.
+      const n = fresh;
+      const head = t("fresh_note_head", { title: n.title ? clean(n.title) : t("fresh_untitled") });
+      node = el("div.msg.agent.other", { "data-first": e.first }, el("div.kind", { text: head }), el("div.md", null, markdown(n.brief)));
     } else {
       const label = { note: "note_kind", ai: "ai_kind", work: "work_kind" }[e.kind];
       node = el("div.msg.agent.other", { "data-first": e.first }, label ? el("div.kind", { text: t(label) }) : null, el("div.md", null, markdown(e.text)));
@@ -296,7 +335,7 @@ export function makeThread({ onBack, onMore, onOpen }) {
   function report(e, r) {
     const line = el("span", { text: reportLine(r) });
     // A wake-up comes from the conversation itself: a bell, and no other conversation to open.
-    const mark = r.said === "wake" ? "bell" : "message-square";
+    const mark = r.said === "wake" ? "bell" : r.said === "shell" ? "terminal" : "message-square";
     const body = reportHasBody(r.said) && r.body.trim() ? r.body : "";
     if (!body) return el("div.quiet.report", { "data-first": e.first }, icon(mark), line);
     const words = r.said === "waits" ? el("pre.report-code", { text: body }) : el("div.md", null, markdown(body));
@@ -444,7 +483,18 @@ export function makeThread({ onBack, onMore, onOpen }) {
     );
   }
 
-  function approvalCard(a, waiting) {
+  /** What allowing `a` for the turn covers (`approval::covers`, the same words). */
+  function covers(a) {
+    // Not known to a1pa (or not said, by an older host): the card claims nothing.
+    const c = a.covers || "unknown";
+    if (c === "unknown") return null;
+    if (c.patterns) return t("approval_turn_patterns", { patterns: c.patterns.join(", ") });
+    if (c === "tool") return t("approval_turn_tool", { tool: a.tool });
+    const needs = { command: "approval_turn_command", edit: "approval_turn_edit", read: "approval_turn_read" };
+    return t(needs[a.need] || "approval_turn_other");
+  }
+
+  function approvalCard(a, waiting, answers) {
     const titles = { command: "approval_command", edit: "approval_edit", read: "approval_read", other: "approval_other" };
     const lines = String(a.what || "").replace(/\s+$/, "").split("\n");
     const what = el("pre.what", { text: lines.slice(0, WHAT_LINES).join("\n") });
@@ -477,6 +527,10 @@ export function makeThread({ onBack, onMore, onOpen }) {
       a.what ? what : null,
       more,
       a.why ? el("p.card-words", { text: clean(a.why) }) : null,
+      // What its turn's leave would cover when a1pa knows it, then, while its call runs, that a
+      // message written now answers it too, declined.
+      covers(a) ? el("p.card-words.faint", { text: covers(a) }) : null,
+      answers ? el("p.card-words.faint", { text: t("approval_instead") }) : null,
       el(
         "div.answers",
         null,
@@ -509,7 +563,10 @@ export function makeThread({ onBack, onMore, onOpen }) {
       );
     }
     if (th.failure) kids.push(failureCard(th.failure));
-    if (th.asks.length) kids.push(approvalCard(th.asks[0], th.asks.length - 1));
+    // A message declines the card shown while its call runs (one kept for background work, or
+    // posed again after a restart, has none).
+    const answers = th.turn === "Running" || th.turn === "Settling";
+    if (th.asks.length) kids.push(approvalCard(th.asks[0], th.asks.length - 1, answers));
     const decisions = decisionsCard(id, m, auto);
     if (decisions) kids.push(decisions);
     fill(tail, kids);
@@ -562,6 +619,7 @@ export function makeThread({ onBack, onMore, onOpen }) {
       const n = renderItems(th);
       renderTail(th);
       renderEmpty(th, n);
+      drawTodos(todos, th.todos, () => update(new Set(["thread:" + id])));
     }
     renderLive(th, all);
     placeSpacer();
@@ -579,6 +637,8 @@ export function makeThread({ onBack, onMore, onOpen }) {
       nodes.clear();
       items.replaceChildren();
       tail.replaceChildren();
+      todos.replaceChildren();
+      todos.hidden = true;
       tailSig = "";
       liveShown = { gen: -1, len: -1, wait: -1 };
       clearTimeout(waitTick);

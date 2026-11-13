@@ -185,14 +185,21 @@ impl Memory {
         host: Arc<dyn CompactorHost>,
         limits: Limits,
     ) -> Result<Memory, StoreError> {
-        Memory::open_in(dir, host, limits, false, Summaries::default())
+        Memory::open_in(dir, None, host, limits, false, Summaries::default())
     }
 
     /// `open`, for an imported conversation: opening and reading it make no call. While its
     /// journal ends on imported messages (nothing written since its import), its imports' side
     /// waits, held, until the chat logs a message of its own (docs/MEMORY.md §4.4, §9).
     pub fn open_imported(dir: &Path, host: Arc<dyn CompactorHost>) -> Result<Memory, StoreError> {
-        Memory::open_in(dir, host, Limits::default(), true, Summaries::default())
+        Memory::open_in(
+            dir,
+            None,
+            host,
+            Limits::default(),
+            true,
+            Summaries::default(),
+        )
     }
 
     /// `open` (or `open_imported`), its summaries as Smart-Compact has them
@@ -203,18 +210,20 @@ impl Memory {
         imported: bool,
         summaries: Summaries,
     ) -> Result<Memory, StoreError> {
-        Memory::open_in(dir, host, Limits::default(), imported, summaries)
+        Memory::open_in(dir, None, host, Limits::default(), imported, summaries)
     }
 
+    /// `held`: the folder's lock, kept by a fork that wrote it (`Store::into_lock`).
     fn open_in(
         dir: &Path,
+        held: Option<std::fs::File>,
         host: Arc<dyn CompactorHost>,
         limits: Limits,
         imported: bool,
         summaries: Summaries,
     ) -> Result<Memory, StoreError> {
         let rt = tokio::runtime::Handle::try_current().map_err(|_| StoreError::NoRuntime)?;
-        let (mut store, saved, opening) = Store::open(dir)?;
+        let (mut store, saved, opening) = Store::open_holding(dir, held)?;
         let (m, t) = (&opening.main, &opening.tree);
         if m.damaged + t.damaged > 0 || !m.dropped.is_empty() || !t.dropped.is_empty() {
             tracing::warn!(
@@ -455,6 +464,15 @@ impl Memory {
             }
             shared.state.lock().store.close();
         }
+    }
+
+    /// Stops it and lets its files go now, without waiting for the jobs under way (their writes
+    /// through it fail, `Closed`; a seal under way writes beside its segment, never a folder):
+    /// a test's engine let go before the test's folder is removed.
+    pub fn let_go(&self) {
+        let shared = self.shared();
+        shared.halt();
+        shared.state.lock().store.close();
     }
 }
 

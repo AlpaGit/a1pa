@@ -77,7 +77,8 @@ pub enum Part {
     Tools,
     /// The view of the memory (docs/MEMORY.md §5), or with Smart-Compact off, the history.
     Memory,
-    /// The turn's state after the view: folders, mode, goal.
+    /// The turn's state after the view: the time, folders, mode, that the call is a turn, goal,
+    /// work list.
     State,
     /// The new messages, whole; the first exchange a title is written from.
     Messages,

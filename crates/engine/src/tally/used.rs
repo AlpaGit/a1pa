@@ -17,6 +17,12 @@ pub struct Used {
     pub summaries: Share,
     /// Its titles and side questions.
     pub other: Share,
+    /// The conversations it started, at any depth (their branches included), and a1pa's
+    /// reviewers of its turns: in `total` too (decision of the user, 2026-11-11).
+    #[serde(default)]
+    pub subchats: Share,
+    #[serde(default)]
+    pub reviewers: Share,
     /// Some of its calls had a price (an API key, a server with prices): its cost says
     /// something. None had one (an account's plan): no cost is shown.
     pub priced: bool,
@@ -35,23 +41,45 @@ impl Used {
     }
 }
 
+/// Whose a conversation counted in another's total is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Whose {
+    Own,
+    /// One it started (at any depth).
+    Sub,
+    /// a1pa's reviewer of its turns.
+    Reviewer,
+}
+
 impl Tally {
-    /// What conversation `id` took from day `from` to day `to`, both counted. Reads files: off
-    /// the UI's thread.
-    pub(crate) fn used(&self, id: &str, from: DayNo, to: DayNo) -> Used {
+    /// What the conversations of `whose` took from day `from` to day `to`, both counted, as one
+    /// conversation's total: its own calls by purpose, those it started and its reviewers apart.
+    /// Reads files: off the UI's thread.
+    pub(crate) fn used(
+        &self,
+        whose: &std::collections::HashMap<&str, Whose>,
+        from: DayNo,
+        to: DayNo,
+    ) -> Used {
         let mut out = Used::default();
         for d in self.days(from, to) {
             for (k, s) in &d.rows {
-                if k.conversation == 0 || d.named(k.conversation - 1) != id {
+                let Some(w) = k
+                    .conversation
+                    .checked_sub(1)
+                    .and_then(|n| whose.get(d.named(n)))
+                else {
                     continue;
-                }
+                };
                 out.total.add(*s);
                 out.priced |= s.micros > 0;
                 out.unpriced |= s.micros == 0 && s.tokens.total() > 0;
-                match k.purpose {
-                    Purpose::Turn => out.turns.add(*s),
-                    Purpose::Summary => out.summaries.add(*s),
-                    Purpose::Other => out.other.add(*s),
+                match (w, k.purpose) {
+                    (Whose::Own, Purpose::Turn) => out.turns.add(*s),
+                    (Whose::Own, Purpose::Summary) => out.summaries.add(*s),
+                    (Whose::Own, Purpose::Other) => out.other.add(*s),
+                    (Whose::Sub, _) => out.subchats.add(*s),
+                    (Whose::Reviewer, _) => out.reviewers.add(*s),
                 }
             }
         }

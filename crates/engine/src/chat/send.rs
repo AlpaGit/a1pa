@@ -371,23 +371,32 @@ fn take(inner: &Arc<Inner>, chat: &Arc<Chat>, msg: Range, out: Out) {
         // A stop before the model takes it gives it back as sent, files as files.
         st.outs.push((msg.0, out));
         drop(st);
-        // The cards of the call waiting on the user take it as their answer: declined, the
-        // message after (docs/CONNECTORS.md §6.3). In its inbox first, so the connector finds it.
-        for (approval, decision) in inner.approvals.answer_by_message(&chat.id, false) {
-            inner.emit(EngineEvent::Approved {
-                // Copied into the event, which crosses to the interfaces.
-                id: chat.id.clone(),
-                approval,
-                decision,
-            });
-        }
+        // In its inbox first, so the connector finds it.
+        answer_cards(inner, chat);
         return;
     }
     st.wait.push(msg);
     st.outs.push((msg.0, out));
     st.anyway = true;
     drop(st);
+    // A call that can't take it now (it takes no message, or this one waits behind others)
+    // still has its cards answered: left waiting, the call would hold the message behind a card
+    // the user answered by sending it. It reaches the next call.
+    answer_cards(inner, chat);
     kick(inner, chat);
+}
+
+/// The cards of `chat`'s running call waiting on the user take a message of theirs as their
+/// answer: declined, the message after (docs/CONNECTORS.md §6.3).
+fn answer_cards(inner: &Arc<Inner>, chat: &Chat) {
+    for (approval, decision) in inner.approvals.answer_by_message(&chat.id, false) {
+        inner.emit(EngineEvent::Approved {
+            // Copied into the event, which crosses to the interfaces.
+            id: chat.id.clone(),
+            approval,
+            decision,
+        });
+    }
 }
 
 /// Messages no model got: their text and files back in the draft, before what it holds; as the
@@ -442,7 +451,8 @@ pub(super) fn give_back(inner: &Arc<Inner>, id: &str, outs: Vec<Out>) {
         }
         files.extend(out.files);
     }
-    let text = texts.join("\n\n");
+    // A text that starts with `!` went as a message: it comes back escaped (`bang`).
+    let text = crate::bang::back_to_field(texts.join("\n\n"));
     inner.convs.lock().update(id, |m| {
         if !text.is_empty() {
             m.draft = put_before(&text, &m.draft);

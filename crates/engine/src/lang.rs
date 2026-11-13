@@ -1,5 +1,5 @@
 //! The interface's language: the system's by default, the user's choice in the settings
-//! otherwise (AGENTS.md, Décisions). Each front end (the window, the terminal) writes its texts
+//! otherwise (docs/DECISIONS.md). Each front end (the window, the terminal) writes its texts
 //! with [`texts!`]: one function per text, answering in the language of the moment. The prompts
 //! sent to models never change language (docs/MEMORY.md §10).
 
@@ -29,16 +29,42 @@ static CURRENT: AtomicU8 = AtomicU8::new(LANG_EN);
 const LANG_FR: u8 = 0;
 const LANG_EN: u8 = 1;
 
+thread_local! {
+    /// Tests only (`tests_here`): the language of the texts this thread writes, over the
+    /// process's, so tests that draw in both languages run side by side instead of in turn.
+    /// Not behind `cfg(test)`: a front end's tests build the engine without it, and the engine's
+    /// own texts must follow the test's language too (a feature would be a second feature set,
+    /// AGENTS.md §5). A constant `Cell` read: a few loads per text.
+    static HERE: std::cell::Cell<Option<Lang>> = const { std::cell::Cell::new(None) };
+}
+
 /// The language the texts answer in now.
 pub fn current() -> Lang {
+    if let Some(lang) = HERE.with(std::cell::Cell::get) {
+        return lang;
+    }
     match CURRENT.load(Ordering::Relaxed) {
         LANG_FR => Lang::Fr,
         _ => Lang::En,
     }
 }
 
-/// From now on, the texts answer in `lang` (the front end draws again).
+/// Tests only: the texts this thread writes answer in `lang` from now on, whatever the
+/// process's (None: the process's again); answers what this thread said before, to put it back.
+/// This thread only: a runtime's workers keep the process's.
+#[doc(hidden)]
+pub fn tests_here(lang: Option<Lang>) -> Option<Lang> {
+    HERE.with(|h| h.replace(lang))
+}
+
+/// From now on, the texts answer in `lang` (the front end draws again). On a test's thread
+/// that set its own language (`tests_here`), on that thread only: the tests beside it keep
+/// theirs.
 pub fn set(lang: Lang) {
+    if HERE.with(|h| h.get().is_some()) {
+        HERE.with(|h| h.set(Some(lang)));
+        return;
+    }
     let v = match lang {
         Lang::Fr => LANG_FR,
         Lang::En => LANG_EN,

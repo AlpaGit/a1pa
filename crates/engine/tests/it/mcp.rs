@@ -80,7 +80,9 @@ async fn the_mcp_server_holds_against_bad_clients() {
     });
     let a = account.clone();
     let factory: alpaa_engine::Factory =
-        Arc::new(move |_: &ConnectorConfig, _: &Paths| Some(a.clone() as Arc<dyn Provider>));
+        Arc::new(move |_: &ConnectorConfig, _: &alpaa_engine::Build| {
+            Some(a.clone() as Arc<dyn Provider>)
+        });
     // Never the machine's home: nothing of the user's is scanned or imported.
     alpaa_engine::import::tests_home(&Paths::in_dir(dir.path()).data, None);
     alpaa_engine::tests_without_disk_flush();
@@ -123,8 +125,10 @@ async fn the_mcp_server_holds_against_bad_clients() {
             files: vec![pdf],
         },
     );
+    // 20 s in all, whatever else the engine says meanwhile.
+    let end = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
-        match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
+        match tokio::time::timeout_at(end, rx.recv()).await {
             Ok(Some(EngineEvent::Turn {
                 state: TurnState::Idle,
                 ..

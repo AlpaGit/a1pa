@@ -30,10 +30,14 @@ said! {
     /// Over the composer once a turn in Plan mode has answered (`plan`).
     plan_ready { fr: "Le plan est prêt", en: "The plan is ready" }
     plan_run { fr: "Exécuter le plan", en: "Run the plan" }
+    /// The mode the plan runs in, named (`{mode}`); the menu of the other modes, its title.
+    plan_run_in { fr: "Exécuter le plan en mode {mode}", en: "Run the plan in {mode} mode" }
+    plan_run_other { fr: "Exécuter le plan dans un autre mode", en: "Run the plan in another mode" }
     /// The message that carries the plan out: the user's words, in their language.
+    /// `{id}`: the plan's message, which the model may open whole (`zoom`).
     plan_run_message {
-        fr: "Exécute le plan que tu viens de proposer.",
-        en: "Carry out the plan you just proposed.",
+        fr: "Exécute le plan que tu viens de proposer (message {id}).",
+        en: "Carry out the plan you just proposed (message {id}).",
     }
     /// The conversations to take context from, filtered as typed.
     context_filter { fr: "Choisir une conversation", en: "Pick a conversation" }

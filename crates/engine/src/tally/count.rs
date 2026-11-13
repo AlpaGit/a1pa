@@ -109,7 +109,23 @@ impl Engine {
         let (inner, id) = (Arc::clone(&self.inner), id.to_string());
         self.inner.rt.spawn(async move {
             let read = tokio::task::spawn_blocking(move || {
-                let created = inner.convs.lock().get(&id).map(|m| m.created)?;
+                // Copied: the list, read off its lock (a meta per conversation, once per read).
+                let list = inner.convs.lock().list();
+                let own = list.iter().find(|m| m.id == id)?;
+                // The conversations it started, at any depth, and its reviewers: in its total.
+                let below = crate::subchats::track::tree(&list, &id, |_| true);
+                let created = below.iter().map(|m| m.created).fold(own.created, i64::min);
+                // Borrowed: whose each conversation counted is, by its id.
+                let whose: std::collections::HashMap<&str, super::Whose> =
+                    std::iter::once((id.as_str(), super::Whose::Own))
+                        .chain(below.iter().map(|m| {
+                            let w = match m.reviewer {
+                                true => super::Whose::Reviewer,
+                                false => super::Whose::Sub,
+                            };
+                            (m.id.as_str(), w)
+                        }))
+                        .collect();
                 let today = super::today();
                 // A day before its creation's, as the machine's zone says it now: a call's day was
                 // told in the zone of its time, which may have been another. Never after today
@@ -117,7 +133,7 @@ impl Engine {
                 let from = chrono::DateTime::from_timestamp_millis(created)
                     .map(|at| super::day_of(at.with_timezone(&chrono::Local)) - 1)?
                     .min(today);
-                Some(inner.tally.used(&id, from, today))
+                Some(inner.tally.used(&whose, from, today))
             })
             .await;
             if let Ok(Some(used)) = read {

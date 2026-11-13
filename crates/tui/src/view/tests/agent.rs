@@ -24,6 +24,23 @@ pub fn approval(id: &str, need: Need, what: &str) -> Approval {
         what: what.into(),
         why: None,
         input: serde_json::Value::Null,
+        // As Claude Code suggests: a command's first word and what follows it; a change, every
+        // change.
+        covers: match need {
+            Need::Command => alpaa_core::Covers::Patterns(vec![format!(
+                "{}:*",
+                what.split_whitespace().next().unwrap_or_default()
+            )]),
+            _ => alpaa_core::Covers::Need,
+        },
+    }
+}
+
+/// A folder as this system writes one: its last part is the name the dialogs show.
+pub(super) fn work_folder(name: &str) -> String {
+    match cfg!(windows) {
+        true => format!("D:\\work\\{name}"),
+        false => format!("/work/{name}"),
     }
 }
 
@@ -31,7 +48,7 @@ pub fn approval(id: &str, need: Need, what: &str) -> Approval {
 pub(super) fn coding(mode: Mode) -> App<FakePort> {
     let mut a = app();
     let mut list = a.list.clone();
-    list[0].folders = vec!["D:\\work\\a1pa".into()];
+    list[0].folders = vec![work_folder("a1pa").into()];
     list[0].mode = Some(mode);
     a.apply(EngineEvent::Conversations(list));
     // Its connector's agent works in every mode.
@@ -92,7 +109,7 @@ fn the_mode_shows_in_the_card_and_turns() {
                 show(&format!("{l:?} {w}x{h} coding conversation"), &lines);
                 let meta = h as usize - 3;
                 assert!(lines[meta].ends_with(supervised), "{}", lines[meta]);
-                assert!(lines[h as usize - 1].contains("D:\\work\\a1pa"));
+                assert!(lines[h as usize - 1].contains(&work_folder("a1pa")));
             }
             // Shift+Tab: the modes' menu, never the next mode at once; the one below chosen
             // shows on screen and goes to the engine.
@@ -282,11 +299,65 @@ fn a_message_typed_while_a_card_waits_answers_it() {
         let (lines_typed, _) = draw(&mut a, 80, 24);
         assert!(has(&lines_typed, "mettre en file"), "a card that just came");
         assert!(!has(&lines, "répondre par ce message"));
+        // Shown long enough, but typed into since it came, with no pause: it takes no message.
         age(&mut a);
+        let (lines, _) = draw(&mut a, 80, 24);
+        assert!(has(&lines, "mettre en file"), "typed through its coming");
+        // A pause, then the answer typed: it takes the message, typing or not.
+        a.tests_pause();
+        type_text(&mut a, " du tout");
         let (lines, _) = draw(&mut a, 120, 40);
         show("fr 120x40 typed while a card waits", &lines);
         assert!(has(&lines, "Entrée répondre par ce message"));
         assert!(!has(&lines, "mettre en file"));
+        // Sent, it names the card it answers.
+        a.input(key(KeyCode::Enter));
+        assert!(a.port.took("send_answer a non, ne tague pas du tout p1"));
+    });
+}
+
+/// A message typed through a card's coming, with no pause, waits in the queue and leaves the
+/// card waiting (AGENTS.md §3, "Focus"): Enter and Ctrl+Enter alike.
+#[test]
+fn a_message_typed_through_a_cards_coming_leaves_it_waiting() {
+    in_lang(Lang::En, || {
+        let mut a = coding(Mode::Supervised);
+        a.apply(EngineEvent::Turn {
+            id: "a".into(),
+            state: TurnState::Running,
+            began: None,
+        });
+        a.apply(EngineEvent::Approval {
+            id: "a".into(),
+            approval: approval("p1", Need::Command, "git tag v1"),
+        });
+        draw(&mut a, 80, 24);
+        type_text(&mut a, "and add a test");
+        age(&mut a);
+        a.input(key(KeyCode::Enter));
+        assert!(
+            a.port
+                .calls
+                .borrow()
+                .iter()
+                .any(|c| c == "send a and add a test"),
+            "{:?}",
+            a.port.calls.borrow()
+        );
+        type_text(&mut a, "then push");
+        a.input(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::CONTROL,
+        )));
+        assert!(
+            a.port
+                .calls
+                .borrow()
+                .iter()
+                .any(|c| c == "send a then push"),
+            "{:?}",
+            a.port.calls.borrow()
+        );
     });
 }
 

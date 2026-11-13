@@ -205,7 +205,8 @@ pub async fn read_agent(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
         })
     };
     let got = tokio::time::timeout(WAIT, read).await;
-    platform::kill(&mut child).await;
+    // A look leaves nothing behind it (AGENTS.md §8): all it started ends with it.
+    platform::stop(&mut child).await;
     let errors = errors.take();
     match got {
         Ok(Ok(facts)) => Ok(facts),

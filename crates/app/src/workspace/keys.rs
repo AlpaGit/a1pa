@@ -19,8 +19,9 @@ impl Workspace {
     pub(super) fn watch_edits(cx: &mut Context<Self>) -> Subscription {
         cx.observe_global::<LastEdit>(|this, cx| {
             let at = last_edit(cx);
-            this.model
-                .update(cx, |m, _| m.typed_at = m.typed_at.max(at));
+            if let Some(at) = at {
+                this.model.update(cx, |m, _| m.typed(at));
+            }
             this.disarm_undo(cx);
         })
     }
@@ -35,8 +36,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|c| !c.is_empty() && !c.chars().any(char::is_control));
         if typed && !m.platform && m.control == m.alt {
-            self.model
-                .update(cx, |m, _| m.typed_at = Some(Instant::now()));
+            self.model.update(cx, |m, _| m.typed(Instant::now()));
         }
     }
 
@@ -46,6 +46,7 @@ impl Workspace {
         self.page == Page::Thread
             && self.palette.is_none()
             && self.side.is_none()
+            && self.fresh.is_none()
             && self.import_pick.is_none()
             && self.renaming.is_none()
             && self.project_rename.is_none()
@@ -131,6 +132,7 @@ impl Workspace {
         if self.page != Page::Thread
             || self.palette.is_some()
             || self.side.is_some()
+            || self.fresh.is_some()
             || self.import_pick.is_some()
         {
             return;

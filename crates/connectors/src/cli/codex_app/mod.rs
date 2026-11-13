@@ -16,10 +16,12 @@
 //! do. The plan's windows come with the call (`account/rateLimits/updated`), or are read on its
 //! own connection once it ends: no other process starts for them.
 
+mod agents;
 mod call;
 mod reply;
 mod rpc;
 mod session;
+mod tidy;
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -34,7 +36,7 @@ use tokio_util::sync::CancellationToken;
 use super::codex::{Codex, log_cut, lost};
 use super::codex_args;
 use super::process::{DRAIN, Errors, IDLE, ended_with, fatal, finish, writer};
-use super::{Scratch, blocked, missing_folder, steady};
+use super::{Scratch, ScratchFor, blocked, missing_folder, steady};
 use crate::agent::wire::Halt;
 use crate::classify::{self, Class};
 use crate::platform;
@@ -95,14 +97,14 @@ pub(super) async fn turn(
         entered = codex.account.enter(!ask.foreground) => entered,
         _ = stop.cancelled() => return lost(),
     };
-    let scratch = match Scratch::new("codex").await {
+    let scratch = match Scratch::new(ScratchFor::Codex).await {
         Ok(s) => s,
         Err(e) => return End::failed(Stop::Down, format!("Could not prepare Codex: {e}")),
     };
     // Smart-Compact off: the conversation's own thread, with Codex's own prompt (docs/MEMORY.md
     // §9 bis); else ours, on a thread opened empty.
     let native = ask.tools.as_ref().and_then(|t| t.native());
-    let prompt = scratch.path.join("instructions.md");
+    let prompt = scratch.path().join("instructions.md");
     if native.is_none()
         && let Err(e) = tokio::fs::write(&prompt, ask.system.as_bytes()).await
     {
@@ -131,6 +133,8 @@ pub(super) async fn turn(
     };
     let named = |servers: &[String]| servers.iter().any(|name| name == crate::cli::OUTSIDE);
     let outside = named(&all) || project.is_some_and(|c| named(&codex_args::their_servers(&c)));
+    // Copied: the servers its sub-agents' tidying turns off too, past the call's own list.
+    let servers = all.clone();
     let theirs = work.is_none().then_some(all);
     let mut cmd = platform::command(&bin);
     cmd.args(codex_args::app_args(
@@ -143,6 +147,10 @@ pub(super) async fn turn(
     .args(&codex.config.args)
     .env_clear()
     .envs(codex.env())
+    // Git takes long paths in a working copy deep in the data folder.
+    .envs(crate::platform::deep_env(&cwd))
+    // a1pa's command line typed in its shell knows whose child it starts.
+    .envs(crate::platform::a1pa_env(work))
     .current_dir(&cwd)
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
@@ -154,7 +162,8 @@ pub(super) async fn turn(
             return End::failed(classify::rejected(ask), why);
         }
     };
-    platform::guard(&child);
+    let conversation = work.and_then(|w| w.conversation_env()).map(|(_, id)| id);
+    platform::guard_for(&child, conversation);
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -164,7 +173,7 @@ pub(super) async fn turn(
     let errors = Errors::read(stderr);
     let (input, writing) = writer(stdin);
     let windows = codex.account.windows.clone();
-    let mut call = Call::new(ask, cwd, policy, input, events, windows, &scratch.path);
+    let mut call = Call::new(ask, cwd, policy, input, events, windows, scratch.path());
     call.native = native;
     // Allocated: the path of the skills' folder, once per call.
     call.skills = work.and_then(Work::skills).map(|s| s.join("skills"));
@@ -256,12 +265,35 @@ pub(super) async fn turn(
     if stray > 0 {
         tracing::debug!("codex: {stray} lines off the protocol");
     }
+    // However the call ended (a Stop, a silence, its output closed), a sub-agent still at work
+    // goes with its process; their threads leave nothing in Codex's lists once it exited
+    // (`tidy`: a rollout it still holds would not move).
+    call.agents_end();
+    // With Smart-Compact off the thread is Codex's own, its history kept: a later turn may
+    // still speak to a sub-agent of this one, whose thread then stays.
+    let threads = match call.native {
+        Some(_) => Vec::new(),
+        None => call.agents_threads(),
+    };
+    let tidy = move || tidy::spawn(bin, codex.env(), servers, threads);
+    // Read once: what follows ends the call one way or the other. A stop ends all the call
+    // started, before its input closes (it would exit, and what it started would no longer be
+    // below it); another end leaves what it started for the user (a dev server in a session of
+    // its own) to die with the app (`platform::adopt`), and a broken call takes the CLI and its
+    // tree.
+    let stopped = stop.is_cancelled();
+    if stopped {
+        platform::stop(&mut child).await;
+    } else {
+        platform::adopt(&child).await;
+    }
     writing.abort();
     drop(lines);
-    if stop.is_cancelled() || broken.is_some() {
+    if !stopped && broken.is_some() {
         platform::kill(&mut child).await;
     }
-    if stop.is_cancelled() {
+    if stopped {
+        tidy();
         log_cut(events, call.stream.seen(), "stopped", Halt::Lost);
         let mut end = lost();
         end.left = call.left();
@@ -269,6 +301,7 @@ pub(super) async fn turn(
     }
     let answered = call.outcome.as_ref().is_some_and(|o| o.ok) && broken.is_none();
     let (code, errors) = finish(&mut child, errors, stop, answered).await;
+    tidy();
     let mut end = match (&call.outcome, &broken) {
         // The turn completed: however Codex exits after, the answer stands.
         (Some(out), None) if out.ok => End::ok(out.text.clone()),

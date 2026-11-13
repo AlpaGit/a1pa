@@ -1,4 +1,4 @@
-//! One engine per data folder (AGENTS.md, decision of 2026-11-08): the front end that runs it
+//! One engine per data folder (docs/INTERFACE.md §2): the front end that runs it
 //! hosts the others. The window hosts when it runs; with no window, the first terminal does.
 //! Every other front end (a terminal, later a phone) is a client: it runs no engine of its own,
 //! sends its commands to the host's and receives the engine's events. So a conversation shows
@@ -45,7 +45,7 @@ pub(crate) static LEFT_WAITS: std::sync::Mutex<Vec<(u64, Option<std::time::Durat
 pub(crate) use calls::Calls;
 pub use commands::Command;
 pub use front::{Front, FrontEvent, LinkState};
-pub use seat::{Claim, Knocking, Seat, Who, WindowClaim, claim, claim_window, try_take};
+pub use seat::{Claim, Knocking, Seat, Who, WindowClaim, claim, claim_window, held, try_take};
 pub use server::{Knocked, Serving};
 
 /// The protocol's version: the messages and the commands as they travel (`wire`, `commands`,
@@ -53,7 +53,7 @@ pub use server::{Knocked, Serving};
 /// the shape it stands for (`tests::the_wire_keeps_its_shape`).
 macro_rules! protocol {
     () => {
-        "77"
+        "118"
     };
 }
 

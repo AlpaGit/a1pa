@@ -16,7 +16,7 @@ impl<P: Port> App<P> {
     }
 
     /// The files joined to conversation `id`'s draft.
-    fn files_of(&self, id: &str) -> &[Attachment] {
+    pub(super) fn files_of(&self, id: &str) -> &[Attachment] {
         self.meta(id).map_or(&[], |m| m.files.as_slice())
     }
 
@@ -94,6 +94,21 @@ impl<P: Port> App<P> {
                 self.joined(&id, Vec::new(), 0);
             }
         }
+    }
+
+    /// A line that starts with `!`: where Enter runs it (`alpaa_engine::bang`); none in a room,
+    /// which runs nothing, nor with files joined (the line goes as a message).
+    pub fn command_hint(&self) -> Option<String> {
+        let text = self.composer()?.text.as_str();
+        if !text.trim_start().starts_with('!') {
+            return None;
+        }
+        let meta = self.current.as_deref().and_then(|id| self.meta(id));
+        if meta.is_some_and(|m| m.room.is_some()) {
+            return None;
+        }
+        let files = meta.is_some_and(|m| !m.files.is_empty());
+        alpaa_engine::bang::hint(text, files, self.folders().first().map(|f| f.as_path()))
     }
 
     /// Why the editor's selection asked last for the conversation shown brought nothing.
@@ -268,7 +283,10 @@ impl<P: Port> App<P> {
             return false;
         }
         // Copied: the hold names its conversation, the screen may show another meanwhile.
-        self.send_when_joined = Some((id.to_string(), now));
+        let id = id.to_string();
+        // The cards it answers are decided now, as Enter was pressed.
+        self.decide_cards(&id, std::time::Instant::now());
+        self.send_when_joined = Some((id, now));
         true
     }
 

@@ -54,7 +54,7 @@ impl Workspace {
                     pane_title(model, key),
                     k == model.panes.active(),
                     // An approval, or a question the agent waits on (`questions`).
-                    if thread.is_some_and(|t| !t.asks.is_empty())
+                    if thread.is_some_and(|t| t.asks.waits())
                         || conv
                             .and_then(|id| model.meta(id))
                             .is_some_and(alpaa_engine::questions::waits_for_user)

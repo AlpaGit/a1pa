@@ -6,7 +6,6 @@ alpaa_engine::texts! {
     new_conversation { fr: "Nouvelle conversation", en: "New conversation" }
     untitled { fr: "Nouvelle conversation", en: "New conversation" }
     search { fr: "Rechercher", en: "Search" }
-    settings { fr: "Réglages", en: "Settings" }
     memory { fr: "Mémoire", en: "Memory" }
     trash { fr: "Corbeille", en: "Trash" }
     /// The palette's entry that opens the user's own keys.
@@ -40,7 +39,7 @@ alpaa_engine::texts! {
              #   NewConversation = [\"ctrl-shift-y\"]\n\
              #   TrashConversation = []\n\
              # Les touches : ctrl, alt, shift, cmd (Cmd sous macOS, Windows ailleurs) et secondary\n\
-             # (Cmd sous macOS, Ctrl ailleurs), puis une lettre, un chiffre, f1 à f24, enter, escape,\n\
+             # (Cmd sous macOS, Ctrl ailleurs), puis une lettre, un chiffre, f1 à f35, enter, escape,\n\
              # tab, space, backspace, delete, up, down, left, right, home, end, pageup, pagedown ;\n\
              # ctrl-shift-y comme ctrl+shift+y. Deux touches l'une après l'autre s'écrivent séparées\n\
              # par une espace (\"alt-g alt-p\"). Enregistré, le fichier s'applique dès que tu reviens\n\
@@ -51,7 +50,7 @@ alpaa_engine::texts! {
              #   NewConversation = [\"ctrl-shift-y\"]\n\
              #   TrashConversation = []\n\
              # The keys: ctrl, alt, shift, cmd (Cmd on macOS, Windows elsewhere) and secondary (Cmd\n\
-             # on macOS, Ctrl elsewhere), then a letter, a digit, f1 to f24, enter, escape, tab,\n\
+             # on macOS, Ctrl elsewhere), then a letter, a digit, f1 to f35, enter, escape, tab,\n\
              # space, backspace, delete, up, down, left, right, home, end, pageup, pagedown;\n\
              # ctrl-shift-y as ctrl+shift+y. Two keystrokes one after the other are written with a\n\
              # space between them (\"alt-g alt-p\"). Saved, the file applies as soon as you come\n\
@@ -130,12 +129,7 @@ alpaa_engine::texts! {
     remove { fr: "Retirer", en: "Remove" }
     toggle_sidebar { fr: "Afficher ou masquer la barre latérale", en: "Show or hide the sidebar" }
     model { fr: "Modèle", en: "Model" }
-    theme { fr: "Thème", en: "Theme" }
-    theme_dark { fr: "Sombre", en: "Dark" }
-    theme_light { fr: "Clair", en: "Light" }
-    theme_system { fr: "Système", en: "System" }
-    /// A theme made from two colors of one's own, and its two fields.
-    theme_custom { fr: "Personnalisé", en: "Custom" }
+    /// A theme made from two colors of one's own: its two fields.
     theme_background { fr: "Fond", en: "Background" }
     theme_accent { fr: "Actions", en: "Actions" }
     theme_moved {
@@ -205,6 +199,10 @@ alpaa_engine::texts! {
     stash_put {
         fr: "Brouillon mis de côté : {key} dans un champ vide le reprend",
         en: "Draft put aside: {key} in an empty field takes it back",
+    }
+    stash_put_for_command {
+        fr: "Brouillon mis de côté : une fois le champ vidé, {key} le reprend",
+        en: "Draft put aside: once the field is empty again, {key} takes it back",
     }
     stash_empty {
         fr: "Aucun brouillon mis de côté : {key} met de côté ce que tu écris",
@@ -428,6 +426,61 @@ alpaa_engine::texts! {
         en: "Creates the branch on the remote and tracks it",
     }
     git_pull_hint { fr: "Récupère les commits du remote", en: "Gets the remote's commits" }
+    /// A working copy's branch merged into its repository's branch (`alpaa_engine::copies`).
+    git_integrate { fr: "Intégrer", en: "Integrate" }
+    git_integrate_into { fr: "Intégrer dans {branch}", en: "Integrate into {branch}" }
+    git_integrate_hint {
+        fr: "Fusionne cette copie dans la branche du dépôt",
+        en: "Merges this copy into the repository's branch",
+    }
+    git_other_branch {
+        fr: "Le dépôt est sur {branch} : rien n'est intégré.",
+        en: "The repository is on {branch}: nothing was integrated.",
+    }
+    open_in {
+        fr: "Ouvrir dans {name}",
+        en: "Open in {name}",
+    }
+    /// An editor that did not start (`alpaa_engine::editors`), under the composer: the system's
+    /// words after it, when it said any.
+    editor_did_not_start {
+        fr: "{name} n'a pas démarré : {why}",
+        en: "{name} did not start: {why}",
+    }
+    editor_did_not_start_plain {
+        fr: "{name} n'a pas démarré.",
+        en: "{name} did not start.",
+    }
+    git_not_a_copy {
+        fr: "Ce dossier n'est pas une copie sur une branche : rien n'est intégré.",
+        en: "This folder is no copy on a branch: nothing was integrated.",
+    }
+    git_main_changed {
+        fr: "Le dépôt a des modifications : valide-les ou mets-les de côté, puis intègre.",
+        en: "The repository has changes: commit or stash them, then integrate.",
+    }
+    /// Integrate, or an unusual commit taken back or put back, during a merge, a rebase…
+    git_mid_operation {
+        fr: "Une opération git est en cours dans le dépôt : termine-la, puis recommence.",
+        en: "A git operation is under way in the repository: finish it, then try again.",
+    }
+    /// The remote out of reach, then git's words.
+    git_offline {
+        fr: "Le distant est injoignable :\n{why}",
+        en: "The remote is out of reach:\n{why}",
+    }
+    /// What unfolds and folds the detail of how the last sync ended.
+    git_synced_more { fr: "Voir le détail", en: "Show the detail" }
+    git_synced_less { fr: "Replier le détail", en: "Fold the detail" }
+    /// A hook of the user's said no (its name), then what git and it wrote.
+    git_hook {
+        fr: "Le crochet {hook} a refusé :\n{why}",
+        en: "The {hook} hook said no:\n{why}",
+    }
+    git_not_integrated {
+        fr: "Rien n'est intégré, des conflits dans : {files}",
+        en: "Nothing was integrated, conflicts in: {files}",
+    }
     git_busy { fr: "{op}…", en: "{op}…" }
     git_changes { fr: "Modifications", en: "Changes" }
     git_clean {
@@ -498,14 +551,8 @@ alpaa_engine::texts! {
         en: "Open a conversation to see its memory.",
     }
     not_summarized { fr: "(pas encore résumé)", en: "(not summarized yet)" }
-    language { fr: "Langue", en: "Language" }
     /// A setting in the palette: "Theme: Dark".
     palette_setting { fr: "{what} : {value}", en: "{what}: {value}" }
-    /// The system's language.
-    language_system { fr: "Système", en: "System" }
-    /// Each language by its own name.
-    language_french { fr: "Français", en: "Français" }
-    language_english { fr: "English", en: "English" }
     /// Conversations from other apps: the palette's action and the settings' section.
     import_title { fr: "Importer des conversations", en: "Import conversations" }
     import_claude_code { fr: "Claude Code", en: "Claude Code" }

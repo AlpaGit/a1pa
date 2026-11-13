@@ -15,7 +15,7 @@ use gpui::{
     prelude::FluentBuilder,
 };
 
-use super::model::{Block, Inline};
+use super::model::{Block, COMMAND_LINK, Inline};
 use super::select::{Joint, PieceText, Spot, range_in};
 use super::{Found, Highlighter, Markdown};
 use crate::components::icon_button::IconButton;
@@ -25,6 +25,9 @@ use crate::strings;
 use crate::theme::{StyledExt, TextSize, Theme, radius, size, space};
 
 pub(super) type LinkHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+/// Whether a command a reply writes is known (`Markdown::commands`). Shared (`Rc`, one thread):
+/// the view that draws the replies holds it, each reply asks it while it draws.
+pub type Commands = Rc<dyn Fn(&str) -> bool>;
 
 /// How text is drawn at the current depth of the tree.
 #[derive(Clone, Copy)]
@@ -38,6 +41,9 @@ pub(super) struct Renderer {
     pub theme: Arc<Theme>,
     pub entity: WeakEntity<Markdown>,
     pub on_link: Option<LinkHandler>,
+    /// The commands written in inline code that are known (`Markdown::known_commands`): links,
+    /// the others code as written.
+    pub known: Rc<Vec<String>>,
     pub copied: Option<usize>,
     highlight: Option<Highlighter>,
     /// Where the first word found is painted, told to the reply's view (`Markdown::found_at`);
@@ -79,6 +85,7 @@ impl Renderer {
             theme,
             entity,
             on_link,
+            known: Rc::default(),
             copied,
             highlight: None,
             found: None,
@@ -95,6 +102,12 @@ impl Renderer {
             code_fill: theme_code_bg,
             top: false,
         }
+    }
+
+    /// Draws the commands `known` (read once per document and question) as links.
+    pub fn commands(mut self, known: Rc<Vec<String>>) -> Self {
+        self.known = known;
+        self
     }
 
     /// Draws code blocks on `fill` (a message's, on its bubble).
@@ -212,11 +225,26 @@ impl Renderer {
 
     fn inline(&mut self, inline: &Inline, ctx: TextCtx) -> AnyElement {
         let theme = &self.theme;
+        // Which of its links are drawn as links: a command only where it is known, else code as
+        // written (a few commands to look through, read once per document).
+        // Shared: read below while `self` is lent (no copy, a count).
+        let known = Rc::clone(&self.known);
+        let live = |ix: usize| {
+            inline.links.get(ix).is_some_and(|url| {
+                url.strip_prefix(COMMAND_LINK)
+                    .is_none_or(|cmd| known.iter().any(|k| k == cmd))
+            })
+        };
         let runs = inline
             .spans
             .iter()
             .map(|span| {
-                let style = span.style;
+                let mut style = span.style;
+                style.link = style.link.filter(|l| live(*l));
+                // A command keeps the color of its words: a discreet link, underlined only.
+                let command = style
+                    .link
+                    .is_some_and(|l| inline.links[l].starts_with(COMMAND_LINK));
                 let family = if style.code {
                     theme.font_mono.clone()
                 } else if style.math {
@@ -233,7 +261,7 @@ impl Renderer {
                 if style.emphasis {
                     font.style = FontStyle::Italic;
                 }
-                let color = if style.link.is_some() {
+                let color = if style.link.is_some() && !command {
                     theme.accent
                 } else {
                     ctx.color
@@ -287,7 +315,14 @@ impl Renderer {
         // The text's layout, read where a right press falls: a link there is noted for the
         // context menu of what holds the text.
         let layout = text.layout().clone();
-        let links = inline.link_ranges();
+        // Allocated: the ranges drawn as links, a few, once per text that has some.
+        let mut links = inline.link_ranges();
+        links.retain(|(_, ix)| live(*ix));
+        // Counted for every text that has links, drawn or not: a text's id never depends on
+        // which commands are known.
+        if !inline.links.is_empty() {
+            self.texts += 1;
+        }
         if links.is_empty() {
             let text = text.into_any_element();
             return match first {
@@ -295,13 +330,13 @@ impl Renderer {
                 None => text,
             };
         }
-        self.texts += 1;
         // Each link's bytes and address, built once per text and shared by its click and its
         // right press (a few short strings).
         let urls: Rc<[(std::ops::Range<usize>, SharedString)]> = links
             .iter()
             .map(|(range, ix)| (range.clone(), inline.links[*ix].clone().into()))
             .collect();
+        // Shared with the right press.
         let pointed = Rc::clone(&urls);
         let on_link = self.on_link.clone();
         // A weak handle: a drag that selected text over a link does not open it.
@@ -321,6 +356,8 @@ impl Renderer {
                     }
                     match &on_link {
                         Some(handler) => handler(url, window, cx),
+                        // A command is no address: only a view that knows it takes it.
+                        None if url.starts_with(COMMAND_LINK) => {}
                         None => cx.open_url(url),
                     }
                 },
@@ -338,7 +375,13 @@ impl Renderer {
                 let Ok(ix) = layout.index_for_position(event.position) else {
                     return;
                 };
-                if let Some((_, url)) = pointed.iter().find(|(range, _)| range.contains(&ix)) {
+                // A right press on a command is no link's (no address to open or copy): the menu
+                // of what holds it.
+                if let Some((_, url)) = pointed
+                    .iter()
+                    .find(|(range, url)| range.contains(&ix) && !url.starts_with(COMMAND_LINK))
+                {
+                    // Shared: the address, for the menu.
                     point_at(event.position, Pointed::Link(url.clone()));
                 }
             })

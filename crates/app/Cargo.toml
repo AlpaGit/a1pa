@@ -30,6 +30,14 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # resolve exactly as before.
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui = { workspace = true, features = ["x11", "wayland"] }
+# The sign of a1pa working with its window closed (src/background/sign_linux): zbus (MIT,
+# maintained) speaks to the session bus for the tray's StatusNotifierItem, on a thread that
+# async-io (MIT or Apache-2.0, zbus's own executor) runs, and x11rb (MIT or Apache-2.0,
+# maintained) hides the window on X11. All already in the tree through GPUI, with the features it
+# enables: nothing new is built.
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }
+async-io = "2.6"
+x11rb = { version = "0.13", default-features = false }
 
 # The exe's icon on Windows (build.rs): embed-resource, MIT, maintained, GPUI's own build
 # dependency for its manifest (the same 3.0, so nothing new is built), with the Windows SDK's
@@ -38,4 +46,6 @@ gpui = { workspace = true, features = ["x11", "wayland"] }
 embed-resource = "3.0"
 
 [dev-dependencies]
-tempfile = "3"
+# The tests' folders, named for their process and swept once it ends (AGENTS.md §9):
+# `tempfile::tempdir()` and `TempDir` as before, under a1pa's rule (crates/testdir).
+tempfile = { package = "testdir", path = "../testdir" }

@@ -115,8 +115,9 @@ impl Memory {
             batch,
         };
         store.save(kept(&view.0, view.1), kept(&seen.0, seen.1), blob)?;
-        drop(store);
-        Memory::open_in(dir, host, shared.limits, false, summaries)
+        // The branch opened under the lock it was written under, never let go in between.
+        let lock = store.into_lock()?;
+        Memory::open_in(dir, Some(lock), host, shared.limits, false, summaries)
     }
 }
 

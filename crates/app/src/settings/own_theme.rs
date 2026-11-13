@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use alpaa_engine::config::ThemeChoice;
+use alpaa_engine::config::{Config, ThemeChoice};
 use alpaa_engine::palette::FIRST;
 use alpaa_engine::palette::signature::parse_hex;
 use alpaa_ui::{
@@ -121,8 +121,8 @@ impl Settings {
     }
 
     /// The two fields, under the theme's choices, while a theme of one's own is chosen.
-    pub(super) fn render_own_theme(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.model.read(cx).engine.config().theme != ThemeChoice::Custom {
+    pub(super) fn render_own_theme(&self, config: &Config, cx: &mut Context<Self>) -> Option<Div> {
+        if config.theme != ThemeChoice::Custom {
             return None;
         }
         // A share of the theme for the closure below, which `cx` cannot lend to.
@@ -147,7 +147,8 @@ impl Settings {
                         .gap(space::S2)
                         .px(space::S2)
                         .rounded(radius::SM)
-                        .bg(theme.bg_surface)
+                        // On the card's surface, the field on the page's background.
+                        .bg(theme.bg_app)
                         .child(
                             div()
                                 .size(size::DOT)

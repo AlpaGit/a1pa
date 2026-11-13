@@ -16,46 +16,58 @@ use crate::Inner;
 use crate::conversations::Meta;
 
 /// Rows taken at most from the index for one query: the last ones indexed.
-const CAP: usize = 20_000;
+pub(super) const CAP: usize = 20_000;
 /// Hits read beyond those asked for: two pages of one message show once.
 const SLACK: usize = 8;
 /// Bytes of text kept from the pages read for snippets.
 const KEEP: usize = 4 << 20;
 
-struct Page {
-    kind: Kind,
-    date: i64,
+pub(super) struct Page {
+    pub kind: Kind,
+    pub date: i64,
     /// The first page of its message.
-    first: u64,
-    text: String,
+    pub first: u64,
+    /// More pages of its message follow.
+    pub more: bool,
+    pub text: String,
 }
 
 /// Pages read lately, by conversation and index (they never change: the journals only grow).
 #[derive(Default)]
 pub(super) struct Pages {
-    map: HashMap<(String, u64), Arc<Page>>,
+    /// By conversation, then index: a lookup borrows the conversation's id.
+    map: HashMap<String, HashMap<u64, Arc<Page>>>,
     order: VecDeque<(String, u64)>,
     bytes: usize,
 }
 
 impl Pages {
-    fn get(&self, id: &str, i: u64) -> Option<Arc<Page>> {
-        self.map.get(&(id.to_string(), i)).cloned()
+    pub(super) fn get(&self, id: &str, i: u64) -> Option<Arc<Page>> {
+        // Shared: the page outlives the cache's lock.
+        self.map.get(id)?.get(&i).map(Arc::clone)
     }
 
-    fn put(&mut self, id: &str, i: u64, page: Page) {
-        let key = (id.to_string(), i);
+    pub(super) fn put(&mut self, id: &str, i: u64, page: Page) {
         self.bytes += page.text.len();
-        if let Some(old) = self.map.insert(key.clone(), Arc::new(page)) {
+        // Owned: the cache keeps the id once per conversation, and once per page in its order.
+        let pages = self.map.entry(id.to_string()).or_default();
+        // Shared: handed to each look that reads it.
+        if let Some(old) = pages.insert(i, Arc::new(page)) {
             self.bytes -= old.text.len();
         } else {
-            self.order.push_back(key);
+            self.order.push_back((id.to_string(), i));
         }
         while self.bytes > KEEP
-            && let Some(k) = self.order.pop_front()
+            && let Some((c, k)) = self.order.pop_front()
         {
-            if let Some(p) = self.map.remove(&k) {
+            let Some(pages) = self.map.get_mut(&c) else {
+                continue;
+            };
+            if let Some(p) = pages.remove(&k) {
                 self.bytes -= p.text.len();
+            }
+            if pages.is_empty() {
+                self.map.remove(&c);
             }
         }
     }
@@ -67,14 +79,14 @@ impl Pages {
 
 /// Which conversations hold a message: its own, and the branches cut after it (theirs too). Only
 /// conversations with a journal in the index count, each branch at its real cut.
-struct Owners<'a> {
+pub(super) struct Owners<'a> {
     metas: HashMap<&'a str, &'a Meta>,
     branches: HashMap<&'a str, Vec<(&'a str, u64)>>,
 }
 
 impl<'a> Owners<'a> {
     /// `bases`: each indexed conversation's first own message.
-    fn new(list: &'a [Meta], bases: &HashMap<&str, u64>) -> Owners<'a> {
+    pub(super) fn new(list: &'a [Meta], bases: &HashMap<&str, u64>) -> Owners<'a> {
         let mut branches: HashMap<&str, Vec<(&str, u64)>> = HashMap::new();
         for m in list {
             if let Some(p) = m.parent.as_ref().filter(|p| p.id != m.id)
@@ -98,7 +110,7 @@ impl<'a> Owners<'a> {
 
     /// Where to show message `i` of conversation `id`: of the conversations holding it and not
     /// in the trash, the one used last. None: all are in the trash, or gone.
-    fn owner(&self, id: &'a str, i: u64) -> Option<&'a str> {
+    pub(super) fn owner(&self, id: &'a str, i: u64) -> Option<&'a str> {
         let mut best: Option<(&str, i64)> = None;
         let mut seen = HashSet::new();
         let mut stack = vec![id];
@@ -119,6 +131,50 @@ impl<'a> Owners<'a> {
             }
         }
         best.map(|(c, _)| c)
+    }
+}
+
+/// Pages `wanted` (an index, a conversation) not in the search's cache, read from their journals
+/// into it, one conversation at a time.
+pub(super) async fn read_pages<'a>(
+    inner: &Arc<Inner>,
+    wanted: impl IntoIterator<Item = (u64, &'a str)>,
+) {
+    let search = &inner.search;
+    // Allocated: the pages missing, by conversation, as many as asked at most.
+    let mut missing: HashMap<&str, Vec<u64>> = HashMap::new();
+    {
+        let pages = search.pages.lock();
+        for (i, id) in wanted {
+            if pages.get(id, i).is_none() {
+                missing.entry(id).or_default().push(i);
+            }
+        }
+    }
+    for (id, wanted) in missing {
+        let read = read::with(inner, id, false, move |r| {
+            wanted
+                .into_iter()
+                .filter_map(|i| {
+                    let root = r.page(i).ok()??;
+                    let page = Page {
+                        kind: root.kind,
+                        date: root.date,
+                        first: r.first(i),
+                        more: root.more,
+                        text: root.text,
+                    };
+                    Some((i, page))
+                })
+                // Allocated: the pages read, handed back to the runtime's thread.
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let mut pages = search.pages.lock();
+        for (i, page) in read {
+            pages.put(id, i, page);
+        }
     }
 }
 
@@ -184,38 +240,7 @@ pub(crate) async fn find(inner: &Arc<Inner>, typed: &str, limit: usize) -> Found
         .collect();
 
     // Their pages, from the journals, one conversation at a time.
-    let mut missing: HashMap<&str, Vec<u64>> = HashMap::new();
-    {
-        let pages = search.pages.lock();
-        for &(_, i, id) in &picked {
-            if pages.get(id, i).is_none() {
-                missing.entry(id).or_default().push(i);
-            }
-        }
-    }
-    for (id, wanted) in missing {
-        let read = read::with(inner, id, false, move |r| {
-            wanted
-                .into_iter()
-                .filter_map(|i| {
-                    let root = r.page(i).ok()??;
-                    let page = Page {
-                        kind: root.kind,
-                        date: root.date,
-                        first: r.first(i),
-                        text: root.text,
-                    };
-                    Some((i, page))
-                })
-                .collect::<Vec<_>>()
-        })
-        .await
-        .unwrap_or_default();
-        let mut pages = search.pages.lock();
-        for (i, page) in read {
-            pages.put(id, i, page);
-        }
-    }
+    read_pages(inner, picked.iter().map(|&(_, i, id)| (i, id))).await;
 
     let mut hits: Vec<(bool, Hit)> = Vec::with_capacity(limit);
     let mut shown = HashSet::new();

@@ -6,6 +6,8 @@
 //! tools a server says only read are called.
 
 mod config;
+mod listed;
+pub mod said;
 #[cfg(test)]
 mod tests;
 
@@ -19,7 +21,9 @@ use alpaa_connectors::mcp_client::{McpError, McpTool, Session, Spec};
 use alpaa_core::{Img, Say, ToolSpec};
 use serde_json::{Map, Value, json};
 
-pub use config::{Places, Server, Source, found};
+pub use config::{Places, Server, Source, found, found_noting};
+pub(crate) use listed::PRETEND_HOME;
+pub use listed::{McpList, Origin, ServerView, State};
 
 pub(crate) const LIST: &str = "mcp_tools";
 pub(crate) const CALL: &str = "mcp_call";
@@ -79,6 +83,37 @@ fn running(spec: &Spec) -> Option<Arc<[McpTool]>> {
     pool().lock().get(spec).map(|l| Arc::clone(&l.tools))
 }
 
+/// Whether two ways to reach a server are the same program or address, wherever it runs (a
+/// server of the user's runs in the folder of the conversation that started it).
+fn same_server(a: &Spec, b: &Spec) -> bool {
+    match (a, b) {
+        (
+            Spec::Stdio {
+                command, args, env, ..
+            },
+            Spec::Stdio {
+                command: c,
+                args: g,
+                env: e,
+                ..
+            },
+        ) => command == c && args == g && env == e,
+        (Spec::Http { url, .. }, Spec::Http { url: u, .. }) => url == u,
+        _ => false,
+    }
+}
+
+/// How many tools the server `spec` names has, if one of its runs is up (whatever folder it
+/// runs in), and not idle past its time.
+fn running_anywhere(spec: &Spec) -> Option<usize> {
+    let now = Instant::now();
+    pool()
+        .lock()
+        .iter()
+        .find(|(s, l)| same_server(s, spec) && now.duration_since(l.used) < IDLE)
+        .map(|(_, l)| l.tools.len())
+}
+
 /// The session of the server `spec` names and its tools: started and listed if it is not running.
 async fn live(spec: &Spec) -> Result<(Arc<tokio::sync::Mutex<Session>>, Arc<[McpTool]>), McpError> {
     {
@@ -108,6 +143,12 @@ async fn live(spec: &Spec) -> Result<(Arc<tokio::sync::Mutex<Session>>, Arc<[Mcp
     Ok((session, tools))
 }
 
+/// The server `spec` names stops now wherever it runs (turned off): its sessions go, their
+/// programs with them.
+fn stop(spec: &Spec) {
+    pool().lock().retain(|s, _| !same_server(s, spec));
+}
+
 /// A server that broke is started again at its next use; another started since stays.
 fn forget(spec: &Spec, session: &Arc<tokio::sync::Mutex<Session>>) {
     let mut pool = pool().lock();
@@ -132,11 +173,12 @@ pub(crate) struct Here {
 pub(crate) async fn here(
     own: toml::Table,
     folders: Vec<PathBuf>,
+    places: Places,
     read_only: bool,
     seen: bool,
 ) -> Here {
     let read = tokio::task::spawn_blocking(move || {
-        found(&own, &folders, &Places::here(), &|p: &Path| {
+        found(&own, &folders, &places, &|p: &Path| {
             std::fs::read_to_string(p).ok()
         })
     })

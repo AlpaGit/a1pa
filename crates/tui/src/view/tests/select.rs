@@ -227,8 +227,8 @@ fn a_copy_joins_what_was_cut_and_leaves_the_answers_out() {
                 id: "a".into(),
                 approval: ask,
             });
-            let (lines, _) = draw(&mut a, 40, 40);
-            show(&format!("{l:?} 40x40 copy cut"), &lines);
+            let (lines, _) = draw(&mut a, 40, 48);
+            show(&format!("{l:?} 40x48 copy cut"), &lines);
             // Cut for the width on screen: the note's line, the record's cell, the command.
             assert!(row_of(&lines, "past the width").is_some());
             let (from, to) = (
@@ -239,7 +239,7 @@ fn a_copy_joins_what_was_cut_and_leaves_the_answers_out() {
             a.input(mouse(MouseEventKind::Down(MouseButton::Left), left, from));
             a.input(mouse(MouseEventKind::Drag(MouseButton::Left), right, to));
             a.input(mouse(MouseEventKind::Up(MouseButton::Left), right, to));
-            draw(&mut a, 40, 40);
+            draw(&mut a, 40, 48);
             let note = alpaa_engine::resume::line(alpaa_engine::resume::NOTE);
             assert_eq!(
                 a.take_copied(Instant::now()).unwrap(),

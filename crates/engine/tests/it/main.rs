@@ -1,11 +1,14 @@
 //! The engine's integration tests, in one binary: each file directly under `tests/` would be
 //! one more binary to link.
 
+mod bang;
 mod began;
 mod cache;
 mod coding;
+mod command_line;
 mod common;
 mod context;
+mod copies;
 mod cut;
 mod engine;
 mod fan;
@@ -20,6 +23,7 @@ mod memory;
 mod optimize;
 mod questions;
 mod queue;
+mod resume;
 mod review;
 mod rooms;
 mod rotation;
@@ -30,4 +34,5 @@ mod subchats;
 mod summaries;
 mod switch;
 mod timing;
+mod unfinished;
 mod worklists;

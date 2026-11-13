@@ -131,13 +131,19 @@ pub fn folder_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-pub(super) fn next_label(next: Next) -> &'static str {
+/// What the action says; Integrate names the branch a copy's work goes into (`into`).
+pub(super) fn next_label(next: Next, into: Option<&str>) -> SharedString {
     match next {
-        Next::Commit => s::git_commit(),
-        Next::CommitPush => s::git_commit_push(),
-        Next::Push => s::git_push(),
-        Next::Publish => s::git_publish(),
-        Next::Pull => s::git_pull(),
+        Next::Commit => s::git_commit().into(),
+        Next::CommitPush => s::git_commit_push().into(),
+        Next::Push => s::git_push().into(),
+        Next::Publish => s::git_publish().into(),
+        Next::Pull => s::git_pull().into(),
+        // Allocated: the label, once per frame it shows.
+        Next::Integrate => match into {
+            Some(b) => s::git_integrate_into().replace("{branch}", b).into(),
+            None => s::git_integrate().into(),
+        },
     }
 }
 
@@ -149,6 +155,7 @@ pub(super) fn next_hint(next: Next) -> &'static str {
         Next::Push => s::git_push_hint(),
         Next::Publish => s::git_publish_hint(),
         Next::Pull => s::git_pull_hint(),
+        Next::Integrate => s::git_integrate_hint(),
     }
 }
 
@@ -158,6 +165,7 @@ pub(super) fn next_icon(next: Next) -> IconName {
         Next::Commit => IconName::Check,
         Next::CommitPush | Next::Push | Next::Publish => IconName::ArrowUp,
         Next::Pull => IconName::ArrowDown,
+        Next::Integrate => IconName::GitMerge,
     }
 }
 
@@ -184,7 +192,13 @@ pub(super) fn busy_label(op: &Op, phase: Option<Phase>, status: &Status) -> Stri
         Op::Switch(_) | Op::Create(_) | Op::UndoCreate { .. } => s::git_switching(),
         Op::Init => s::git_init(),
         Op::Abort => s::git_abort(),
-        Op::Restore(_) => return s::git_restoring().to_string(),
+        Op::Restore(_) | Op::Recommit(_) | Op::BringBack { .. } | Op::Unsync(_) => {
+            return s::git_restoring().to_string();
+        }
+        Op::PushOver(_) => alpaa_engine::git_sync::said::push_over(),
+        Op::Integrate => s::git_integrate(),
+        Op::Uncommit(_) => s::unusual_undo(),
+        Op::SetAside { .. } => s::heavy_trash(),
     };
     s::git_busy().replace("{op}", what)
 }
@@ -202,6 +216,23 @@ pub(super) fn error_text(e: &GitError) -> String {
         GitError::BranchMoved(branch) => s::git_branch_moved().replace("{branch}", branch),
         GitError::Unread => s::git_unread().to_string(),
         GitError::Locked => s::git_locked().to_string(),
+        GitError::NotIntegrated(files) => {
+            s::git_not_integrated().replace("{files}", &files.join(", "))
+        }
+        GitError::OtherBranch(branch) => s::git_other_branch().replace("{branch}", branch),
+        GitError::NotACopy => s::git_not_a_copy().to_string(),
+        GitError::MainChanged => s::git_main_changed().to_string(),
+        GitError::MidOperation => s::git_mid_operation().to_string(),
+        GitError::Trashed => s::heavy_already_trashed().to_string(),
+        // Allocated, as each arm: the sentence shown, once per failure.
+        GitError::PlaceTaken => s::heavy_place_taken().to_string(),
+        GitError::NotAnEntry(path) => s::heavy_not_an_entry().replace("{path}", path),
+        GitError::Tracked(path) => s::heavy_tracked().replace("{path}", path),
+        GitError::System(why) => s::git_system().replace("{why}", why),
+        GitError::Offline(words) => s::git_offline().replace("{why}", words),
+        GitError::Hook(said) => s::git_hook()
+            .replace("{hook}", &said.hook)
+            .replace("{why}", &said.words),
         GitError::Failed(text) => text.clone(),
     }
 }

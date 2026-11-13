@@ -94,20 +94,11 @@ impl Inner {
         }
         // A change of Smart-Compact while it was closed (the setting) is kept where it falls.
         self.smart_check(id);
-        // Messages an earlier run was logging when it stopped: those its journal does not hold
-        // go again (behind any this run sent before it opened), the others are done
-        // (`Meta::sending`).
-        for text in self.unsent(id, &chat.mem) {
-            self.lane(id, text, Vec::new());
-        }
-        // Reports and messages of other conversations an earlier run had not logged go now; those
-        // its journal holds are done (`Meta::mail`).
-        crate::subchats::mail::recover(self, &chat);
-        // What earlier sessions left raw gets sealed once the conversation rests.
-        rest(self, &chat);
-        // Messages an earlier engine left waiting for their answer are asked first, before its
-        // queue (`waits`); what its log does not hold (cut since) is not. Taken under the chat's
-        // lock: `leave` keeps them again from there, never between the two.
+        // Messages an earlier engine left waiting for their answer are asked first, before the
+        // messages it was logging and its queue (`waits`); what its log does not hold (cut since)
+        // is not. Taken under the chat's lock: `leave` keeps them again from there, never between
+        // the two. Before the messages it was logging go to their lane (it runs on its own): none
+        // of them asks before these, and a Stop finds these in place.
         // A call it cut goes on instead, told so: its note then holds those messages in the view
         // before it; or the approvals it waited on are asked again, or it stays cut (`resume`).
         let count = chat.mem.count();
@@ -130,6 +121,19 @@ impl Inner {
         } else if waited {
             super::kick(self, &chat);
         }
+        // Messages an earlier run was logging when it stopped: those its journal does not hold
+        // go again (behind any this run sent before it opened), the others are done
+        // (`Meta::sending`).
+        for text in self.unsent(id, &chat.mem) {
+            self.lane(id, text, Vec::new());
+        }
+        // Reports and messages of other conversations an earlier run had not logged go now; those
+        // its journal holds are done (`Meta::mail`).
+        crate::subchats::mail::recover(self, &chat);
+        // Commands an earlier run had at work for clients' calls ended with it (`Meta::ran`).
+        self.commands_left(id);
+        // What earlier sessions left raw gets sealed once the conversation rests.
+        rest(self, &chat);
         // A queue an earlier run left (it closed, or crashed, during a turn) has no turn coming
         // to end and send it: it goes now. Messages being logged start a turn whose end sends it.
         if !self.at_work(id) {

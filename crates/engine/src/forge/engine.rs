@@ -15,10 +15,16 @@ use crate::{Engine, EngineEvent, Inner};
 static LOOKS: AtomicU64 = AtomicU64::new(1);
 
 impl Inner {
-    /// The pull request of `folder`'s branch, told as `GitUpdate::Pr`.
-    async fn look_pr(&self, folder: &Path) {
+    /// The pull request of `folder`'s branch, told as `GitUpdate::Pr`; a working copy's is
+    /// noted (`copies`: its merge may tidy it).
+    async fn look_pr(self: &Arc<Self>, folder: &Path) {
         let at = LOOKS.fetch_add(1, Ordering::Relaxed);
         let (branch, look) = super::look(folder).await;
+        if let super::PrLook::Pr(_, pr) = &look
+            && let Some(root) = alpaa_git::top_of(folder).await
+        {
+            self.copy_pr_seen(&root, pr.number, pr.state).await;
+        }
         self.tell_git(folder, GitUpdate::Pr { at, branch, look });
     }
 

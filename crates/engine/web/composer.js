@@ -3,21 +3,22 @@
 // queue above it (each message with Edit and Send now), what the conversation does in one calm
 // line, and what it runs on (model, account, the agent's mode), picked from here.
 
-import { S, answersByMessage, attachFiles, call, calling, draft, filesOf, joinFiles, pickOf, pictureOf, removeFile as dropFile, rename, saveDraftNow, send, sendQueued, setMode, setPick, setSettled, stop, thread, typed, unqueue } from "./state.js";
+import { S, answersByMessage, attachFiles, call, calling, cutoverOf, draft, filesOf, isCommand, joinFiles, pickOf, pictureOf, prepareCopy, removeFile as dropFile, rename, saveDraftNow, send, sendQueued, setMode, setPick, setSettled, stop, thread, typed, unqueue, workInCopy } from "./state.js";
+import { fromWords as copyFrom, held as copyHeld, inCopy } from "./copies.js";
 import { cliOf as cliCommands, completed, offered, pickFor, runs, typed as slashTyped } from "./slash.js";
 import { makeMentionList } from "./mention-list.js";
 import { entries } from "./thread.js";
 import { openPanel } from "./panel.js";
-import { modeOf, modesFor, openModes, openPicker, toast } from "./sheet.js";
+import { closeSheet, modeOf, modesFor, openModes, openPicker, openSheet, toast } from "./sheet.js";
 import { openAdd } from "./add.js";
 import { drawGoalLine, goalOf, openGoal } from "./goal.js";
 import { drawLineage, drawTrack } from "./track.js";
 import { drawWakes } from "./wake.js";
 import { drawJobs } from "./jobs.js";
-import { MODES, capitalized, catalog, duration, effortInForce, el, fill, fold, icon, isAccount, language, modeLabel, modelLabel, speedIcon, speedsOf, t } from "./ui.js";
+import { MODES, capitalized, catalog, clean, duration, effortInForce, el, fill, fold, icon, isAccount, language, modeLabel, modelLabel, speedIcon, speedsOf, t } from "./ui.js";
 
 /** What the page can do of a1pa's `/` commands: the rest opens on the PC. */
-const HERE = new Set(["Model", "Effort", "Fast", "Ultrafast", "Normal", "Mode", "New", "Attach", "Quote", "Rename", "Settle", "Stop", "Goal", "Help"]);
+const HERE = new Set(["Model", "Effort", "Fast", "Ultrafast", "Normal", "Mode", "New", "Attach", "Quote", "Rename", "Settle", "Stop", "Goal", "Copy", "Help"]);
 /** The engine's one registry: every command is read as one (never sent), the list offers those
  * the page runs. */
 const ALL = (self.A1PA_BOOT && self.A1PA_BOOT.slash) || [];
@@ -47,7 +48,14 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
   const goalHooks = { onReply: () => field.focus({ preventScroll: true }), onEdit: () => goalEdit() };
   // Who started the conversation, and its own children's track (`track.js`): one line each.
   const lineageBox = el("button.goal-line.lineage-line", { type: "button", hidden: true });
+  // A fresh start's links: the conversation this one carries on from, the one that carries it on.
+  const freshFromBox = el("button.goal-line.lineage-line", { type: "button", hidden: true });
+  const freshNextBox = el("button.goal-line.lineage-line", { type: "button", hidden: true });
   const trackBox = el("button.goal-line.track-line", { type: "button", hidden: true });
+  // A plan answered in Plan mode: one tap carries it out, in the mode before Plan (`plan.rs`).
+  // The plan's line: the button that runs it, and beside it the chevron of the other modes.
+  const planRun = el("button.goal-line.plan-line", { type: "button" });
+  const planBox = el("div.plan-row", { hidden: true });
   // Its wake-ups (`wake.js`): one line each, with Stop.
   const wakeBox = el("div.wake-lines", { hidden: true });
   const jobsBox = el("div.wake-lines.job-lines", { hidden: true });
@@ -71,7 +79,7 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
   attach.addEventListener("pointerdown", (e) => e.preventDefault());
   const filesBox = el("div.files", { hidden: true });
   const card = el("div.composer-card", null, filesBox, field, el("div.composer-row", null, attach, picker, modelChip, modeChip, el("span.grow"), main));
-  const root = el("div.composer", null, slashBox, mentions.box, lineageBox, trackBox, goalBox, wakeBox, jobsBox, queueBox, status, card);
+  const root = el("div.composer", null, slashBox, mentions.box, lineageBox, freshFromBox, freshNextBox, trackBox, goalBox, planBox, wakeBox, jobsBox, queueBox, status, card);
 
   let role = "send";
 
@@ -328,6 +336,13 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
         if (!w && goalOf(id)) return openGoal(id, goalHooks);
         return goalEdit();
       }
+      case "Copy": {
+        // The words name what to copy; more than one word names nothing, said in the line.
+        const from = copyFrom(words);
+        if (from) return workInCopy(id, from);
+        S.copyLine = { id, text: t("copies.which") };
+        return line();
+      }
       case "Help":
         field.value = "/";
         typed(id, "/");
@@ -342,11 +357,15 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
     const hasText = field.value.trim() !== "" || (id && filesOf(id).length > 0);
     // A card waiting on the user takes the message as its answer: the button says so.
     const answers = hasText && calling(th) && answersByMessage(th);
-    const next = hasText ? (answers ? "answer_by_message" : calling(th) ? "queue" : "send") : busy ? "stop" : "send";
+    // A line that starts with `!` runs on the PC at once, during a turn too (`bang`); a room
+    // runs nothing, and a line with files goes as a message.
+    const m = id ? S.list.get(id) : null;
+    const command = isCommand(field.value) && !(id && filesOf(id).length) && !(m && m.room);
+    const next = hasText ? (command ? "bang.run" : answers ? "answer_by_message" : calling(th) ? "queue" : "send") : busy ? "stop" : "send";
     main.disabled = next === "send" && !hasText;
     if (next === role && main.firstChild) return;
     role = next;
-    const icons = { send: "arrow-up", stop: "stop", queue: "list-plus", answer_by_message: "arrow-up" };
+    const icons = { send: "arrow-up", stop: "stop", queue: "list-plus", answer_by_message: "arrow-up", "bang.run": "arrow-up" };
     fill(main, icon(icons[role]));
     main.dataset.role = role;
     main.setAttribute("aria-label", t(role));
@@ -383,10 +402,82 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
 
   function goalLine() {
     drawLineage(lineageBox, id, onOpen);
+    drawFresh();
     drawTrack(trackBox, id, onOpen);
     drawGoalLine(goalBox, id, goalHooks);
+    drawPlan();
     drawWakes(wakeBox, id, S.list.get(id));
     drawJobs(jobsBox, id);
+  }
+
+  /** A fresh start's links (`fresh::next_of`): "Carries on from" in the new conversation,
+   * "Continued in" in the old one, each a tap away; none for a conversation in the trash. */
+  function drawFresh() {
+    const m = id && S.list.get(id);
+    const from = m && m.carries_on ? S.list.get(m.carries_on) : null;
+    let next = null;
+    for (const o of S.list.values()) {
+      if (o.carries_on === id && !o.trashed && (!next || o.created > next.created)) next = o;
+    }
+    for (const [box, to, words] of [[freshFromBox, from && !from.trashed ? from : null, "fresh_from"], [freshNextBox, next, "fresh_next"]]) {
+      box.hidden = !to;
+      if (!to) {
+        box.replaceChildren();
+        continue;
+      }
+      const title = to.title.trim() ? clean(to.title.trim()) : t("fresh_untitled");
+      box.onclick = () => onOpen(to.id);
+      fill(box, [icon("message-square"), el("span.goal-text", { text: t(words, { title }) })]);
+    }
+  }
+
+  /** "The plan is ready" while a plan answered in Plan (the conversation's, or the settings'
+   * mode when it has none) is the last message and no turn works, as the engine says it
+   * (`plus::plan::offered`); a tap runs it in the mode it runs in (`plus::plan::runs_in`: the
+   * mode before Plan, supervised when Plan is the settings'), in this page's words; the chevron
+   * opens the other modes its agent works in. */
+  function drawPlan() {
+    const m = id && S.list.get(id);
+    const th = id && S.threads.get(id);
+    const ready = m && (m.mode === "plan" || !m.mode) && m.plan && m.plan[1] != null;
+    const idle = th && th.turn !== "Running" && th.turn !== "Settling";
+    const show = !!(ready && idle && th.count === m.plan[1] + 1);
+    planBox.hidden = !show;
+    if (!show) return planBox.replaceChildren();
+    const conv = id;
+    const run = (mode) => {
+      planBox.hidden = true;
+      call("run_plan", { id: conv, words: t("plan_run_message"), mode: mode || null });
+    };
+    planRun.onclick = () => run(null);
+    const settings = (S.config && S.config.default_mode) || "full";
+    const before = m.plan[0] || settings;
+    const runsIn = before === "plan" ? "supervised" : before;
+    const others = MODES.filter((x) => modesFor(conv).includes(x) && x !== "plan" && x !== runsIn);
+    const other = others.length
+      ? el(
+          "button.plan-other",
+          {
+            type: "button",
+            "aria-label": t("plan_run_other"),
+            onclick: () => {
+              const rows = others.map((mode) =>
+                el(
+                  "button.picker-row.tall",
+                  { type: "button", onclick: () => (closeSheet(), run(mode)) },
+                  el("span.picker-two", null, el("span.picker-model", { text: modeLabel(mode) }), el("span.picker-detail", { text: t(`mode_${mode}_detail`) })),
+                  el("span.picker-check-space"),
+                ),
+              );
+              openSheet(t("plan_run_other"), el("div.picker", null, el("div.picker-group", { role: "group" }, ...rows)));
+            },
+          },
+          icon("chevron-down"),
+        )
+      : null;
+    fill(planRun, [icon("play"), el("span.goal-text", { text: t("plan_run") })]);
+    planRun.setAttribute("aria-label", `${t("plan_ready")}. ${t("plan_run_in", { mode: modeLabel(runsIn) })}`);
+    fill(planBox, [planRun, other]);
   }
 
   /** The objective back in the field as `/goal ...`, to change it. */
@@ -479,12 +570,18 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
     fill(queueBox, rows);
   }
 
+  // A turn at work, waiting or asking says so before what a copy says (its line waits).
+  function turnSays(th) {
+    return th.elsewhere || th.asks.length > 0 || (th.turn && th.turn !== "Idle");
+  }
+
   function line() {
     const th = thread(id);
     const now = Date.now();
     let mark = null;
     let text = "";
     let tone = "";
+    let action = null;
     if (S.link === "offline" || S.link === "away" || S.link === "rescan") {
       mark = icon("wifi-off");
       text = t("link_offline_body");
@@ -498,6 +595,17 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
     } else if (S.contextEmpty === id) {
       // The conversation picked had nothing summarized to give yet.
       text = t("context_empty");
+    } else if (!turnSays(th) && copyHeld(S.list.get(id), S.copyLine)) {
+      // A pull request from a fork: its setup waits for the user's word, said over the line that
+      // named its branch.
+      mark = icon("git-branch");
+      text = t("copies.held");
+      action = el("button.status-action", { type: "button", onclick: () => prepareCopy(id) }, t("copies.prepare"));
+    } else if (!turnSays(th) && S.copyLine && S.copyLine.id === id) {
+      mark = icon("git-branch");
+      // Made, its setup running (the list shows the copy before the setup ends).
+      const made = !!inCopy(S.list.get(id));
+      text = made && S.copyLine.text === t("copies.making") ? t("copies.preparing") : S.copyLine.text;
     } else if (th.elsewhere) {
       mark = icon("clock");
       text = t("elsewhere");
@@ -521,11 +629,16 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
       text = t("retrying");
       tone = "warning";
     }
+    // A hard cutover on, said calmly while nothing else is (`cutover::reminder`), on one line.
+    const cut = !text && cutoverOf(S.list.get(id));
+    if (cut) text = t(cut === "project" ? "cutover.reminder_dev" : "cutover.reminder_feature");
     const was = !status.hidden;
+    const tall = status.offsetHeight;
     status.hidden = !text;
     status.dataset.tone = tone;
-    if (text) fill(status, mark, el("span.status-text", { text }));
-    if (was !== !status.hidden) onResize();
+    if (text) fill(status, mark, el(cut ? "span.status-text.one" : "span.status-text", { text, title: cut ? text : null }), action);
+    // Shown, hidden or of another height: the thread above follows (its bottom, its spacer).
+    if (was !== !status.hidden || status.offsetHeight !== tall) onResize();
   }
 
   return {

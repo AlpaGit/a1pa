@@ -66,10 +66,24 @@ pub fn floating(child: impl IntoElement) -> impl IntoElement {
     floating_from(Corner::TopLeft, child)
 }
 
+/// Like [`floating`], but its top-right corner where it is laid out: for a trigger at the end of
+/// a line, `div().absolute().top_full().right_0().child(floating_end(menu))` opens below it,
+/// toward the line's start.
+pub fn floating_end(child: impl IntoElement) -> impl IntoElement {
+    floating_from(Corner::TopRight, child)
+}
+
 /// Like [`floating`], but grows upward from where it is laid out: for a trigger at the bottom of
 /// the window, `div().absolute().top_0().child(floating_above(menu))` opens above it.
 pub fn floating_above(child: impl IntoElement) -> impl IntoElement {
     floating_from(Corner::BottomLeft, child)
+}
+
+/// Like [`floating_above`], but its bottom-right corner where it is laid out: for a trigger at the
+/// end of a line, `div().absolute().top_0().right_0().child(floating_above_end(menu))` opens
+/// above it, toward the line's start.
+pub fn floating_above_end(child: impl IntoElement) -> impl IntoElement {
+    floating_from(Corner::BottomRight, child)
 }
 
 fn floating_from(corner: Corner, child: impl IntoElement) -> impl IntoElement {

@@ -157,6 +157,21 @@ pub fn try_take(data: &Path) -> Option<Seat> {
     Some(seat(data, lock))
 }
 
+/// Whether a front end holds the data folder `data` (its instance's lock taken), asked read only:
+/// the lock file is never made, and a shared lock is taken and let go at once.
+pub fn held(data: &Path) -> bool {
+    let Ok(lock) = File::open(data.join("instance.lock")) else {
+        return false;
+    };
+    match lock.try_lock_shared() {
+        Ok(()) => {
+            let _ = lock.unlock();
+            false
+        }
+        Err(_) => true,
+    }
+}
+
 fn open_lock(data: &Path) -> Option<File> {
     if let Err(e) = std::fs::create_dir_all(data) {
         tracing::warn!("host: {}: {e}", data.display());
@@ -312,8 +327,16 @@ mod tests {
             "no wait past the patience"
         );
         drop(frozen);
+        // It knocks until it hosts: 20 s at most here, then the test fails rather than hangs.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(knocking.wait());
+        });
+        let claim = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the window hosts once the frozen one goes");
         assert!(
-            matches!(knocking.wait(), Claim::Host(_)),
+            matches!(claim, Claim::Host(_)),
             "it hosts once the other goes"
         );
     }

@@ -3,11 +3,13 @@
 //! conversation works in (its own, recent ones, a path typed, one untied), and Plan mode.
 
 use alpaa_core::Mode;
+use alpaa_engine::conversations::Attachment;
 use alpaa_engine::lang::Lang;
 use alpaa_engine::plus::context::Taken;
+use alpaa_engine::plus::files::Offered;
 use crossterm::event::KeyCode;
 
-use super::agent::coding;
+use super::agent::{coding, work_folder};
 use super::{ctrl, draw, has, in_lang, key, row_of, show};
 use crate::app::Overlay;
 use crate::port::Msg;
@@ -96,6 +98,80 @@ fn an_at_names_another_conversation_and_joins_its_key_points() {
     }
 }
 
+/// In a conversation tied to folders, `@` asks the host for the files its words find and shows
+/// them over the conversations; a file picked is named with the range typed and asked of the
+/// host, which joins it (a send waits for it), or only notes it when a coding agent reads it.
+#[test]
+fn an_at_names_a_file_of_the_folders() {
+    for l in [Lang::Fr, Lang::En] {
+        in_lang(l, || {
+            let mut a = coding(Mode::Full);
+            type_text(&mut a, "Lis @sy#2-3");
+            assert!(
+                a.port.took("files in a \"sy\""),
+                "the path, its range left out"
+            );
+            let found = |agent| {
+                let rows: Vec<String> = vec!["crates/engine/src/sync.rs".into(), "sync.md".into()];
+                Msg::FilesIn {
+                    id: "a".into(),
+                    query: "sy".into(),
+                    offered: Offered {
+                        written: rows.clone(),
+                        rows,
+                        agent,
+                    },
+                }
+            };
+            // An answer for another path is dropped.
+            a.handle(Msg::FilesIn {
+                id: "a".into(),
+                query: "s".into(),
+                offered: Offered {
+                    rows: vec!["stale.rs".into()],
+                    written: vec!["stale.rs".into()],
+                    agent: false,
+                },
+            });
+            assert!(a.mention_list().is_none_or(|f| f.files.is_empty()));
+            a.handle(found(false));
+            for (w, h) in [(80, 24), (120, 40)] {
+                let (lines, _) = draw(&mut a, w, h);
+                show(&format!("{l:?} {w}x{h} mention-files"), &lines);
+                assert!(has(&lines, "sync.rs"));
+            }
+            a.input(key(KeyCode::Enter));
+            assert_eq!(
+                a.composer().map(|c| c.text.as_str()),
+                Some("Lis @crates/engine/src/sync.rs#2-3 ")
+            );
+            assert!(
+                a.port
+                    .took("file picked a crates/engine/src/sync.rs Some((2, 3)) true")
+            );
+            assert!(a.mention_list().is_none(), "named");
+            a.input(key(KeyCode::Enter));
+            assert_eq!(a.port.count("send"), 0, "the send waits for the file");
+            a.handle(Msg::Joined {
+                id: "a".into(),
+                files: vec![Attachment {
+                    id: "x".into(),
+                    name: "crates/engine/src/sync.rs:2-3".into(),
+                }],
+                failed: 0,
+            });
+            assert!(a.port.took("add_files a +crates/engine/src/sync.rs:2-3"));
+            assert_eq!(a.port.count("send"), 1, "then it goes");
+            // A coding agent reads the file itself: the pick is only noted.
+            type_text(&mut a, "@sy#2-3");
+            a.handle(found(true));
+            a.input(key(KeyCode::Down));
+            a.input(key(KeyCode::Tab));
+            assert!(a.port.took("file picked a sync.md Some((2, 3)) false"));
+        });
+    }
+}
+
 /// The folders' dialog: the conversation's own (the first marked), a path typed added once it
 /// is a folder of this PC, one untied and offered back; Plan from the palette where the agent
 /// works in it, and off again to the mode before it.
@@ -104,14 +180,16 @@ fn the_folders_dialog_and_plan_mode() {
     in_lang(Lang::En, || {
         let mut a = coding(Mode::Full);
         // A folder a CLI worked in on this machine: offered among the recent ones.
-        a.handle(Msg::Worked(vec!["D:\\work\\scraper".into()]));
+        a.handle(Msg::Engine(Box::new(alpaa_engine::EngineEvent::Worked(
+            vec![work_folder("scraper").into()],
+        ))));
         a.input(ctrl('d'));
         assert!(matches!(a.overlay, Some(Overlay::Folders(_))));
         for (w, h) in [(80, 24), (120, 40)] {
             let (lines, _) = draw(&mut a, w, h);
             show(&format!("En {w}x{h} folders"), &lines);
             let own = row_of(&lines, "* a1pa").expect("its folder, marked");
-            assert!(lines[own].contains("D:\\work\\a1pa"));
+            assert!(lines[own].contains(&work_folder("a1pa")));
             assert!(has(&lines, "Remove a1pa"));
             assert!(has(&lines, "scraper"));
         }
@@ -153,7 +231,7 @@ fn the_folders_dialog_and_plan_mode() {
 
 /// A plan a turn in Plan answered (the engine says so in the conversation's meta): the dock says
 /// it is ready and the palette offers first to carry it out, which the engine does; the draft
-/// typed meanwhile stays where it is. A message after it, or another mode, takes it away.
+/// typed meanwhile stays where it is. A message after it takes it away.
 #[test]
 fn a_plan_answered_is_offered_and_carried_out() {
     use alpaa_engine::plus::plan::PlanWait;
@@ -180,7 +258,10 @@ fn a_plan_answered_is_offered_and_carried_out() {
             });
             let mut list = a.list.clone();
             list[0].mode = Some(Mode::Plan);
-            list[0].plan = Some(PlanWait(Some(Mode::Edits), Some(3)));
+            list[0].plan = Some(PlanWait {
+                back: Some(Mode::Edits),
+                ready: Some(3),
+            });
             a.apply(EngineEvent::Conversations(list));
             for (w, h) in [(80, 24), (120, 40)] {
                 let (lines, _) = draw(&mut a, w, h);
@@ -188,6 +269,30 @@ fn a_plan_answered_is_offered_and_carried_out() {
                 assert!(has(&lines, ready), "{lines:#?}");
             }
             assert_eq!(a.actions().first(), Some(&crate::app::Action::RunPlan));
+            // Then in the other modes its agent works in: never Plan, nor the mode it runs in.
+            let others: Vec<Mode> = a
+                .actions()
+                .into_iter()
+                .filter_map(|x| match x {
+                    crate::app::Action::RunPlanIn(m) => Some(m),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                others.contains(&Mode::Full)
+                    && !others.contains(&Mode::Plan)
+                    && !others.contains(&Mode::Edits),
+                "{others:?}"
+            );
+            a.input(ctrl('k'));
+            let (lines, _) = draw(&mut a, 120, 40);
+            show(&format!("{l:?} 120x40 plan-palette"), &lines);
+            a.input(key(KeyCode::Esc));
+            a.run(crate::app::Action::RunPlanIn(Mode::Full));
+            assert!(a.port.took(&format!(
+                "run_plan a {} in Full",
+                alpaa_engine::plus::plan_run_message()
+            )));
             // Not while a turn works.
             let turn = |state| EngineEvent::Turn {
                 id: "a".into(),
@@ -201,8 +306,15 @@ fn a_plan_answered_is_offered_and_carried_out() {
             a.input(ctrl('k'));
             type_text(&mut a, plan_run());
             a.input(key(KeyCode::Enter));
-            assert!(a.port.took("run_plan a"));
-            assert_eq!(a.port.count("draft a"), 0, "the draft left as it is");
+            assert!(a.port.took(&format!(
+                "run_plan a {}",
+                alpaa_engine::plus::plan_run_message()
+            )));
+            assert_eq!(
+                a.composer().map(|c| c.text.as_str()),
+                Some("puis les tests"),
+                "the draft left as it is"
+            );
             assert_eq!(a.port.count("send a"), 0);
             // A message after the plan: no plan to run any more.
             a.apply(EngineEvent::Logged {
@@ -224,7 +336,11 @@ fn an_issue_is_joined_by_its_number() {
         let mut a = coding(Mode::Full);
         type_text(&mut a, "/issue 12");
         a.input(key(KeyCode::Enter));
-        assert!(a.port.took("forge_item a D:\\work\\a1pa 12"), "asked");
+        assert!(
+            a.port
+                .took(&format!("forge_item a {} 12", work_folder("a1pa"))),
+            "asked"
+        );
         a.handle(Msg::ForgeItem {
             id: "a".into(),
             read: Some(Ok(("Issue 12, Crash.md".into(), "Issue #12".into()))),

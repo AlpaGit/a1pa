@@ -23,6 +23,9 @@ pub struct Moment {
     pub recent: bool,
     /// An instruction file of its folders is too large to load comfortably (`optimize`).
     pub big_instructions: bool,
+    /// Its folders keep rules in one tool only that their shared file does not say yet
+    /// (`tool_rules`).
+    pub rules: bool,
     /// A plan a turn in Plan answered waits to run (`plus::plan`).
     pub plan: bool,
 }
@@ -44,6 +47,8 @@ pub enum Suggestion {
     PreviousModel,
     /// Optimize the instructions, too large (`optimize`).
     Optimize,
+    /// Add to the shared file the rules a tool keeps alone (`tool_rules`).
+    AddRules,
     /// Carry out the plan a turn in Plan answered.
     RunPlan,
 }
@@ -78,6 +83,9 @@ pub fn suggest(m: &Moment) -> Vec<Suggestion> {
     }
     if m.big_instructions {
         out.push(Optimize);
+    }
+    if m.rules {
+        out.push(AddRules);
     }
     if m.folders {
         out.extend([Git, CommitMessage]);

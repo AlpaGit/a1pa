@@ -434,7 +434,7 @@ impl Workspace {
             // button inside it takes its own Enter.
             .on_action(move |_: &ConfirmItem, window, cx| {
                 if zone.is_focused(window) {
-                    confirm.update(cx, |t, cx| t.cursor_confirm(cx));
+                    confirm.update(cx, |t, cx| t.cursor_confirm(window, cx));
                 } else {
                     cx.propagate();
                 }

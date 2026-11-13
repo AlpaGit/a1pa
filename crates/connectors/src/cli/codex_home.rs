@@ -169,39 +169,28 @@ fn link_dir(src: &Path, dst: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
 
     use super::*;
 
     /// A folder of the test's own, empty, gone with the test (a run leaves nothing in the
     /// system's temporary folder).
-    struct Scratch(PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    struct Scratch(tempfile::TempDir);
 
     impl std::ops::Deref for Scratch {
         type Target = Path;
 
         fn deref(&self) -> &Path {
-            &self.0
+            self.0.path()
         }
     }
 
-    fn scratch(name: &str) -> Scratch {
-        let dir =
-            std::env::temp_dir().join(format!("a1pa-codex-home-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
+    fn scratch() -> Scratch {
+        Scratch(tempfile::tempdir().unwrap())
     }
 
     #[test]
     fn two_accounts_share_a_setup_and_keep_their_logins() {
-        let dir = scratch("logins");
+        let dir = scratch();
         let (user, second) = (dir.join("user"), dir.join("second"));
         fs::create_dir_all(user.join("rules")).unwrap();
         fs::write(
@@ -256,7 +245,7 @@ mod tests {
 
     #[test]
     fn what_codex_wrote_last_is_kept_until_the_user_changes_theirs() {
-        let dir = scratch("newest");
+        let dir = scratch();
         let (user, second) = (dir.join("user"), dir.join("second"));
         fs::create_dir_all(&user).unwrap();
         fs::write(user.join("config.toml"), "model = \"a\"\n").unwrap();
@@ -300,7 +289,7 @@ mod tests {
     /// other's folder; an account's own sessions from before are never lost.
     #[test]
     fn the_sessions_are_shared_whole() {
-        let dir = scratch("sessions");
+        let dir = scratch();
         let (user, second, third) = (dir.join("user"), dir.join("second"), dir.join("third"));
         fs::create_dir_all(&user).unwrap();
         fs::create_dir_all(second.join("sessions")).unwrap();
@@ -330,7 +319,7 @@ mod tests {
 
     #[test]
     fn the_users_own_folder_shares_nothing_with_itself() {
-        let dir = scratch("itself");
+        let dir = scratch();
         fs::write(dir.join("config.toml"), "x").unwrap();
         share(&dir, &dir).unwrap();
         assert_eq!(fs::read_to_string(dir.join("config.toml")).unwrap(), "x");

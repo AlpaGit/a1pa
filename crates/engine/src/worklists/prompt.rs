@@ -33,15 +33,31 @@ pub const PART: usize = 3_000;
 /// A title in the block each turn reads: short, the turn pays for it each time.
 const TITLE: usize = 200;
 
-/// The tools, in a fixed order: the same bytes in every prefix (docs/MEMORY.md §6).
-pub fn specs() -> Vec<ToolSpec> {
+/// What each tool's words end with in a conversation that began with them (`scoped`,
+/// `conversations::SCOPED_TOOLS`): a model took `add_item` for a task list of its own.
+const ONLY: &str = " Only for a work list the user launched, never for a list of your own steps.";
+
+/// The tools, in a fixed order: the same bytes in every prefix (docs/MEMORY.md §6). `scoped`:
+/// their words say they serve only a list the user launched; a conversation that began before
+/// keeps its own words.
+pub fn specs(scoped: bool) -> Vec<ToolSpec> {
     let list = json!({ "type": "string", "description": "A work list's id; leave it out for the list your chat works on." });
     let item = json!({ "type": "integer", "description": "An item's number in its list." });
+    // Allocated: a tool's words are owned by its spec; the scoped ones once more, joined.
+    let said = |words: &str| -> String {
+        if scoped {
+            format!("{words}{ONLY}")
+        } else {
+            words.to_string()
+        }
+    };
     // Allocated: the list, once per call that lists the tools.
     vec![
         ToolSpec {
             name: NEXT.into(),
-            description: "The next item of a work list free to take: to do, held by no chat, waiting for no unfinished item. With the list's rules and its last handoff. It takes nothing: claim_item does.".into(),
+            description: said(
+                "The next item of a work list free to take: to do, held by no chat, waiting for no unfinished item. With the list's rules and its last handoff. It takes nothing: claim_item does.",
+            ),
             schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -50,7 +66,9 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: GET.into(),
-            description: "One item of a work list: its texts, state, holder and the items it waits for; its notes and questions with notes: true.".into(),
+            description: said(
+                "One item of a work list: its texts, state, holder and the items it waits for; its notes and questions with notes: true.",
+            ),
             schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -60,7 +78,9 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: CLAIM.into(),
-            description: "Take an item of a work list for this chat: the one you name, else the next free one. Two chats never hold the same item: one another chat holds is refused.".into(),
+            description: said(
+                "Take an item of a work list for this chat: the one you name, else the next free one. Two chats never hold the same item: one another chat holds is refused.",
+            ),
             schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -69,7 +89,9 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: UPDATE.into(),
-            description: "Keep your item up to date: its state (doing; done once what its \"done when\" says holds; todo to give it back; dropped, with a note saying why) and a note on what matters later. a1pa reviews an item marked done, then marks it verified.".into(),
+            description: said(
+                "Keep your item up to date: its state (doing; done once what its \"done when\" says holds; todo to give it back; dropped, with a note saying why) and a note on what matters later. a1pa reviews an item marked done, then marks it verified.",
+            ),
             schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -84,7 +106,9 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: ADD.into(),
-            description: "Add an item to a work list, for work you find outside your own: a title, what to do, and when it is done. after names the items it waits for.".into(),
+            description: said(
+                "Add an item to a work list, for work you find outside your own: a title, what to do, and when it is done. after names the items it waits for.",
+            ),
             schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -100,7 +124,9 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: HANDOFF.into(),
-            description: "Write the work list's handoff: where the work stands, what comes next, what to watch for. Only the latest is kept; the next chat that takes an item reads it.".into(),
+            description: said(
+                "Write the work list's handoff: where the work stands, what comes next, what to watch for. Only the latest is kept; the next chat that takes an item reads it.",
+            ),
             schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -110,7 +136,9 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: ASK.into(),
-            description: "Ask the user what only they can decide about your item: it reaches them as a card with your recommendation, beside the list, and their answer comes back to you as a message. Never wait for it: apply your recommendation and go on, or go on with what does not depend on it.".into(),
+            description: said(
+                "Ask the user what only they can decide about your item: it reaches them as a card with your recommendation, beside the list, and their answer comes back to you as a message. Never wait for it: apply your recommendation and go on, or go on with what does not depend on it.",
+            ),
             schema: json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -179,6 +207,7 @@ pub(crate) fn item_words(list: &List, i: &Item) -> String {
     match &i.review {
         Phase::Running(_) => out.push_str(" (a1pa's reviewer reads its work)"),
         Phase::Answering => out.push_str(" (its review's findings are being answered)"),
+        Phase::Stopped => out.push_str(" (its review was stopped before it ended)"),
         Phase::None => {}
     }
     out.push('\n');

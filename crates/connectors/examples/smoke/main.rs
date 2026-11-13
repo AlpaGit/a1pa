@@ -282,6 +282,7 @@ async fn turn(p: &dyn Provider, name: &str, a: Ask, mut moves: Moves, usage: &mu
                     }
                     Event::Retry { why, wait_ms } => println!("    retry in {wait_ms} ms: {why}"),
                     Event::Speed { ran, why } => println!("    speed {ran:?} {why:?}"),
+                    Event::Todos(todos) => println!("    todos {todos:?}"),
                     Event::Text(_) | Event::Thought(_) => {}
                 }
             }

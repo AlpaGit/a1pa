@@ -57,6 +57,15 @@ impl Workspace {
                     side.update(cx, |s, cx| s.quote(&text, window, cx));
                 }
             }
+            // A pane's thread hands its commands to its own composer (`panes`): here, a thread
+            // with no pane of its own, the active one's.
+            SelectionUse::Command => {
+                if self.page != Page::Thread {
+                    self.show(Page::Thread, window, cx);
+                }
+                self.composer
+                    .update(cx, |c, cx| c.put_command(&text, window, cx));
+            }
             SelectionUse::Search => {
                 if self.palette.is_none() {
                     self.open_palette(window, cx);

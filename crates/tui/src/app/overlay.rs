@@ -33,6 +33,8 @@ pub enum Overlay {
     Server(super::server::ServerDialog),
     /// A side question beside the conversation shown (`side`).
     Side(super::side::SideDialog),
+    /// A fresh start from the conversation shown, its brief in a field (`fresh`).
+    Fresh(super::fresh::FreshDialog),
     /// The agents' shell, on Windows (`shells`).
     Shells(super::shells::Shells),
     /// The providers, one row each (`providers`).
@@ -49,6 +51,10 @@ pub enum Overlay {
     Switch(super::switch::SwitchDialog),
     /// The skills (`skills`).
     Skills(super::skills::SkillsDialog),
+    /// The user's MCP servers (`mcp`).
+    Mcp(super::mcp::McpDialog),
+    /// The project's scripts and services (`scripts`).
+    Scripts(super::scripts::ScriptsDialog),
     /// The conversation's goal (`goal`).
     Goal(super::goal::GoalDialog),
     /// Where the conversation's context goes (`view::spread`), scrolled down by this many rows
@@ -63,14 +69,34 @@ pub enum Overlay {
     Registry(Box<super::registry::RegistryDialog>),
     /// The track of the conversation shown's children (`track`).
     Track(super::track::TrackDialog),
+    /// A CLI's own subagent's thread, read only (`subagents`).
+    Agent(super::subagents::AgentDialog),
     /// The scheduled tasks (`tasks`).
     Tasks(super::tasks::TasksDialog),
     /// The work lists of the project shown (`worklists`).
     Worklists(super::worklists::WorklistsDialog),
     /// The thread's links, one to open (`link_list`).
     Links(super::link_list::LinkList),
+    /// What is left to do in the folders of the conversation shown (`unfinished`).
+    Unfinished(super::unfinished::UnfinishedList),
     /// The agent's questions to the user (`decisions`).
     Decisions(super::decisions::DecisionsDialog),
+    /// The history of the messages sent and the texts cleared (`recall`).
+    Recall(super::recall::RecallDialog),
+    /// The conversation shown, exported (`export`).
+    Export(super::export::ExportDialog),
+    /// The messages sent in the conversation shown, to go to one (`goto`), and one of them
+    /// edited, sent again on a branch.
+    Goto(super::goto::GotoDialog),
+    EditSent(super::goto::EditDialog),
+    /// The user's presets, each applied, changed or removed (`presets`).
+    Presets(super::presets::PresetsDialog),
+    /// The settings: the list of the sections, or one section's lines (`settings`).
+    Settings(super::settings::SettingsDialog),
+    /// The ready-made agents, each one's model, effort, mode and note changed (`ready`).
+    Ready(super::ready::ReadyDialog),
+    /// The agents' processes, by conversation (`machine`).
+    Machine(super::machine::MachineDialog),
 }
 
 /// One result of the palette.
@@ -92,6 +118,8 @@ pub enum Entry {
     /// What to do with the work the conversation shown runs in the background, and the
     /// palette's words.
     Job(super::jobs::JobAct, String),
+    /// What to do with a script of the shown conversation's project, and the palette's words.
+    Script(super::scripts::ScriptAct, String),
     /// An account's or an agent's own settings, by the connector's id, and the palette's words.
     Instance(String, String),
     Conversation(Box<Meta>),
@@ -103,8 +131,17 @@ pub enum Entry {
     Rotation(alpaa_engine::rotation::Gesture, String),
     /// The conversation's instructions optimized on another agent than the first, and its words.
     Optimize(Pick, String),
+    /// Rules the conversation's folders keep in one tool only, added to their shared files
+    /// (`alpaa_engine::tool_rules`), its words, and whether it shows with nothing typed (all of
+    /// them at once).
+    Rules(Vec<alpaa_engine::tool_rules::ToolRule>, String, bool),
     /// A gesture on the rooms (`alpaa_engine::rooms::gesture`), and its words.
     Room(alpaa_engine::rooms::gesture::Gesture, String),
+    /// The order the connectors that make images are asked in (empty: automatic), and its
+    /// words (`alpaa_engine::image_gen`).
+    ImageOrder(Vec<String>, String),
+    /// The model that writes commit messages (None: automatic), and its words.
+    CommitModel(Option<Pick>, String),
 }
 
 pub struct Palette {
@@ -183,18 +220,33 @@ impl Palette {
         };
         let mut out: Vec<Entry> = actions
             .iter()
-            // A setting set once in a while, or an agent added once (one entry per preset), shows
-            // only once typed: the list at rest stays short.
+            // A setting set once in a while (the agents' shell, the ready-made agents), or an
+            // agent added once (one entry per preset), shows only once typed: the list at rest
+            // stays short.
             .filter(|a| {
                 !(words.is_empty()
                     && matches!(
                         a,
-                        Action::AgentShell | Action::AddAgent(_) | Action::Registry
+                        Action::AgentShell
+                            | Action::AddAgent(_)
+                            | Action::Registry
+                            | Action::ReadyAgents
+                            | Action::ReadyAgent(_)
                     ))
             })
             .filter(|a| holds(&a.words()))
             .map(|a| Entry::Action(*a))
             .collect();
+        // An action whose name starts with the first word typed comes first: "Réglages" opens
+        // the settings before the presets ("Préréglages") hold it too. A stable sort: the others
+        // keep their order.
+        if let Some(first) = words.first() {
+            // Folded once per action (allocated: a name's words), not at each comparison.
+            out.sort_by_cached_key(|e| match e {
+                Entry::Action(a) => !fold(&a.words()).starts_with(first.as_str()),
+                _ => true,
+            });
+        }
         // The model's speeds and the connector's other models, found by their words once some
         // are typed: one per model and per speed would crowd the palette opened empty.
         out.extend(
@@ -207,10 +259,16 @@ impl Palette {
                     | Entry::Preset(_, said)
                     | Entry::Wake(_, said)
                     | Entry::Job(_, said)
+                    | Entry::Script(_, said)
                     | Entry::Instance(_, said)
                     | Entry::Rotation(_, said)
                     | Entry::Room(_, said)
+                    | Entry::ImageOrder(_, said)
+                    | Entry::CommitModel(_, said)
                     | Entry::Optimize(_, said) => !words.is_empty() && holds(said),
+                    Entry::Rules(_, said, at_rest) => {
+                        (*at_rest || !words.is_empty()) && holds(said)
+                    }
                     Entry::Action(a) => !words.is_empty() && holds(&a.words()),
                     // The children of the conversation shown, its track: there at rest too.
                     Entry::Conversation(m) => holds(&items::title(m)),

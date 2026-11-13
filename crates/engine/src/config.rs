@@ -185,6 +185,12 @@ impl Config {
         self.review.unwrap_or(true)
     }
 
+    /// Whether the API keys keep their cache an hour where the provider offers it (Anthropic's,
+    /// docs/CONNECTORS.md §6.20): off unless the user turns it on.
+    pub fn long_cache(&self) -> bool {
+        self.long_cache == Some(true)
+    }
+
     /// Whether the system says, while a1pa is not in front, that a long turn ended or that a
     /// conversation waits for the user (`notify`): off unless the user turns it on (their choice).
     pub fn notifications(&self) -> bool {
@@ -196,6 +202,12 @@ impl Config {
     /// unless the user turns it on.
     pub fn auto_answers(&self) -> bool {
         self.auto_answers.unwrap_or(false)
+    }
+
+    /// Whether a working copy is tidied once its work is merged (`copies::tidy`): off unless
+    /// the user turns it on.
+    pub fn tidy_copies(&self) -> bool {
+        self.tidy_copies.unwrap_or(false)
     }
 
     /// The bytes of earlier messages a new session of an agent is handed while Smart-Compact is
@@ -250,10 +262,18 @@ pub struct Config {
     /// written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
+    /// The cache kept longer on the API keys that offer it, at a dearer write (docs/CONNECTORS.md
+    /// §6.20, a deviation of docs/MEMORY.md §6 the user validated on its measures, a setting of
+    /// the Memory section); None: off, the default, never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_cache: Option<bool>,
     /// The Auto mode of agents' questions (`Config::auto_answers`); None: off, the default,
     /// never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_answers: Option<bool>,
+    /// Working copies tidied once their work is merged (`Config::tidy_copies`); None: off, the
+    /// default, never written.
+    pub tidy_copies: Option<bool>,
     /// The shell coding agents run their commands in on Windows (docs/CONNECTORS.md §6.10):
     /// Bash unless the user picks PowerShell; never written at Bash.
     #[serde(default, skip_serializing_if = "AgentShell::is_default")]
@@ -313,6 +333,11 @@ pub struct Config {
     /// What reviews a turn's work (`review`); None: the conversation's own model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_model: Option<Pick>,
+    /// The connectors that make images, by id, in the order a1pa asks them (`image_gen`); empty:
+    /// automatic, the default, never written (the conversation's own first, then the
+    /// connectors' order).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_order: Vec<String>,
     /// Each skill the user set otherwise than as its conditions say (`skills::Mode`), by name;
     /// nothing written while every one is on Auto. A mode a newer version wrote is kept as it
     /// is, and followed as Auto.
@@ -344,6 +369,15 @@ pub struct Config {
         deserialize_with = "crate::presets::lenient"
     )]
     pub presets: Vec<crate::presets::Preset>,
+    /// What the user changed of the ready-made agents (`[[agent]]`, `ready`); none written while
+    /// none changed.
+    #[serde(
+        default,
+        rename = "agent",
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::ready::lenient"
+    )]
+    pub agents: Vec<crate::ready::Changed>,
     /// The user's MCP servers written for a1pa (`[mcp.<name>]`: a program or an address, or
     /// `off = true` for one found elsewhere), kept as written: read where they are used
     /// (`user_mcp`), so nothing of a table is lost.
@@ -421,6 +455,18 @@ impl Config {
                 _ => Vec::new(),
             }
         }
+        /// A list read as the whole file reads it (`lenient`: what a newer version wrote in an
+        /// item kept in it), so a line is never lost to the salvage. Empty: absent or no list.
+        fn kept<T>(
+            t: &toml::Table,
+            key: &str,
+            lenient: fn(toml::Value) -> Result<Vec<T>, toml::de::Error>,
+        ) -> Vec<T> {
+            // Cloned: the reader takes its value, and the table stays whole for `Unknown`.
+            t.get(key)
+                .and_then(|v| lenient(v.clone()).ok())
+                .unwrap_or_default()
+        }
         let Ok(table) = toml::from_str::<toml::Table>(text) else {
             return Config::default();
         };
@@ -438,7 +484,9 @@ impl Config {
             resume_turns: get(&table, "resume_turns"),
             review: get(&table, "review"),
             notifications: get(&table, "notifications"),
+            long_cache: get(&table, "long_cache"),
             auto_answers: get(&table, "auto_answers"),
+            tidy_copies: get(&table, "tidy_copies"),
             agent_shell: get(&table, "agent_shell").unwrap_or(d.agent_shell),
             handoff: get(&table, "handoff"),
             rules: get(&table, "rules").unwrap_or(d.rules),
@@ -456,6 +504,7 @@ impl Config {
             commit_model: get(&table, "commit_model"),
             goal_judge: get(&table, "goal_judge"),
             review_model: get(&table, "review_model"),
+            image_order: each(&table, "image_order"),
             skills: get(&table, "skills").unwrap_or_default(),
 
             put_away_days: get(&table, "put_away_days"),
@@ -464,7 +513,8 @@ impl Config {
             signature: get(&table, "signature"),
             phone: get(&table, "phone").unwrap_or(d.phone),
             dictation: get(&table, "dictation").unwrap_or(d.dictation),
-            presets: each(&table, "preset"),
+            presets: kept(&table, "preset", crate::presets::lenient),
+            agents: kept(&table, "agent", crate::ready::lenient),
             mcp: get(&table, "mcp").unwrap_or_default(),
             connectors,
             prices: {

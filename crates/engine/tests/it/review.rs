@@ -64,6 +64,91 @@ async fn reviewer(engine: &alpaa_engine::Engine, id: &str) -> alpaa_engine::conv
     }
 }
 
+/// A goal at work runs its rounds unreviewed; once its judge says it is met, one reviewer reads
+/// the work of all its rounds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goal_is_reviewed_once_when_it_is_met() {
+    alpaa_engine::subchats::tests_quiet(QUIET);
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let verdicts = std::sync::Arc::new(parking_lot::Mutex::new(vec![
+        r#"{"verdict":"done","reason":"the test passes"}"#,
+        r#"{"verdict":"continue","reason":"no test yet","next_step":"write the test"}"#,
+    ]));
+    // Each round edits a file of its own: the review reads them all.
+    let rounds = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fake = Fake::compacting(
+        move |c: Call| {
+            let rounds = std::sync::Arc::clone(&rounds);
+            async move {
+                if turn_text(&c.ask).contains("This is a turn, not a compaction") {
+                    return reply(&c.events, "No findings.");
+                }
+                let n = rounds.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                let edit = format!(
+                    r#"Edit {{"file_path":"src/r{n}.rs","old_string":"a","new_string":"b"}}"#
+                );
+                for (kind, text) in [
+                    (Kind::Tool, edit.as_str()),
+                    (Kind::Echo, "The file was updated."),
+                ] {
+                    let _ = c.events.send(Event::Entry {
+                        kind,
+                        text: text.to_string(),
+                    });
+                }
+                reply(&c.events, "working")
+            }
+            .boxed()
+        },
+        move |c: Call| {
+            let judge = c
+                .ask
+                .blocks
+                .iter()
+                .any(|b| b.text.starts_with("Goal review: this call"));
+            let said = match judge {
+                true => verdicts.lock().pop().unwrap_or(""),
+                false => "a short summary line",
+            };
+            async move { alpaa_core::End::ok(said) }.boxed()
+        },
+    );
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("a", ConnectorKind::AnthropicApi, fake.clone())],
+    );
+    let meta = engine.create_in(vec![work.path().to_path_buf()]);
+    engine.goal(&meta.id, "add a test".into());
+    until(&mut rx, WITHIN, |e| {
+        matches!(e, EngineEvent::Logged { roots, .. }
+            if roots.iter().any(|r| r.kind == Kind::Work && r.text.starts_with("[Goal] Met:")))
+    })
+    .await;
+    let reviewer_of = reviewer(&engine, &meta.id).await;
+    until(&mut rx, WITHIN, |e| {
+        said(e, &reviewer_of.id, "No findings.")
+    })
+    .await;
+    assert_eq!(
+        reviewers(&engine, &meta.id).len(),
+        1,
+        "one review, once it is met"
+    );
+    // It read the goal and the work of both rounds.
+    let asked: Vec<String> = fake.turn_asks().iter().map(turn_text).collect();
+    let task = asked
+        .iter()
+        .find(|t| t.contains("This is a turn, not a compaction"))
+        .expect("its task");
+    assert!(task.contains("The goal: add a test"), "{task}");
+    assert!(
+        task.contains("src/r1.rs") && task.contains("src/r2.rs"),
+        "{task}"
+    );
+    engine.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_reviewer_reads_a_turn_that_did_work_and_its_answer_is_not_reviewed() {
     alpaa_engine::subchats::tests_quiet(QUIET);
@@ -160,6 +245,25 @@ async fn one_reviewer_reads_a_turn_that_did_work_and_its_answer_is_not_reviewed(
     assert_eq!(reviewers(&engine, &parent.id).len(), 1, "one review");
     assert!(reviewers(&engine, &quiet.id).is_empty(), "it only answered");
     assert!(reviewers(&engine, &off.id).is_empty(), "its review is off");
+    // Counted for the Analytics: one review, its finding, addressed by the answer that changed a
+    // file (counted once that turn ended; the day before too, should midnight fall in between).
+    let want = alpaa_engine::tally::Reviews {
+        started: 1,
+        findings: 1,
+        addressed: 1,
+    };
+    let counted = Instant::now() + WITHIN;
+    loop {
+        let today = alpaa_engine::tally::today();
+        let a = engine
+            .analytics(today - 1, today, alpaa_engine::timing::Rank::Tokens)
+            .await;
+        if a.reviews == want {
+            break;
+        }
+        assert!(Instant::now() < counted, "{:?}", a.reviews);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 
     // The conversation's Stop stops its reviewer at work.
     let stopped = engine.create_in(vec![work.path().to_path_buf()]);

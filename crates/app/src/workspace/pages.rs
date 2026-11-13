@@ -9,6 +9,9 @@ use super::{Page, Workspace};
 use crate::spend::Which;
 use crate::strings as s;
 
+/// How often the machine's memory in use is read while the window is active.
+const LOAD_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Workspace {
     /// Opens or closes the git panel, and remembers it.
     pub(super) fn set_git(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -75,9 +78,15 @@ impl Workspace {
         match does {
             WorklistDo::Run(list, on) => {
                 let model = self.model.read(cx);
-                // Copied: the conversation it runs from, past the model's borrow.
-                let from = model.current.clone();
-                model.engine.worklist_run(&list, on, from);
+                // Copied: the conversation it runs from, past the model's borrow; the engine's
+                // handle shared with the task.
+                let (from, engine) = (model.current.clone(), std::sync::Arc::clone(&model.engine));
+                // Off the window's thread, as the panel's button: a coordinator may be made, the
+                // list's file written.
+                gpui::AppContext::background_spawn(cx, async move {
+                    engine.worklist_run(&list, on, from)
+                })
+                .detach();
             }
             WorklistDo::Export(list) => {
                 self.show_worklist(Some(list), window, cx);
@@ -125,7 +134,9 @@ impl Workspace {
         // Another page: the side question above the conversation closes (kept in the engine),
         // and so does the import's dialog.
         self.close_side(cx);
+        self.close_fresh(cx);
         self.close_import();
+        self.close_export();
         self.page = if self.page == page && page != Page::Thread {
             Page::Thread
         } else {
@@ -144,6 +155,12 @@ impl Workspace {
         self.follow_looking(cx);
         if self.page == Page::Thread {
             self.composer.read(cx).focus(window, cx);
+        } else if self.page == Page::Settings
+            && !crate::settings::wide(window)
+            && self.settings.read(cx).index_drawn(window)
+        {
+            // Narrow, the list of the sections is the page: its arrows work at once.
+            window.focus(&self.settings.read(cx).index_focus());
         } else {
             window.focus(&self.page_focus);
         }
@@ -160,7 +177,50 @@ impl Workspace {
             _ => None,
         };
         self.spend.update(cx, |s, cx| s.shown(spent, cx));
+        self.follow_machine(cx);
         cx.notify();
+    }
+
+    /// The agents' processes are read only while their page shows, whatever way the page
+    /// changed (a conversation clicked in the list, a rename, a pane): called by `show` and at
+    /// each change the window is told of (its observer of itself).
+    pub(super) fn follow_machine(&mut self, cx: &mut Context<Self>) {
+        let shown = self.page == Page::Machine;
+        self.machine.update(cx, |m, cx| m.shown(shown, cx));
+    }
+
+    /// The machine's memory in use read every few seconds while the window is active (a capture's
+    /// too), off the window's thread, for the line under the composer; nothing read otherwise.
+    pub(super) fn follow_load(&mut self, active: bool, cx: &mut Context<Self>) {
+        if !(active || crate::screen::capture()) {
+            self._load = None;
+            return;
+        }
+        if self._load.is_some() {
+            return;
+        }
+        let model = self.model.downgrade();
+        self._load = Some(cx.spawn(async move |_, cx| {
+            loop {
+                let load = cx
+                    .background_executor()
+                    .spawn(async { alpaa_engine::machine::load() })
+                    .await;
+                if model.update(cx, |m, cx| m.set_load(load, cx)).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(LOAD_EVERY).await;
+            }
+        }));
+    }
+
+    /// Stops the processes the agents of the conversation shown started (the palette's entry):
+    /// its turn first, as a Stop.
+    pub(super) fn end_processes(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        if let Some(id) = model.current.as_deref() {
+            model.engine.end_processes(id);
+        }
     }
 
     /// The settings, on a setting's section (the palette's "Settings: ...").

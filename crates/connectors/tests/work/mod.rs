@@ -39,6 +39,10 @@ pub const TESTS: &[Test] = &[
         "claude: a message sent while an approval waits answers it, in the same turn",
         || Box::pin(claude::answered()),
     ),
+    (
+        "claude: a card answered by a message the call could not take ends the turn calmly",
+        || Box::pin(claude::answered_with_nothing_held()),
+    ),
     ("claude: a request taken back is withdrawn", || {
         Box::pin(claude::withdrawn())
     }),
@@ -57,6 +61,10 @@ pub const TESTS: &[Test] = &[
     (
         "claude: work ended first is reported at once, a turn of its own interrupted",
         || Box::pin(claude::background_two()),
+    ),
+    (
+        "claude: a subagent left in the background goes on in its thread, then is reported",
+        || Box::pin(claude::background_agent()),
     ),
     (
         "codex: a turn through the app server, in each mode's policies",
@@ -130,6 +138,10 @@ pub const TESTS: &[Test] = &[
         "codex: a thread resumed with turns of its own gives way to a fresh one",
         || Box::pin(codex::resume_with_turns()),
     ),
+    (
+        "codex: its own sub-agents' threads are taken off once the call is over",
+        || Box::pin(codex::sub_agents_tidied()),
+    ),
     ("codex: a folder that can't be opened is an outage", || {
         Box::pin(codex::gone())
     }),
@@ -189,6 +201,8 @@ pub struct Coding {
     jobs: Mutex<Vec<Told>>,
     /// The reports of work that ended by itself after its turn.
     reports: Mutex<Vec<String>>,
+    /// What the CLI's own subagents told.
+    subagents: Mutex<Vec<alpaa_core::Subagent>>,
 }
 
 impl Coding {
@@ -215,6 +229,7 @@ impl Coding {
             conversation: None,
             jobs: Mutex::default(),
             reports: Mutex::default(),
+            subagents: Mutex::default(),
         })
     }
 
@@ -234,6 +249,7 @@ impl Coding {
             conversation: None,
             jobs: Mutex::default(),
             reports: Mutex::default(),
+            subagents: Mutex::default(),
         })
     }
 
@@ -251,6 +267,7 @@ impl Coding {
             conversation: Some(key.to_string()),
             jobs: Mutex::default(),
             reports: Mutex::default(),
+            subagents: Mutex::default(),
         })
     }
 
@@ -281,6 +298,23 @@ impl Coding {
 
     pub fn reports(&self) -> Vec<String> {
         self.reports.lock().expect("the reports").clone()
+    }
+
+    /// What the CLI's own subagents told so far, in words.
+    pub fn subagents(&self) -> Vec<String> {
+        use alpaa_core::Subagent as S;
+        let told = self.subagents.lock().expect("the subagents");
+        told.iter()
+            .map(|t| match t {
+                S::Started {
+                    call, background, ..
+                } => format!("start {call} {background}"),
+                S::Background { call } => format!("background {call}"),
+                S::Resumed { call, .. } => format!("resumed {call}"),
+                S::Entry { call, text, .. } => format!("entry {call}: {text}"),
+                S::Ended { call, ok } => format!("ended {call} {ok}"),
+            })
+            .collect()
     }
 
     pub fn gone(&self) -> bool {
@@ -320,6 +354,10 @@ impl ToolHost for Coding {
 
     fn job_ended(&self, report: String) {
         self.reports.lock().expect("the reports").push(report);
+    }
+
+    fn subagent(&self, told: alpaa_core::Subagent) {
+        self.subagents.lock().expect("the subagents").push(told);
     }
 
     fn conversation(&self) -> Option<String> {
@@ -389,7 +427,7 @@ pub fn ask_in(model: &str, text: &str, tools: &Arc<Coding>) -> Ask {
 
 /// A conversation's two folders, made for `name`: its working directory, and one beside it.
 pub fn folders(name: &str) -> Vec<PathBuf> {
-    let root = std::env::temp_dir().join(format!("a1pa-test-work-{}-{name}", std::process::id()));
+    let root = tempfile::named(&format!("work-{name}")).expect("the folders' name");
     let dirs = vec![root.join("proj"), root.join("lib")];
     for d in &dirs {
         std::fs::create_dir_all(d).expect("a folder");
@@ -426,15 +464,20 @@ pub fn has(args: &Value, flag: &str) -> bool {
     args.as_array().is_some_and(|a| a.iter().any(|x| x == flag))
 }
 
-/// Stops the call once its approval waits (a stop while one waits is what is tested): with
-/// every test running at once, a CLI may take more than a fixed moment to ask.
-pub fn stop_once_asked(stop: tokio_util::sync::CancellationToken, tools: Arc<Coding>) {
+/// Stops the call once its approval waits (a stop while one waits is what is tested), the
+/// moment kept in `stopped`: with every test running at once, a CLI may take more than a fixed
+/// moment to ask.
+pub fn stop_once_asked(
+    stop: tokio_util::sync::CancellationToken,
+    tools: Arc<Coding>,
+    stopped: crate::Stopped,
+) {
     tokio::spawn(async move {
         let start = std::time::Instant::now();
         let waiting = || tools.asked.lock().expect("the approvals").is_empty();
-        while waiting() && start.elapsed() < Duration::from_secs(10) {
+        while waiting() && start.elapsed() < Duration::from_secs(20) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        stop.cancel();
+        stopped.now(&stop);
     });
 }

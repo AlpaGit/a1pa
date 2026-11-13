@@ -1,0 +1,424 @@
+//! A call of the Anthropic account connector (`claude`): Claude Code started for it, its
+//! `stream-json` read until the turn ends, a mode the CLI refuses tried again in the next one,
+//! and the messages it did not take handed back.
+
+use std::sync::Arc;
+
+use alpaa_core::{Ask, Decision, End, Event, Mode, Say, Stop, Work};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use super::asking::Asking;
+use super::claude::Claude;
+use super::claude_args;
+use super::claude_ask::{self, control, on_control};
+use super::claude_jobs;
+use super::claude_session;
+use super::claude_stream::{ClaudeStream, Outcome};
+use super::process::{DRAIN, IDLE, ended_with, fatal, finish};
+use crate::agent::send::fail;
+use crate::agent::wire::{Halt, Live};
+use crate::platform;
+use crate::{classify, models};
+
+mod start;
+
+use start::Started;
+
+fn lost() -> End {
+    End::failed(Stop::Lost, "Stopped.")
+}
+
+impl Claude {
+    pub(super) async fn run(
+        self: Arc<Self>,
+        ask: Ask,
+        events: UnboundedSender<Event>,
+        mut inbox: UnboundedReceiver<Say>,
+        stop: CancellationToken,
+    ) -> End {
+        let mut work = ask.tools.as_ref().and_then(|t| t.work());
+        let mut end;
+        // Messages taken out of the inbox and not handed to the CLI yet: those of a request the
+        // user declined by a message, which go once the turn it stopped ends.
+        let mut held: Vec<Say> = Vec::new();
+        loop {
+            let mut again = None;
+            end = self
+                .go(
+                    &ask,
+                    work.as_ref(),
+                    &events,
+                    (&mut inbox, &mut held),
+                    &stop,
+                    &mut again,
+                )
+                .await;
+            // A mode refused before anything ran: the call runs again in the one that follows
+            // (`claude_session::again`), at most twice (Full, Auto, Manual).
+            let (Some((mode, why)), Some(w)) = (again, work.as_mut()) else {
+                break;
+            };
+            tracing::info!("claude code: no {:?} here ({why}): {mode:?}", w.mode);
+            if mode == Mode::Auto
+                && let Some(tools) = &ask.tools
+            {
+                // Full access is not allowed here (a setting of the user's, root): the
+                // conversation goes on in Auto, and says so.
+                tools.ran_in(Mode::Auto);
+            }
+            w.mode = mode;
+        }
+        if stop.is_cancelled() {
+            end = lost();
+        }
+        // Those taken out first came first.
+        end.left.append(&mut held);
+        inbox.close();
+        while let Ok(say) = inbox.try_recv() {
+            end.left.push(say);
+        }
+        end
+    }
+
+    /// One run of the call, in `work` (None: a chat). A mode refused here sets `again` to the
+    /// one to run in and why (and what it returns does not count). `inbox`: the messages handed
+    /// to the call, and those taken out of it but not handed to the CLI yet.
+    async fn go(
+        &self,
+        ask: &Ask,
+        work: Option<&Work>,
+        events: &UnboundedSender<Event>,
+        (inbox, held): (&mut UnboundedReceiver<Say>, &mut Vec<Say>),
+        stop: &CancellationToken,
+        again: &mut Option<(Mode, String)>,
+    ) -> End {
+        let Started {
+            mut child,
+            stdout,
+            errors,
+            input,
+            writing,
+            scratch,
+            native,
+            mcp,
+            mut pass,
+            room: _room,
+        } = match self.start(ask, work, stop).await {
+            Ok(started) => started,
+            Err(end) => return end,
+        };
+        let mut stream = ClaudeStream::new(mcp.is_some(), Live::new(events.clone()));
+        // Shared: the engine stops a job or reads its output through it, from another task.
+        let jobs = claude_jobs::Control::new(input.clone(), &stream.jobs);
+        let mut told_jobs = false;
+        let mut lines = BufReader::new(stdout).lines();
+        let mut outcome: Option<Outcome> = None;
+        let mut broken: Option<String> = None;
+        let mut told_gate = false;
+        // A request was declined by the user's message: the turn it stopped ends next, its
+        // message going on after it whatever that end says.
+        let mut answering = false;
+        // Smart-Compact off: whether it said the session it runs on (it does first thing).
+        let mut on_session = false;
+        let mut asking: Asking<claude_ask::Tag> = Asking::new();
+        let asked = work.map(|w| w.mode);
+        // The mode the session runs in, once it said: what decides whether its prompts are
+        // approved on their own.
+        let mut took: Option<Mode> = None;
+        // When the CLI exited: its output then has `DRAIN` to end (a child of it may hold it).
+        let mut exited: Option<Instant> = None;
+        loop {
+            let until = exited.map_or_else(|| Instant::now() + IDLE, |at| at + DRAIN);
+            // A CLI waiting on the user is not stuck, however long they take.
+            let timed = exited.is_some() || !asking.waiting();
+            let line = tokio::select! {
+                l = lines.next_line() => l,
+                _ = stop.cancelled() => break,
+                _ = child.wait(), if exited.is_none() => {
+                    exited = Some(Instant::now());
+                    continue;
+                }
+                Some((id, tag, decision)) = asking.next(), if asking.busy() => {
+                    let _ = input.send(claude_ask::answer(&id, &tag, decision));
+                    if decision == Decision::Answered {
+                        // Declined by the user's message (docs/CONNECTORS.md §6.3): its turn
+                        // stops at once, and the message goes on in the same session as the
+                        // user's next words, as Claude Code's own "tell Claude what to do
+                        // differently" does. Seen live: the message told in the refusal alone
+                        // was passed over, the action tried again.
+                        if let Some(call) = claude_ask::tool_use(&tag) {
+                            // Owned: the stream keeps the ids past the request.
+                            stream.answered.insert(call.to_string());
+                        }
+                        held.extend(std::iter::from_fn(|| inbox.try_recv().ok()));
+                        if !answering {
+                            jobs.interrupt();
+                            answering = true;
+                        }
+                    }
+                    continue;
+                }
+                _ = tokio::time::sleep_until(until), if timed => {
+                    if exited.is_none() {
+                        broken = Some(format!("Claude Code was silent for {} minutes.", IDLE.as_secs() / 60));
+                    }
+                    break;
+                }
+            };
+            let line = match line {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(e) => {
+                    broken = Some(format!("Could not read Claude Code: {e}"));
+                    break;
+                }
+            };
+            if line.trim().is_empty() || jobs.answered(&line) {
+                continue;
+            }
+            if let Some(control) = control(&line) {
+                on_control(control, ask.tools.as_ref(), took, &mut asking, &input);
+                continue;
+            }
+            let read = stream.line(&line);
+            if stream.key.is_some() {
+                break;
+            }
+            stream.jobs.end_left_over(child.id());
+            if let Some(tools) = &ask.tools {
+                for told in stream.subagents.take() {
+                    tools.subagent(told);
+                }
+            }
+            if let Some(live) = stream.jobs.take_changed()
+                && let Some(tools) = &ask.tools
+            {
+                told_jobs = true;
+                tools.jobs(jobs.source, live, Arc::<claude_jobs::Control>::clone(&jobs));
+            }
+            // It said the mode it started in: another than asked means a setting (or the model,
+            // or root) forbids the one asked.
+            if took.is_none()
+                && let (Some(asked), Some(mode)) = (asked, stream.mode.as_deref())
+            {
+                if let Some(next) = claude_session::again(asked, mode) {
+                    *again = Some((next, format!("it started in {mode}")));
+                    break;
+                }
+                took = claude_session::mode_of(mode);
+            }
+            if stream.began && !told_gate {
+                told_gate = true;
+                pass.begun();
+            }
+            // The session it runs on, told once it said so (Smart-Compact off).
+            if native.is_some()
+                && let Some(id) = stream.session.take()
+                && let Some(tools) = &ask.tools
+            {
+                on_session = true;
+                tools.session(Some(id));
+            }
+            match read {
+                Err(why) => {
+                    broken = Some(why);
+                    break;
+                }
+                Ok(None) => {}
+                Ok(Some(out)) => {
+                    // Taken only while the CLI can still read them: else they stay in the
+                    // inbox, and the call gives them back.
+                    let open = exited.is_none() && !writing.is_finished();
+                    // The turn the user's message stopped: whatever its end says, the message
+                    // goes on now.
+                    let interrupted = std::mem::take(&mut answering);
+                    let stopped = interrupted && !held.is_empty();
+                    let next: Vec<Say> = if ((out.ok && !out.refused) || stopped) && open {
+                        held.drain(..)
+                            .chain(std::iter::from_fn(|| inbox.try_recv().ok()))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    if !next.is_empty() {
+                        // Messages handed during the turn go on in the same session.
+                        let text = next
+                            .iter()
+                            .map(|s| s.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        let imgs: Vec<_> =
+                            next.iter().flat_map(|s| s.imgs.iter().cloned()).collect();
+                        let caps = models::claude_code(&ask.pick.model).images;
+                        let count = imgs.len();
+                        let imgs = crate::images::fit_list(imgs, caps, count).await;
+                        let _ = input.send(claude_session::user(&text, &imgs));
+                        continue;
+                    }
+                    // The turn our refusal stopped, with no message to go on with here (it waits
+                    // for the next call): it ended as the user asked, never as a failure.
+                    let mut out = out;
+                    if interrupted && !out.ok {
+                        out.ok = true;
+                        out.refused = false;
+                    }
+                    // The turn ended: its input closed, the CLI has only to exit, and nothing
+                    // it writes or keeps open from then on (a child of it holding the pipe)
+                    // changes the answer.
+                    outcome = Some(out);
+                    break;
+                }
+            }
+        }
+        // Answered while work runs in the background: the turn ends now, its process stays with
+        // that work, its input open for the stops (`claude_jobs::hold`).
+        let answered = outcome.as_ref().is_some_and(|o| o.ok && !o.refused);
+        if answered
+            && broken.is_none()
+            && exited.is_none()
+            && !stop.is_cancelled()
+            && !stream.jobs.live().is_empty()
+            && let Some(tools) = &ask.tools
+        {
+            let text = outcome.map(|o| o.text).unwrap_or_default();
+            claude_jobs::hold(claude_jobs::Held {
+                child,
+                lines,
+                writing,
+                jobs: std::mem::take(&mut stream.jobs),
+                subagents: std::mem::take(&mut stream.subagents),
+                control: jobs,
+                // Shared: the held process tells its work to the conversation after the call.
+                tools: Arc::clone(tools),
+                mode: took,
+                scratch,
+            });
+            return End::ok(text);
+        }
+        if let Some(tools) = &ask.tools {
+            // Its process goes with the call: so do its subagents still running.
+            stream.subagents.cut();
+            for told in stream.subagents.take() {
+                tools.subagent(told);
+            }
+        }
+        if told_jobs && let Some(tools) = &ask.tools {
+            // Its process goes with the call: so does its work.
+            tools.jobs(
+                jobs.source,
+                Vec::new(),
+                Arc::<claude_jobs::Control>::clone(&jobs),
+            );
+        }
+        // Read once: what follows ends the call one way or the other. A stop ends all the call
+        // started, before its input closes (it would exit, and what it started would no longer
+        // be below it); another end leaves what it started for the user (a dev server in a
+        // session of its own) to die with the app (`platform::adopt`), then the CLI and its tree
+        // go when it has to (a dev server it left with no live parent stays).
+        let stopped = stop.is_cancelled();
+        if stopped {
+            platform::stop(&mut child).await;
+        } else {
+            platform::adopt(&child).await;
+        }
+        writing.abort();
+        drop(lines);
+        if !stopped && (broken.is_some() || stream.key.is_some() || again.is_some()) {
+            platform::kill(&mut child).await;
+        }
+        if again.is_some() {
+            return lost();
+        }
+        if stopped {
+            log_cut(events, &fail("stopped", stream.seen(), Halt::Lost));
+            return lost();
+        }
+        if let Some(source) = &stream.key {
+            // Only its owner can act (signing in again changes nothing): the turn says why.
+            tracing::warn!("claude code started on an API key ({source}): stopped");
+            let why = format!(
+                "Claude Code would bill this call to an API key ({source}) that a settings file \
+                 of this folder or of the account gives it, not to the subscription: remove the \
+                 key there to work here."
+            );
+            return End::failed(classify::rejected(ask), why);
+        }
+        let answered = outcome.as_ref().is_some_and(|o| o.ok) && broken.is_none();
+        let (code, errors) = finish(&mut child, errors, stop, answered).await;
+        let end = match (&outcome, &broken) {
+            (Some(out), None) if out.ok && out.refused => {
+                End::failed(Stop::Fail, "stopped: refusal")
+            }
+            // The turn ended answered: however the CLI exits after, the answer stands.
+            (Some(out), None) if out.ok => {
+                if code != Some(0) {
+                    tracing::debug!("claude code exited with {code:?} after its answer");
+                }
+                End::ok(out.text.clone())
+            }
+            _ => {
+                // Only the CLI's error channels say why, never the model's words.
+                let told = outcome.as_ref().map_or("", |o| o.errors.as_str());
+                let broken = broken.as_deref().unwrap_or_default();
+                let why = [broken, told, &stream.error_text, fatal(&errors)]
+                    .into_iter()
+                    .find(|t| !t.trim().is_empty())
+                    .map_or_else(
+                        || {
+                            format!(
+                                "{} Run claude to check its login and plan limits.",
+                                ended_with("Claude Code", code)
+                            )
+                        },
+                        str::to_string,
+                    );
+                let said = format!("{broken}\n{told}\n{errors}");
+                // The session to resume is not there: the engine starts a new one, handed what
+                // it should know, at once. Said so, or failed before it said its session for no
+                // reason of the account's (a sign-in, a limit): its words may change, a new
+                // session costs nothing more.
+                let halt = stream.stop(&said, ask);
+                if native.as_ref().is_some_and(|n| n.resume.is_some())
+                    && (claude_args::session_gone(&said)
+                        || (!on_session && matches!(halt, Stop::Fail | Stop::Down | Stop::Unknown)))
+                {
+                    if let Some(tools) = &ask.tools {
+                        tools.session(None);
+                    }
+                    return End::failed(Stop::Down, why);
+                }
+                // Full access refused before anything ran (a setting forbids it, root).
+                if asked == Some(Mode::Full) && !stream.began && refuses_full(&said) {
+                    *again = Some((Mode::Auto, why));
+                    return lost();
+                }
+                log_cut(events, &fail(&why, stream.seen(), Halt::Down));
+                End::failed(halt, why)
+            }
+        };
+        if end.stop == Some(Stop::Auth) {
+            pass.signed_out();
+            self.account.forget_status().await;
+        }
+        end
+    }
+}
+
+/// Whether Claude Code's words refuse full access: a setting forbids it, or the user is root.
+fn refuses_full(said: &str) -> bool {
+    let lower = said.to_ascii_lowercase();
+    lower.contains("disabled by settings") || lower.contains("root/sudo privileges")
+}
+
+/// Logs what a call cut short had streamed.
+fn log_cut(events: &UnboundedSender<Event>, step: &crate::agent::wire::Step) {
+    for (kind, text) in &step.entries {
+        let _ = events.send(Event::Entry {
+            kind: *kind,
+            text: text.clone(),
+        });
+    }
+}

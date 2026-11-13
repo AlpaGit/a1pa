@@ -2,6 +2,8 @@
 //! and a command line to add one, and what an agent's card adds (how it starts, what it offers,
 //! reading it again, its own settings: `instance`).
 
+use std::sync::Arc;
+
 use alpaa_engine::agents::Preset;
 use alpaa_ui::{ActiveTheme, Button, TextArea, TextAreaEvent, radius, space};
 use gpui::{AppContext, Context, Div, Entity, ParentElement, Styled, Subscription, Window, div};
@@ -85,7 +87,8 @@ impl Settings {
         if !self.agents.open {
             return None;
         }
-        let theme = cx.theme().clone();
+        // Shared: the theme (a count), read past the borrow of `cx` the registry takes.
+        let theme = Arc::clone(cx.theme());
         let registry = self.render_registry(cx);
         Some(
             div()

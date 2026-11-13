@@ -38,7 +38,10 @@ fn numbers_read_in_each_language() {
     assert_eq!(duration_in(fr, 23 * 3_600_000 + 60_000), "23 h 01");
     assert_eq!(duration_in(fr, 3 * 86_400_000), "3 j");
     assert_eq!(duration_in(fr, 3 * 86_400_000 + 6 * 3_600_000), "3 j 6 h");
+    assert_eq!(count_in(fr, 188_233), "188\u{a0}233");
+    assert_eq!(count_in(fr, 999), "999");
     let en = Lang::En;
+    assert_eq!(count_in(en, 1_000_000), "1,000,000");
     assert_eq!(decimal_in(en, 0.5, 1), "0.5");
     assert_eq!(bytes_in(en, 1_500), "1.5 KB");
     assert_eq!(dollars_in(en, 1_230_000), "$1.23");
@@ -91,6 +94,7 @@ fn both_languages_carry_the_same_placeholders() {
         .chain(prefs::ALL)
         .chain(acp::ALL)
         .chain(files::ALL)
+        .chain(settings_page::ALL)
         .chain(alpaa_engine::sections::said::WORDS)
     {
         assert!(

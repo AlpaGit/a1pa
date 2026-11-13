@@ -23,6 +23,10 @@ use crate::theme::{ActiveTheme, StyledExt, TextSize, Theme, opacity, radius, siz
 
 pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// How much faster a button's detail shrinks than its label in a tight row: it is all but gone
+/// before the label is cut.
+const DETAIL_SHRINK: f32 = 50.;
+
 /// Visual weight. One primary per context (AGENTS.md §3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ButtonVariant {
@@ -133,6 +137,8 @@ pub struct Button {
     reveal_group: Option<SharedString>,
     /// Its shortcut hint shows below it, ending where it ends (hint_end).
     hint_end: bool,
+    /// Its label fainter at rest than its variant's (`faint`).
+    faint: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -154,8 +160,16 @@ impl Button {
             menu: None,
             reveal_group: None,
             hint_end: false,
+            faint: false,
             on_click: None,
         }
+    }
+
+    /// Its label fainter at rest than its variant's, as its hover shows it: a value that says
+    /// there is none ("None" keys), told apart from the values beside it.
+    pub fn faint(mut self, faint: bool) -> Self {
+        self.faint = faint;
+        self
     }
 
     /// Its shortcut hint (Cmd/Ctrl held) shows below it, its right edge on the button's: for a
@@ -274,7 +288,10 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let colors = palette(self.variant, &theme);
+        let mut colors = palette(self.variant, &theme);
+        if self.faint {
+            colors.fg = theme.text_faint;
+        }
         let focus = control_focus(&self.id, window, cx);
         // A disabled button that says why can still be reached, to read it.
         let reachable = !self.disabled || self.tooltip.is_some();
@@ -353,7 +370,14 @@ impl RenderOnce for Button {
             .when_some(self.detail, |this, detail| {
                 this.child(
                     div()
+                        // A line's parent in a row is a flex container (`OneLine`).
+                        .flex()
                         .min_w_0()
+                        // In a tight row, it gives way before the label, which names the button.
+                        .map(|mut d| {
+                            d.style().flex_shrink = Some(DETAIL_SHRINK);
+                            d
+                        })
                         .font_weight(FontWeight::NORMAL)
                         .text_color(theme.text_faint)
                         .child(OneLine::new(detail)),

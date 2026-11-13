@@ -34,6 +34,8 @@ impl<P: Port> App<P> {
             Some(Overlay::Usage(u)) => u.sel = k,
             Some(Overlay::Switch(d)) => d.sel = k,
             Some(Overlay::Skills(d)) => d.sel = k,
+            Some(Overlay::Mcp(d)) => d.sel = k,
+            Some(Overlay::Scripts(d)) => d.sel = k,
             Some(Overlay::Goal(d)) => d.sel = k,
             Some(Overlay::Decisions(d)) => {
                 d.sel = k;
@@ -44,8 +46,26 @@ impl<P: Port> App<P> {
             Some(Overlay::Folders(d)) => d.sel = k,
             Some(Overlay::Track(d)) => d.sel = k,
             Some(Overlay::Tasks(d)) => d.sel = k,
-            Some(Overlay::Worklists(d)) => d.sel = k,
+            Some(Overlay::Presets(d)) if d.edit.is_none() => d.sel = k,
+            Some(Overlay::Settings(d)) => d.sel = k,
+            Some(Overlay::Ready(d)) => match &mut d.open {
+                None => d.sel = k,
+                Some(super::ReadyOpen::Choices { sel, .. }) => *sel = k,
+                // Its note's line takes no click.
+                Some(super::ReadyOpen::Note(_)) => return,
+            },
+            // While one is changed, its lines take no click.
+            Some(Overlay::Presets(_)) => return,
+            Some(Overlay::Worklists(d)) => {
+                d.sel = k;
+                d.item = None;
+            }
             Some(Overlay::Links(d)) => d.sel = k,
+            Some(Overlay::Unfinished(d)) => d.sel = k,
+            Some(Overlay::Recall(d)) => d.sel = k,
+            // A row clicked: the thread opens on it, whatever look is due.
+            Some(Overlay::Goto(_)) => return self.goto_click(k),
+            Some(Overlay::Export(d)) => d.sel = k,
             // A row clicked: its box ticked, nothing imported yet.
             Some(Overlay::Import(_)) => return self.import_tick(Some(k)),
             // The services' list is the one with rows; the fields take no click.
@@ -53,10 +73,14 @@ impl<P: Port> App<P> {
             Some(Overlay::Server(_))
             | Some(Overlay::Instance(_))
             | Some(Overlay::Help(_))
+            | Some(Overlay::Agent(_))
             | Some(Overlay::Side(_))
+            | Some(Overlay::Fresh(_))
+            | Some(Overlay::EditSent(_))
             | Some(Overlay::Phone(_))
             | Some(Overlay::Analytics(_))
             | Some(Overlay::Spread(..))
+            | Some(Overlay::Machine(_))
             | None => {
                 return;
             }
@@ -65,11 +89,51 @@ impl<P: Port> App<P> {
     }
 
     pub(super) fn overlay_key(&mut self, k: KeyEvent, ctrl: bool) {
+        self.overlay_key_of(k, ctrl);
+        // A dialog the settings opened, closed: Escape comes back to the settings, any
+        // other way out leaves them.
+        if self.overlay.is_none()
+            && let Some(back) = self.settings_back.take()
+            && k.code == KeyCode::Esc
+        {
+            self.overlay = Some(Overlay::Settings(back));
+        }
+    }
+
+    /// Whether the dialog open is one of fields (a server's key, a connector's variables, an
+    /// agent's note): the clipboard's image or files never go into it.
+    pub(super) fn fields_dialog(&self) -> bool {
+        matches!(
+            self.overlay,
+            Some(
+                Overlay::Server(_)
+                    | Overlay::Instance(_)
+                    | Overlay::Worklists(_)
+                    | Overlay::Goto(_)
+                    | Overlay::EditSent(_)
+                    | Overlay::Presets(_)
+                    | Overlay::Ready(_)
+            )
+        )
+    }
+
+    /// After any input: the settings wait aside only while the dialog they opened shows (a
+    /// click, a paste or a key elsewhere may have closed it).
+    pub(super) fn settings_forget(&mut self) {
+        if self.overlay.is_none() {
+            self.settings_back = None;
+        }
+    }
+
+    fn overlay_key_of(&mut self, k: KeyEvent, ctrl: bool) {
         // The phone's card judges Enter by the pause before it: taken before Enter counts.
         if matches!(self.overlay, Some(Overlay::Phone(_))) {
             return self.phone_key(k);
         }
         let now = Instant::now();
+        // A key in a dialog is typing too: a card that comes meanwhile takes no message until
+        // the user pauses (AGENTS.md §3, "Focus").
+        self.keystroke(now);
         let actions = self.actions();
         let models = self.model_entries();
         if k.code == KeyCode::Enter {
@@ -81,6 +145,10 @@ impl<P: Port> App<P> {
             Some(Overlay::Context(_)) => return self.context_key(k, ctrl),
             Some(Overlay::Folders(_)) => return self.folders_key(k, ctrl),
             Some(Overlay::Import(_)) => return self.import_key(k, ctrl),
+            Some(Overlay::Recall(_)) => return self.recall_key(k, ctrl),
+            Some(Overlay::Goto(_)) => return self.goto_key(k, ctrl),
+            Some(Overlay::EditSent(_)) => return self.edit_sent_key(k, ctrl),
+            Some(Overlay::Export(_)) => return self.export_key(k, ctrl),
             _ => {}
         }
         match &mut self.overlay {
@@ -147,6 +215,7 @@ impl<P: Port> App<P> {
                         Some(Entry::Preset(Some(name), _)) => self.apply_preset(&name),
                         Some(Entry::Wake(name, _)) => self.stop_wake(&name),
                         Some(Entry::Job(act, _)) => self.job_act(act),
+                        Some(Entry::Script(act, _)) => self.script_act(act),
                         Some(Entry::Room(g, _)) => self.room_gesture(g),
                         Some(Entry::Preset(None, _)) => {
                             self.port.save_preset(self.current.as_deref());
@@ -155,10 +224,13 @@ impl<P: Port> App<P> {
                         }
                         Some(Entry::Instance(id, _)) => self.open_instance(&id),
                         Some(Entry::Rotation(gesture, _)) => self.rotation(gesture),
+                        Some(Entry::ImageOrder(order, _)) => self.port.set_image_order(order),
+                        Some(Entry::CommitModel(pick, _)) => self.port.set_commit_model(pick),
                         Some(Entry::Conversation(m)) => self.select(&m.id),
                         Some(Entry::Message(hit)) => self.reveal(&hit.conversation, hit.index),
                         Some(Entry::Slash(cmd, words)) => self.slash_run(cmd, &words),
                         Some(Entry::Optimize(pick, _)) => self.optimize(Some(pick)),
+                        Some(Entry::Rules(rules, ..)) => self.port.add_tool_rules(rules),
                         None => {}
                     }
                 }
@@ -211,6 +283,30 @@ impl<P: Port> App<P> {
                 KeyCode::Char(_) if !ctrl => self.type_in_composer(k),
                 _ => {}
             },
+            // A conversation picked, its processes stopped (gone from the dialog at once).
+            Some(Overlay::Machine(d)) => match k.code {
+                KeyCode::Up => d.step(-1),
+                KeyCode::Down | KeyCode::Tab => d.step(1),
+                KeyCode::Enter => self.end_machine_picked(),
+                KeyCode::Esc => self.overlay = None,
+                KeyCode::Char(_) if !ctrl => self.type_in_composer(k),
+                _ => {}
+            },
+            // A marker opened (it stays listed: another may follow), its place copied.
+            Some(Overlay::Unfinished(d)) => match k.code {
+                KeyCode::Up => d.step(-1),
+                KeyCode::Down | KeyCode::Tab => d.step(1),
+                KeyCode::Enter => {
+                    // Copied: the row outlives the borrow of the dialog the opening takes.
+                    if let Some((folder, mark)) = d.rows.get(d.sel).cloned() {
+                        self.open_unfinished_row(folder, &mark);
+                    }
+                }
+                KeyCode::Char('c' | 'C') if !ctrl => self.copied = d.place(),
+                KeyCode::Esc => self.overlay = None,
+                KeyCode::Char(_) if !ctrl => self.type_in_composer(k),
+                _ => {}
+            },
             Some(Overlay::Shells(s)) => match k.code {
                 KeyCode::Up => s.step(-1),
                 KeyCode::Down | KeyCode::Tab => s.step(1),
@@ -230,10 +326,16 @@ impl<P: Port> App<P> {
             Some(Overlay::Usage(_)) => self.usage_key(k, ctrl),
             Some(Overlay::Switch(_)) => self.switch_key(k, ctrl),
             Some(Overlay::Skills(_)) => self.skills_key(k, ctrl),
+            Some(Overlay::Mcp(_)) => self.mcp_key(k, ctrl),
+            Some(Overlay::Scripts(_)) => self.scripts_key(k, ctrl),
             Some(Overlay::Goal(_)) => self.goal_key(k, ctrl),
             Some(Overlay::Decisions(_)) => self.decisions_key(k, ctrl),
             Some(Overlay::Track(_)) => self.track_key(k, ctrl),
+            Some(Overlay::Agent(_)) => self.agent_key(k),
             Some(Overlay::Tasks(_)) => self.tasks_key(k, ctrl),
+            Some(Overlay::Presets(_)) => self.presets_key(k, ctrl),
+            Some(Overlay::Settings(_)) => self.settings_key(k, ctrl),
+            Some(Overlay::Ready(_)) => self.ready_key(k, ctrl),
             Some(Overlay::Worklists(_)) => self.worklists_key(k, ctrl),
             // Its rows scroll where they do not all fit (the drawing keeps them in range).
             Some(Overlay::Spread(top, call)) => match k.code {
@@ -261,10 +363,19 @@ impl<P: Port> App<P> {
             },
             Some(Overlay::Analytics(_)) => self.analytics_key(k, ctrl),
             Some(Overlay::Side(_)) => self.side_key(k, ctrl),
+            Some(Overlay::Fresh(_)) => self.fresh_key(k, ctrl),
             // Taken before this match.
             Some(Overlay::Phone(_)) => {}
             // Taken before this match.
-            Some(Overlay::Context(_) | Overlay::Folders(_) | Overlay::Import(_)) => {}
+            Some(
+                Overlay::Context(_)
+                | Overlay::Folders(_)
+                | Overlay::Import(_)
+                | Overlay::Recall(_)
+                | Overlay::Goto(_)
+                | Overlay::EditSent(_)
+                | Overlay::Export(_),
+            ) => {}
             // The keys scroll where they do not all fit (the drawing keeps them in range).
             Some(Overlay::Help(top)) => match k.code {
                 KeyCode::Esc | KeyCode::Enter => self.overlay = None,

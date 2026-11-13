@@ -153,6 +153,18 @@ pub struct Machine<'a> {
     pub installs: &'a [(ConnectorKind, Install)],
 }
 
+/// A connector named with its provider where its own name does not say it: "OpenAI (Clé API)",
+/// "OpenRouter"; one set up from nothing keeps its name alone.
+pub fn titled(c: &ConnectorConfig) -> std::borrow::Cow<'_, str> {
+    match entry(&provider_of(c)).map(|e| e.name) {
+        Some(provider) if !provider.is_empty() && !c.name.contains(provider) => {
+            // Allocated: the two names together, once per line drawn.
+            std::borrow::Cow::Owned(format!("{provider} ({})", c.name))
+        }
+        _ => std::borrow::Cow::Borrowed(&c.name),
+    }
+}
+
 /// The provider a connector belongs to: its kind's, its preset's, or its own.
 pub fn provider_of(c: &ConnectorConfig) -> ProviderId {
     match c.kind {

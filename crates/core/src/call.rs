@@ -90,6 +90,13 @@ pub trait ToolHost: Send + Sync {
         None
     }
 
+    /// Whether the conversation offers the provider's own web search beside these tools: a
+    /// connector whose API runs one adds it where its model declares it (docs/CONNECTORS.md
+    /// §6.18). Fixed for the conversation, as the other tools are.
+    fn web_search(&self) -> bool {
+        false
+    }
+
     /// Where the CLI's own tools (read, edit, shell…) work beside these, and how freely: a
     /// conversation linked to folders. None: no tools of the CLI's own, a pure chat.
     fn work(&self) -> Option<Work> {
@@ -172,6 +179,9 @@ pub trait ToolHost: Send + Sync {
     /// Work the CLI left running when its turn ended finished by itself: `report`, said to the
     /// agent as a report of the conversation's (docs/MEMORY.md §7.2), which opens a turn.
     fn job_ended(&self, _report: String) {}
+    /// A subagent of the CLI's own told something (`Subagent`): during the call and after it, as
+    /// long as its process holds work.
+    fn subagent(&self, _told: crate::Subagent) {}
 }
 
 /// The agent's own session a call goes on while Smart-Compact is off.
@@ -226,7 +236,8 @@ impl std::fmt::Debug for Ask {
     }
 }
 
-/// Tokens a request used, as the provider counts them.
+/// Tokens a request used, as the provider counts them, and the web searches its API ran for it
+/// (`ToolHost::web_search`, billed apart from the tokens).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     /// Input not read from the cache nor written to it.
@@ -234,6 +245,15 @@ pub struct Usage {
     pub cache_read: u64,
     pub cache_write: u64,
     pub output: u64,
+    /// Searches the provider ran and bills (a failed one is not): priced with the request, then
+    /// never written (its cost is in the tally's, nothing reads the count apart).
+    #[serde(skip)]
+    pub web_searches: u64,
+    /// The part of `cache_write` written to live long (Anthropic's hour, OpenAI's twelve hours,
+    /// the longer cache of docs/CONNECTORS.md §6.20), which costs more to write: priced with the
+    /// request, then never written, as the searches.
+    #[serde(skip)]
+    pub cache_write_long: u64,
 }
 
 impl Usage {
@@ -242,6 +262,8 @@ impl Usage {
         self.cache_read += other.cache_read;
         self.cache_write += other.cache_write;
         self.output += other.output;
+        self.web_searches += other.web_searches;
+        self.cache_write_long += other.cache_write_long;
     }
 
     pub fn prefix(&self) -> u64 {
@@ -277,6 +299,9 @@ pub enum Event {
         ran: Option<String>,
         why: Option<String>,
     },
+    /// The agent's own list of what it does, as it stands now, whole (`todos`): shown, never
+    /// logged as such (a CLI's tool call that carries it is logged as any other).
+    Todos(Vec<crate::Todo>),
 }
 
 /// Why a call failed.

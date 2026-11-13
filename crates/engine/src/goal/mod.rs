@@ -383,6 +383,9 @@ fn pause(inner: &Inner, id: &str, limited: bool) {
     if let Some(chat) = inner.chats.lock().get(id) {
         judge::cancel(chat);
     }
+    // Its turns from now on are reviewed each as they end: the work its rounds did so far is
+    // not read again when it is met.
+    inner.goal_work.lock().remove(id);
     edit(inner, id, |g| {
         if matches!(g.state, GoalState::On | GoalState::Blocked) {
             g.state = GoalState::Paused;

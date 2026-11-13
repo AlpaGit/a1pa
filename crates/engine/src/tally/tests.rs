@@ -17,6 +17,8 @@ fn usage(input: u64, read: u64, output: u64) -> Usage {
         cache_read: read,
         cache_write: 0,
         output,
+        web_searches: 0,
+        cache_write_long: 0,
     }
 }
 
@@ -425,8 +427,10 @@ fn a_days_time_reads_across_versions() {
                     put_varint(&mut raw, *s);
                 }
             }
-            // What a later version would add after them.
-            put_varint(&mut raw, 9);
+            // A later version's reviews: four counts, the fourth unknown here.
+            for v in [4, 1, 2, 3, 7] {
+                put_varint(&mut raw, v);
+            }
         }
         let mut payload = Vec::new();
         put_varint(&mut payload, 20_400);
@@ -447,8 +451,64 @@ fn a_days_time_reads_across_versions() {
         &[(0, &[7, 0, 0, 0, 1, 2]), (5, &[1; 6])],
     ));
     assert_eq!(later.time, Times([1_000, 2_000, 3_000, 4_000, 5_000]));
+    assert_eq!(
+        later.reviews,
+        Reviews {
+            started: 1,
+            findings: 2,
+            addressed: 3
+        }
+    );
     let shares: Vec<(u32, Times)> = later.convs.into_iter().collect();
     assert_eq!(shares, [(0, Times([7_000, 0, 0, 0, 1_000]))]);
+    assert!(older.reviews.is_empty(), "written before the reviews");
+}
+
+/// The reviews a1pa started add up by day and come back after a restart, a day of reviews alone
+/// too (its time and its shares written as none); the period sums its days.
+#[tokio::test]
+async fn reviews_add_up_and_come_back() {
+    use crate::timing::Part;
+    let dir = tempfile::tempdir().unwrap();
+    let t = tally(dir.path());
+    let (d1, d2) = (20_400, 20_401);
+    let started = Reviews {
+        started: 1,
+        ..Reviews::default()
+    };
+    t.add_reviews_on(d1, started);
+    t.add_reviews_on(
+        d1,
+        Reviews {
+            findings: 3,
+            ..Reviews::default()
+        },
+    );
+    t.add_reviews_on(d2, started);
+    t.add_reviews_on(
+        d2,
+        Reviews {
+            findings: 2,
+            addressed: 2,
+            ..Reviews::default()
+        },
+    );
+    t.add_time_on(d2, Some("c1"), Part::Code, 60_000);
+    t.flush();
+    let back = tally(dir.path());
+    let both = back.analytics_on(d2, d1, d2, names, unpriced);
+    assert_eq!(
+        both.reviews,
+        Reviews {
+            started: 2,
+            findings: 5,
+            addressed: 2
+        }
+    );
+    assert_eq!(both.time.of(Part::Code), 60_000, "the time beside them");
+    let first = back.analytics_on(d2, d1, d1, names, unpriced);
+    assert_eq!(first.reviews.findings, 3);
+    assert_eq!(first.reviews.addressed, 0);
 }
 
 /// Four shades for the days that used anything, by their quartiles; nothing is the fifth.
@@ -526,6 +586,18 @@ async fn a_busy_year_stays_small() {
                 t.add_time_on(day, Some(&conv), part, draw % 360_000);
             }
         }
+        // a1pa's reviews that day: up to a dozen, their findings, most taken up (apart from the
+        // other draws too).
+        let draw = (day as u64 * 6_700_417) % 1_000;
+        let findings = draw % 25;
+        t.add_reviews_on(
+            day,
+            Reviews {
+                started: 1 + draw % 12,
+                findings,
+                addressed: findings * 3 / 4,
+            },
+        );
     }
     t.flush();
     let year = std::fs::metadata(year_path(&dir.path().join("tally"), first))
@@ -567,8 +639,9 @@ async fn what_changes_nothing_is_not_written_again() {
 }
 
 /// A conversation's own calls add up over its days, across a year's end and a restart, its
-/// turns and summaries apart; another conversation's are not its own, and its cost says
-/// something only where a call had a price.
+/// turns and summaries apart; another conversation's are not its own unless it started it (its
+/// sub-conversations and reviewers, in its total and apart), and its cost says something only
+/// where a call had a price.
 #[tokio::test]
 async fn a_conversations_calls_add_up_over_its_days() {
     let dir = tempfile::tempdir().unwrap();
@@ -591,17 +664,23 @@ async fn a_conversations_calls_add_up_over_its_days() {
     t.flush();
 
     let back = tally(dir.path());
-    let c1 = back.used("c1", first, next);
+    let own = |id: &'static str| std::collections::HashMap::from([(id, Whose::Own)]);
+    let c1 = back.used(&own("c1"), first, next);
     assert_eq!(c1.total.tokens.total(), 105 + 110);
     assert_eq!(c1.turns.tokens.total(), 105);
     assert_eq!(c1.summaries.micros, 300);
     assert!(c1.priced);
     // 90 read from the cache of 200 tokens of input.
     assert_eq!(c1.cached_percent(), Some(45));
-    let c2 = back.used("c2", first, next);
+    let c2 = back.used(&own("c2"), first, next);
     assert_eq!(c2.total.tokens.total(), 3);
     assert!(!c2.priced);
-    assert_eq!(back.used("c3", first, next), Used::default());
+    assert_eq!(back.used(&own("c3"), first, next), Used::default());
+    // c2 started by c1, as one of its reviewers: in c1's total, apart.
+    let family = std::collections::HashMap::from([("c1", Whose::Own), ("c2", Whose::Reviewer)]);
+    let both = back.used(&family, first, next);
+    assert_eq!(both.total.tokens.total(), 215 + 3);
+    assert_eq!((both.turns, both.reviewers.tokens.total()), (c1.turns, 3));
     assert_eq!(Used::default().cached_percent(), None);
 
     // As the interfaces say it: a cost only where a call had a price, the parts only past turns.
@@ -617,5 +696,9 @@ async fn a_conversations_calls_add_up_over_its_days() {
         "Used: 3 tokens, 50% read from the cache"
     );
     assert_eq!(said::used_parts(&c2), "");
+    assert_eq!(
+        said::used_parts(&both),
+        "Turns: 105, Summaries: 110, Reviews: 3"
+    );
     assert_eq!(said::used(&Used::default(), cost), "Nothing used yet.");
 }

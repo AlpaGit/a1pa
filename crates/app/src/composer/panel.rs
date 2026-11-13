@@ -5,14 +5,15 @@
 //! (always a real level: there is no "default" one, `Offering::effort_in_force`), and back to the
 //! defaults at the right edge (the model's default effort, the normal speed). Under the level,
 //! the model's name, which opens the model list (`picker`); at its foot, a slider with a stop
-//! per level of the model. The panel takes the keys while it is open: Left and Right step the
-//! effort, Enter opens the list, Escape closes it; the window's own keys (the speed, the next
-//! model) still work.
+//! per level of the model, and under it, for a model that searches its memory on its own only
+//! from some effort, from which (`effort::recall_note`). The panel takes the keys while it is
+//! open: Left and Right step the effort, Enter opens the list, Escape closes it; the window's
+//! own keys (the speed, the next model) still work.
 
 use std::time::{Duration, Instant};
 
 use alpaa_engine::connect::Offering;
-use alpaa_engine::effort::{chosen, effort_none, level_name};
+use alpaa_engine::effort::{chosen, effort_none, level_name, recall_note};
 use alpaa_ui::components::menu::{Cancel, Confirm};
 use alpaa_ui::{
     ActiveTheme, Button, ButtonSize, IconButton, IconName, Popover, StepSlider, StyledExt,
@@ -247,6 +248,18 @@ impl Composer {
         // names for their tooltips (five words at most, once per drawing while the panel is open).
         let names: Vec<SharedString> = levels.iter().map(|l| level_name(l).into()).collect();
         let stop = at.and_then(|a| levels.iter().position(|l| *l == a));
+        // From which effort the model searches its memory on its own, when the catalog knows:
+        // said whatever the level, so moving it never moves the slider.
+        let recall = o
+            .filter(|o| o.recalls_from(&pick.model).is_some())
+            .and_then(|o| {
+                // Read only for a model with such a floor: the settings' copy is not small.
+                let compacts = match self.draft_of.as_deref() {
+                    Some(id) => model.smart_of(id).0,
+                    None => model.engine.config().smart_compact(),
+                };
+                recall_note(&o, &pick.model, compacts)
+            });
         // The level in force, big, in the signature (the one text allowed in it, AGENTS.md §4:
         // large text, at 3:1 or more on the raised surface, a color of one's own fitted to it
         // too); the text's color with none.
@@ -330,7 +343,18 @@ impl Composer {
                                 }),
                         )
                     }),
-            );
+            )
+            .when_some(recall, |p, note| {
+                p.child(
+                    div()
+                        .px(space::S2)
+                        .pb(space::S1)
+                        .text_center()
+                        .text_scale(TextSize::Sm)
+                        .text_color(theme.text_muted)
+                        .child(note),
+                )
+            });
         Some(
             div()
                 .id("model-panel")

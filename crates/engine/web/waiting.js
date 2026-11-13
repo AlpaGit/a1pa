@@ -141,3 +141,11 @@ export function kept(roots, first, over, seen = []) {
   const ms = last.date - since;
   return ms >= KEPT_AFTER_MS ? ms : null;
 }
+
+/** The ids of the images a `generate_image` result names (`kept at <path>/<id>.png`, or `.jpg`
+ * or `.webp` as the provider made it: the engine's `image_gen::made_in`, the same cases). */
+export function madeIn(text) {
+  const out = [];
+  for (const m of text.matchAll(/kept at [^\n]*?[\\/]([0-9a-f]{32})\.(?:png|jpg|webp)(?![0-9A-Za-z])/g)) out.push(m[1]);
+  return out;
+}

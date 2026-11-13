@@ -103,9 +103,13 @@ fn long(k: u64) -> NewMsg {
 async fn idle(mem: &Memory) {
     tokio::time::timeout(GUARD, async {
         loop {
-            let s = mem.snapshot();
-            if s.building == 0 && s.waiting == 0 {
-                return;
+            // The cheap look first: a snapshot copies every line of the view, under the lock
+            // the builders take, and a look that spins on it slows them down.
+            if mem.idle() {
+                let s = mem.snapshot();
+                if s.building == 0 && s.waiting == 0 {
+                    return;
+                }
             }
             tokio::task::yield_now().await;
         }

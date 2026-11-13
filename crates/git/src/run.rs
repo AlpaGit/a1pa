@@ -59,6 +59,33 @@ static ON_PATH: std::sync::OnceLock<Runner> = std::sync::OnceLock::new();
 static LOGIN: std::sync::OnceLock<Vec<(std::ffi::OsString, std::ffi::OsString)>> =
     std::sync::OnceLock::new();
 
+/// Where a1pa keeps its working copies, deep in its data folder: git runs there take long paths
+/// on Windows. One per engine of the process (the tests run several).
+static DEEP: std::sync::RwLock<Vec<PathBuf>> = std::sync::RwLock::new(Vec::new());
+
+/// Adds `root` to the folders where git runs take long paths on Windows.
+pub fn add_deep_root(root: PathBuf) {
+    // A poisoned lock only means a writer panicked between two plain pushes: the list is whole.
+    let mut roots = DEEP.write().unwrap_or_else(|e| e.into_inner());
+    if !roots.contains(&root) {
+        roots.push(root);
+    }
+}
+
+/// Whether `dir` lies within one of those folders.
+fn deep(dir: &Path) -> bool {
+    deep_root(dir).is_some()
+}
+
+/// The one of those folders `dir` lies within. Owned: out of the lock.
+pub(crate) fn deep_root(dir: &Path) -> Option<PathBuf> {
+    DEEP.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|root| dir.starts_with(root))
+        .cloned()
+}
+
 /// Lays `vars` over the app's environment in every run of git from now on (set once).
 pub fn set_env(vars: Vec<(std::ffi::OsString, std::ffi::OsString)>) {
     let _ = LOGIN.set(vars);
@@ -87,8 +114,14 @@ pub(crate) fn command(dir: &Path, args: &[&str], mode: Mode) -> Command {
     drop(set);
     cmd.arg("-C")
         .arg(dir)
-        .args(["-c", "core.quotepath=false", "-c", "color.ui=false"])
-        .args(args);
+        .args(["-c", "core.quotepath=false", "-c", "color.ui=false"]);
+    // Paths past 260 characters taken on Windows in a working copy, which nests the repository's
+    // own tree deep in the data folder (`add_deep_root`); the user's own repositories keep their
+    // settings. Git elsewhere has no such limit.
+    if cfg!(windows) && deep(dir) {
+        cmd.args(["-c", "core.longpaths=true"]);
+    }
+    cmd.args(args);
     cmd.envs(QUIET_ENV.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -139,9 +172,71 @@ pub enum GitError {
     /// Another git held the index longer than Undo waits: nothing is put back.
     #[error("another git is at work in this repository")]
     Locked,
+    /// A copy's branch met conflicts in its repository's branch: the merge was taken back, and
+    /// these files conflicted.
+    #[error("nothing was integrated: conflicts in {}", .0.join(", "))]
+    NotIntegrated(Vec<String>),
+    /// A copy's repository has another branch checked out than the one its work goes into (its
+    /// name): nothing was merged.
+    #[error("nothing was integrated: the repository is on {0}")]
+    OtherBranch(String),
+    /// Integrate asked of a folder that is no copy with a branch, or of a repository with no
+    /// branch checked out: nothing was merged.
+    #[error("nothing was integrated: no copy on a branch")]
+    NotACopy,
+    /// A copy's repository holds changes to tracked files: nothing was merged.
+    #[error("nothing was integrated: the repository has changes")]
+    MainChanged,
+    /// The repository is in the middle of a merge, a rebase or another operation of the user's:
+    /// nothing was done (a copy integrated, a commit taken back or put back).
+    #[error("an operation is under way in the repository")]
+    MidOperation,
+    /// An entry put aside went on to the system's trash meanwhile: it is restored from there.
+    #[error("already in the system's trash")]
+    Trashed,
+    /// Something took an entry's place since it was put aside: nothing is put back over it.
+    #[error("something took its place since")]
+    PlaceTaken,
+    /// A path that is no entry of the repository (out of it, or its git folder): nothing is
+    /// done.
+    #[error("not an entry of the repository: {0}")]
+    NotAnEntry(String),
+    /// An entry git follows: moving it would show as its deletion, it stays.
+    #[error("followed by git: {0}")]
+    Tracked(String),
+    /// The system refused a move or a write of a1pa's own, in its words.
+    #[error("the system refused: {0}")]
+    System(String),
+    /// The remote could not be reached (the network, a fetch or a push cut short), in git's
+    /// words: only a delay.
+    #[error("the remote is out of reach: {0}")]
+    Offline(String),
+    /// A hook of the user's said no: what it guards (a commit, a push) did not happen. Boxed:
+    /// a failure travels in every action's event, kept small.
+    #[error("the {} hook said no: {}", .0.hook, .0.words)]
+    Hook(Box<HookSaid>),
     /// Git's own words.
     #[error("{0}")]
     Failed(String),
+}
+
+/// A hook of the user's that said no: its name (`pre-push`), and what git and it wrote. Cloned
+/// with the error that carries it (`GitError` is cloned into the panel's outcome).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookSaid {
+    pub hook: String,
+    pub words: String,
+}
+
+impl GitError {
+    /// Hook `hook` said no, in `words`.
+    pub fn hook(hook: &str, words: String) -> GitError {
+        // Owned: the failure carries the hook's name past the caller's.
+        GitError::Hook(Box::new(HookSaid {
+            hook: hook.to_string(),
+            words,
+        }))
+    }
 }
 
 /// Runs `git -C dir args…` for the user and answers its standard output.
@@ -177,6 +272,67 @@ pub(crate) async fn run(
         };
         Err(GitError::Failed(clean(&text)))
     }
+}
+
+/// The entries a command writes on its standard output, each ended by a NUL, read as they come:
+/// `most` at most, after which git is ended (nothing past them is read); what came within
+/// `limit` when it takes longer (a walk of a huge tree). Err when git failed before giving any.
+pub(crate) async fn listed(
+    dir: &Path,
+    args: &[&str],
+    limit: Duration,
+    most: usize,
+) -> Result<Vec<String>, GitError> {
+    use tokio::io::AsyncReadExt;
+    let mut child = command(dir, args, Mode::Asked)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => GitError::NotInstalled,
+            _ => GitError::Failed(e.to_string()),
+        })?;
+    let Some(mut out) = child.stdout.take() else {
+        return Err(GitError::Failed("git started without its output".into()));
+    };
+    // Owned: the entries outlive git's output; the bytes of one not ended yet, and one buffer of
+    // reading, reused.
+    let mut entries: Vec<String> = Vec::new();
+    let mut part: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; 16 * 1024];
+    let read = async {
+        while entries.len() < most {
+            let n = match out.read(&mut chunk).await {
+                Ok(0) | Err(_) => return true,
+                Ok(n) => n,
+            };
+            for piece in chunk[..n].split_inclusive(|b| *b == 0) {
+                match piece.split_last() {
+                    Some((0, entry)) => {
+                        part.extend_from_slice(entry);
+                        if !part.is_empty() && entries.len() < most {
+                            entries.push(String::from_utf8_lossy(&part).into_owned());
+                        }
+                        part.clear();
+                    }
+                    _ => part.extend_from_slice(piece),
+                }
+            }
+        }
+        false
+    };
+    let ended = tokio::time::timeout(limit, read).await.unwrap_or(false);
+    if ended && entries.is_empty() {
+        // All of it read: git's answer says whether it listed nothing or failed.
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| GitError::Failed(e.to_string()))?;
+        if !status.success() {
+            return Err(GitError::Failed("git listed nothing".into()));
+        }
+    }
+    // Past `most`, or past the time: git is ended as it is dropped (`kill_on_drop`).
+    Ok(entries)
 }
 
 /// What a command wrote on its standard output, read as it comes and kept within `keep` bytes

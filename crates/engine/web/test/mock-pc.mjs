@@ -8,15 +8,19 @@
 //
 // <folder>: the bundle `tools/cargo.ps1 run -p engine --example phone-web -- <folder>` writes;
 // when it lacks theme.css or boot.js (the engine does not build at the moment), they are made
-// here from the engine's sources. Run without arguments (as `node --test` would), it does nothing.
+// here from the engine's sources. A file the folder holds is served before the source's: a bundle
+// written before a change shows the page as it was, an empty folder the page as it is now. Run
+// without arguments (as `node --test` would), it does nothing.
 //
 // Control (for the screenshot driver): GET /__mock?theme=light&lang=french&refuse=1&nows=1&stall=1
-// sets how the next connections go; GET /__mock/pairing answers the pairing fragment.
+// sets how the next connections go (noready=1: no connector can run the agents, stallready=1: what
+// they run on is never answered); GET /__mock/pairing answers the pairing fragment.
 
 import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -41,7 +45,7 @@ const PC_SECRET = new Uint8Array(32).fill(0x2a);
 const PC_PUBLIC = new C.PcHandshake({ pcSecret: PC_SECRET }).SPc;
 const TOKEN = new Uint8Array(16).fill(0x05);
 
-const flags = { theme: "dark", lang: "french", refuse: false, nows: false, stall: false };
+const flags = { theme: "dark", lang: "french", refuse: false, nows: false, stall: false, noready: false, stallready: false };
 
 // The two files the engine writes itself, made from its sources when the bundle lacks them.
 
@@ -83,14 +87,15 @@ function bootJs() {
   const en = {};
   const str = '"((?:[^"\\\\]|\\\\.)*)"';
   const re = new RegExp(`(\\w+)\\s*\\{\\s*fr:\\s*${str},\\s*en:\\s*${str},?\\s*\\}`, "g");
-  const unescape = (s) => JSON.parse(`"${s}"`);
+  // A Rust string as JSON reads it, its `\u{a0}` escapes as the characters they name.
+  const unescape = (s) => JSON.parse(`"${s.replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))}"`);
   for (const [, name, f, e] of src.matchAll(re)) {
     fr[name] = unescape(f);
     en[name] = unescape(e);
   }
   // The list's words, the "+" menu's and the goal's, the window's and the terminal's own
   // (`sections::said`, `plus::said`, `goal::said`).
-  for (const file of ["sections/said.rs", "plus/said.rs", "goal/said.rs", "subchats/said.rs", "subchats/track/mod.rs", "presets.rs", "wake/said.rs", "questions/said.rs", "rooms/said.rs"]) {
+  for (const file of ["sections/said.rs", "plus/said.rs", "goal/said.rs", "subchats/said.rs", "subchats/track/mod.rs", "subchats/track/agents.rs", "presets.rs", "wake/said.rs", "questions/said.rs", "approval.rs", "rooms/said.rs", "fresh/said.rs"]) {
     const words = fs.readFileSync(path.join(engineSrc, file), "utf8");
     for (const [, name, f, e] of words.matchAll(re)) {
       fr[name] = unescape(f);
@@ -106,6 +111,10 @@ function bootJs() {
     ["tally/said.rs", "analytics.", true, true],
     ["timing/said.rs", "timing.", true, false],
     ["context/said.rs", "context.", true, false],
+    ["copies/said.rs", "copies.", true, false],
+    ["scripts/said.rs", "scripts.", true, false],
+    ["bang/mod.rs", "bang.", true, false],
+    ["ready/said.rs", "ready.", true, false],
   ]) {
     const src = fs.readFileSync(path.join(engineSrc, file), "utf8");
     const found = [...(words ? src.matchAll(re) : []), ...(names ? src.matchAll(tuple) : [])];
@@ -132,7 +141,14 @@ function bootJs() {
     en[name] = unescape(e);
     verbs.push(name);
   }
-  const boot = { build: "0.1.0+p2", texts: { fr, en }, notes: CUT_NOTES, memory_tools, verbs, kept_after_ms: 10000, subchat_heads: SUBCHATS.heads, subchat_reasons: SUBCHATS.reasons, review_heads: SUBCHATS.review, wake_heads: WAKE, answer_heads: ANSWER_HEADS };
+  // The ready-made agents' own values, as `ready::for_page` gives them.
+  const ready = [
+    { name: "explorer", rule: "light", effort: "low", mode: "plan" },
+    { name: "planner", rule: "best", effort: "high", mode: "plan" },
+    { name: "reviewer", rule: "other", effort: "high", mode: "plan" },
+    { name: "worker", rule: "own", effort: null, mode: null },
+  ];
+  const boot = { build: "0.1.0+p2", texts: { fr, en }, notes: CUT_NOTES, memory_tools, verbs, kept_after_ms: 10000, subchat_heads: SUBCHATS.heads, subchat_reasons: SUBCHATS.reasons, review_heads: SUBCHATS.review, wake_heads: WAKE, answer_heads: ANSWER_HEADS, shell_heads: SHELL, ready };
   return `self.A1PA_BOOT=${JSON.stringify(boot)};\n`;
 }
 
@@ -178,6 +194,23 @@ const ANSWER_HEADS = (() => {
   const konst = (name) => JSON.parse(`"${prompt.match(new RegExp(`pub const ${name}: &str =\\s*${str};`))[1]}"`);
   return [konst("ANSWERS"), konst("OWN"), konst("CHANGED").split("{was}")[0], konst("GO_ON"), konst("SECRET")];
 })();
+/** The pieces of a command's message, as the engine writes them (`bang::prompt`). */
+const SHELL = (() => {
+  const prompt = fs.readFileSync(path.join(engineSrc, "bang/prompt.rs"), "utf8");
+  const str = '"((?:[^"\\\\]|\\\\.)*)"';
+  const konst = (name) => JSON.parse(`"${prompt.match(new RegExp(`pub const ${name}: &str = ${str};`))[1]}"`);
+  const files = fs.readFileSync(path.join(engineSrc, "files.rs"), "utf8");
+  const keptAt = JSON.parse(`"${files.match(new RegExp(`pub const KEPT_AT: &str = ${str};`))[1]}"`);
+  const heads = ["HEAD", "AFTER_DIR", "EXITED", "NO_CODE", "STOPPED", "UNSTARTED", "OUTPUT", "NOTHING", "WHOLE"];
+  return [...heads.map(konst), keptAt, ...["PART", "ENDS", "LEFT_OUT"].map(konst)];
+})();
+/** A command's message the user ran with `!`, as `bang::prompt::report` writes it (no backticks
+ * in `command` nor `output`: a fence of three); `left`: the bytes its kept file left out of the
+ * middle past the ceiling (0: kept whole). */
+const FENCE = "```";
+const ran = (dir, command, code, output, kept, left = 0) =>
+  `${SHELL[0]}${dir}${SHELL[1]}${SHELL[2]}${code}.\n${FENCE}sh\n${command}\n${FENCE}\n${SHELL[6]}${FENCE}\n${output}\n${FENCE}` +
+  (!kept ? "" : left > 0 ? `\n${SHELL[10]}${SHELL[9]} ${kept}${SHELL[11]}${left}${SHELL[12]}` : `\n${SHELL[8]}${SHELL[9]} ${kept}.`);
 /** A wake-up's message as the engine logs it. */
 const woke = (name, cadence, text) => `${WAKE[0]}${name}${WAKE[1]}${cadence}${WAKE[2]}${text}`;
 /** A message of another conversation as the engine logs it: `[Title] Chat <id> <head><body>`. */
@@ -201,6 +234,8 @@ function serve(req, res) {
   const url = new URL(req.url, "http://x");
   if (url.pathname === "/__mock") {
     for (const [k, v] of url.searchParams) flags[k] = v === "1" ? true : v === "0" ? false : v;
+    // A theme set: a run of the screenshots starts, from the PC's first settings.
+    if (url.searchParams.has("theme")) agentLines = firstLines();
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(JSON.stringify(flags));
   }
@@ -379,6 +414,10 @@ function conv(id, title, updated, opts = {}) {
     spreads: opts.spreads || [],
     // Work its coding agent left running in the background (`jobs.js`).
     jobs: opts.jobs || [],
+    // The agent's own list in its turn at work (`todos.js`).
+    todos: opts.todos || [],
+    // Its CLI's own subagents, each with its thread (`track.js`, `cli_agents`).
+    agents: opts.agents || [],
   };
   if (opts.queue) {
     c.meta.queue = opts.queue;
@@ -439,6 +478,37 @@ conv("c-review", "Revue avant la mise en production", now - 2 * MIN, {
     root(5, "work", sent("Migration des données", "c-kid-migrate", "waits", "Bash: sqlx migrate run --target-version 42"), now - 4 * MIN),
     root(6, "work", sent("Tests de charge", "c-kid-load", "failed", SUBCHATS.reasons[0][0]), now - 3 * MIN),
     root(7, "work", reviewed("Relecture : Revue avant la mise en production", "c-kid-review", "Sonnet 5.5", 2, "1. **src/parse.rs:14** Une entrée faite seulement d'espaces renvoie encore `Err(Empty)`.\n2. **tests/parse.rs:31** Le test vérifie `is_ok()` mais pas que l'`Ast` est vide."), now - 2 * MIN),
+  ],
+});
+// A turn that started two of Codex's subagents: one done, one still at work, each with its
+// thread (`track.js`); Codex says no kind and never runs one in the background, and titles the
+// second by its long task.
+const agentRow = (call, what, kind, started, ended, background) => ({ call, what, kind, started, ended, ok: ended !== null, background, cli: "Codex" });
+conv("c-agents", "Parseur et fichiers vides", now - 1 * MIN, {
+  meta: { pick: { connector: "chatgpt", model: "gpt-6.1-sol" }, folders: ["D:\\work\\shop"] },
+  roots: [
+    root(0, "user", "Trouve pourquoi le parseur échoue sur un fichier vide, et lance les tests en parallèle.", now - 3 * MIN),
+    root(1, "a1pa", "Un sous-agent a trouvé la cause dans `src/parse.rs` ; un autre fait tourner les tests.", now - 2 * MIN),
+  ],
+  agents: [
+    {
+      row: agentRow("toolu_find", "trouver la cause", "", now - 2 * MIN, now - 2 * MIN + 9000, false),
+      entries: [
+        { kind: "user", date: now - 2 * MIN, text: "Trouve où `src/parse.rs` échoue quand le fichier est vide. Ne modifie rien." },
+        { kind: "tool", date: now - 2 * MIN, text: 'Grep {"pattern":"fn parse_header"}' },
+        { kind: "echo", date: now - 2 * MIN, text: "src/parse.rs:41: pub fn parse_header(input: &str) -> Header {" },
+        { kind: "a1pa", date: now - 2 * MIN, text: "La cause est ligne 42 : `parse_header` prend la première ligne avec `unwrap()`, qui panique sur un fichier vide." },
+      ],
+    },
+    {
+      row: agentRow("toolu_tests", "Lance cargo test dans tout le dossier du projet et dis-moi quels tests échouent, et pourquoi", "", now - 2 * MIN + 1000, null, false),
+      entries: [
+        { kind: "user", date: now - 2 * MIN, text: "Lance `cargo test` et dis-moi ce qui échoue." },
+        { kind: "a1pa", date: now - 2 * MIN, text: "Je lance toute la suite." },
+        { kind: "tool", date: now - 2 * MIN, text: 'Bash {"command":"cargo test"}' },
+        { kind: "echo", date: now - 2 * MIN, text: "running 42 tests" },
+      ],
+    },
   ],
 });
 const kid = (id, title, updated, opts = {}) =>
@@ -511,7 +581,7 @@ conv("c-decisions", "Publication de la 2.4", now - 25 * MIN, {
   },
 });
 // A work list of the payment module's project (`worklists.js`): one item verified, one held by a
-// conversation, one under review, one waiting for another.
+// conversation, one under review, one whose review was stopped, one waiting for another.
 const witem = (id, title, state, extra = {}) => ({ id, title, state, changed: now, from: 0, review: "None", quiet: 0, ...extra });
 const WORKLISTS = [
   {
@@ -522,6 +592,7 @@ const WORKLISTS = [
       witem(1, "Extraire la validation", "verified", { holder: "c-queue" }),
       witem(2, "Client bancaire et ses tests", "doing", { holder: "c-queue" }),
       witem(3, "Retirer l'ancien appel", "done", { holder: "c-queue", review: { Running: "c-queue" } }),
+      witem(5, "Journaliser les refus", "done", { holder: "c-queue", review: "Stopped" }),
       witem(4, "Documenter le parcours", "todo", { after: [2] }),
     ],
     coordinator: "c-queue",
@@ -530,7 +601,7 @@ const WORKLISTS = [
     made: now - DAY,
     changed: now,
     trashed: false,
-    next: 5,
+    next: 6,
   },
 ];
 
@@ -562,11 +633,34 @@ conv("c-queue", "Refactor du module de paiement", now - 20 * MIN, {
   stream: STREAM_PARTIAL,
   queue: ["Pense aussi au remboursement partiel.", "Et garde l'ancienne API publique le temps de la transition, avec un avertissement dans les logs."],
 });
+// Commands the user ran with `!` (`bang`): one that failed, its output under its line, and one at
+// work, its line over the composer as any work left running.
+conv("c-deploy", "Publier le site", now - 55 * MIN, {
+  jobs: [{ id: "2", kind: "command", what: "npm run build", since: now - 40000 }],
+  meta: { pick: { connector: "claude", model: "opus" }, folders: ["D:\\work\\site"] },
+  roots: [
+    root(0, "work", ran("D:\\work\\site", "git push", 128, "fatal: could not read Username for 'https://github.com': terminal prompts disabled"), now - 56 * MIN),
+    // An output its message cut to its head and tail, kept whole in the store.
+    root(1, "work", ran("D:\\work\\site", "npm test", 0, "PASS src/a.test.js\n[... 41230 characters cut ...]\nTests: 412 passed, 412 total", "files/9c2e5b7a1d3f4e6a8b0c2d4e6f8a0b1c.txt", 214958080), now - 55 * MIN),
+  ],
+});
+// An image a1pa had an image model make (`image_gen`): under the steps' line, as the agent's own.
+const MADE_IMAGE = "5f1c0e9a2b7d4c3e8a6b1d0f9e2c7a4b";
+conv("c-image", "Logo du site", now - 54 * MIN, {
+  meta: { pick: { connector: "claude", model: "opus" } },
+  roots: [
+    root(0, "user", "Fais-moi un logo pour le site : une montagne, des tons doux.", now - 55 * MIN),
+    root(1, "tool", 'generate_image {"prompt":"A soft mountain logo, pastel tones"}', now - 55 * MIN),
+    root(2, "echo", `Made the image (gpt-image-2.5-flare, on "Clé OpenAI"), kept at D:\\a1pa\\files\\${MADE_IMAGE}.png. It shows in the chat: the user sees it.`, now - 54 * MIN),
+    root(3, "a1pa", "Voici une première version : une montagne en dégradé doux. Je peux varier les couleurs si tu veux.", now - 54 * MIN),
+  ],
+});
 conv("c-approval", "Nettoyage des branches git", now - 50 * MIN, {
   meta: { pick: { connector: "claude", model: "opus" }, folders: ["D:\\work\\shop"], mode: "supervised" },
   roots: [
     root(0, "user", "Supprime les branches locales déjà fusionnées dans main.", now - 52 * MIN),
     root(1, "a1pa", "Je liste d'abord les branches fusionnées, puis je les supprime une par une.", now - 51 * MIN),
+    root(2, "work", ran("D:\\work\\shop", "git branch --merged main", 0, "  feature/parser\n  fix/empty-input\n* main"), now - 51 * MIN + 30000),
   ],
   turn: "Running",
   asks: [
@@ -574,12 +668,28 @@ conv("c-approval", "Nettoyage des branches git", now - 50 * MIN, {
       id: "ask-1",
       need: "command",
       tool: "Bash",
-      what: "git branch --merged main | grep -v '^\\*\\|main' | xargs -r git branch -d",
+      what: "git branch -d feature/login feature/search",
       why: "Le mode Supervisé demande avant chaque commande.",
       input: {},
+      covers: { patterns: ["git branch -d:*"] },
     },
   ],
 });
+// The project's scripts (`scripts.js`): a lint that failed, tests never run, a dev server up; what
+// each wrote.
+const SCRIPTS = [
+  { name: "lint", run: "cargo clippy --workspace" },
+  { name: "test", run: "cargo test --workspace" },
+  { name: "web", run: "npm run dev -- --port $A1PA_PORT", service: true },
+];
+const SCRIPT_RUNS = [
+  { root: "D:\\work\\shop", name: "lint", state: { Exited: 1 }, started: now - 4 * MIN },
+  { root: "D:\\work\\shop", name: "web", service: true, state: "Healthy", port: 41234, started: now - 20 * MIN },
+];
+const SCRIPT_OUTPUTS = {
+  lint: "    Checking shop v0.1.0\nerror: unused variable: `total`\n  --> src/cart.rs:42:9\n   |\n42 |     let total = 0;\n   |         ^^^^^ help: prefix it with an underscore: `_total`\n\nerror: could not compile `shop` due to 1 previous error",
+  web: "> shop@1.0.0 dev\n> vite --port 41234\n\n  VITE v6.2.0  ready in 412 ms\n\n  Local:   http://127.0.0.1:41234/",
+};
 // What the background work below writes, as a dev server and a test watch write it.
 const JOB_OUTPUTS = {
   dev: "> vite\n\n  VITE v6.4.1  ready in 412 ms\n\n  Local:   http://localhost:5173/\n  Network: use --host to expose\n\n12:04:31 [vite] page reload src/App.tsx\n12:06:02 [vite] hmr update /src/parse.ts",
@@ -626,9 +736,38 @@ conv("c-tests", "Tests de la file hors ligne", now - 12 * DAY, {
     root(2, "echo", "pub struct Queue {}", now - 5000),
   ],
   turn: "Running",
+  todos: [
+    { text: "Lire la file hors ligne", state: "done" },
+    { text: "Écrire le test de la coupure", state: "doing", doing: "Écriture du test de la coupure" },
+    { text: "Lancer la suite", state: "pending" },
+  ],
 });
 conv("c-icons", "Choix du jeu d'icônes", now - 20 * DAY);
+// Started fresh from "Choix du jeu d'icônes": its note in the page's words, both links.
+conv("c-fresh", "Icônes, la suite", now - 40 * MIN, {
+  meta: { carries_on: "c-icons" },
+  roots: [
+    root(0, "note", `Key points of "Choix du jeu d'icônes", the conversation this one carries on from:
+
+## Décisions
+- Un seul jeu, **Lucide**, pour le trait.
+
+## Reste à faire
+- Les icônes de la barre de titre.`, now - 40 * MIN),
+  ],
+});
 conv("c-notes", "Notes de lecture : Designing Data-Intensive Applications", now - 60 * DAY);
+// A conversation tied to a folder with nothing said yet: "Work in a copy" in its folder sheet.
+conv("c-copy", "Nouvelle page produit", now - 70 * MIN, { meta: { pick: { connector: "claude", model: "opus" }, folders: ["D:\\work\\shop"] } });
+// One in the copy of a pull request from a fork: its setup waits for the user's word.
+const HELD = "C:\\data\\copies\\shop-1a2b3c4d\\calm-heron";
+conv("c-held", "Revue de la PR 7", now - 75 * MIN, {
+  meta: {
+    pick: { connector: "claude", model: "opus" },
+    folders: [HELD],
+    copy: { repo: "D:\\work\\shop", path: HELD, branch: "pr-7", base: "pr-7", at: "4f2a9c0", named: true, given: true, pr: 7, held: true },
+  },
+});
 conv("c-trash", "Brouillon jeté", now - 2 * DAY, { meta: { trashed: now - DAY } });
 
 const views = () => [
@@ -686,6 +825,11 @@ const views = () => [
   },
 ];
 
+// Two ready-made agents changed (`ready`): the Reviewer on a model fixed, the Worker hidden; kept
+// as the PC keeps them (`set_ready_agent`), for `ready_now`.
+const firstLines = () => [{ name: "reviewer", connector: "chatgpt", model: "gpt-6.1-sol" }, { name: "worker", hidden: true }];
+let agentLines = firstLines();
+
 const config = () => ({
   theme: flags.theme,
   ...(flags.lang === "system" ? {} : { language: flags.lang }),
@@ -693,6 +837,7 @@ const config = () => ({
   connector: views().map((v) => v.config),
   // A preset, first in the picker (`presets`).
   preset: [{ name: flags.lang === "en" ? "Independent review" : "Revue indépendante", connector: "claude", model: "opus", effort: "high", mode: "plan", when: flags.lang === "en" ? "To read a diff without my reasoning" : "Pour relire un diff sans mon raisonnement" }],
+  agent: agentLines,
   switch: { enabled: false, order: [], window: {}, daily_micros: {}, return_to_preferred: true },
 });
 
@@ -752,7 +897,8 @@ const MODELS = {
       ],
     },
     { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
-    { id: "gpt-6-luna", label: "GPT-6 Luna" },
+    // Searches a conversation's memory on its own from the high effort only (`Model::recalls_from`).
+    { id: "gpt-6-luna", label: "GPT-6 Luna", efforts: LEVELS, effort: "medium", recall: "high" },
   ],
   api: [
     { id: "claude-opus-5-5", label: "Opus 5.5" },
@@ -815,6 +961,8 @@ function session(ws) {
       say({ List: convs.map(listed) });
       say({ Event: { Connectors: views() } });
       say({ Event: { Worklists: WORKLISTS } });
+      say({ Event: { Scripts: SCRIPT_RUNS } });
+      say({ Event: { Projects: PROJECTS } });
       for (const c of convs) {
         if (c.turn) say({ Event: { Turn: { id: c.meta.id, state: c.turn } } });
         if (c.stream) say({ Event: { Delta: { id: c.meta.id, thought: false, text: c.stream } } });
@@ -822,6 +970,8 @@ function session(ws) {
         if (c.failure) say({ Event: { Failure: { id: c.meta.id, failure: c.failure } } });
         for (const spread of c.spreads) say({ Event: { Context: { id: c.meta.id, spread } } });
         if (c.jobs.length) say({ Event: { Jobs: { id: c.meta.id, jobs: c.jobs } } });
+        if (c.todos.length) say({ Event: { Todos: { id: c.meta.id, todos: c.todos } } });
+        for (const a of c.agents) if (a.row.ended === null) say({ Event: { CliAgent: { id: c.meta.id, agent: a.row } } });
       }
       return;
     }
@@ -850,6 +1000,7 @@ function session(ws) {
           partial: false,
         });
       }
+      case "send_answer":
       case "send": {
         if (!c) return reply();
         if (c.turn) {
@@ -955,6 +1106,31 @@ function session(ws) {
       }
       case "job_output":
         return reply(c ? JOB_OUTPUTS[a.job] || "" : null);
+      // A conversation's CLI's own subagents: their rows, and one's thread.
+      case "cli_agents":
+        return reply(c ? c.agents.map((x) => x.row) : []);
+      case "cli_agent": {
+        const found = c && c.agents.find((x) => x.row.call === a.call);
+        return reply(found ? { agent: found.row, entries: found.entries } : null);
+      }
+      // The project's scripts of a conversation in a folder; one started runs at once, one stopped
+      // says so.
+      case "scripts":
+        return reply(c && c.meta.folders && c.meta.folders.length ? { Ok: { root: c.meta.folders[0], scripts: SCRIPTS } } : { Err: "NoFolder" });
+      case "start_script":
+      case "stop_script": {
+        const s = SCRIPTS.find((x) => x.name === a.name);
+        if (!s || !c) return reply({ Err: { NoScript: a.name } });
+        const r = { root: c.meta.folders[0], name: s.name, service: !!s.service, state: name === "stop_script" ? "Stopped" : "Running", port: s.service ? 41234 : null, started: Date.now() };
+        const k = SCRIPT_RUNS.findIndex((x) => x.name === s.name);
+        if (k >= 0) SCRIPT_RUNS[k] = r;
+        else SCRIPT_RUNS.push(r);
+        say({ Event: { Scripts: SCRIPT_RUNS } });
+        return reply(name === "stop_script" ? null : { Ok: r });
+      }
+      case "script_output":
+        if (!SCRIPT_RUNS.some((r) => r.name === a.name)) return reply(null);
+        return reply(a.seen === 1 ? { seq: 1 } : { seq: 1, text: SCRIPT_OUTPUTS[a.name] || "" });
       // What a conversation took since it began: an API key's turns and its summaries.
       case "used": {
         const share = (input, read, write, output, micros) => ({ tokens: { input, cache_read: read, cache_write: write, output }, micros });
@@ -998,10 +1174,51 @@ function session(ws) {
         say({ Event: { Worklists: WORKLISTS } });
         return reply(value);
       }
+      // "Work in a copy": the copy made a moment later, its setup's one failing step said.
+      case "work_in_copy": {
+        if (!c) return reply({ Err: "NotRepo" });
+        const copy = { repo: c.meta.folders[0], path: "C:\\data\\copies\\shop-1a2b3c4d\\bright-otter", branch: "a1pa/bright-otter", base: "origin/main", at: "4f2a9c0" };
+        setTimeout(() => {
+          c.meta.copy = copy;
+          c.meta.folders = [copy.path, ...c.meta.folders.slice(1)];
+          say({ Metas: { set: [listed(c)], gone: [] } });
+          reply({ Ok: { copy, failed: [{ line: "sh scripts/setup.sh", why: { Exit: 1 }, said: "npm ERR! Missing script: setup" }] } });
+        }, 600);
+        return;
+      }
+      case "prepare_copy":
+        if (c && c.meta.copy) {
+          c.meta.copy = { ...c.meta.copy, held: false };
+          say({ Metas: { set: [listed(c)], gone: [] } });
+        }
+        return reply({ Ok: [] });
       // One folder untied (the "+" menu's folder sheet).
       case "remove_folder":
         if (c) {
           c.meta.folders = (c.meta.folders || []).filter((f) => f !== a.folder);
+          say({ Metas: { set: [listed(c)], gone: [] } });
+        }
+        return reply();
+      // What is said of a project, whole, or its development alone, kept as the PC keeps it and
+      // told back (cutover, the folder sheet's rows).
+      case "set_project":
+        if (Object.keys(a.state || {}).length) PROJECTS.states[a.key] = a.state;
+        else delete PROJECTS.states[a.key];
+        say({ Event: { Projects: PROJECTS } });
+        return reply();
+      case "set_project_dev": {
+        const state = { ...(PROJECTS.states[a.key] || {}) };
+        if (a.dev) state.dev = true;
+        else delete state.dev;
+        if (Object.keys(state).length) PROJECTS.states[a.key] = state;
+        else delete PROJECTS.states[a.key];
+        say({ Event: { Projects: PROJECTS } });
+        return reply();
+      }
+      case "set_unreleased":
+        if (c) {
+          if (a.on) c.meta.unreleased = true;
+          else delete c.meta.unreleased;
           say({ Metas: { set: [listed(c)], gone: [] } });
         }
         return reply();
@@ -1012,12 +1229,56 @@ function session(ws) {
           say({ Metas: { set: [listed(c)], gone: [] } });
         }
         return reply();
+      // The files of a conversation's folders an `@` finds: a few of a shop's, by their letters
+      // in order (the engine's ranking is its own; the page shows what it is given).
+      case "files_in": {
+        if (!c || !(c.meta.folders || []).length) return reply({ rows: [], agent: false });
+        const typed = a.query.split("#")[0].toLowerCase();
+        const holds = (p) => {
+          let k = 0;
+          for (const ch of p.toLowerCase()) if (ch === typed[k]) k++;
+          return k === typed.length;
+        };
+        const rows = SHOP_FILES.filter(holds).slice(0, a.most);
+        return reply({ rows, written: rows, agent: false });
+      }
+      // A file picked under the `@`: kept as a text file named by its path and lines.
+      case "file_picked": {
+        if (!a.join) return reply(null);
+        const name = a.lines ? `${a.path}:${a.lines[0]}-${a.lines[1]}` : a.path;
+        const id = ("f" + name.length.toString(16) + "0".repeat(32)).slice(0, 32);
+        files.set(id, Buffer.from(`// ${name}
+`).toString("base64"));
+        return reply([id, name]);
+      }
       // Another conversation's memory as a text file: its title and a few lines.
       case "context": {
         const from = byId(a.from);
         if (!from) return reply(null);
         const form = a.shape === "points" ? "points clés" : "vue";
         return reply({ name: `${from.meta.title}, ${form}.md`, text: "Key points:\n\nOn migre par réplication logique." });
+      }
+      // An agent's line changed: in its place, gone once it holds its name only.
+      case "set_ready_agent": {
+        const c = a.changed;
+        const at = agentLines.findIndex((x) => x.name === c.name);
+        const kept = Object.keys(c).length > 1 ? [c] : [];
+        agentLines = at < 0 ? [...agentLines, ...kept] : [...agentLines.slice(0, at), ...kept, ...agentLines.slice(at + 1)];
+        return reply(null);
+      }
+      // What the ready-made agents run on now for a new conversation, as the PC finds it
+      // (`ready_now`): a model fixed, else the Explorer on the light model and the others on the
+      // best one of the conversation's connector.
+      case "ready_now": {
+        if (flags.stallready) return;
+        const rule = { explorer: "claude-haiku-5-5", planner: "claude-opus-5-5", reviewer: "claude-opus-5-5", worker: "opus" };
+        return reply(
+          Object.entries(rule).map(([name, model]) => {
+            const c = agentLines.find((x) => x.name === name);
+            const fixed = c && c.connector && c.model ? { connector: c.connector, model: c.model } : { connector: "claude", model };
+            return { name, pick: flags.noready ? null : { ...fixed, effort: null, speed: null } };
+          }),
+        );
       }
       // The settings' Analytics: a year of days, busier on weekdays, and the conversations
       // that used the most.
@@ -1048,18 +1309,76 @@ function session(ws) {
           today, first, days, from: today - 29, to: today,
           total: share(42000000, 4320000), saved_micros: 6150000, by_model: [], turns: share(40000000, 4320000), summaries: share(2000000, 0), other: share(0, 0),
           top: ranked, rank, time: [6 * 60 * min + 32 * min, 8 * 60 * min + 8 * min, 103 * min, 33 * min, 224 * min],
+          reviews: { started: 14, findings: 23, addressed: 17 },
         });
       }
       case "templates":
         return reply([{ name: "revue", about: "Relire la branche en cours", model: null, body: "Relis la branche en cours." }]);
+      case "project_icon":
+        // One project with its own icon (a1pa's, for the screenshots); the others show their initial.
+        if (a.key === "C:\\work\\app") return reply({ format: "Svg", data: fs.readFileSync(path.join(web, "icon.svg")).toString("base64") });
+        return reply(null);
       default:
         return reply();
     }
   }
 }
 
+/** The list's projects as the PC finds and names them (`projects.rs`): none said yet. */
+const PROJECTS = { keys: {}, states: {} };
+
 /** Files joined to drafts on the phone, by id, as base64. */
 const files = new Map();
+// The files of the shop's folder, as git would list them.
+const SHOP_FILES = [
+  "src/checkout/cart.ts",
+  "src/checkout/cart.test.ts",
+  "src/checkout/payment/stripe-webhook.ts",
+  "src/catalog/product-page.tsx",
+  "src/catalog/search.ts",
+  "docs/checkout.md",
+  "package.json",
+  "README.md",
+];
+
+/** A soft gradient as a PNG, as an image model's picture stands in on the screenshots: each row
+ * its filter byte then its pixels, deflated, in chunks that each carry their CRC-32. */
+function gradientPng(w, h) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc(body));
+    return Buffer.concat([len, body, sum]);
+  };
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const at = y * (w * 3 + 1) + 1 + x * 3;
+      raw[at] = 120 + Math.floor(x / 4);
+      raw[at + 1] = 90 + Math.floor(y / 3);
+      raw[at + 2] = 200 - Math.floor(x / 8);
+    }
+  }
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(w, 0);
+  head.writeUInt32BE(h, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return Buffer.concat([sig, chunk("IHDR", head), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+files.set(MADE_IMAGE, gradientPng(256, 256).toString("base64"));
 
 const server = http.createServer(serve);
 server.on("upgrade", (req, sock) => {

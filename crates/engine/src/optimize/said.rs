@@ -50,6 +50,11 @@ said! {
         fr: "{file} grossit vite ({size}) : {key} pour l'optimiser",
         en: "{file} grows fast ({size}): {key} to optimize it",
     }
+    /// The same for a file optimized before that grew by a fifth since.
+    optimize_offer_grown {
+        fr: "{file} a regrossi ({size}) : {key} pour l'optimiser",
+        en: "{file} grew again ({size}): {key} to optimize it",
+    }
     /// Between what putting back did and the files left, as each language writes it.
     optimize_then { fr: " ; ", en: "; " }
     /// Putting the files back as they were before the work.
@@ -147,14 +152,16 @@ pub fn weight(file: &Found) -> String {
 }
 
 /// The quiet line where the action offers itself (`Instructions::offered`), `key` the key of the
-/// palette that holds it: a file too large, else one that grows fast; None: nothing to offer (no
-/// file, no coding agent, or a work's own conversation, whose files are kept).
+/// palette that holds it: a file too large, else one that grows (fast, or by a fifth since its
+/// optimization); None: nothing to offer (no file, no coding agent, or a work's own
+/// conversation, whose files are kept).
 pub fn offer(i: &super::Instructions, key: &str) -> Option<String> {
     if i.agents.is_empty() || i.kept {
         return None;
     }
     let (words, file) = match (i.too_big(), &i.growing) {
         (Some(big), _) => (optimize_offer_big(), big),
+        (None, Some(grown)) if grown.is_among(&i.settled) => (optimize_offer_grown(), grown),
         (None, Some(growing)) => (optimize_offer_growing(), growing),
         (None, None) => return None,
     };

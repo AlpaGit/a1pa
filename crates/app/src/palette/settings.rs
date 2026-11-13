@@ -8,7 +8,7 @@ use alpaa_engine::fold::{self, ThreadView};
 use alpaa_engine::lang::LanguageChoice;
 use alpaa_engine::palette::{Preset, Signature, signature};
 use alpaa_engine::sections::Grouping;
-use alpaa_engine::setting_list::{Change, SECTIONS, Setting, about_of, section_of};
+use alpaa_engine::setting_list::{Change, SECTIONS, Setting, about_of, section_of, words};
 use alpaa_engine::shell::said;
 use alpaa_ui::{IconName, ThemeMode};
 
@@ -18,9 +18,9 @@ use crate::strings as s;
 /// The setting an entry sets or opens.
 pub(super) fn setting_of(does: &Does) -> Option<Setting> {
     Some(match does {
-        Does::Theme(_) => Setting::Theme,
+        Does::Theme(_) | Does::Change(Change::Theme(_)) => Setting::Theme,
         Does::TextScale(_) => Setting::TextSize,
-        Does::Language(_) => Setting::Language,
+        Does::Language(_) | Does::Change(Change::Language(_)) => Setting::Language,
         Does::Signature(_) => Setting::Signature,
         Does::Import => Setting::Import,
         Does::Change(Change::PutAway(_)) => Setting::PutAway,
@@ -30,13 +30,17 @@ pub(super) fn setting_of(does: &Does) -> Option<Setting> {
         Does::Change(Change::DefaultMode(_)) => Setting::DefaultMode,
         Does::Change(Change::SmartCompact(_)) => Setting::SmartCompact,
         Does::Change(Change::ResumeTurns(_)) => Setting::ResumeTurns,
+        Does::Change(Change::LongCache(_)) => Setting::LongCache,
         Does::Change(Change::Notifications(_)) => Setting::Notifications,
         Does::Change(Change::AgentShell(_)) => Setting::AgentShell,
         Does::Change(Change::Review(_)) => Setting::Review,
         Does::Change(Change::AutoAnswers(_)) => Setting::AutoAnswers,
+        Does::Change(Change::TidyCopies(_)) => Setting::TidyCopies,
         // The terminal's own (its palette sets it): with its other setting.
         Does::Change(Change::TerminalInline(_)) => Setting::TerminalTheme,
+        Does::ImageOrder(_) => Setting::ImageModel,
         Does::Reveal(setting) => *setting,
+        Does::Ready(_) => Setting::ReadyAgents,
         Does::Server(_) | Does::Agent(_) | Does::Registry | Does::Diagnose(_) => {
             Setting::Connectors
         }
@@ -47,13 +51,18 @@ pub(super) fn setting_of(does: &Does) -> Option<Setting> {
         | Does::Pick(_)
         | Does::Optimize(_)
         | Does::OptimizeUndo
+        | Does::AddRules(_)
         | Does::Speed(_)
+        | Does::RunPlanIn(_)
         | Does::Profile(_)
         | Does::Preset(_)
         | Does::SavePreset
         | Does::StopWake(_)
+        | Does::Folder(_)
+        | Does::Editor(_)
         | Does::JobOutput(_)
         | Does::StopJobs(_)
+        | Does::Script(_)
         | Does::Task(_)
         | Does::Rotation(_)
         | Does::Room(_)
@@ -68,7 +77,7 @@ pub(super) fn setting_of(does: &Does) -> Option<Setting> {
 
 /// "Setting: what, value", setting the value at once; `said`: the value in both languages,
 /// found as surely as the label.
-fn value(what: &str, value: &str, said: &str, does: Does) -> Entry {
+pub(super) fn value(what: &str, value: &str, said: &str, does: Does) -> Entry {
     let mut e = entry(
         IconName::Settings,
         s::palette_setting()
@@ -97,7 +106,6 @@ fn mode_said(mode: Mode) -> &'static str {
     }
 }
 
-/// "Settings: what", opening the settings on it.
 /// The adversarial review's state, as its setting says it.
 fn review_state(on: bool) -> &'static str {
     match on {
@@ -106,7 +114,8 @@ fn review_state(on: bool) -> &'static str {
     }
 }
 
-fn open(what: &str, setting: Setting) -> Entry {
+/// "Settings: what", opening the settings on it.
+pub(super) fn open(what: &str, setting: Setting) -> Entry {
     entry(
         IconName::Settings,
         s::palette_setting_open().replace("{what}", what),
@@ -167,21 +176,27 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
         alpaa_engine::presets::presets_title(),
         Setting::Presets,
     ));
-    if !cfg.hidden_models.is_empty() {
+    // As the page shows them: a model of a connector removed since hides nothing.
+    let shown = |(c, _): (&str, &str)| cfg.connectors.iter().any(|x| x.id == c);
+    let mut hidden = cfg
+        .hidden_models
+        .iter()
+        .filter_map(|k| alpaa_engine::picks::split_key(k));
+    if hidden.any(shown) {
         out.push(open(s::hidden_models(), Setting::HiddenModels));
     }
     for (mode, name, said) in [
-        (ThemeMode::Dark, s::theme_dark(), "sombre dark"),
-        (ThemeMode::Light, s::theme_light(), "clair light"),
-        (ThemeMode::System, s::theme_system(), "systeme system"),
+        (ThemeMode::Dark, words::theme_dark(), "sombre dark"),
+        (ThemeMode::Light, words::theme_light(), "clair light"),
+        (ThemeMode::System, words::theme_system(), "systeme system"),
     ] {
-        out.push(value(s::theme(), name, said, Does::Theme(mode)));
+        out.push(value(words::theme(), name, said, Does::Theme(mode)));
     }
     // A theme of one's own: its colors given last, or the first ones.
     let (background, accent) = cfg.custom_theme().unwrap_or(alpaa_engine::palette::FIRST);
     out.push(value(
-        s::theme(),
-        s::theme_custom(),
+        words::theme(),
+        words::theme_custom(),
         "personnalise custom couleurs colors",
         Does::Theme(ThemeMode::Custom(background, accent)),
     ));
@@ -234,7 +249,11 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
             s::list_by_project(),
             "par projet by project projets projects",
         ),
-        (Grouping::Flat, s::list_flat(), "plate flat"),
+        (
+            Grouping::Status,
+            s::list_by_status(),
+            "par état etat by status statut",
+        ),
     ] {
         out.push(value(
             s::list_grouping(),
@@ -246,21 +265,21 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
     for (choice, name, said) in [
         (
             LanguageChoice::System,
-            s::language_system(),
+            words::language_system(),
             "systeme system",
         ),
         (
             LanguageChoice::French,
-            s::language_french(),
+            words::language_french(),
             "francais french",
         ),
         (
             LanguageChoice::English,
-            s::language_english(),
+            words::language_english(),
             "anglais english",
         ),
     ] {
-        out.push(value(s::language(), name, said, Does::Language(choice)));
+        out.push(value(words::language(), name, said, Does::Language(choice)));
     }
     // The signature color, each preset and none (a color of one's own is typed in the settings).
     for choice in Preset::ALL
@@ -276,14 +295,17 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
         ));
     }
     out.push(open(s::instructions(), Setting::Rules));
-    // The switch's entry says what choosing it does.
+    // The switch's entry says what choosing it does; it has nothing to move between without a
+    // connector, and the page shows it with one only.
     let on = !cfg.switch.enabled;
-    out.push(value(
-        s::auto_switch(),
-        if on { s::on() } else { s::off() },
-        if on { "activee on" } else { "desactivee off" },
-        Does::Change(Change::AutoSwitch(on)),
-    ));
+    if !cfg.connectors.is_empty() {
+        out.push(value(
+            s::auto_switch(),
+            if on { s::on() } else { s::off() },
+            if on { "activee on" } else { "desactivee off" },
+            Does::Change(Change::AutoSwitch(on)),
+        ));
+    }
     // Smart-Compact's entry, like the switch's, says what choosing it does.
     let on = !cfg.smart_compact();
     out.push(value(
@@ -299,6 +321,22 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
         s::smart_state(on),
         if on { "actif on" } else { "coupe off" },
         Does::Change(Change::ResumeTurns(on)),
+    ));
+    // The API keys' cache kept an hour, likewise.
+    let on = !cfg.long_cache();
+    out.push(value(
+        alpaa_engine::setting_list::said::long_cache(),
+        s::smart_state(on),
+        if on { "actif on" } else { "coupe off" },
+        Does::Change(Change::LongCache(on)),
+    ));
+    // Working copies tidied once merged, likewise (`copies`).
+    let on = !cfg.tidy_copies();
+    out.push(value(
+        alpaa_engine::copies::said::tidy(),
+        s::smart_state(on),
+        if on { "actif on" } else { "coupe off" },
+        Does::Change(Change::TidyCopies(on)),
     ));
     // The coding agents' adversarial review, likewise (`adversarial-review`).
     let on = !cfg.review();
@@ -348,13 +386,36 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
             Does::Change(Change::DefaultMode(mode)),
         ));
     }
-    out.push(open(s::commit_model(), Setting::CommitModel));
-    out.push(open(s::goal_judge(), Setting::GoalJudge));
-    out.push(open(s::review_model(), Setting::ReviewModel));
+    // The background tasks' models, while a connector can run them: the page shows their card
+    // only then.
+    if !cfg.connectors.is_empty() {
+        out.push(open(s::commit_model(), Setting::CommitModel));
+        out.push(open(s::goal_judge(), Setting::GoalJudge));
+        out.push(open(s::review_model(), Setting::ReviewModel));
+    }
+    super::images::images(cfg, &mut out);
     out.push(open(alpaa_engine::skills::said::title(), Setting::Skills));
+    out.push(open(
+        alpaa_engine::ready::said::ready_title(),
+        Setting::ReadyAgents,
+    ));
+    // Each ready-made agent, opened in its card.
+    out.extend(alpaa_engine::ready::Agent::ALL.map(|agent| {
+        use alpaa_engine::ready::said;
+        entry(
+            IconName::Sparkles,
+            said::palette_entry().replace("{name}", said::name(agent)),
+            None,
+            Does::Ready(agent),
+        )
+    }));
     out.push(open(
         alpaa_engine::outside::said::outside_title(),
         Setting::OutsideAgents,
+    ));
+    out.push(open(
+        alpaa_engine::user_mcp::said::mcp_title(),
+        Setting::McpServers,
     ));
     // The conversations to pick one by one, and the settings' import of everything.
     out.push(entry(
@@ -369,6 +430,14 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
     out.push(open(
         alpaa_engine::schedules::said::schedules_title(),
         Setting::Schedules,
+    ));
+    out.push(open(
+        alpaa_engine::setting_list::said::section_keys(),
+        Setting::Keys,
+    ));
+    out.push(open(
+        alpaa_engine::setting_list::said::section_about(),
+        Setting::About,
     ));
     // In the page's order: by section, each keeping its place in it.
     let place = |e: &Entry| {
@@ -388,82 +457,4 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use alpaa_engine::search::fold;
-    use alpaa_engine::setting_list::ALL;
-
-    #[test]
-    fn every_setting_the_window_shows_has_its_entry() {
-        let cfg = Config {
-            hidden_models: vec!["c/m".into()],
-            ..Config::default()
-        };
-        let entries = setting_entries(&cfg);
-        for about in ALL.iter().filter(|a| a.window) {
-            assert!(
-                entries
-                    .iter()
-                    .any(|e| setting_of(&e.does) == Some(about.setting)),
-                "{:?} has no entry",
-                about.setting
-            );
-        }
-        // Without models hidden, there is no section to open.
-        assert!(
-            !setting_entries(&Config::default())
-                .iter()
-                .any(|e| setting_of(&e.does) == Some(Setting::HiddenModels))
-        );
-    }
-
-    #[test]
-    fn a_setting_is_found_by_its_words_in_either_language() {
-        let entries = setting_entries(&Config::default());
-        let found = |typed: &str| {
-            let words: Vec<String> = typed.split_whitespace().map(fold).collect();
-            entries
-                .iter()
-                .filter(|e| words.iter().all(|w| e.key.contains(w.as_str())))
-                .filter_map(|e| setting_of(&e.does))
-                .collect::<Vec<_>>()
-        };
-        assert!(found("dark").contains(&Setting::Theme));
-        assert!(found("Thème sombre").contains(&Setting::Theme));
-        assert!(found("bascule").contains(&Setting::AutoSwitch));
-        assert!(found("automatic switch").contains(&Setting::AutoSwitch));
-        assert!(found("règles").contains(&Setting::Rules));
-        assert!(found("full access").contains(&Setting::DefaultMode));
-    }
-
-    /// Found by a value in either language, that value comes first: Enter sets what was typed.
-    #[test]
-    fn the_value_typed_comes_first() {
-        let entries = setting_entries(&Config::default());
-        let first = |typed: &str| {
-            let words: Vec<String> = typed.split_whitespace().map(fold).collect();
-            let mut shown: Vec<&Entry> = entries
-                .iter()
-                .filter(|e| words.iter().all(|w| e.key.contains(w.as_str())))
-                .collect();
-            shown.sort_by_key(|e| !words.iter().all(|w| e.strong.contains(w.as_str())));
-            shown.first().map(|e| match &e.does {
-                Does::Theme(m) => format!("{m:?}"),
-                Does::Language(l) => format!("{l:?}"),
-                Does::Change(c) => format!("{c:?}"),
-                _ => String::new(),
-            })
-        };
-        assert_eq!(first("light").as_deref(), Some("Light"));
-        assert_eq!(first("clair").as_deref(), Some("Light"));
-        assert!(
-            first("personnalisé")
-                .as_deref()
-                .is_some_and(|m| m.starts_with("Custom")),
-            "a theme of one's own, from its first colors"
-        );
-        assert_eq!(first("english").as_deref(), Some("English"));
-        assert_eq!(first("full access").as_deref(), Some("DefaultMode(Full)"));
-        assert_eq!(first("jamais").as_deref(), Some("PutAway(0)"));
-    }
-}
+mod tests;

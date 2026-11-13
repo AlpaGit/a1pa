@@ -20,7 +20,9 @@ use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 use gpui::{App, Bounds, ClipboardItem, Context, IntoElement, Pixels, Point, Render, Task, Window};
 
 use crate::theme::ActiveTheme;
+pub use model::COMMAND_LINK;
 use parse::Document;
+pub use render::Commands;
 use render::{LinkHandler, Renderer};
 pub use select::{
     CopySelection, QuoteSelection, clear_selection, held as held_selection, selected_text,
@@ -44,6 +46,10 @@ pub struct Markdown {
     source: String,
     document: Document,
     on_link: Option<LinkHandler>,
+    /// What tells a command it writes in inline code from code (`set_commands`), and the known
+    /// ones it writes, read once per document and question (shared with each render).
+    commands: Option<Commands>,
+    known: Rc<Vec<String>>,
     on_copy: Option<CopyHandler>,
     /// The words shown found, if any, and where the first one was last painted.
     highlight: Option<Highlighter>,
@@ -90,6 +96,8 @@ impl Markdown {
             source,
             document,
             on_link: None,
+            commands: None,
+            known: Rc::default(),
             on_copy: None,
             highlight: None,
             found: Found::default(),
@@ -109,6 +117,48 @@ impl Markdown {
     /// its text it starts; None before it is painted, or with no word found.
     pub fn found_at(&self) -> Option<(Bounds<Pixels>, f32)> {
         self.found.get()
+    }
+
+    /// A command this reply writes in inline code (`/review`) is drawn as a discreet link where
+    /// `commands` knows it and the reply has a link handler (`on_link`), whose click it calls
+    /// with `COMMAND_LINK` and the command; one it does not know, or with no handler, stays code.
+    pub fn set_commands(&mut self, commands: Option<Commands>, cx: &mut Context<Self>) {
+        self.commands = commands;
+        if self.read_commands() {
+            cx.notify();
+        }
+    }
+
+    /// The known commands this reply writes (`set_commands`), in reading order, each once: what
+    /// Enter on it in the thread takes (the last), and its menu offers.
+    pub fn known_commands(&self) -> &[String] {
+        &self.known
+    }
+
+    /// Reads which commands the document writes are known, after a change of the one or the
+    /// other: once per change, never while it draws. Whether they changed.
+    fn read_commands(&mut self) -> bool {
+        let known: Vec<String> = match (&self.commands, &self.on_link) {
+            (Some(knows), Some(_)) => {
+                // Borrowed, then owned once below: the commands of the document, a few.
+                let mut found: Vec<&str> = model::commands_in(&self.document.blocks);
+                found.retain(|cmd| knows(cmd));
+                let mut once: Vec<String> = Vec::with_capacity(found.len());
+                for cmd in found {
+                    if !once.iter().any(|c| c == cmd) {
+                        // Owned: the list outlives the document's borrow.
+                        once.push(cmd.to_string());
+                    }
+                }
+                once
+            }
+            _ => Vec::new(),
+        };
+        if *self.known == known {
+            return false;
+        }
+        self.known = Rc::new(known);
+        true
     }
 
     /// Called with the URL of a clicked link. By default links open in the browser.
@@ -149,6 +199,7 @@ impl Markdown {
         if source.starts_with(&self.source) {
             self.source = source;
             self.document.reparse_tail(&self.source);
+            self.read_commands();
         } else {
             self.source = source;
             self.document.reparse(&self.source);
@@ -156,6 +207,7 @@ impl Markdown {
             self.selection = None;
             self.chip = None;
             self.end = None;
+            self.read_commands();
         }
         cx.notify();
     }
@@ -167,6 +219,7 @@ impl Markdown {
         }
         self.source.push_str(delta);
         self.document.reparse_tail(&self.source);
+        self.read_commands();
         cx.notify();
     }
 
@@ -200,6 +253,8 @@ impl Render for Markdown {
             self.on_link.clone(),
             self.copied,
         )
+        // Shared: the known commands, read once per document and question.
+        .commands(Rc::clone(&self.known))
         // Shares: the finder, and the cell the painted words are told in.
         .highlight(self.highlight.clone(), Rc::clone(&self.found))
         .select(selection);

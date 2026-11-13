@@ -378,6 +378,17 @@ impl WorklistPanel {
         self.change(Edit::State { item: n, state }, said, back, cx);
     }
 
+    /// Item `n`, done and its review stopped, reviewed again (no Undo: Stop stops its reviewer).
+    pub(super) fn review_again(&mut self, n: u32, cx: &mut Context<Self>) {
+        use alpaa_engine::worklists::said;
+        // A paused list reviews nothing yet: the notice says when it will.
+        let words = match self.list(cx).is_some_and(|l| l.running) {
+            true => said::review_asked(),
+            false => said::review_asked_paused(),
+        };
+        self.change(Edit::Review { item: n }, words, Vec::new(), cx);
+    }
+
     /// Item `n` one place up (`up`) or down, with Undo back to its place.
     fn move_item(&mut self, n: u32, up: bool, cx: &mut Context<Self>) {
         // Allocated: the items' numbers in their rank, once per gesture.

@@ -4,7 +4,8 @@
 //! a file that did not change is not applied again. A line names an action and all its keys:
 //! they replace a1pa's for that action, each bound where a1pa binds that key for it, or where it
 //! binds the action (a key without Ctrl, Alt or Cmd only where a1pa's keys for it have none
-//! either: it never takes typing from a field a1pa left it out of). A line that cannot apply (an
+//! either, else never in a text field: it never takes typing from a field a1pa left it out of).
+//! A line that cannot apply (an
 //! action unknown, keys that do not read) is left out alone; the others apply, and the window
 //! says once, calmly, which lines were left out and why, with the file one click away. The
 //! hints, tooltips, menus and the palette show the user's keys in place of a1pa's
@@ -12,6 +13,10 @@
 //! every action listed with its keys and what it does, commented out, then opens it as a text.
 
 mod open;
+mod said;
+pub mod write;
+
+use said::left_out_line;
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -21,7 +26,6 @@ use alpaa_engine::keys::{self, Misread, Rule};
 use alpaa_ui::hints::spelled;
 use gpui::{
     Action, App, DummyKeyboardMapper, Global, KeyBinding, KeyBindingContextPredicate, NoAction,
-    SharedString,
 };
 
 use crate::strings as s;
@@ -49,9 +53,17 @@ pub(crate) struct UserKeys {
     /// text at all.
     left_out: Vec<(usize, Why)>,
     unread: bool,
-    /// How many changes of the file applied: the window follows the count, says the lines left
-    /// out once per change, and drops what it said once a change leaves none out.
+    /// How many changes of the file applied (a line under the Shortcuts section's row follows
+    /// it).
     told: u64,
+    /// How many times what is left out changed (the lines and why, or the file not text): the
+    /// window follows this count, says the lines left out once each time, never again for a
+    /// change that leaves the same out (each change the section makes), and drops what it said
+    /// once a change leaves none out.
+    said: u64,
+    /// The actions the file names, as it last applied (the Shortcuts section's "Back to
+    /// default").
+    named: Vec<String>,
 }
 
 impl Global for UserKeys {}
@@ -66,55 +78,45 @@ pub fn follow(config_dir: &Path, cx: &mut App) {
         left_out: Vec::new(),
         unread: false,
         told: 0,
+        said: 0,
+        named: Vec::new(),
     });
     look(cx);
 }
 
-/// How many changes of the file applied, and the calm line that says what the last one left out
-/// (None when nothing): the window says it when the count moves.
+/// How many changes of the file applied, and whether the last one found it not text at all: a
+/// line that said it was not goes once a later change reads.
+pub fn reading(cx: &App) -> Option<(u64, bool)> {
+    cx.try_global::<UserKeys>().map(|k| (k.told, k.unread))
+}
+
+/// How many times what is left out of the file changed, and the calm line that says what is left
+/// out now (None when nothing): the window says it when the count moves.
 pub fn left_out(cx: &App) -> Option<(u64, Option<String>)> {
     cx.try_global::<UserKeys>()
-        .map(|k| (k.told, left_out_line(&k.left_out, k.unread)))
+        .map(|k| (k.said, left_out_line(&k.left_out, k.unread)))
 }
 
-/// The calm line that says what was left out (the lines and why, or the whole file when it is
-/// not text); None when nothing was.
-fn left_out_line(lines: &[(usize, Why)], unread: bool) -> Option<String> {
-    /// The line numbers a line says at most, the others counted.
-    const SAID: usize = 6;
-    if unread {
-        return Some(s::keys_unread().to_string());
-    }
-    Some(match lines {
-        [] => return None,
-        [(line, why)] => s::keys_left_out_one()
-            .replace("{line}", &line.to_string())
-            .replace("{why}", &said(why)),
-        [rest @ .., last] if lines.len() <= SAID => {
-            // Built once per change of the file: the numbers as a sentence says them.
-            let rest: Vec<String> = rest.iter().map(|(n, _)| n.to_string()).collect();
-            let listed = s::also_and()
-                .replace("{a}", &rest.join(", "))
-                .replace("{b}", &last.0.to_string());
-            s::keys_left_out().replace("{lines}", &listed)
+impl UserKeys {
+    /// The file of hash `hash` applied: what it left out (`left`), whether it is not text at
+    /// all, and the actions it names (None: as before, a file that is not text).
+    fn applied(
+        &mut self,
+        hash: u64,
+        left: Vec<(usize, Why)>,
+        unread: bool,
+        named: Option<Vec<String>>,
+    ) {
+        self.applied = Some(hash);
+        self.told += 1;
+        if left != self.left_out || unread != self.unread {
+            self.said += 1;
         }
-        _ => {
-            // Built once per change of the file: the first numbers, the others counted.
-            let first: Vec<String> = lines[..SAID].iter().map(|(n, _)| n.to_string()).collect();
-            let listed = s::keys_and_more()
-                .replace("{lines}", &first.join(", "))
-                .replace("{n}", &(lines.len() - SAID).to_string());
-            s::keys_left_out().replace("{lines}", &listed)
+        self.left_out = left;
+        self.unread = unread;
+        if let Some(named) = named {
+            self.named = named;
         }
-    })
-}
-
-/// Why a line is left out, in words.
-fn said(why: &Why) -> String {
-    match why {
-        Why::Shape => s::keys_why_shape().to_string(),
-        Why::Key(key) => s::keys_why_key().replace("{key}", key),
-        Why::Action(action) => s::keys_why_action().replace("{action}", action),
     }
 }
 
@@ -161,6 +163,10 @@ pub fn look(cx: &mut App) {
                 return;
             }
             let first = state.applied.is_none();
+            // Owned: the actions named, a few dozen at most, kept until the file changes.
+            let named = read
+                .as_ref()
+                .map(|(rules, _)| rules.iter().map(|r| r.action.clone()).collect::<Vec<_>>());
             let (left, unread) = match read {
                 None => (Vec::new(), true),
                 // No file at the start: a1pa's keys are bound already.
@@ -188,12 +194,10 @@ pub fn look(cx: &mut App) {
                     (left, false)
                 }
             };
-            // Still there: read just above, and nothing takes it away while the app runs.
-            let state = cx.global_mut::<UserKeys>();
-            state.applied = Some(hash);
-            state.told += 1;
-            state.left_out = left;
-            state.unread = unread;
+            // Still there: read just above, and nothing takes it away while the app runs. A file
+            // that is not text keeps the actions it named before.
+            cx.global_mut::<UserKeys>()
+                .applied(hash, left, unread, named);
         });
     })
     .detach();
@@ -233,17 +237,14 @@ fn bare(binding: &KeyBinding) -> bool {
     binding.keystrokes().first().is_some_and(|k| {
         let k = k.inner();
         let m = k.modifiers;
-        let function_key = k.key.len() > 1
-            && k.key.starts_with('f')
-            && k.key[1..].bytes().all(|b| b.is_ascii_digit());
-        !(m.control || m.alt || m.platform || m.function || function_key)
+        !(m.control || m.alt || m.platform || m.function || keys::function_key(&k.key))
     })
 }
 
 /// Each entry gives its action its keys in place of a1pa's: a key a1pa gives that action is
 /// bound where a1pa binds it; another, where a1pa binds the action (a bare key only where a1pa's
-/// keys for it are bare too, when it has such), else in the window. `build` makes an action by
-/// its full name.
+/// keys for it are bare too, when it has such, else out of the text fields), else in the window.
+/// `build` makes an action by its full name.
 fn layered(
     rules: &[Rule],
     defaults: Vec<KeyBinding>,
@@ -338,15 +339,31 @@ fn contexts_for(
         .collect();
     if !same.is_empty() {
         same.into_iter().for_each(|b| add(b.predicate()));
-    } else {
-        let quiet = bare(probe) && own.iter().any(|b| bare(b));
-        own.iter()
-            .filter(|b| !quiet || bare(b))
-            .for_each(|b| add(b.predicate()));
+        return contexts;
     }
+    let quiet = bare(probe) && own.iter().any(|b| bare(b));
+    own.iter()
+        .filter(|b| !quiet || bare(b))
+        .for_each(|b| add(b.predicate()));
     if contexts.is_empty() {
         // Shared with the binding.
         contexts.push(Some(Rc::clone(workspace)));
+    }
+    // A bare key where a1pa's keys for the action have a modifier: kept out of the text fields,
+    // whose typing it would take (`!TextArea` reads the whole focus path).
+    if bare(probe) && !quiet {
+        let no_field = KeyBindingContextPredicate::Not(Box::new(
+            KeyBindingContextPredicate::Identifier(alpaa_ui::text_area::keymap::KEY_CONTEXT.into()),
+        ));
+        for at in &mut contexts {
+            // A context of the window's own, once per bare key written by hand.
+            let within = at.as_deref().unwrap_or(workspace).clone();
+            // Owned: one predicate per context, shared with its binding.
+            *at = Some(Rc::new(KeyBindingContextPredicate::And(
+                Box::new(within),
+                Box::new(no_field.clone()),
+            )));
+        }
     }
     contexts
 }
@@ -414,67 +431,89 @@ fn keys_of(binding: &KeyBinding) -> String {
         .join(" ")
 }
 
-/// The palette's "Edit the keys": the file written the first time (every action of a1pa's with
-/// its keys and what it does, as `labels` names it, commented out), then opened as a text off
-/// the window's thread, and read again once it is saved (the next time a window comes to the
-/// front, or the palette opens).
-pub fn edit(labels: Vec<(&'static str, SharedString)>, cx: &mut App) {
-    let Some(state) = cx.try_global::<UserKeys>() else {
-        return;
-    };
-    // Owned: the path, for the writing thread.
-    let file = state.file.clone();
-    // Owned: each action's name, keys and label, once per gesture, for the file written the
-    // first time: a1pa's actions with keys first, then every other one, without keys.
-    let mut listed: Vec<(String, Vec<String>, Option<SharedString>)> = Vec::new();
-    let label = |name: &str| {
-        labels
-            .iter()
-            .find(|(n, _)| *n == name)
-            // Shared: the label's text.
-            .map(|(_, l)| l.clone())
-    };
-    for b in crate::actions::keymap() {
-        let name = b.action().name();
-        // Owned: the keys as the file writes them, once per binding.
-        let keys = b
+/// An action's name in the keys file: a1pa's own without their prefix, as the file writes them.
+pub fn in_file(name: &'static str) -> &'static str {
+    name.strip_prefix("a1pa::").unwrap_or(name)
+}
+
+/// The keys a1pa binds the action named `action` with (by its name in the file), as the file
+/// writes them: what a line given back to a1pa shows again, commented out (`keys::set`).
+fn ours(action: &str) -> Vec<String> {
+    written_keys(&crate::actions::keymap(), |b| {
+        in_file(b.action().name()) == action
+    })
+}
+
+/// The keys of `keymap`'s bindings that `of` takes, as the file writes them, each once.
+fn written_keys(keymap: &[KeyBinding], of: impl Fn(&KeyBinding) -> bool) -> Vec<String> {
+    // Owned: an action's keys, a few, once per writing.
+    let mut all: Vec<String> = Vec::new();
+    for b in keymap.iter().filter(|b| of(b)) {
+        let written = b
             .keystrokes()
             .iter()
             .map(|k| k.inner().unparse())
             .collect::<Vec<_>>()
             .join(" ");
-        let short = name.trim_start_matches("a1pa::");
-        match listed.iter_mut().find(|(n, _, _)| n == short) {
-            Some((_, all, _)) if !all.contains(&keys) => all.push(keys),
-            Some(_) => {}
-            // Owned: the name, kept in the list.
-            None => listed.push((short.to_string(), vec![keys], label(name))),
+        if !all.contains(&written) {
+            all.push(written);
         }
     }
-    for name in cx.all_action_names() {
-        let Some(short) = name.strip_prefix("a1pa::") else {
-            continue;
-        };
-        if !listed.iter().any(|(n, _, _)| n == short) {
-            // Owned: the name, kept in the list.
-            listed.push((short.to_string(), Vec::new(), label(name)));
+    all
+}
+
+/// The file as first written, in the interface's language: every action of the window under its
+/// topic (`actions::listed`), with its keys as a1pa binds them and what it does, commented out.
+fn first_text() -> String {
+    let keymap = crate::actions::keymap();
+    let groups = crate::actions::listed::listed();
+    // Owned: each action's keys as the file writes them, a few per action, once per writing;
+    // borrowed by the lines below.
+    let keys: Vec<Vec<Vec<String>>> = groups
+        .iter()
+        .map(|g| {
+            g.actions
+                .iter()
+                .map(|(action, _)| {
+                    written_keys(&keymap, |b| b.action().partial_eq(action.as_ref()))
+                })
+                .collect()
+        })
+        .collect();
+    // Borrowed lines, gathered once for the template.
+    let mut lines = Vec::new();
+    for (g, keys) in groups.iter().zip(&keys) {
+        lines.push(keys::Line::Title(g.title));
+        for ((action, words), keys) in g.actions.iter().zip(keys) {
+            lines.push(keys::Line::Action(
+                in_file(action.name()),
+                keys,
+                Some(words.as_ref()),
+            ));
         }
     }
-    let header = s::keys_file_header();
+    keys::template(s::keys_file_header(), &lines)
+}
+
+/// The palette's "Edit the keys": the file written the first time (`first_text`), then opened
+/// as a text off the window's thread, and read again once it is saved (the next time a window
+/// comes to the front, or the palette opens).
+pub fn edit(cx: &mut App) {
+    let Some(state) = cx.try_global::<UserKeys>() else {
+        return;
+    };
+    // Owned: the path, for the writing thread.
+    let file = state.file.clone();
+    // Owned: the file as first written, made here (its words are the window's), for a file that
+    // is not there yet.
+    let first = first_text();
     cx.spawn(async move |cx| {
         let opened = cx
             .background_executor()
             .spawn(async move {
+                // Its folder made first: a1pa may never have written a setting yet.
                 if !file.exists() {
-                    // Borrowed rows, gathered once for the template.
-                    let rows: Vec<(&str, &[String], Option<&str>)> = listed
-                        .iter()
-                        .map(|(n, k, l)| (n.as_str(), &k[..], l.as_ref().map(|l| l.as_ref())))
-                        .collect();
-                    if let Some(dir) = file.parent() {
-                        std::fs::create_dir_all(dir)?;
-                    }
-                    std::fs::write(&file, keys::template(header, &rows))?;
+                    keys::save(&file, &first)?;
                 }
                 Ok::<_, std::io::Error>((open::how(&file), file))
             })

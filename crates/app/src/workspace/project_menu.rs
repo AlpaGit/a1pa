@@ -138,6 +138,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A menu opens: a row's card goes.
+        self.side_card = None;
         if let Some(open) = self.row_menu.take() {
             open.menu.close(window, cx);
         }
@@ -190,6 +192,51 @@ impl Workspace {
                 .on_select(move |_, cx| cx.open_with_system(&k3))
                 .into(),
         ];
+        // Its icon: one picked by the user, or the pick taken away (with Undo).
+        let picked = self.model.read(cx).projects.state(&key).icon.is_some();
+        // Owned by the items' handlers: the project and a handle back to the workspace.
+        let (k5, w5) = (key.clone(), cx.entity().downgrade());
+        entries.push(
+            MenuItem::new(s::pick_icon())
+                .icon(IconName::FolderOpen)
+                .on_select(move |_, cx| {
+                    // Copied: the item may be chosen again (a short path).
+                    w5.update(cx, |this, cx| this.pick_project_icon(k5.clone(), cx))
+                        .ok();
+                })
+                .into(),
+        );
+        if picked {
+            let (k6, w6) = (key.clone(), cx.entity().downgrade());
+            entries.push(
+                MenuItem::new(s::drop_icon())
+                    .icon(IconName::X)
+                    .on_select(move |_, cx| {
+                        // Copied: as above.
+                        w6.update(cx, |this, cx| this.drop_project_icon(k6.clone(), cx))
+                            .ok();
+                    })
+                    .into(),
+            );
+        }
+        // Its folder in each editor installed, the one it last used first; the choice is kept.
+        for editor in self.model.read(cx).editors_for(Some(&key), true) {
+            // Owned by the item's handler: the project and a handle back to the model.
+            let (k, model) = (key.clone(), self.model.downgrade());
+            entries.push(
+                MenuItem::new(s::open_in().replace("{name}", editor.name))
+                    .icon(IconName::ExternalLink)
+                    .on_select(move |_, cx| {
+                        model
+                            .update(cx, |m, cx| {
+                                // Cloned: the folder opened and the project that keeps the choice.
+                                m.open_in_editor(editor, k.clone(), None, Some(k.clone()), cx)
+                            })
+                            .ok();
+                    })
+                    .into(),
+            );
+        }
         if let Some((id, name, tied)) = tie {
             let label = match tied {
                 true => s::project_untie_here(),

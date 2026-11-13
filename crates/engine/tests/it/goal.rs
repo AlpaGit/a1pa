@@ -354,8 +354,9 @@ async fn a_reviewer_never_readable_leaves_the_agents_word() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_of_the_user_comes_before_a_review_and_a_branch_keeps_the_goal() {
     let dir = tempfile::tempdir().unwrap();
-    let reviews = Arc::new(Mutex::new(0usize));
-    let counted = Arc::clone(&reviews);
+    // Told once a review reaches the reviewer: its goal says "checking" a moment before.
+    let review_asked = Arc::new(tokio::sync::Notify::new());
+    let told = Arc::clone(&review_asked);
     // The reviewer never answers: a review ends only when something takes its place.
     let a = Fake::compacting(ok("working"), move |c: Call| {
         let review = c
@@ -364,7 +365,7 @@ async fn a_message_of_the_user_comes_before_a_review_and_a_branch_keeps_the_goal
             .iter()
             .any(|b| b.text.starts_with("Goal review: this call"));
         if review {
-            *counted.lock() += 1;
+            told.notify_one();
         }
         async move {
             if !review {
@@ -396,7 +397,9 @@ async fn a_message_of_the_user_comes_before_a_review_and_a_branch_keeps_the_goal
     until(&mut rx, WITHIN, |e| checking(e, false)).await;
     until(&mut rx, WITHIN, idle).await;
     until(&mut rx, WITHIN, |e| checking(e, true)).await;
-    assert!(*reviews.lock() >= 1);
+    tokio::time::timeout(WITHIN, review_asked.notified())
+        .await
+        .expect("a review reached the reviewer");
     assert_eq!(
         a.turn_asks().len(),
         2,

@@ -86,6 +86,13 @@ fn an_issue_or_a_pull_request_joins_a_message_whole() {
     let glab = r#"{"iid":4,"title":"MR","description":"Body","state":"opened","web_url":"w"}"#;
     let mr = parse::item(ForgeKind::Gitlab, glab, true).unwrap();
     assert_eq!((mr.number, mr.pr, mr.body.as_str()), (4, true, "Body"));
+    // GitHub's issues hold its pull requests: one read as an issue is a pull request still (the
+    // real trial's `/issue 1` named its pull request an issue).
+    let pull = r#"{"number":1,"title":"Say hello","body":"","state":"OPEN","url":"https://github.com/o/r/pull/1"}"#;
+    assert!(parse::item(ForgeKind::Github, pull, false).unwrap().pr);
+    // A repository named "pull" holds issues all the same.
+    let issue = r#"{"number":3,"title":"t","body":"","state":"OPEN","url":"https://github.com/o/pull/issues/3"}"#;
+    assert!(!parse::item(ForgeKind::Github, issue, false).unwrap().pr);
 }
 
 /// A fake `gh` in a repository whose remote is on GitHub: the branch's pull request is read, a
@@ -191,4 +198,33 @@ fn fake_cli(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     (fake, dir.join("out.txt"))
+}
+
+/// A pull request's head as each CLI says it: its branch, a fork or not, open or not; Gitea's,
+/// which does not say where it lives, taken for a fork.
+#[test]
+fn a_pull_requests_head_reads_with_its_fork() {
+    let gh = r#"{"headRefName":"fix-x","isCrossRepository":true,"state":"OPEN"}"#;
+    assert_eq!(
+        parse::head(ForgeKind::Github, gh),
+        Some(PrHead {
+            branch: "fix-x".into(),
+            fork: true,
+            open: true
+        })
+    );
+    let glab =
+        r#"{"source_branch":"b","source_project_id":4,"target_project_id":4,"state":"merged"}"#;
+    let mr = parse::head(ForgeKind::Gitlab, glab).unwrap();
+    assert_eq!((mr.fork, mr.open), (false, false));
+    let tea = r#"{"head":"c","state":"open"}"#;
+    assert!(parse::head(ForgeKind::Gitea, tea).unwrap().fork);
+    assert_eq!(
+        parse::head(
+            ForgeKind::Github,
+            r#"{"headRefName":"","isCrossRepository":false}"#
+        ),
+        None
+    );
+    assert_eq!(head_ref(ForgeKind::Gitlab, 7), "merge-requests/7/head");
 }

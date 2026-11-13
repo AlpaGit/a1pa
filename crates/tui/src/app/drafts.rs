@@ -42,8 +42,22 @@ impl<P: Port> App<P> {
         if self.optimize_line.as_ref().is_some_and(|(c, _)| *c == id) {
             self.optimize_line = None;
         }
+        if self.copy_line.as_ref().is_some_and(|(c, _)| *c == id) {
+            self.copy_line = None;
+        }
+        if self.sync_line.as_ref().is_some_and(|(c, _)| *c == id) {
+            self.sync_line = None;
+        }
+        // A card that takes the message is named, the message its answer; one that takes no
+        // message yet stays, the message waiting behind it.
+        let cards = self.cards_for(&id, Instant::now());
         self.pressed();
-        self.port.send(&id, text, files);
+        self.sent_from_here(&id);
+        if cards.is_empty() {
+            self.port.send(&id, text, files);
+        } else {
+            self.port.send_answer(&id, text, files, cards);
+        }
     }
 
     /// The composer's text goes now, even during a turn; an empty composer sends the first
@@ -52,7 +66,13 @@ impl<P: Port> App<P> {
         let Some(id) = self.current.clone() else {
             return;
         };
-        if self.thread().is_some_and(|t| t.elsewhere) {
+        // Held elsewhere, or a card shows: what was typed (words or files) goes as Enter sends
+        // it, the answer of a card that takes it, else waiting in the queue behind the card.
+        let typed = self
+            .composer()
+            .is_some_and(|c| !crate::composer::Composer::is_empty(c))
+            || !self.files_of(&id).is_empty();
+        if self.thread().is_some_and(|t| t.elsewhere) || (typed && self.approval().is_some()) {
             self.send();
             return;
         }
@@ -71,6 +91,7 @@ impl<P: Port> App<P> {
                     t.failure = None;
                 }
                 self.pressed();
+                self.sent_from_here(&id);
                 self.port.send_now(&id, text.unwrap_or_default(), files);
             }
             _ => {
@@ -127,7 +148,7 @@ impl<P: Port> App<P> {
 
     /// The user typed in the composer of `id`.
     pub(super) fn typed(&mut self, id: &str) {
-        self.typed_at = Some(Instant::now());
+        self.keystroke(Instant::now());
         self.slash_typed();
         self.mention.sel = 0;
         // Typed since: Ctrl+Z is the composer's again (AGENTS.md §3).

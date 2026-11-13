@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { at, offered, others, written } = await import("../mention.js");
+const { answers, at, named, offered, others, pathOf, spelled, written } = await import("../mention.js");
 
 const titled = (id, title, updated, trashed) => ({ id, title, updated, trashed: trashed ? 5 : undefined });
 const nameOf = (title) => `${title.trim()}, key points.md`;
@@ -59,4 +59,22 @@ test("an @ offers conversations until one is named whole", () => {
   assert.deepEqual(at("voir @pl et", 8), { start: 5, end: 8, query: "pl" }, "read up to the caret");
   assert.equal(written("Plan ", ""), "@Plan ");
   assert.equal(written("Plan", " et"), "@Plan", "the field's own space kept");
+});
+
+test("a range after a path names its lines; anything else stays part of the path", () => {
+  assert.deepEqual(named("src/main.rs#20-45").lines, [20, 45]);
+  assert.deepEqual(named("src/main.rs#7"), { path: "src/main.rs", lines: [7, 7] });
+  assert.deepEqual(named("a.rs#9-3").lines, [3, 9], "the other way round");
+  for (const odd of ["notes#todo", "a.rs#0", "a.rs#"]) {
+    assert.deepEqual(named(odd), { path: odd, lines: null }, odd);
+  }
+  assert.equal(spelled("src/main.rs", [7, 7]), "src/main.rs#7");
+  assert.equal(spelled("src/main.rs", [20, 45]), "src/main.rs#20-45");
+  assert.equal(spelled("src/main.rs", null), "src/main.rs");
+  assert.ok(answers("sy", "sync#2"), "the start of what is typed");
+  assert.ok(answers("sy", "sy#2-"), "a range being typed");
+  assert.equal(pathOf("sy#"), "sy");
+  assert.equal(pathOf("notes#todo"), "notes#todo");
+  assert.ok(!answers("sync", "sy"), "longer than what is typed");
+  assert.ok(!answers("sync.rs", "sync.rs "), "a mention made");
 });

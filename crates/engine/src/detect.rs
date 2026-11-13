@@ -96,7 +96,10 @@ impl Engine {
         // Owned by the importer, which keeps it.
         let home = std::env::var_os("A1PA_IMPORT_HOME")
             .filter(|h| !h.is_empty())
-            .map_or_else(|| self.inner.paths.data.join("no-home"), PathBuf::from);
+            .map_or_else(
+                || self.inner.paths.data.join(crate::user_mcp::PRETEND_HOME),
+                PathBuf::from,
+            );
         self.set_import_home(home);
     }
 }

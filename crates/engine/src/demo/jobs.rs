@@ -64,6 +64,7 @@ fn job(id: &str, kind: JobKind, what: &str, minutes_ago: i64) -> Job {
         kind,
         what: what.into(),
         since: crate::conversations::now_ms() - minutes_ago * 60_000,
+        agent: None,
     }
 }
 

@@ -1,8 +1,9 @@
 //! The track of the conversation's children, above its composer (`alpaa_engine::subchats::track`):
-//! one quiet line in words ("2 au travail, 1 attend"), only while it has children, its place
-//! kept while it does; its menu (a click, the right button, Shift+F10 or the Menu key) lists each
-//! child (its title, model, effort in force, mode and state; a row opens its latest branch
-//! beside), then tidies the finished ones (Undo) or stops them all.
+//! one quiet line in words ("2 au travail, 1 attend"), only while it has children or subagents
+//! of its CLI to show, its place kept while it does; its menu (a click, the right button,
+//! Shift+F10 or the Menu key) lists each child (its title, model, effort in force, mode and state;
+//! a row opens its latest branch beside), then its CLI's own subagents (`track::agents`: a row
+//! opens its thread, read only), then tidies the finished children (Undo) or stops them all.
 
 use std::time::Instant;
 
@@ -23,7 +24,7 @@ pub(crate) fn state_of(model: &Model, m: &Meta) -> State {
     let t = model.threads.get(&m.id);
     track::state(Facts::of(
         m,
-        t.is_some_and(|t| !t.asks.is_empty()),
+        t.is_some_and(|t| t.asks.waits()),
         // At work as the list says it: never a wait for a limit's end.
         t.is_some_and(|t| t.at_work()),
         t.is_some_and(|t| t.failure.is_some()),
@@ -58,7 +59,7 @@ impl Composer {
         let model = self.model.read(cx);
         // Allocated: the children's states, a few, once per drawing.
         let states: Vec<State> = children_of(model, id).into_iter().map(|(_, s)| s).collect();
-        let line = track::line(&states)?;
+        let line = track::agents::line(track::line(&states), &model.agents_shown(id))?;
         let open = self.adds.track.is_some();
         // Its menu floats above it, over the thread, never over the field. Shared, not copied:
         // the menu entity's handle.
@@ -153,12 +154,16 @@ impl Composer {
         };
         let model = self.model.read(cx);
         let children = children_of(model, &id);
-        if children.is_empty() {
+        let agents = model.agents_shown(&id);
+        if children.is_empty() && agents.is_empty() {
             return Vec::new();
         }
         let weak = cx.weak_entity();
         // Allocated: the menu's rows, made when it opens.
-        let mut out: Vec<MenuEntry> = vec![MenuEntry::Header(track::track_title().into())];
+        let mut out: Vec<MenuEntry> = Vec::new();
+        if !children.is_empty() {
+            out.push(MenuEntry::Header(track::track_title().into()));
+        }
         for (child, state) in &children {
             // Weak: a row's handler must not keep the composer alive.
             let weak = weak.clone();
@@ -184,8 +189,43 @@ impl Composer {
                     .into(),
             );
         }
-        out.push(MenuEntry::Separator);
-        if children.iter().any(|(_, s)| *s == State::AtRest) {
+        if !agents.is_empty() {
+            if !children.is_empty() {
+                out.push(MenuEntry::Separator);
+            }
+            out.push(MenuEntry::Header(track::agents::heading(&agents).into()));
+        }
+        for agent in &agents {
+            // Weak: a row's handler must not keep the composer alive.
+            let weak = weak.clone();
+            // Copied: the row keeps the conversation and the call it opens.
+            let (conv, call) = (id.clone(), agent.call.clone());
+            out.push(
+                MenuItem::new(track::agents::title(agent))
+                    .icon(IconName::User)
+                    // What it does now, whole: a title made from a task may be long. Its kind
+                    // shows in its thread.
+                    .state(track::agents::now(agent))
+                    .on_select(move |_, cx| {
+                        weak.update(cx, |c, cx| {
+                            // Copied: the row may run again while its menu lives.
+                            let (id, call) = (conv.clone(), call.clone());
+                            c.model
+                                .update(cx, |_, cx| cx.emit(Change::OpenCliAgent { id, call }));
+                        })
+                        .ok();
+                    })
+                    .into(),
+            );
+        }
+        let tidy = children.iter().any(|(_, s)| *s == State::AtRest);
+        let stop = children
+            .iter()
+            .any(|(_, s)| matches!(s, State::Working | State::Waiting | State::Below));
+        if tidy || stop {
+            out.push(MenuEntry::Separator);
+        }
+        if tidy {
             let weak = weak.clone();
             // Copied: the row keeps the conversation it tidies.
             let parent = id.clone();
@@ -203,10 +243,7 @@ impl Composer {
                     .into(),
             );
         }
-        if children
-            .iter()
-            .any(|(_, s)| matches!(s, State::Working | State::Waiting | State::Below))
-        {
+        if stop {
             // Moved: the row keeps the conversation it stops.
             let parent = id;
             out.push(

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use gpui::Window;
+use gpui::{App, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -262,8 +262,13 @@ fn run(made: &std::sync::mpsc::Sender<isize>) {
 
 /// The sign shows `line`, and `first` once (a title and a line): true once the notification area
 /// took it. False: no sign, and the window must not hide.
-pub(super) fn show(window: &Window, line: &str, first: Option<Balloon>) -> bool {
-    if let Some(hwnd) = hwnd_of(window) {
+pub(super) fn show(
+    window: Option<&Window>,
+    line: &str,
+    first: Option<Balloon>,
+    _: &mut App,
+) -> bool {
+    if let Some(hwnd) = window.and_then(hwnd_of) {
         APP.store(hwnd as isize, Ordering::SeqCst);
     }
     let Some(helper) = helper() else {
@@ -291,7 +296,7 @@ pub(super) fn show(window: &Window, line: &str, first: Option<Balloon>) -> bool 
 }
 
 /// The sign says `line` now, as it can (asked, not waited on).
-pub(super) fn update(line: &str) {
+pub(super) fn update(line: &str, _: &mut App) {
     let Some(helper) = HELPER.get().copied().filter(|h| *h != 0) else {
         return;
     };
@@ -304,7 +309,7 @@ pub(super) fn update(line: &str) {
 }
 
 /// The sign goes (asked, not waited on).
-pub(super) fn remove() {
+pub(super) fn remove(_: &mut App) {
     if let Some(helper) = HELPER.get().copied().filter(|h| *h != 0) {
         // SAFETY: as above.
         unsafe { PostMessageW(helper as Hwnd, WM_GONE, 0, 0) };
@@ -331,7 +336,7 @@ pub(super) fn remove_now() {
 }
 
 /// The window asked to close as its close button asks it.
-pub(super) fn ask_close(window: &Window) {
+pub(super) fn ask_close(window: &Window, _: &mut App) {
     const WM_CLOSE: u32 = 0x0010;
     if let Some(hwnd) = hwnd_of(window) {
         // SAFETY: `hwnd` is this live window's handle; the message is queued, not sent.
@@ -341,7 +346,7 @@ pub(super) fn ask_close(window: &Window) {
 
 /// The app's window hidden or shown again, once the app's current work is over (never inside
 /// it: showing a window draws it at once, which an app busy updating cannot).
-pub(super) fn set_shown(window: &Window, shown: bool) {
+pub(super) fn set_shown(window: &Window, shown: bool, _: &mut App) {
     let Some(hwnd) = hwnd_of(window) else {
         return;
     };
@@ -353,6 +358,11 @@ pub(super) fn set_shown(window: &Window, shown: bool) {
     };
     // SAFETY: `hwnd` is this live window's handle; the change is posted to its thread.
     unsafe { ShowWindowAsync(hwnd, cmd) };
+}
+
+/// Showing the window always shows it here.
+pub(super) fn stays_until_active(_: &App) -> bool {
+    false
 }
 
 /// Whether the app's window is on screen (shown by the sign's Open before the app heard it).

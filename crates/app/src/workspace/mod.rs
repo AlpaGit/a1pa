@@ -2,10 +2,13 @@
 //! overlays above (AGENTS.md §3: at rest, three things: the list, the conversation, the
 //! composer).
 
+mod agent_open;
 mod bindings;
 mod call_back;
 mod chrome;
 mod diff_page;
+mod export_open;
+mod fresh_open;
 pub(crate) use chrome::{MovesWindow, decorations_asked, frame, window_buttons};
 mod hints;
 mod import_open;
@@ -29,13 +32,18 @@ mod press;
 mod preview;
 mod preview_text;
 mod project_menu;
+mod removals;
 mod rename;
 mod reset;
 mod rest;
 mod row_menu;
 mod selection;
+mod settings_side;
+mod shortcuts;
+mod side_card;
 mod side_foot;
 mod side_keys;
+mod side_list;
 mod side_marks;
 mod side_order;
 mod side_project;
@@ -91,6 +99,8 @@ pub enum Page {
     Usage,
     /// A changed file's lines, beside the git panel (`diff_page`).
     Diff,
+    /// The processes the agents started, by conversation (`crate::machine`).
+    Machine,
 }
 
 pub struct Workspace {
@@ -110,18 +120,17 @@ pub struct Workspace {
     /// The pane that was the active one before a press made another one so (`pane_pressed`).
     pressed_from: Option<u64>,
     settings: Entity<Settings>,
+    /// The settings' index, in the list's place while the settings show in a wide window.
+    settings_nav: Entity<crate::settings::SettingsNav>,
     inspector: Entity<Inspector>,
     trash: Entity<TrashView>,
+    /// The agents' processes (`crate::machine`): read only while it shows.
+    machine: Entity<crate::machine::MachineView>,
     phone: Entity<PhonePage>,
     /// The Analytics and Usage pages, opened from the foot of the list.
     spend: Entity<Spend>,
-    /// The pairing is open in the engine: it follows the page shown and the foot's phone row
-    /// (`view`, `phone_entry`).
+    /// The pairing is open in the engine: it follows the phone's page (`view`).
     pairing: bool,
-    /// The foot's small QR code, encoded once per address (`phone_entry`).
-    phone_code: Option<crate::phone::Modules>,
-    /// The user clicked the foot's blurred code: it shows live from now on (`phone_entry`).
-    phone_reveal: bool,
     /// Closes the pairing a moment after its code stopped showing (`view::PAIRING_LINGERS`).
     _pairing_close: Option<gpui::Task<()>>,
     git: Entity<GitPanel>,
@@ -133,11 +142,23 @@ pub struct Workspace {
     /// A side question beside the conversation shown, while its dialog is open, and what it tells
     /// (dropped with it).
     side: Option<(Entity<crate::side_chat::SideChatView>, gpui::Subscription)>,
+    /// A CLI's own subagent's thread, read only, while its dialog is open (`agent_open`).
+    cli_agent: Option<(
+        Entity<crate::cli_agent_view::CliAgentView>,
+        gpui::Subscription,
+    )>,
     /// What was typed in a side question's field and not asked, by conversation, while its
     /// dialog is closed (`close_side`).
     side_typed: std::collections::HashMap<String, String>,
     /// "Import conversations", while its dialog is open, and what it tells (`import_open`).
     import_pick: Option<(Entity<crate::import_pick::ImportPick>, gpui::Subscription)>,
+    /// Starting fresh from the conversation shown, while its brief's dialog is open, and what it
+    /// tells (`fresh_open`).
+    fresh: Option<(Entity<crate::fresh::FreshView>, gpui::Subscription)>,
+    /// The conversation shown being exported, while its dialog is open (`export_open`).
+    export: Option<(Entity<crate::export::ExportView>, gpui::Subscription)>,
+    /// What was typed in a brief's field, by conversation, while its dialog is closed.
+    fresh_typed: std::collections::HashMap<String, String>,
     page: Page,
     /// The pages other than the conversation take the focus, so Escape closes them.
     page_focus: FocusHandle,
@@ -167,6 +188,17 @@ pub struct Workspace {
     /// The sections the user folded or unfolded (else as each starts); and the conversation shown
     /// when the list was last made (one opened from elsewhere unfolds what hides it).
     side_open: std::collections::HashMap<alpaa_engine::sections::Section, bool>,
+    /// The projects whose "Show more" the user opened, while the app runs.
+    side_more: std::collections::HashSet<std::path::PathBuf>,
+    /// The projects' icons as read, by project (`side_project`).
+    project_icons: std::collections::HashMap<std::path::PathBuf, side_project::ShownIcon>,
+    /// What the list's layout last read of the conversations' states (`side_order::facts`): a
+    /// turn, a failure or a mark changed, it is laid out again.
+    side_facts: u64,
+    /// A row's card, asked for or showing (`side_card`).
+    side_card: Option<side_card::SideCard>,
+    /// Draws the list again when a row's time changes words (`side_card`).
+    _row_times: Option<gpui::Task<()>>,
     listed_current: Option<String>,
     /// A conversation's menu, open on its row.
     row_menu: Option<row_menu::RowMenu>,
@@ -178,7 +210,8 @@ pub struct Workspace {
     undo_armed: bool,
     /// Cmd/Ctrl+Z undoes once per press.
     undo_key: notice::OncePerPress,
-    /// How many changes of the user's keys file applied, as last followed (`follow_keys`).
+    /// How many times what the user's keys file leaves out changed, as last followed
+    /// (`follow_keys`).
     keys_told: u64,
     /// The conversations shown before and after (Alt+Left, Alt+Right).
     history: nav::History,
@@ -209,13 +242,19 @@ pub struct Workspace {
     project_rename: Option<(std::path::PathBuf, Entity<TextArea>, Vec<Subscription>)>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
+    /// The machine's memory in use, read while the window is active (`follow_load`).
+    _load: Option<gpui::Task<()>>,
 }
 
 impl Workspace {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = cx.new(|cx| Settings::new(model.clone(), window, cx));
+        // A share of the page, which the index reads and drives.
+        let settings_nav = cx.new(|cx| crate::settings::SettingsNav::new(settings.clone(), cx));
         let inspector = cx.new(|cx| Inspector::new(model.clone(), cx));
         let trash = cx.new(|cx| TrashView::new(model.clone(), cx));
+        // A handle to the model (a count), as each page holds one.
+        let machine = cx.new(|_| crate::machine::MachineView::new(model.clone()));
         let phone = cx.new(|cx| PhonePage::new(model.clone(), cx));
         let spend = cx.new(|cx| Spend::new(model.clone(), cx));
         let git_open = model.read(cx).engine.config().git_panel;
@@ -260,6 +299,13 @@ impl Workspace {
                     SettingsEvent::UndoImport => this.undo_import(cx),
                     SettingsEvent::RemovePhone(key) => this.remove_phone(key, cx),
                     SettingsEvent::RemovePreset(name) => this.remove_preset(name, cx),
+                    SettingsEvent::ReadyBack(agent) => this.ready_back(*agent, cx),
+                    SettingsEvent::SetKeys {
+                        action,
+                        label,
+                        keys,
+                        // Copied: the event is lent, the keys go to the thread that writes.
+                    } => this.set_keys(action, label, keys.clone(), cx),
                     SettingsEvent::RemoveSchedule(id) => this.remove_schedule(id, cx),
                     SettingsEvent::Open(id) => {
                         this.select(id, window, cx);
@@ -332,6 +378,12 @@ impl Workspace {
                     // Copied: the notice's Undo keeps them.
                     Change::Tidy { parent } => this.tidy_children_of(parent.clone(), cx),
                     Change::Detach { id } => this.detach_child(id.clone(), cx),
+                    // Copied: the selection takes the id past the change's borrow.
+                    Change::Open { id } => this.select(&id.clone(), window, cx),
+                    Change::OpenCliAgent { id, call } => {
+                        // Copied: the dialog keeps what it shows.
+                        this.open_cli_agent(id.clone(), call.clone(), window, cx)
+                    }
                     Change::StopWake { id, name } => this.stop_wake(id, name, cx),
                     // A folder left the list, from the chip, the "+" menu or the git panel:
                     // offered back, like every undoable action (5 s, Cmd/Ctrl+Z).
@@ -357,6 +409,8 @@ impl Workspace {
                         };
                         this.notify(&text, Some(undo), cx);
                     }
+                    // A gesture that did not go through: said, on every page.
+                    Change::Told(said) => this.notify(said, None, cx),
                     // A gesture on the rooms: said, offered back when it changed one.
                     Change::Room { said, undo } => {
                         // Copied: the notice keeps what it puts back.
@@ -377,6 +431,13 @@ impl Workspace {
                             conversation: id.clone(),
                         };
                         this.notify(&text, Some(undo), cx);
+                    }
+                    // Rules added to a shared file: offered back, like every undoable action.
+                    Change::RulesAdded { added } => {
+                        let n = added.iter().map(|a| a.rules).sum();
+                        let text = alpaa_engine::tool_rules::said::added(n);
+                        // Copied: the notice keeps what its Undo takes back.
+                        this.notify(&text, Some(Undoable::Rules(added.clone())), cx);
                     }
                     // A review comment taken out: offered back, like every undoable action.
                     Change::CommentGone { id, at, comment } => {
@@ -424,6 +485,7 @@ impl Workspace {
                     Change::Thread(_) => {
                         this.follow_side_pulse(cx);
                         this.follow_risen(cx);
+                        this.follow_side_facts(cx);
                         cx.notify();
                     }
                     _ => cx.notify(),
@@ -497,6 +559,7 @@ impl Workspace {
             // reading follow it (`diff_page`), and the panes' room (the list, the git panel).
             cx.observe(&me, |this: &mut Workspace, _, cx| {
                 this.follow_diff(cx);
+                this.follow_machine(cx);
                 this.follow_tabs(cx);
             }),
             // The user's keys file left lines out: said once, with the file a click away.
@@ -511,9 +574,14 @@ impl Workspace {
                 if active {
                     crate::notify::withdraw();
                     crate::user_keys::look(cx);
+                    // Back by a way of the system's while a1pa worked behind it (macOS's Cmd+Tab,
+                    // Wayland's taskbar): its sign goes.
+                    crate::background::back_in_front(cx);
                 }
                 // The foot's phone code lives only while the window is shown and active.
                 this.follow_pairing(cx);
+                // The machine's memory in use is read only while the window is active.
+                this.follow_load(active, cx);
                 // Back to the window: the conversation shown is seen (`side_marks`).
                 this.follow_looking(cx);
                 // A key held while the window went away may never be seen let go.
@@ -524,6 +592,12 @@ impl Workspace {
                 }
                 this.notice_seen(active, cx);
                 this.git.update(cx, |g, cx| g.set_active(active, cx));
+                // Back to the window, the TEMP markers of the conversation shown's folders, which
+                // an agent or an editor outside may have changed (`unfinished`).
+                if active {
+                    let m = this.model.read(cx);
+                    m.look_unfinished(m.current.as_deref());
+                }
                 // Back to the window, an account may have been signed in or out meanwhile
                 // (docs/CONNECTORS.md §5.2): looked at again, at most once a minute.
                 if active
@@ -537,7 +611,8 @@ impl Workspace {
                     // and the folders a CLI worked in meanwhile.
                     this.model.update(cx, |m, cx| {
                         m.look_for_clis(cx);
-                        m.look_for_worked(cx);
+                        m.look_for_worked();
+                        m.look_for_editors(cx);
                     });
                 }
             }),
@@ -580,21 +655,26 @@ impl Workspace {
             viewport: window.viewport_size(),
             pressed_from: None,
             settings,
+            settings_nav,
+
             inspector,
             trash,
+            machine,
             phone,
             spend,
             pairing: false,
-            phone_code: None,
-            phone_reveal: false,
             _pairing_close: None,
             git,
             worklist,
             diff,
             palette: None,
             side: None,
+            cli_agent: None,
             side_typed: Default::default(),
             import_pick: None,
+            fresh: None,
+            export: None,
+            fresh_typed: Default::default(),
             page: Page::Thread,
             page_focus: cx.focus_handle(),
             preview: preview::Preview::new(cx),
@@ -609,6 +689,11 @@ impl Workspace {
             side_focus,
             side_cursor: None,
             side_open: Default::default(),
+            side_more: Default::default(),
+            project_icons: Default::default(),
+            side_facts: 0,
+            side_card: None,
+            _row_times: None,
             listed_current: None,
             row_menu: None,
             notice: None,
@@ -632,9 +717,11 @@ impl Workspace {
             project_rename: None,
             focus: cx.focus_handle(),
             _subs: subs,
+            _load: None,
         };
         this.relist(cx);
         this.hear_clicks(window, cx);
+        this.follow_load(this.window_active, cx);
         // Focus given before the first frame does not stick: give it after.
         cx.on_next_frame(window, |this, window, cx| {
             this.composer.read(cx).focus(window, cx);
@@ -644,7 +731,8 @@ impl Workspace {
             // never before (AGENTS.md §8).
             this.model.update(cx, |m, cx| {
                 m.look_for_clis(cx);
-                m.look_for_worked(cx);
+                m.look_for_worked();
+                m.look_for_editors(cx);
             });
             // The version installed did not start and this is the one before: said once,
             // calmly (AGENTS.md §3.9: repaired first, then explained).

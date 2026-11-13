@@ -51,6 +51,9 @@ pub struct EditBuffer {
     redo_stack: Vec<Snapshot>,
     /// The kind of the last edit and the caret right after it, while the next one may merge.
     last_edit: Option<(EditKind, usize)>,
+    /// The text (each piece unfolded) a run of deletions began on, while it goes on: whatever
+    /// deletes it (keys held, words, a selection), until something is written, undone or set.
+    deleting: Option<String>,
 }
 
 impl EditBuffer {
@@ -263,6 +266,7 @@ impl EditBuffer {
             true => EditKind::Other,
             false => kind,
         };
+        self.note_deleting(new_text);
         self.record(kind, range.start, new_text);
         self.text.replace_range(range.clone(), new_text);
         self.edit_pieces(&range, new_text.len());
@@ -287,6 +291,7 @@ impl EditBuffer {
             .or_else(|| self.marked.clone())
             .unwrap_or_else(|| self.selection.clone());
         let range = self.cover(range.start.min(range.end)..range.start.max(range.end));
+        self.note_deleting(new_text);
         self.record(EditKind::Typing, range.start, new_text);
         self.text.replace_range(range.clone(), new_text);
         self.edit_pieces(&range, new_text.len());
@@ -355,6 +360,26 @@ impl EditBuffer {
         !self.redo_stack.is_empty()
     }
 
+    /// Before an edit writing `new_text`: a deletion begins a run (the text it began on kept),
+    /// or goes on with one; anything written ends it.
+    fn note_deleting(&mut self, new_text: &str) {
+        match new_text.is_empty() {
+            // Allocated: the text unfolded, once per run of deletions.
+            true if self.deleting.is_none() => self.deleting = Some(self.full_text().into_owned()),
+            true => {}
+            false => self.deleting = None,
+        }
+    }
+
+    /// When a run of deletions left nothing but blanks: the text it began on, taken (once). An
+    /// undo that empties the field is not a deletion: it gives nothing.
+    pub fn take_emptied(&mut self) -> Option<String> {
+        match self.text.trim().is_empty() {
+            true => self.deleting.take(),
+            false => None,
+        }
+    }
+
     pub fn undo(&mut self) -> bool {
         let Some(snapshot) = self.undo_stack.pop() else {
             return false;
@@ -393,6 +418,7 @@ impl EditBuffer {
         self.pieces = snapshot.pieces;
         self.marked = None;
         self.last_edit = None;
+        self.deleting = None;
     }
 
     /// Saves the state before an edit, unless the edit continues the current undo step: typing

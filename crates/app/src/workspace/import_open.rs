@@ -20,6 +20,9 @@ impl Workspace {
         // One dialog at a time.
         self.palette = None;
         self.close_side(cx);
+        self.close_fresh(cx);
+        self.close_export();
+        self.close_cli_agent();
         // A share of the model for the dialog's own reads.
         let model = self.model.clone();
         let pick = cx.new(|cx| ImportPick::new(model, window, cx));
@@ -48,10 +51,17 @@ impl Workspace {
         self.import_pick.take().is_some()
     }
 
-    /// The focus back where the page keeps it.
+    /// The focus back where the page keeps it: the composer, a sheet open over the settings
+    /// (the palette closed above it), else the page.
     pub(super) fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sheet = match self.page {
+            super::Page::Settings => self.settings.read(cx).sheet_focus(),
+            _ => None,
+        };
         if self.page == super::Page::Thread {
             self.composer.read(cx).focus(window, cx);
+        } else if let Some(sheet) = sheet {
+            window.focus(&sheet);
         } else {
             window.focus(&self.page_focus);
         }

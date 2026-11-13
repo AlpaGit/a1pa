@@ -77,6 +77,7 @@ fn each_skill_has_its_state() {
         windows: true,
         review: true,
         asks: true,
+        cutover: Cutover::None,
         facts: &python_facts,
     };
     let chat = Situation {
@@ -85,6 +86,7 @@ fn each_skill_has_its_state() {
         windows: true,
         review: false,
         asks: false,
+        cutover: Cutover::None,
         facts: &[],
     };
     let rust_repo = Situation {
@@ -93,6 +95,7 @@ fn each_skill_has_its_state() {
         windows: true,
         review: true,
         asks: true,
+        cutover: Cutover::None,
         facts: &rust_facts,
     };
     let other_repo = Situation {
@@ -101,8 +104,25 @@ fn each_skill_has_its_state() {
         windows: true,
         review: true,
         asks: true,
+        cutover: Cutover::None,
         facts: &other_facts,
     };
+    // A hard cutover: the project's or the feature's skill, never both, whatever the mode.
+    for (cut, project, feature) in [
+        (Cutover::None, State::Absent, State::Absent),
+        (Cutover::Project, State::Present, State::Absent),
+        (Cutover::Feature, State::Absent, State::Present),
+    ] {
+        let s = Situation {
+            cutover: cut,
+            ..rust_repo
+        };
+        assert_eq!(state(&skill("hardcutover"), Mode::Off, &s).0, project);
+        assert_eq!(
+            state(&skill("hardcutover-feature"), Mode::Auto, &s).0,
+            feature
+        );
+    }
     let st = |name: &str, s: &Situation| state(&skill(name), Mode::Auto, s).0;
     assert_eq!(
         state(&skill("rust"), Mode::Auto, &rust_repo),

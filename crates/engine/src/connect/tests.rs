@@ -119,11 +119,15 @@ fn a_servers_models_are_its_own() {
 #[test]
 fn the_demo_answers_only_on_a_demo_run() {
     let paths = Paths::in_dir(std::path::Path::new("unused"));
+    let build = crate::Build {
+        paths: &paths,
+        long_cache: false,
+    };
     assert!(
-        factory(false)(&demo::connector(), &paths).is_none(),
+        factory(false)(&demo::connector(), &build).is_none(),
         "a demo connector left in the user's settings never answers"
     );
-    assert!(factory(true)(&demo::connector(), &paths).is_some());
+    assert!(factory(true)(&demo::connector(), &build).is_some());
 }
 
 #[test]
@@ -239,7 +243,7 @@ async fn an_account_whose_cli_is_missing_is_said_not_installed() {
         ("codex".to_string(), Link::Connected),
     ];
     let mut last = Vec::new();
-    let seen = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         while let Some(ev) = rx.recv().await {
             if let crate::EngineEvent::Connectors(views) = ev {
                 last = links(&views);

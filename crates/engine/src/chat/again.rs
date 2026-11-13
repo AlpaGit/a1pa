@@ -14,6 +14,9 @@
 //! Every client's call checks, whether or not it says it is sent again (an outbox taken in never
 //! says so, nor a call a phone kept across a reload of its page): its name is its own, so a
 //! message the user sends twice is two calls, never one.
+//!
+//! A command the user runs (`bang`) is found the same way: its call is in the meta while it runs
+//! (`Meta::ran`), then with its end in the mail (`Mail::from`) until the journal holds it.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -53,6 +56,9 @@ impl Inner {
         let waiting = self.convs.lock().get(id).is_some_and(|m| {
             m.queue.iter().any(|q| q.from == Some(from))
                 || m.sending.iter().any(|s| s.from == Some(from))
+                // A command it ran (`bang`): at work, or its end on its way to the journal.
+                || m.ran.contains(&from)
+                || m.mail.iter().any(|x| x.from == Some(from))
         });
         waiting || self.logged_calls.lock().has(from)
     }

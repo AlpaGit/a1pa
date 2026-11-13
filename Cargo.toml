@@ -24,7 +24,7 @@ xattr = { path = "patches/xattr" }
 # full debug info (the build folder had grown past 200 GB, most of it .pdb files).
 # Not incremental: a one-line change rebuilds faster without it, and its cache was a third of the
 # build folder. Checks (clippy, check) stay incremental through tools/cargo.ps1, where it helps.
-# Measured in AGENTS.md (Décisions).
+# Measured in docs/DECISIONS.md.
 [profile.dev]
 debug = "line-tables-only"
 incremental = false

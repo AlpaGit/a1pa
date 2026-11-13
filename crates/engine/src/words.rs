@@ -44,6 +44,22 @@ fn mark(c: char) -> Option<Mark> {
 ///   a comma before anything else; after punctuation, or with nothing after it on its line, it
 ///   goes; an en dash between two numbers is a hyphen ("9:00-17:00").
 pub fn plain(text: &str) -> String {
+    plain_text(text)
+}
+
+/// The system's words for `e`, as a line the user reads: without the code the system adds
+/// (" (os error 5)"), and plain (`plain`).
+pub fn system(e: &std::io::Error) -> String {
+    // Owned: the words, once per failure.
+    let text = e.to_string();
+    let text = match text.rfind(" (os error ") {
+        Some(at) if text.ends_with(')') => &text[..at],
+        _ => text.as_str(),
+    };
+    plain(text)
+}
+
+fn plain_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text.chars().peekable();
     while let Some(c) = rest.next() {

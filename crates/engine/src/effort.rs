@@ -17,6 +17,22 @@ crate::texts! {
     effort_word_max { fr: "max", en: "max" }
     /// What the model's panel says for a model without effort levels.
     effort_none { fr: "Ce modèle n'a pas de niveau d'effort", en: "This model has no effort levels" }
+    /// What the model's panel says of a model that looks into a conversation's memory on its
+    /// own only from some effort up (`Offering::recalls_from`).
+    effort_recall {
+        fr: "En dessous de l'effort {effort}, ce modèle ne fouille pas sa mémoire de lui-même.",
+        en: "Below {effort} effort, this model does not search its memory on its own.",
+    }
+}
+
+/// What the model's panel says under `model`, whatever the effort in force (its place never
+/// moves the slider): the effort from which it looks into a conversation's memory on its own,
+/// when the catalog knows one (`Offering::recalls_from`), for a conversation that `compacts`
+/// (Smart-Compact off, there is no memory to search, docs/MEMORY.md §9 bis). Allocated: drawn
+/// where it is made.
+pub fn recall_note(o: &Offering<'_>, model: &str, compacts: bool) -> Option<String> {
+    let floor = o.recalls_from(model).filter(|_| compacts)?;
+    Some(effort_recall().replace("{effort}", &level_name(floor)))
 }
 
 /// An effort level as the model's panel and the composer's button name it: its word, its first
@@ -117,7 +133,10 @@ mod tests {
 
     #[test]
     fn both_languages_say_every_level() {
-        for (name, fr, en) in super::ALL {
+        let levels = super::ALL
+            .iter()
+            .filter(|(n, ..)| n.starts_with("effort_word"));
+        for (name, fr, en) in levels {
             assert!(!fr.trim().is_empty() && !en.trim().is_empty(), "{name}");
             assert!(!fr.contains('{') && !en.contains('{'), "{name}");
         }
@@ -146,6 +165,22 @@ mod tests {
             next_effort(&Offering::settings(&demo), demo::MODEL, Some("low")).as_deref(),
             Some("medium")
         );
+    }
+
+    /// A model that looks into its memory on its own only from some effort says from which,
+    /// on its panel; one that needs none says nothing.
+    #[test]
+    fn the_panel_says_from_which_effort_a_model_searches_its_memory() {
+        let account = crate::connect::tests::of(crate::config::ConnectorKind::ChatgptAccount);
+        let o = &Offering::settings(&account);
+        let note = recall_note(o, "gpt-6-luna", true);
+        assert!(note.is_some_and(|n| n.contains(&level_name("high"))));
+        assert_eq!(
+            recall_note(o, "gpt-6-luna", false),
+            None,
+            "no memory to search"
+        );
+        assert_eq!(recall_note(o, "gpt-6.1-terra", true), None);
     }
 
     /// Up and down, one level at a time from the one in force, stopping at either end.

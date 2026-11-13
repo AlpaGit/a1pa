@@ -20,9 +20,18 @@ pub(crate) const HOLD: &str = "[hold]";
 pub(crate) struct Briefer {
     asks: Arc<Mutex<Vec<(Ask, bool)>>>,
     reply: Arc<Mutex<String>>,
+    /// A coding agent's, working in every mode in a conversation's folders; else a chat's.
+    coding: bool,
 }
 
 impl Provider for Briefer {
+    fn modes(&self, _model: &str) -> &'static [Mode] {
+        match self.coding {
+            true => &Mode::ALL,
+            false => &[],
+        }
+    }
+
     fn caps(&self, model: &str) -> alpaa_core::Caps {
         DemoProvider {
             pace: Duration::from_millis(1),
@@ -84,6 +93,20 @@ pub(crate) fn start(
     Engine,
     UnboundedReceiver<EngineEvent>,
 ) {
+    start_with(dir, asks, reply, false)
+}
+
+/// `start`, its model a coding agent's (`coding`) or a chat's.
+pub(crate) fn start_with(
+    dir: &std::path::Path,
+    asks: &Arc<Mutex<Vec<(Ask, bool)>>>,
+    reply: &Arc<Mutex<String>>,
+    coding: bool,
+) -> (
+    tokio::runtime::Runtime,
+    Engine,
+    UnboundedReceiver<EngineEvent>,
+) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -98,6 +121,7 @@ pub(crate) fn start(
                 Some(Arc::new(Briefer {
                     asks: Arc::clone(&asks),
                     reply: Arc::clone(&reply),
+                    coding,
                 }) as Arc<dyn Provider>)
             }),
             pricer: Arc::new(|_, _| 0),
@@ -115,7 +139,7 @@ fn briefed(
 ) -> Vec<BriefUpdate> {
     rt.block_on(async {
         let mut out = Vec::new();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
             if let EngineEvent::Brief { id: of, update } = ev
                 && of == id
@@ -138,7 +162,7 @@ fn first_logged(
     id: &str,
 ) -> Option<(Kind, String)> {
     rt.block_on(async {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
             if let EngineEvent::Logged { id: of, roots } = ev
                 && of == id
@@ -159,14 +183,15 @@ fn every_word_has_the_same_holes_in_both_languages() {
             .filter_map(|r| r.split('}').next())
             .collect()
     };
-    for (name, fr, en) in said::ALL {
+    for (name, fr, en) in said::WORDS {
         assert_eq!(holes(fr), holes(en), "{name}");
     }
 }
 
-/// The brief is a turn of a hidden branch at the conversation's end (its view, the instruction
-/// last, no tool, in the foreground), told as it comes, cut at a line within `MAX` when the
-/// model writes more; nothing is logged. A brief stopped says so, with no reason.
+/// The brief is a turn of a hidden branch at the conversation's end (its view, the instruction,
+/// then the latest messages whole; no tool, in the foreground), told as it comes, cut at a line
+/// within `MAX` when the model writes more; nothing is logged. A brief stopped says so, with no
+/// reason.
 #[test]
 fn a_brief_reads_the_conversation_is_bounded_and_logs_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -186,6 +211,7 @@ fn a_brief_reads_the_conversation_is_bounded_and_logs_nothing() {
             NewMsg::new(Kind::Agent, "Noted: the API stays."),
         ],
     );
+    assert!(first_logged(&rt, &mut rx, &id).is_some(), "seeded");
     e.fresh_brief(&id);
     let got = briefed(&rt, &mut rx, &id);
     let Some(BriefUpdate::Done(brief)) = got.last() else {
@@ -204,9 +230,14 @@ fn a_brief_reads_the_conversation_is_bounded_and_logs_nothing() {
         assert_eq!(*ask.system, *e.inner.system(&id));
         let texts: Vec<&str> = ask.blocks.iter().map(|b| b.text.as_str()).collect();
         assert!(texts.iter().any(|t| t.contains("public API as it is")));
-        assert_eq!(
-            texts.last().copied(),
-            Some(format!("{HEAD}{BRIEF}").as_str())
+        let last = texts.last().copied().unwrap_or_default();
+        assert!(
+            last.starts_with(&format!("{HEAD}{BRIEF}{LATEST}")),
+            "{last}"
+        );
+        assert!(
+            last.ends_with("user: We keep the public API as it is.\n\na1pa: Noted: the API stays."),
+            "{last}"
         );
     }
     assert_eq!(e.snapshot(&id).map(|s| s.count), Some(2), "nothing logged");
@@ -214,15 +245,15 @@ fn a_brief_reads_the_conversation_is_bounded_and_logs_nothing() {
     *reply.lock() = HOLD.into();
     e.fresh_brief(&id);
     // Asked, then stopped before it came.
-    rt.block_on(async { tokio::time::sleep(Duration::from_millis(50)).await });
     e.fresh_stop(&id);
     let got = briefed(&rt, &mut rx, &id);
     assert_eq!(got.last(), Some(&BriefUpdate::Failed(None)), "{got:?}");
 }
 
 /// A fresh start makes a conversation with the old one's folders, model and account, mode and
-/// Smart-Compact, opened by a note that names the old one and holds the brief; the old one is
-/// left as it is and names the new one back from the list. An empty brief makes nothing.
+/// Smart-Compact, titled from the old one's title, opened by a note that names the old one and
+/// holds the brief; the old one is left as it is and names the new one back from the list. An
+/// empty brief makes nothing.
 #[test]
 fn a_fresh_start_carries_the_settings_and_links_both_ways() {
     let dir = tempfile::tempdir().unwrap();
@@ -235,7 +266,10 @@ fn a_fresh_start_carries_the_settings_and_links_both_ways() {
     let old = e.create_in(vec![folder.clone()]).id;
     e.rename(&old, "Worker plan".into());
     e.set_mode(&old, Some(Mode::Edits));
+    e.set_mode(&old, Some(Mode::Plan));
     e.set_compact(&old, Some(false));
+    e.set_review(&old, Some(false));
+    e.set_auto_answers(&old, Some(true));
     e.seed(
         &old,
         vec![
@@ -243,6 +277,7 @@ fn a_fresh_start_carries_the_settings_and_links_both_ways() {
             NewMsg::new(Kind::Agent, "Done in src/worker.rs."),
         ],
     );
+    assert!(first_logged(&rt, &mut rx, &old).is_some(), "seeded");
     let list = e.conversations();
     let before = list.iter().find(|m| m.id == old).cloned().unwrap();
 
@@ -251,18 +286,42 @@ fn a_fresh_start_carries_the_settings_and_links_both_ways() {
         "an empty brief"
     );
     let brief = "Decisions\n\nThe jobs run on a worker, so the interface never waits.";
-    let new = e.fresh_start(&old, format!("  {brief}\n")).expect("made");
+    // As a message is sent: its blank lines first and its trailing blanks go.
+    let new = e
+        .fresh_start(&old, format!("\n\n{brief}\n  \n"))
+        .expect("made");
     assert_eq!(new.carries_on.as_deref(), Some(old.as_str()));
     assert_eq!(new.folders, before.folders);
     assert_eq!(new.pick, before.pick);
-    assert_eq!(new.mode, Some(Mode::Edits));
+    // Plan goes on, back to Edits; its plan stays with the old one.
+    assert_eq!(new.mode, Some(Mode::Plan));
+    assert_eq!(
+        new.plan,
+        Some(crate::plus::plan::PlanWait {
+            back: Some(Mode::Edits),
+            ready: None,
+        })
+    );
     assert_eq!(new.smart.on, Some(false));
-    assert!(new.title.is_empty(), "named by its first message, as any");
+    assert_eq!((new.review, new.auto_answers), (Some(false), Some(true)));
+    // Titled at once from the old one, no model asked; a continuation of a continuation keeps one
+    // head, and an untitled one is titled as any.
+    let named = said::named("Worker plan");
+    assert!(named.ends_with("Worker plan") && named.len() > "Worker plan".len());
+    assert_eq!(new.title, named);
+    assert_eq!(said::named(&named), named);
+    assert_eq!(said::named("  "), "");
     assert_eq!(
         first_logged(&rt, &mut rx, &new.id),
         Some((Kind::Note, note("Worker plan", brief)))
     );
-    assert!(note("Worker plan", brief).contains("\"Worker plan\""));
+    // The interfaces read the note back, to show its head in their language.
+    assert_eq!(
+        read_note(&note("Worker plan", brief)),
+        Some((Some("Worker plan"), brief))
+    );
+    assert_eq!(read_note(&note("", brief)), Some((None, brief)));
+    assert_eq!(read_note("Key points: x"), None);
 
     let list = e.conversations();
     assert_eq!(
@@ -278,4 +337,33 @@ fn a_fresh_start_carries_the_settings_and_links_both_ways() {
     // Its link goes with it to the trash.
     e.trash(&new.id);
     assert!(next_of(&e.conversations(), &old).is_none());
+}
+
+/// What a preview does with a brief: shown again only while it is written or written for the
+/// conversation as it is now, written again never over words the user typed; cut to its bound
+/// at a line, a code fence it opened closed.
+#[test]
+fn a_brief_shows_again_as_it_was_asked_and_is_bounded() {
+    let mut b = Brief::asked(Some(4));
+    assert!(b.shows(Some(9)) && !b.again(false), "being written");
+    b.apply(BriefUpdate::Done("Decisions.".into()));
+    assert!(
+        b.shows(Some(4)) && !b.shows(Some(6)),
+        "written for 4 messages"
+    );
+    assert!(b.again(false) && !b.again(true), "never over typed words");
+    b.apply(BriefUpdate::Failed(None));
+    assert!(
+        b.shows(Some(4)) && !b.shows(Some(6)) && b.said().is_none(),
+        "stopped, its words kept for 4 messages"
+    );
+    b.text.clear();
+    assert!(!b.shows(Some(4)), "stopped before its first word");
+    let fenced = format!("Files:\n```\n{}", "src/main.rs\n".repeat(MAX / 8));
+    let cut = bounded(&fenced);
+    assert!(
+        cut.len() <= MAX && cut.ends_with("main.rs\n```"),
+        "{}",
+        &cut[cut.len() - 20..]
+    );
 }

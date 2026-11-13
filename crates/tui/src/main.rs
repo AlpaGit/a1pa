@@ -14,19 +14,20 @@
 //! (`look::links`), which the settings' `[tui] links` (`true`, `false`) overrides; Ctrl and a
 //! click opens one in any terminal. `--inline` draws in the terminal's own scrollback, and
 //! `--full-screen` on a screen of its own, whatever the settings' `[tui] inline` says.
+//! `--continue` opens the conversation used last, `--conversation <id>` that one; quitting says
+//! the conversation shown and the command that opens it again (`launch`, `app::start`).
 
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use alpaa_engine::config::Paths;
-use alpaa_engine::host::{Front, FrontEvent, LinkState};
-use alpaa_engine::palette::Signature;
+use alpaa_engine::host::{Front, FrontEvent};
 use alpaa_engine::{Options, connect, demo, lang};
 use alpaa_tui::app::App;
-use alpaa_tui::inline::Inline;
+use alpaa_tui::frames::{restyle, run};
 use alpaa_tui::look::{self, Setup};
 use alpaa_tui::port::{FrontPort, Msg, Port};
 use alpaa_tui::{term, theme, view};
@@ -57,6 +58,37 @@ fn main() {
     {
         std::process::exit(alpaa_engine::outside::main());
     }
+    // Run by a1pa itself as the watchdog of its CLIs (Windows): no screen, no engine.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == alpaa_engine::guard::ARG)
+    {
+        std::process::exit(alpaa_engine::guard::watchdog());
+    }
+    // A command from a shell (`run`, `send`, `ls`, `wait`, `logs`, `stop`): a client of the
+    // engine with no screen, that prints its answer and ends (`command_line`).
+    // Owned: each argument, read once (one that is not Unicode reads as best it can).
+    let words: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    // A first word that is no option is a command: one this version does not know says so with
+    // the command line's usage, in the interface's language. `--help` says the whole help there.
+    if words.first().is_some_and(|w| !w.starts_with('-'))
+        || words.iter().any(|w| w == "--help" || w == "-h")
+    {
+        std::process::exit(alpaa_tui::command_line::main(words));
+    }
+    // The CLIs this run starts get the watchdog.
+    alpaa_engine::guard::serve();
+    // Started by a command line when no engine ran: the folder's host, with no screen, as long
+    // as work goes on (`command_line::hosted`).
+    if words
+        .first()
+        .is_some_and(|w| w == alpaa_engine::command_line::hosted::ARG)
+    {
+        std::process::exit(alpaa_engine::command_line::hosted::main());
+    }
     // SAFETY: first in `main`, before any thread is started: whether this run is a new version
     // on trial (`versions`).
     unsafe { alpaa_engine::versions::begin() };
@@ -65,8 +97,8 @@ fn main() {
     let args = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned());
-    let launched = match launch_options(args) {
-        Ok(layout) => layout,
+    let launched = match alpaa_tui::launch::options(args) {
+        Ok(launch) => launch,
         Err(said) => {
             eprintln!("{said}");
             std::process::exit(alpaa_engine::versions::on_purpose(2));
@@ -88,6 +120,7 @@ fn main() {
     let data = paths.data.clone();
     logs();
     let on_demo = scenario.is_some();
+    let scenario_none = scenario.is_none();
     let options = move || Options {
         paths: paths.clone(),
         // The demo connector answers only on a demo scenario.
@@ -131,9 +164,14 @@ fn main() {
     // As last told: a client has them from its welcome, never waits on the host for them.
     let list = front.known_conversations();
     let connectors = front.known_connectors();
+    // A host's list is the engine's; a client's, as last told, until its link says more.
+    let told = front.engine().is_some() || !list.is_empty();
     let mut app = App::new(port, list, connectors);
     app.put_back = alpaa_engine::versions::put_back();
-    app.layout.launched = launched;
+    app.layout.launched = launched.layout;
+    if let Some(start) = launched.start {
+        app.start_on(start, told);
+    }
 
     let mut setup = Setup {
         truecolor: look::truecolor(),
@@ -190,17 +228,38 @@ fn main() {
     app.setup = setup;
     term::read_input(tx.clone(), asked);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(terminal, &mut app, &rx, &tx, &front, fixed.is_some())
+        run(
+            terminal,
+            &mut app,
+            &rx,
+            &tx,
+            &front,
+            (fixed.is_some(), data.as_path()),
+        )
     }));
     // What was typed reaches the engine, even after a panic (the terminal is given back
     // already); hosting, the turns stop where they are and the files are written, and a client
     // takes over the folder.
     app.save_drafts();
-    front.quit();
+    // The user's own quit (its keys), unless a panic ended the run: a command that waits on
+    // this host stops there (`Out::QuitByUser`).
+    match &result {
+        Ok(Ok(_)) => front.quit_by_user(),
+        _ => front.quit(),
+    }
     term::give_back();
     let Ok(result) = result else {
         std::process::exit(101);
     };
+    // The conversation shown, and how to come back to it, where the shell takes over (never for
+    // a demo's throwaway folder; a stdout gone takes nothing down).
+    if result.is_ok()
+        && scenario_none
+        && let Some(line) = app.epilogue()
+    {
+        use std::io::Write;
+        let _ = writeln!(io::stdout(), "{line}");
+    }
     if let Err(e) = result {
         eprintln!(
             "{}",
@@ -210,211 +269,6 @@ fn main() {
     }
     // The engine's runtime is not waited for: what had to reach the disk did.
     std::process::exit(0);
-}
-
-/// Where the terminal draws: on a screen of its own, or in its own scrollback.
-enum Screen {
-    Full(term::Term),
-    /// Boxed: its off-screen foot is larger than the full screen's terminal; made once per
-    /// switch.
-    Inline(Box<Inline>),
-}
-
-/// Draws, then waits for what comes (keys, the engine, a timer), until the user quits.
-fn run(
-    terminal: term::Term,
-    app: &mut App<FrontPort>,
-    rx: &Receiver<Msg>,
-    tx: &Sender<Msg>,
-    front: &Front,
-    fixed: bool,
-) -> io::Result<()> {
-    let mut screen = match app.layout.inline() {
-        true => Screen::Inline(Box::new(Inline::new())),
-        false => Screen::Full(terminal),
-    };
-    let result = draw_loop(&mut screen, app, rx, tx, front, fixed);
-    // In the terminal's own scrollback, the foot goes: the shell's prompt follows the thread.
-    if let Screen::Inline(inline) = &mut screen {
-        let _ = inline.clear(&mut io::stdout());
-    }
-    result
-}
-
-fn draw_loop(
-    screen: &mut Screen,
-    app: &mut App<FrontPort>,
-    rx: &Receiver<Msg>,
-    tx: &Sender<Msg>,
-    front: &Front,
-    fixed: bool,
-) -> io::Result<()> {
-    let mut cache = view::Cache::default();
-    let mut shown = None;
-    // The terminal said its size changed since the last frame (inline: its lines may have been
-    // cut anew).
-    let mut resized = false;
-    // Until the first screen is drawn: a run on trial then has shown itself.
-    let mut first = true;
-    // What came while the terminal was taken: the system's appearance, read meanwhile, is in
-    // the first frame; the rest is taken once it is drawn.
-    let mut early = Vec::new();
-    while let Ok(msg) = rx.try_recv() {
-        match msg {
-            Msg::SystemDark(_) | Msg::Colors(_) => app.handle(msg),
-            other => early.push(other),
-        }
-    }
-    loop {
-        // What the colors' settings, or the terminal back in focus, ask: its colors (the
-        // answer comes as keys, then as `Msg::Colors`), the system's appearance.
-        let asks = std::mem::take(&mut app.asks);
-        if !fixed && asks.colors {
-            term::ask_again(&mut io::stdout());
-        }
-        if !fixed && asks.system {
-            look::ask_system(tx.clone());
-        }
-        // The colors the settings ask for (the window may have changed dark and light, or the
-        // signature color).
-        let look = (app.look, app.signature.clone(), app.setup);
-        if !fixed && shown.as_ref() != Some(&look) {
-            restyle(look.0, &look.1, &look.2);
-            shown = Some(look);
-        }
-        // The layout the settings or the palette ask for: the terminal switches on the spot.
-        switch_screen(screen, app, &mut cache)?;
-        match screen {
-            Screen::Full(terminal) => {
-                terminal.draw(|f| view::render(f, app, &mut cache))?;
-            }
-            Screen::Inline(inline) => {
-                let size = crossterm::terminal::size()?;
-                inline.draw(&mut io::stdout(), app, &mut cache, size, resized)?;
-                resized = false;
-            }
-        }
-        // What was just copied (a selection let go, the last reply): the system's clipboard, and
-        // the terminal's own.
-        if let Some(text) = app.take_copied(Instant::now()) {
-            term::copy(&mut io::stdout(), &text);
-            // Drawn again at once: the status line says it was copied.
-            continue;
-        }
-        if std::mem::take(&mut first) {
-            // A real screen drawn: a run on trial passes a few seconds later (`versions`).
-            alpaa_engine::versions::started();
-        }
-        for msg in early.drain(..) {
-            resized |= take(app, msg, front);
-        }
-        match rx.recv_timeout(app.next_tick(Instant::now())) {
-            Ok(msg) => resized |= take(app, msg, front),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Ok(()),
-        }
-        // What already came is taken before drawing again: a burst is one frame.
-        while !app.quit
-            && let Ok(msg) = rx.try_recv()
-        {
-            resized |= take(app, msg, front);
-        }
-        app.tick(Instant::now());
-        if app.quit {
-            return Ok(());
-        }
-    }
-}
-
-/// Puts the terminal in the layout asked (`inline`), if it is not in it: the foot taken off for
-/// the full screen, the alternate screen left for the scrollback (where the thread is written
-/// again).
-fn switch_screen(
-    screen: &mut Screen,
-    app: &mut App<FrontPort>,
-    cache: &mut view::Cache,
-) -> io::Result<()> {
-    let inline = app.layout.inline();
-    match screen {
-        Screen::Inline(now) if !inline => {
-            now.clear(&mut io::stdout())?;
-            match term::to_full() {
-                Ok(full) => {
-                    *screen = Screen::Full(full);
-                    *cache = view::Cache::default();
-                }
-                // No screen of its own to be had: the terminal stays in its scrollback, as it
-                // was (the foot drawn again at the next frame), and stops asking.
-                Err(e) => {
-                    tracing::warn!("the full screen could not be taken: {e}");
-                    app.layout.launched = Some(true);
-                    **now = Inline::new();
-                }
-            }
-        }
-        Screen::Full(_) if inline => {
-            term::to_inline();
-            *screen = Screen::Inline(Box::new(Inline::new()));
-            *cache = view::Cache::default();
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-/// The launch options: the layout asked for this run (None: as the settings say), or what to
-/// say for an option this version does not know.
-fn launch_options(args: impl Iterator<Item = String>) -> Result<Option<bool>, String> {
-    let mut layout = None;
-    for arg in args {
-        match arg.as_str() {
-            "--inline" | "-i" => layout = Some(true),
-            "--full-screen" | "--fullscreen" => layout = Some(false),
-            "--help" | "-h" => {
-                println!("{}", alpaa_tui::texts::usage_line());
-                std::process::exit(0);
-            }
-            other => {
-                let said = alpaa_tui::texts::unknown_option().replace("{arg}", other);
-                return Err(format!("{said}\n{}", alpaa_tui::texts::usage_line()));
-            }
-        }
-    }
-    Ok(layout)
-}
-
-/// Takes what came; answers whether the terminal said it changed size.
-fn take(app: &mut App<FrontPort>, msg: Msg, front: &Front) -> bool {
-    // Hosting from now on (at start, or a host gone): the checks are this process's.
-    let hosting = matches!(msg, Msg::Link(LinkState::Hosting));
-    let resized = matches!(msg, Msg::Term(crossterm::event::Event::Resize(..)));
-    app.handle(msg);
-    if hosting {
-        checks(front);
-    }
-    resized
-}
-
-/// While this process runs the engine, once the screen is up (its link comes after the first
-/// drawing): the accounts' sign-in and plan windows (a CLI each, never a model call), the API
-/// keys' model lists (a light request each), and a1pa's own Git Bash where the agents need one,
-/// as the window does.
-fn checks(front: &Front) {
-    if let Some(engine) = front.engine() {
-        engine.read_plans(connect::plan_reader());
-        // An API key's models, as its provider lists them (no model call, nothing billed).
-        engine.read_models(alpaa_engine::key_models::reader());
-        // A ChatGPT account's banked resets, spent on the user's gesture alone (Usage).
-        engine.spend_resets(connect::reset_spender());
-        engine.check_accounts();
-        engine.keep_git_bash();
-    }
-}
-
-/// Draws with the theme the settings ask for, on what was found of the terminal and the system,
-/// with their signature color.
-fn restyle(look: look::Look, signature: &Signature, setup: &Setup) {
-    theme::set(theme::choose(look, setup).signed(signature));
 }
 
 /// One screen as text: the engine's events of the first moments, then a drawing.

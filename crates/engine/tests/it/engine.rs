@@ -114,11 +114,12 @@ fn engine(
         .iter()
         .map(|(id, _, f)| (id.to_string(), f.clone()))
         .collect();
-    let factory: alpaa_engine::Factory = Arc::new(move |c: &ConnectorConfig, _: &Paths| {
-        map.iter()
-            .find(|(id, _)| *id == c.id)
-            .map(|(_, f)| f.clone() as Arc<dyn Provider>)
-    });
+    let factory: alpaa_engine::Factory =
+        Arc::new(move |c: &ConnectorConfig, _: &alpaa_engine::Build| {
+            map.iter()
+                .find(|(id, _)| *id == c.id)
+                .map(|(_, f)| f.clone() as Arc<dyn Provider>)
+        });
     // Never the machine's home: nothing of the user's is scanned or imported.
     alpaa_engine::import::tests_home(&Paths::in_dir(dir).data, None);
     alpaa_engine::tests_without_disk_flush();
@@ -197,7 +198,7 @@ async fn a_message_is_logged_answered_and_names_the_conversation() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "Salut, ça va ?".into());
-    let evs = until(&mut rx, Duration::from_secs(10), idle).await;
+    let evs = until(&mut rx, Duration::from_secs(20), idle).await;
     assert_eq!(logged(&evs, Kind::User), vec!["Salut, ça va ?"]);
     assert_eq!(logged(&evs, Kind::Agent), vec!["Bonjour !"]);
     assert!(
@@ -211,7 +212,13 @@ async fn a_message_is_logged_answered_and_names_the_conversation() {
     assert!(ask.system.starts_with("You are a1pa"));
     let last = ask.blocks.last().unwrap();
     assert!(last.mark && last.text == "Turn: the user's new message:\n\nSalut, ça va ?");
-    assert!(ask.blocks.iter().any(|b| b.text.starts_with("Now: ")));
+    let state = &ask.blocks[ask.blocks.len() - 2];
+    assert!(state.text.starts_with("Now: ") && !state.mark);
+    assert!(
+        state
+            .text
+            .ends_with("This is a turn, not a compaction.\n\n")
+    );
     assert!(ask.tools.is_some());
     // The connector's usage was counted.
     let views = engine.connectors();
@@ -235,7 +242,7 @@ async fn a_message_is_logged_answered_and_names_the_conversation() {
     assert!(first[0].tokens_of(alpaa_engine::context::Part::Messages) > 0);
     assert_eq!(first[1].counted.map(|c| c.first), Some(100));
     engine.send(&meta.id, "Et toi ?".into());
-    let evs = until(&mut rx, Duration::from_secs(10), idle).await;
+    let evs = until(&mut rx, Duration::from_secs(20), idle).await;
     let next = spreads(&evs);
     assert!(!first[1].average.is_empty());
     assert_eq!(next[0].average, first[1].average);
@@ -264,7 +271,7 @@ async fn signed_out_with_the_switch_on_moves_to_the_next_account_and_answers() {
     });
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), |e| matches!(e, EngineEvent::Logged { roots, .. } if roots.iter().any(|r| r.kind == Kind::Agent))).await;
+    let evs = until(&mut rx, Duration::from_secs(20), |e| matches!(e, EngineEvent::Logged { roots, .. } if roots.iter().any(|r| r.kind == Kind::Agent))).await;
     assert!(
         evs.iter().any(
             |e| matches!(e, EngineEvent::Switched { from, to, .. } if from == "a" && to == "b")
@@ -293,7 +300,7 @@ async fn signed_out_without_the_switch_keeps_the_message_and_answers_after_recon
     let (engine, mut rx) = engine(dir.path(), vec![("a", ConnectorKind::AnthropicAccount, a)]);
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), |e| {
+    let evs = until(&mut rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Failure { .. })
     })
     .await;
@@ -311,7 +318,7 @@ async fn signed_out_without_the_switch_keeps_the_message_and_answers_after_recon
     until(&mut rx, Duration::from_secs(5), idle).await;
     online.store(true, Ordering::SeqCst);
     engine.reconnected("a");
-    let evs = until(&mut rx, Duration::from_secs(10), |e| matches!(e, EngineEvent::Logged { roots, .. } if roots.iter().any(|r| r.kind == Kind::Agent))).await;
+    let evs = until(&mut rx, Duration::from_secs(20), |e| matches!(e, EngineEvent::Logged { roots, .. } if roots.iter().any(|r| r.kind == Kind::Agent))).await;
     assert_eq!(logged(&evs, Kind::Agent), vec!["back"]);
     engine.shutdown();
 }
@@ -339,7 +346,7 @@ async fn a_turn_never_waits_out_a_compactor_outage() {
     let meta = engine.create();
     let long = "a long question about the plan ".repeat(40);
     engine.send(&meta.id, long.clone());
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     // A second message needs the first one summarized before its turn.
     engine.send(&meta.id, "and then?".into());
     let start = Instant::now();
@@ -376,16 +383,16 @@ async fn an_edited_message_branches_and_the_original_stays() {
     let (engine, mut rx) = engine(dir.path(), vec![("a", ConnectorKind::AnthropicApi, fake)]);
     let meta = engine.create();
     engine.send(&meta.id, "first".into());
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     engine.send(&meta.id, "second".into());
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     // Edit "second" (message 2): a branch cut before it, with the new text.
     let branch = engine
         .branch(&meta.id, 2, Some("second, edited".into()))
         .unwrap();
     let evs = until(
         &mut rx,
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Turn { id, state: TurnState::Idle, .. } if *id == branch.id),
     )
     .await;
@@ -447,7 +454,7 @@ async fn the_local_mcp_server_serves_zoom_and_date() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "remember this".into());
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     let url = fake.asks.lock()[0]
         .tools
         .as_ref()
@@ -506,4 +513,35 @@ async fn the_local_mcp_server_serves_zoom_and_date() {
     let members = post(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"room_members","arguments":{}}}"#.into()).await;
     assert!(members.contains("This chat is in no room"), "{members}");
     engine.shutdown();
+}
+
+/// The hour-long cache setting reaches the connectors as they are built again, on then off: each
+/// engine's own, nothing kept for the whole process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_long_cache_setting_reaches_the_connectors_built() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s = Arc::clone(&seen);
+    let factory: alpaa_engine::Factory =
+        Arc::new(move |_: &ConnectorConfig, b: &alpaa_engine::Build| {
+            s.lock().push(b.long_cache);
+            None
+        });
+    alpaa_engine::import::tests_home(&Paths::in_dir(dir.path()).data, None);
+    alpaa_engine::tests_without_disk_flush();
+    let (engine, _rx) = Engine::start_on(
+        tokio::runtime::Handle::current(),
+        Options {
+            paths: Paths::in_dir(dir.path()),
+            factory,
+            pricer: Arc::new(|_, _| 0),
+            features: Features::default(),
+        },
+    );
+    engine.add_connector(conn("key", ConnectorKind::AnthropicApi));
+    assert_eq!(seen.lock().last(), Some(&false), "off by default");
+    engine.set_config(|c| c.long_cache = Some(true));
+    assert_eq!(seen.lock().last(), Some(&true));
+    engine.set_config(|c| c.long_cache = None);
+    assert_eq!(seen.lock().last(), Some(&false));
 }

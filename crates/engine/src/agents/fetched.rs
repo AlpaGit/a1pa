@@ -287,19 +287,30 @@ mod tests {
                 .find(|v| v.config.id == "antigravity")
                 .unwrap()
         };
-        let mut until = async |done: &dyn Fn() -> bool| {
+        // 20 s at most in all: other events keep coming meanwhile.
+        let mut until = async |what: &str, done: &dyn Fn() -> bool| {
+            let end = tokio::time::Instant::now() + Duration::from_secs(20);
             while !done() {
-                let next = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await;
-                assert!(matches!(next, Ok(Some(_))), "the engine went quiet");
+                match tokio::time::timeout_at(end, rx.recv()).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => panic!("the engine stopped before: {what}"),
+                    Err(_) => panic!("never came: {what}"),
+                }
             }
         };
-        until(&|| view().listing == Some(Listing::Missing)).await;
+        until("the program said missing", &|| {
+            view().listing == Some(Listing::Missing)
+        })
+        .await;
         let rows = list(&[view()], &Machine::default());
         let row = rows.iter().find(|r| r.set_up()).unwrap();
         assert_eq!(row.action, Some(Action::InstallAgent("antigravity".into())));
 
         engine.install_agent("antigravity");
-        until(&|| view().config.agent.unwrap().registry.is_some()).await;
+        until("the program fetched", &|| {
+            view().config.agent.unwrap().registry.is_some()
+        })
+        .await;
         let a = view().config.agent.unwrap();
         let at = registry::home(
             &engine.paths().data,

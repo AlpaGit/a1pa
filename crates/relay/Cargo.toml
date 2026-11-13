@@ -52,6 +52,11 @@ x25519-dalek = { version = "2", default-features = false, features = ["static_se
 # Wipes derived keys from memory when dropped. Already in the workspace.
 zeroize = "1"
 
+[dev-dependencies]
+# The tests' folders, named for their process and swept once it ends (AGENTS.md §9): a crate of
+# the tests alone (crates/testdir), never of the relay.
+tempfile = { package = "testdir", path = "../testdir" }
+
 [features]
 default = ["tls"]
 # wss:// in the clients. The relay binary is built without it (no C compiler needed, no ring).

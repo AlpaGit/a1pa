@@ -1,13 +1,15 @@
 // The Usage and Analytics pages on the phone, in one sheet from the list's header: what each
 // account and key has left (its windows, its next reset, a key's spending), a ChatGPT account's
-// banked resets ("Use a reset": a 5 s countdown with "Undo" first, never spent on its own), then
-// the year's days, darker with use, where the agents' time went, and the conversations that used
-// the most or built and tested longest, each with its agents' time as a small bar (a tap opens
-// one). Read from the PC's engine: nothing is computed here but the drawing.
+// banked resets ("Use a reset": a 5 s countdown with "Undo" first, never spent on its own), the
+// ready-made agents (the phone's part of the settings, `ready.js`), then the year's days, darker with
+// use, where the agents' time went, and the conversations that used the most or built and tested
+// longest, each with its agents' time as a small bar (a tap opens one). Read from the PC's
+// engine: nothing is computed here but the drawing.
 
-import { el, fill, t, duration, dollars, language, modelLabel, tokens } from "./ui.js";
+import { el, fill, t, count, duration, dollars, language, modelLabel, tokens } from "./ui.js";
 import { S, call } from "./state.js";
 import { openSheet, closeSheet, toast } from "./sheet.js";
+import { readyBlock } from "./ready.js";
 
 const DAY = 86400000;
 
@@ -231,6 +233,29 @@ function periodTime(a) {
   return el("div.usage-period", null, title, partsBar(time, 1), rows);
 }
 
+/** The reviews a1pa started in the period (`tally::Reviews`): those started, their findings, those
+ *  an answer addressed by changing files; nothing for a period without any. It ends the sheet: the
+ *  ranking above it never moves when it comes or goes. */
+function periodReviews(a) {
+  const r = a.reviews;
+  if (!r || (!r.started && !r.findings && !r.addressed)) return null;
+  const row = (name, n, about) =>
+    el(
+      "p.usage-line",
+      null,
+      el("span", null, t("analytics." + name), about ? el("span.faint", { text: " " + t("analytics." + about) }) : null),
+      el("span.faint", { text: count(n) }),
+    );
+  return el(
+    "div.usage-period",
+    null,
+    el("p.faint", { text: t("analytics.reviews_title") }),
+    row("reviews_started", r.started),
+    row("reviews_findings", r.findings),
+    row("reviews_addressed", r.addressed, "reviews_addressed_about"),
+  );
+}
+
 /** The conversations that used the most, or that built and tested longest; a tap opens one,
  *  and each has its agents' time under its title (said in its name for a screen reader). */
 function ranking(a, onOpen) {
@@ -257,13 +282,16 @@ function ranking(a, onOpen) {
   });
 }
 
-/** Opens the sheet: Usage first, then the Analytics once the PC answers. */
-export function openUsage(onOpen) {
+/** Opens the sheet: Usage first, then the Analytics once the PC answers; `atAgents`: on the
+ *  ready-made agents (back from one of theirs). */
+export function openUsage(onOpen, atAgents = false) {
   const now = Date.now();
   const views = (S.connectors || []).filter((v) => v.config.kind !== "demo" && v.config.kind !== "agent");
   const usage = views.length ? views.map((v) => connectorBlock(v, now)) : [el("p.faint", { text: t("usage.empty") })];
   const analytics = el("div.analytics", null, el("p.faint", { text: t("analytics.reading") }));
-  openSheet(t("usage.title"), el("div.usage", null, usage, el("h3.usage-title", { text: t("analytics.title") }), analytics));
+  const agents = readyBlock(() => openUsage(onOpen, true));
+  openSheet(t("usage.title"), el("div.usage", null, usage, agents, el("h3.usage-title", { text: t("analytics.title") }), analytics));
+  if (atAgents) agents.scrollIntoView({ block: "center" });
   call("read_usage", {});
   const today = Math.floor((now - new Date().getTimezoneOffset() * 60000) / DAY);
   // The answer to the order asked last only: an earlier one, late, is dropped.
@@ -296,6 +324,7 @@ export function openUsage(onOpen) {
         periodTime(a),
         head,
         ranking(a, onOpen),
+        periodReviews(a),
       );
     });
   };

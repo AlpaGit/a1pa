@@ -97,6 +97,7 @@ impl WorklistPanel {
                 })
                 .into()
         };
+        // Allocated: each entry's label, once per opening.
         out.push(choice(
             MenuKind::Parallel,
             said::parallel().replace("{n}", &list.parallel.to_string()),
@@ -108,7 +109,10 @@ impl WorklistPanel {
                 (false, said::executor(), &list.executor),
                 (true, said::reviewer(), &list.reviewer),
             ] {
-                let name = now.as_deref().unwrap_or(said::profile_default());
+                let name = now.as_deref().unwrap_or(match reviewer {
+                    true => said::reviewer_default(),
+                    false => said::profile_default(),
+                });
                 let label = said::profile_line()
                     .replace("{head}", head)
                     .replace("{name}", name);
@@ -116,7 +120,9 @@ impl WorklistPanel {
             }
         }
         out.push(MenuEntry::Separator);
-        Self::more_actions(weak, list, &mut out);
+        // Copied: the conversation shown, out of the model's borrow.
+        let current = self.model.read(cx).current.clone();
+        Self::more_actions(weak, list, current.as_deref(), &mut out);
         out
     }
 
@@ -129,7 +135,8 @@ impl WorklistPanel {
         let parallel = list.parallel;
         // Allocated: the items, once per opening.
         let mut out: Vec<MenuEntry> = Vec::new();
-        for n in 1..=4u8 {
+        for n in 1..=alpaa_engine::worklists::PARALLEL_MOST {
+            // Shared: each item's handler reaches the panel; its label allocated once per opening.
             let weak = weak.clone();
             out.push(
                 MenuItem::new(said::parallel().replace("{n}", &n.to_string()))
@@ -191,9 +198,12 @@ impl WorklistPanel {
                 // Copied: each item keeps the choice it makes.
                 let (weak, chosen) = (weak.clone(), name.cloned());
                 // Allocated: the item's label, once per opening (its head is the menu's).
-                let label = name
-                    .map_or(said::profile_default(), String::as_str)
-                    .to_string();
+                let none = match reviewer {
+                    true => said::reviewer_default(),
+                    false => said::profile_default(),
+                };
+                let label = name.map_or(none, String::as_str).to_string();
+                // Copied: the item writes the other choice back as it is, and its undo both.
                 let (executor, reviewer_now) = (list.executor.clone(), list.reviewer.clone());
                 out.push(
                     MenuItem::new(label)
@@ -237,10 +247,16 @@ impl WorklistPanel {
     fn more_actions(
         weak: gpui::WeakEntity<Self>,
         list: &alpaa_engine::worklists::List,
+        current: Option<&str>,
         out: &mut Vec<MenuEntry>,
     ) {
-        // The conversation that coordinates it, one click away.
-        if let Some(c) = list.coordinator.clone() {
+        // The conversation that coordinates it, one click away (not when it is the one shown:
+        // there is nowhere to go). Copied: the item keeps the id it opens.
+        if let Some(c) = list
+            .coordinator
+            .clone()
+            .filter(|c| Some(c.as_str()) != current)
+        {
             let open = weak.clone();
             out.push(
                 MenuItem::new(said::open_coordinator())
@@ -374,6 +390,21 @@ impl WorklistPanel {
                 this.set_state(n, State::Done, said::changed(), cx)
             });
         }
+        // Its review stopped before it ended: asked again, while its holder is there to read.
+        let holder_alive = item.holder.as_deref().is_some_and(|h| {
+            self.model
+                .read(cx)
+                .meta(h)
+                .is_some_and(|m| m.trashed.is_none())
+        });
+        if item.state == State::Done
+            && item.review == alpaa_engine::worklists::Phase::Stopped
+            && holder_alive
+        {
+            item_entry(said::review_again(), IconName::Eye, |this, n, _, cx| {
+                this.review_again(n, cx)
+            });
+        }
         if item.state != State::Verified {
             item_entry(
                 said::mark_verified(),
@@ -441,19 +472,7 @@ impl WorklistPanel {
         // Owned: the dialog and the write outlive the model's borrow. Without a project, the
         // system's dialog opens where it opens.
         let dir = list.project.clone().unwrap_or_default();
-        // The title as a file's name: what a name can't hold, a space.
-        let name: String = list
-            .title
-            .trim()
-            .chars()
-            .map(|c| match c {
-                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => ' ',
-                c if c.is_control() => ' ',
-                c => c,
-            })
-            .collect();
-        // Allocated: the file's name, once per export.
-        let name = format!("{}.md", name.trim());
+        let name = alpaa_engine::worklists::markdown::file_name(list);
         let picked = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = picked.await else {

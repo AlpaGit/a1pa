@@ -390,5 +390,41 @@ fn main() -> std::io::Result<()> {
         pct(&mut node_reads, 0.5),
         pct(&mut node_reads, 0.99)
     );
+    subagents(&msgs)
+}
+
+/// The CLIs' own subagents' threads (`store::agents`, docs/STORAGE.md §8): the corpus's first
+/// messages cut into threads of 20 entries, each kept as one file, against the same entries as
+/// JSONL lines (the shape a CLI's own transcript has).
+fn subagents(msgs: &[MsgRecord]) -> std::io::Result<()> {
+    use alpaa_memory::store::agents::{self, Ending, Head};
+    let (mut ours, mut jsonl, mut entries) = (0u64, 0u64, 0u64);
+    let threads = msgs.iter().take(4_000).collect::<Vec<_>>();
+    for chunk in threads.chunks(20) {
+        // The thread as the engine holds it, once per file.
+        let head = Head {
+            started: chunk[0].date,
+            ended: chunk[chunk.len() - 1].date,
+            ending: Ending::Done,
+            what: "Find the parser".into(),
+            kind: "general-purpose".into(),
+            cli: "Claude Code".into(),
+        };
+        let thread = chunk.iter().map(|m| (m.kind, m.date, m.text.as_str()));
+        ours += agents::encode(&head, thread)?.len() as u64;
+        for e in chunk {
+            let line = serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": e.text}]}, "timestamp": e.date});
+            jsonl += line.to_string().len() as u64 + 1;
+        }
+        entries += chunk.len() as u64;
+    }
+    println!(
+        "\nsubagents: {} threads of 20 entries, {} B = {:.1} bytes per entry ({:.1} % of {} B as JSONL)",
+        threads.len().div_ceil(20),
+        ours,
+        ours as f64 / entries.max(1) as f64,
+        ours as f64 * 100.0 / jsonl.max(1) as f64,
+        jsonl
+    );
     Ok(())
 }

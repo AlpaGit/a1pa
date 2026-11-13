@@ -8,7 +8,7 @@ use alpaa_ui::{ActiveTheme, MenuEntry, MenuItem};
 use gpui::Context;
 
 use super::GitPanel;
-use super::rows::{counts, counts_row, folder_name};
+use super::rows::{counts, counts_row};
 use crate::model::FolderPick;
 use crate::strings as s;
 
@@ -64,8 +64,8 @@ impl GitPanel {
                 }
                 None => (String::new(), Vec::new()),
             };
-            let mut item =
-                MenuItem::new(folder_name(&folder)).checked(shown.as_ref() == Some(&folder));
+            let mut item = MenuItem::new(m.folder_shown_name(&folder))
+                .checked(shown.as_ref() == Some(&folder));
             if !detail.is_empty() {
                 item = item.detail(detail);
             }
@@ -102,6 +102,11 @@ impl GitPanel {
                     .into(),
             );
         }
+        // The sync after each commit, on or off in the folder's repository.
+        out.extend(self.sync_entry(cx));
+        let m = self.model.read(cx);
+        // Cloned: the rules' line below holds the panel too (a weak handle).
+        let weak_rules = weak.clone();
         // The folders' instructions optimized, as the folder chip's menu offers it (`optimize`):
         // what the conversation shown holds, its largest file's weight beside; not in a work's
         // own conversation, whose palette puts its files back.
@@ -121,6 +126,40 @@ impl GitPanel {
                             this.model.update(cx, |m, cx| m.optimize(None, cx));
                         })
                         .ok();
+                    })
+                    .into(),
+            );
+        }
+        // The rules the folder shown keeps in one tool only, that its shared file does not say
+        // yet: every one added at once (`tool_rules`). Copied: the line keeps the rules it adds.
+        let rules: Vec<alpaa_engine::tool_rules::ToolRule> = m
+            .instructions()
+            .map(|i| {
+                i.rules
+                    .iter()
+                    .filter(|r| shown.as_ref().is_none_or(|f| r.folder == *f))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !rules.is_empty() {
+            use alpaa_engine::tool_rules::said;
+            let label = match rules.as_slice() {
+                [one] => said::add_one(one),
+                _ => said::add_all(rules.len()),
+            };
+            let panel = weak_rules;
+            out.push(
+                MenuItem::new(label)
+                    .icon(alpaa_ui::IconName::FileText)
+                    .on_select(move |_, cx| {
+                        // Copied: the menu may live past one choice.
+                        let rules = rules.clone();
+                        panel
+                            .update(cx, |this, cx| {
+                                this.model.update(cx, |m, cx| m.add_tool_rules(rules, cx));
+                            })
+                            .ok();
                     })
                     .into(),
             );

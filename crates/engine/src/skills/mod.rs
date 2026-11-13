@@ -62,18 +62,42 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     // Where the `ask` tool is (`questions`): decisions as cards, never as a list in a reply.
     ("decisions", include_str!("../../skills/decisions.md")),
     // Orchestration, by the conversation tools (`subchats`): offered everywhere. Each reads the
-    // user's presets and their notes in `list_models`.
+    // ready-made agents and the user's presets, with their notes, in `list_models`.
     ("handoff", include_str!("../../skills/handoff.md")),
     (
         "second-opinion",
         include_str!("../../skills/second-opinion.md"),
     ),
     ("committee", include_str!("../../skills/committee.md")),
+    // Where nothing is in production yet (`Cutover`): the project's, or the feature's.
+    ("hardcutover", include_str!("../../skills/hardcutover.md")),
+    (
+        "hardcutover-feature",
+        include_str!("../../skills/hardcutover-feature.md"),
+    ),
 ];
 
 /// The built-in skill of the adversarial review: its state is the review's (`Situation::review`),
 /// set where the review is, never by a mode of its own.
 pub const REVIEW: &str = "adversarial-review";
+
+/// The built-in skills of a hard cutover: their state is what the user said of the project and
+/// of the conversation (`Situation::cutover`), never a mode of their own.
+pub const CUTOVER: &str = "hardcutover";
+pub const CUTOVER_FEATURE: &str = "hardcutover-feature";
+
+/// Where nothing is in production yet, as the user said it (`cutover::of`).
+// Copy: a tag, read by value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cutover {
+    /// Everything keeps its compatibility (the project in production, the conversation as it).
+    #[default]
+    None,
+    /// The project is in development: every change is a hard cutover.
+    Project,
+    /// The project is in production, the conversation's feature is not yet.
+    Feature,
+}
 
 /// How the user wants a skill. Copied: a tag.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,6 +274,8 @@ pub struct Situation<'a> {
     pub review: bool,
     /// Its turns take the `ask` tool (`questions`): the condition of `decisions`.
     pub asks: bool,
+    /// What is in production, as the user said it: the condition of the hard cutover's skills.
+    pub cutover: Cutover,
     /// What each of its folders holds, as known (`facts`).
     pub facts: &'a [Arc<Facts>],
 }
@@ -275,6 +301,20 @@ pub fn state(skill: &Skill, mode: Mode, s: &Situation) -> (State, Option<Reason>
     // an agent that changes files and runs actions: a1pa's own turns do neither.
     if skill.name == REVIEW && !skill.own() {
         return match s.review && s.coding {
+            true => (State::Present, None),
+            false => (State::Absent, None),
+        };
+    }
+    // The hard cutover's follow what the user said of the project and the conversation alone.
+    let cut = match skill.name.as_str() {
+        CUTOVER => Some(Cutover::Project),
+        CUTOVER_FEATURE => Some(Cutover::Feature),
+        _ => None,
+    };
+    // A user's own text under one of these names keeps their condition: it changes the words,
+    // not when they apply.
+    if let Some(cut) = cut {
+        return match s.cutover == cut {
             true => (State::Present, None),
             false => (State::Absent, None),
         };

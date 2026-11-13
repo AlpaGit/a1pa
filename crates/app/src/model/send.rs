@@ -36,13 +36,25 @@ impl Model {
             Some(id) => id,
             None => self.new_conversation(cx),
         };
+        // A card waiting on the user that took no keystroke for 1.5 s takes it as their answer
+        // (named to the engine): it goes now. One that takes no message yet (it came, or the
+        // user typed, in the last 1.5 s) stays, the message behind it in the queue.
+        let cards = self.cards_for(&id);
+        self.send_with(id, text, also, cards, cx);
+    }
+
+    /// `send_to`, the cards it answers decided (`cards_for`).
+    fn send_with(
+        &mut self,
+        id: String,
+        text: String,
+        also: Vec<alpaa_core::Pick>,
+        cards: Vec<String>,
+        cx: &mut Context<Model>,
+    ) {
         // During a turn it waits in the queue, shown above the composer: the reader stays where
         // they read, and it comes into view when it leaves (if they read the end then).
-        // A card waiting on the user takes it as their answer instead: it goes now.
-        let queued = self
-            .threads
-            .get(&id)
-            .is_some_and(|t| t.running() && !t.asks.take_message());
+        let queued = cards.is_empty() && self.threads.get(&id).is_some_and(|t| t.running());
         if let Some(t) = self.threads.get_mut(&id) {
             t.failure = None;
         }
@@ -56,7 +68,11 @@ impl Model {
         // Written in: read, whatever mark the user put on it by hand.
         self.seen.clear(&id);
         let out = self.take_files(&id, text);
-        self.engine.send_to_models(&id, out, also, false);
+        let going = match cards.is_empty() {
+            true => alpaa_engine::Going::Send,
+            false => alpaa_engine::Going::Answer(cards),
+        };
+        self.engine.send_to_models(&id, out, also, going);
         cx.notify();
     }
 
@@ -79,6 +95,8 @@ impl Model {
         if self.forge_said.as_ref().is_some_and(|(c, _)| c == id) {
             self.forge_said = None;
         }
+        self.copy_said.remove(id);
+        self.sync_said.remove(id);
         let files = self
             .list
             .iter_mut()
@@ -111,6 +129,14 @@ impl Model {
             Some(id) => id,
             None => self.new_conversation(cx),
         };
+        // A card that takes it answers it, as Enter does; one that takes no message yet stays,
+        // the message in the queue behind it (sent now, it would ride along with an Enter that
+        // was not its answer).
+        let cards = self.cards_for(&id);
+        if !cards.is_empty() || self.threads.get(&id).is_some_and(|t| t.asks.waits()) {
+            self.send_with(id, text, also, cards, cx);
+            return;
+        }
         if let Some(t) = self.threads.get_mut(&id) {
             t.failure = None;
         }
@@ -119,7 +145,8 @@ impl Model {
         // Copied: the set keeps the conversation's id past the send.
         self.sent_here.insert(id.clone());
         let out = self.take_files(&id, text);
-        self.engine.send_to_models(&id, out, also, true);
+        self.engine
+            .send_to_models(&id, out, also, alpaa_engine::Going::Now);
         cx.notify();
     }
 

@@ -28,6 +28,7 @@ mod cli;
 mod fetch;
 mod flight;
 mod gate;
+pub mod image_gen;
 mod images;
 mod limits;
 mod listed;
@@ -58,6 +59,7 @@ pub use cli::offer::{Offer, OfferedCommand, OfferedModel, OfferedSpeed};
 pub use cli::plan::PlanLimits;
 pub use cli::{
     AccountStatus, CliConfig, HOOK_ARG, HOOK_DIR, INSIDE, LoginCommand, OUTSIDE, Shell as CliShell,
+    plain_output, scratch_settled, tidy_scratch,
 };
 pub use fetch::{fetch, fetch_each};
 pub use flight::{Flight, Flights, Prefix, WAIT as FLIGHT_WAIT};
@@ -67,11 +69,13 @@ pub use models::{ANTHROPIC, CLAUDE_CODE, CODEX, EFFORTS, Model, OPENAI};
 pub use openai::OpenAiApi;
 pub use opencode::{OpenCodeAgent, read_opencode};
 pub use pi::{PiAgent, read_pi};
+pub use platform::machine;
 pub use platform::program as find_program;
 pub use platform::{
-    env_var, guard_process, login_env, release_process, set_login_env, vars_os as env_vars,
+    GUARD_ARG, add_deep_root, deep_env, end_tree, env_var, guard_process, guard_watchdog,
+    login_env, release_process, serve_guard, set_login_env, vars_os as env_vars,
 };
-pub use price::{Rate, cost, rate, speed_times};
+pub use price::{Rate, cost, rate, searches_cost, speed_times};
 pub use server::{
     CacheStyle, KeyCheck, ListedModel, Protocol, ServerApi, ServerConfig, ServerModel,
     UNKNOWN_CONTEXT, check_key, list_models,
@@ -85,6 +89,9 @@ pub struct ApiConfig {
     /// The API's root, up to and including its version (`https://api.anthropic.com/v1`);
     /// `None`: the provider's own. Lets a compatible endpoint, or a test server, stand in.
     pub base_url: Option<String>,
+    /// The cache kept longer where the provider offers it, at a dearer write (docs/CONNECTORS.md
+    /// §6.20): an hour on Anthropic's API, twelve hours on OpenAI's. Off by default.
+    pub long_cache: bool,
 }
 
 impl ApiConfig {
@@ -92,11 +99,17 @@ impl ApiConfig {
         ApiConfig {
             key: key.into(),
             base_url: None,
+            long_cache: false,
         }
     }
 
     pub fn with_base_url(mut self, url: impl Into<String>) -> ApiConfig {
         self.base_url = Some(url.into());
+        self
+    }
+
+    pub fn with_long_cache(mut self, long: bool) -> ApiConfig {
+        self.long_cache = long;
         self
     }
 }
@@ -107,6 +120,7 @@ impl std::fmt::Debug for ApiConfig {
         f.debug_struct("ApiConfig")
             .field("key", &"<hidden>")
             .field("base_url", &self.base_url)
+            .field("long_cache", &self.long_cache)
             .finish()
     }
 }

@@ -219,16 +219,19 @@ fn letting_the_model_go_while_it_hears_waits_for_the_answer() {
     let (go, wait) = mpsc::channel();
     let w = Arc::new(worker(&seen, Arc::new(Mutex::new(Some((inside, wait))))));
     let file = Path::new("slow.gguf");
-    let hearing = {
+    // Its answer, from the thread that hears: awaited 20 s at most, never joined for ever.
+    let (heard, hearing) = mpsc::channel();
+    {
         let w = Arc::clone(&w);
-        std::thread::spawn(move || w.hear(file, &[0.5], &none()))
-    };
-    entered.recv().unwrap();
+        std::thread::spawn(move || heard.send(w.hear(file, &[0.5], &none())));
+    }
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
     // Asked while it hears: nothing ends yet, and the caller is not held.
     w.unload(Some(file));
     assert_eq!(seen.ends.load(Ordering::SeqCst), 0);
     go.send(()).unwrap();
-    assert!(hearing.join().unwrap().is_ok());
+    let answer = hearing.recv_timeout(Duration::from_secs(20));
+    assert!(answer.expect("the answer in time").is_ok());
     // Answered, then let go.
     assert_eq!(seen.ends.load(Ordering::SeqCst), 1);
 }
@@ -240,16 +243,22 @@ fn a_transcription_abandoned_or_too_long_ends_its_worker_and_is_not_asked_again(
     let (inside, entered) = mpsc::channel();
     let (_go, wait) = mpsc::channel::<()>();
     let w = Arc::new(worker(&seen, Arc::new(Mutex::new(Some((inside, wait))))));
-    let hearing = {
+    // As above: its answer awaited 20 s at most.
+    let (heard, hearing) = mpsc::channel();
+    {
         let w = Arc::clone(&w);
-        std::thread::spawn(move || w.hear(Path::new("slow.gguf"), &[0.5], &ticket(7)))
-    };
-    entered.recv().unwrap();
+        std::thread::spawn(move || heard.send(w.hear(Path::new("slow.gguf"), &[0.5], &ticket(7))));
+    }
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
     // Another dictation abandoned: this one goes on.
     w.interrupt(8);
     assert_eq!(seen.ends.load(Ordering::SeqCst), 0);
     w.interrupt(7);
-    assert_eq!(hearing.join().unwrap(), Err(Fault::Stopped));
+    assert_eq!(
+        hearing.recv_timeout(Duration::from_secs(20)),
+        Ok(Err(Fault::Stopped)),
+        "stopped in time"
+    );
     assert_eq!(*seen.starts.lock(), [false], "not asked again");
     assert_eq!(seen.ends.load(Ordering::SeqCst), 1);
     // The dictation abandoned before its turn asks nothing at all.

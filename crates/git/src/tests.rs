@@ -373,25 +373,27 @@ fn state() -> Status {
     Status {
         root: PathBuf::from("."),
         head: Head::Branch("main".into()),
+        oid: None,
         upstream: Some("origin/main".into()),
         ahead: 0,
         behind: 0,
-        changes: Vec::new(),
-        branches: Vec::new(),
+        changes: Box::default(),
+        branches: Box::default(),
         remote: true,
         operation: None,
+        integrable: 0,
     }
 }
 
-fn changed(kind: ChangeKind) -> Vec<Change> {
-    vec![Change {
+fn changed(kind: ChangeKind) -> Box<[Change]> {
+    Box::new([Change {
         path: "a.txt".into(),
         kind,
         staged: false,
         added: None,
         removed: None,
         from: None,
-    }]
+    }])
 }
 
 /// The main action, state by state, and what stays at hand beside it.
@@ -467,6 +469,25 @@ fn the_main_action_follows_the_repository() {
         }),
         (None, vec![])
     );
+    // A working copy's committed work: integrated, publishing beside it; with changes, the
+    // commit first.
+    assert_eq!(
+        with(&|s| {
+            s.upstream = None;
+            s.integrable = 2;
+        }),
+        (Some(Integrate), vec![Pull, Publish, Integrate])
+    );
+    assert_eq!(
+        with(&|s| {
+            s.remote = false;
+            s.upstream = None;
+            s.changes = changed(ChangeKind::Modified);
+            s.integrable = 2;
+        }),
+        (Some(Commit), vec![Commit])
+    );
+
     // A detached HEAD commits, but has no branch to push or pull.
     assert_eq!(
         with(&|s| {
@@ -527,7 +548,7 @@ pub(super) async fn with_remote(dir: &Path) -> Option<(PathBuf, PathBuf)> {
 
 /// The same once `main` went to the remote and follows it: the setup of a test about what comes
 /// after (a first push of our own is what `tests_push` looks at).
-async fn published(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(super) async fn published(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     let f = fixtures()?;
     f.published.put(dir, dir);
     Some((dir.join("work"), dir.join("remote.git")))
@@ -542,7 +563,7 @@ pub(super) async fn clone(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Someone else's commit of `file`, pushed from their clone with plain git.
-async fn push_from(other: &Path, file: &str) {
+pub(super) async fn push_from(other: &Path, file: &str) {
     std::fs::write(other.join(file), "theirs\n").expect("write");
     for args in [
         &["add", "--all"][..],

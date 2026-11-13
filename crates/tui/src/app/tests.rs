@@ -37,8 +37,12 @@ pub struct FakePort {
     pub links: Cell<Option<bool>>,
     /// The user's presets, as the settings say them.
     pub presets: RefCell<Vec<alpaa_engine::presets::Preset>>,
+    /// What the user changed of the ready-made agents, as the settings say it.
+    pub agents: RefCell<Vec<alpaa_engine::ready::Changed>>,
     /// What the settings say of the threads' turns.
     pub thread_view: Cell<alpaa_engine::fold::ThreadView>,
+    /// What the settings say of the notifications.
+    pub notifications: Cell<bool>,
 }
 
 impl FakePort {
@@ -60,6 +64,9 @@ impl FakePort {
 }
 
 impl Port for FakePort {
+    fn notifications(&self) -> bool {
+        self.notifications.get()
+    }
     fn dictation(&self) -> Option<&alpaa_engine::dictation::Dictation> {
         self.dictation.as_ref()
     }
@@ -124,11 +131,21 @@ impl Port for FakePort {
     fn send(&self, id: &str, text: String, files: Vec<Attachment>) {
         self.log(format!("send {id} {text}{}", names(&files)));
     }
+    fn send_answer(&self, id: &str, text: String, files: Vec<Attachment>, cards: Vec<String>) {
+        self.log(format!(
+            "send_answer {id} {text}{} {}",
+            names(&files),
+            cards.join(",")
+        ));
+    }
     fn send_now(&self, id: &str, text: String, files: Vec<Attachment>) {
         self.log(format!("send_now {id} {text}{}", names(&files)));
     }
-    fn run_plan(&self, id: &str) {
-        self.log(format!("run_plan {id}"));
+    fn run_plan(&self, id: &str, words: &str, mode: Option<alpaa_core::Mode>) {
+        self.log(match mode {
+            None => format!("run_plan {id} {words}"),
+            Some(m) => format!("run_plan {id} {words} in {m:?}"),
+        });
     }
     fn join(&self, id: &str, clips: Vec<alpaa_engine::clip::Clip>) {
         self.log(format!("join {id} {clips:?}"));
@@ -222,14 +239,52 @@ impl Port for FakePort {
     fn model_order(&self) -> alpaa_engine::config::Config {
         alpaa_engine::config::Config {
             presets: self.presets.borrow().clone(),
+            agents: self.agents.borrow().clone(),
+            default_pick: self.pick.clone(),
             ..Default::default()
         }
+    }
+    fn set_ready_agent(
+        &self,
+        changed: alpaa_engine::ready::Changed,
+    ) -> Option<alpaa_engine::ready::Changed> {
+        self.log(format!(
+            "ready {} {:?} {:?} {:?} {:?} {:?} {}",
+            changed.name,
+            changed.connector,
+            changed.model,
+            changed.effort,
+            changed.mode,
+            changed.when,
+            changed.hidden
+        ));
+        let mut list = self.agents.borrow_mut();
+        let at = list.iter().position(|c| c.name == changed.name);
+        let was = at.map(|at| list.remove(at));
+        if !changed.is_default() {
+            let place = at.unwrap_or(list.len());
+            list.insert(place, changed);
+        }
+        was
     }
     fn apply_preset(&self, id: Option<&str>, name: &str) {
         self.log(format!("preset {id:?} {name}"));
     }
     fn save_preset(&self, id: Option<&str>) {
         self.log(format!("save preset {id:?}"));
+    }
+    fn edit_preset(&self, name: &str, new_name: String, when: String) {
+        self.log(format!("edit preset {name} {new_name} {when}"));
+        alpaa_engine::presets::rename(&mut self.presets.borrow_mut(), name, &new_name, &when);
+    }
+    fn remove_preset(&self, name: &str) -> Option<(usize, alpaa_engine::presets::Preset)> {
+        self.log(format!("remove preset {name}"));
+        let mut list = self.presets.borrow_mut();
+        let at = list.iter().position(|p| p.name == name)?;
+        Some((at, list.remove(at)))
+    }
+    fn put_preset(&self, at: usize, preset: alpaa_engine::presets::Preset) {
+        self.log(format!("put preset {at} {}", preset.name));
     }
     fn registry(&self) {
         self.log("registry".into());
@@ -282,6 +337,21 @@ impl Port for FakePort {
     fn auto_answers(&self) -> bool {
         false
     }
+    fn tidy_copies(&self) -> bool {
+        false
+    }
+    fn set_tidy_copies(&self, on: bool) {
+        self.log(format!("tidy_copies {on}"));
+    }
+    fn data(&self) -> &std::path::Path {
+        std::path::Path::new("D:/a1pa")
+    }
+    fn long_cache(&self) -> bool {
+        false
+    }
+    fn set_long_cache(&self, on: bool) {
+        self.log(format!("long_cache {on}"));
+    }
     fn default_mode(&self) -> alpaa_core::Mode {
         alpaa_core::Mode::Full
     }
@@ -300,8 +370,14 @@ impl Port for FakePort {
     fn set_review_everywhere(&self, on: bool) {
         self.log(format!("review {on}"));
     }
+    fn set_unreleased(&self, id: &str, on: bool) {
+        self.log(format!("set_unreleased {id} {on}"));
+    }
     fn set_review(&self, id: &str, on: Option<bool>) {
         self.log(format!("review {id} {on:?}"));
+    }
+    fn set_web(&self, id: &str, on: Option<bool>) {
+        self.log(format!("web {id} {on:?}"));
     }
     fn look(&self) -> crate::look::Look {
         self.look.get()
@@ -345,6 +421,12 @@ impl Port for FakePort {
     fn used(&self, id: &str) {
         self.log(format!("used {id}"));
     }
+    fn cli_agents(&self, id: &str) {
+        self.log(format!("cli agents {id}"));
+    }
+    fn cli_agent(&self, id: &str, call: &str) {
+        self.log(format!("cli agent {id} {call}"));
+    }
     fn put_wake(&self, id: &str, at: usize, wake: alpaa_engine::wake::Wake) {
         self.log(format!("put wake {id} {at} {}", wake.name));
     }
@@ -377,6 +459,14 @@ impl Port for FakePort {
     fn worklist_run(&self, list: &str, on: bool, from: Option<&str>) {
         self.log(format!("worklist run {list} {on} {}", from.unwrap_or("-")));
     }
+    fn write_export(&self, path: std::path::PathBuf, text: String) {
+        let head = text.lines().next().unwrap_or("");
+        self.log(format!("export {} {head}", path.display()));
+    }
+    fn save_conversation(&self, path: std::path::PathBuf, text: String) {
+        let head = text.lines().next().unwrap_or("");
+        self.log(format!("save {} {head}", path.display()));
+    }
     fn goal_restore(&self, id: &str, goal: Option<alpaa_engine::goal::Goal>) {
         self.log(format!("goal back {id} {}", goal.is_some()));
     }
@@ -385,6 +475,13 @@ impl Port for FakePort {
     }
     fn set_snoozed(&self, id: &str, until: Option<i64>) {
         self.log(format!("snoozed {id} {}", until.is_some()));
+    }
+    fn look_unfinished(&self, id: &str) {
+        self.log(format!("look unfinished {id}"));
+    }
+    fn open_at(&self, target: std::path::PathBuf, line: u32, key: Option<std::path::PathBuf>) {
+        let key = key.map(|k| k.display().to_string()).unwrap_or_default();
+        self.log(format!("open at {}:{line} {key}", target.display()));
     }
     fn set_settled(&self, id: &str, settled: bool) {
         self.log(format!("settled {id} {settled}"));
@@ -402,6 +499,9 @@ impl Port for FakePort {
         if let Some(account) = &state.account {
             self.log(format!("project {} tied {account}", key.display()));
         }
+    }
+    fn set_project_dev(&self, key: &std::path::Path, dev: bool) {
+        self.log(format!("project {} dev {dev}", key.display()));
     }
     fn put_away_days(&self) -> u32 {
         7
@@ -440,6 +540,9 @@ impl Port for FakePort {
     fn side(&self, id: &str, act: crate::port::Side) {
         self.log(format!("side {id} {act:?}"));
     }
+    fn fresh(&self, id: &str, act: crate::port::Fresh) {
+        self.log(format!("fresh {id} {act:?}"));
+    }
     fn read_usage(&self) {
         self.log("read usage".into());
     }
@@ -456,6 +559,18 @@ impl Port for FakePort {
     fn switch_change(&self, change: alpaa_engine::setting_list::SwitchChange) {
         self.log(format!("switch change {change:?}"));
     }
+    fn apply_setting(&self, change: alpaa_engine::setting_list::Change) {
+        self.log(format!("setting {change:?}"));
+    }
+    fn set_image_order(&self, order: Vec<String>) {
+        self.log(format!("image order {order:?}"));
+    }
+    fn set_commit_model(&self, pick: Option<Pick>) {
+        self.log(format!("commit model {pick:?}"));
+    }
+    fn language(&self) -> alpaa_engine::lang::LanguageChoice {
+        alpaa_engine::lang::LanguageChoice::System
+    }
     fn read_skills(&self, id: &str, n: u64) {
         self.log(format!("read skills {id} {n}"));
     }
@@ -464,6 +579,57 @@ impl Port for FakePort {
     }
     fn set_skill(&self, name: &str, mode: alpaa_engine::skills::Mode) {
         self.log(format!("skill {name} {mode:?}"));
+    }
+    fn recall(&self, query: &str, n: u64) {
+        self.log(format!("recall {query:?} {n}"));
+    }
+    fn keep_cleared(&self, text: String) {
+        self.log(format!("keep cleared {text:?}"));
+    }
+    fn sent_in(&self, id: &str, query: &str, n: u64) {
+        self.log(format!("sent in {id} {query:?} {n}"));
+    }
+    fn sent_text(&self, id: &str, first: u64, n: u64) {
+        self.log(format!("sent text {id} {first} {n}"));
+    }
+    fn files_in(&self, id: &str, query: &str) {
+        self.log(format!("files in {id} {query:?}"));
+    }
+    fn machine(&self) {
+        self.log("machine".into());
+    }
+    fn end_processes(&self, id: &str) {
+        self.log(format!("end processes {id}"));
+    }
+    fn read_load(&self) {
+        // Not logged: every tick may ask it, and the tests read the calls that matter.
+    }
+    fn file_picked(&self, id: &str, path: &str, lines: Option<(u32, u32)>, join: bool) {
+        self.log(format!("file picked {id} {path} {lines:?} {join}"));
+    }
+    fn branch(&self, id: &str, cut: u64, text: String) {
+        self.log(format!("branch {id} {cut} {text:?}"));
+    }
+    fn export(&self, id: &str, format: alpaa_engine::export::Format, steps: bool, save: bool) {
+        self.log(format!("export {id} {format:?} {steps} {save}"));
+    }
+    fn read_mcp(&self, id: Option<&str>, n: u64) {
+        self.log(format!("read mcp {id:?} {n}"));
+    }
+    fn read_scripts(&self, id: &str, n: u64) {
+        self.log(format!("read scripts {id} {n}"));
+    }
+    fn start_script(&self, id: &str, name: &str) {
+        self.log(format!("start script {id} {name}"));
+    }
+    fn stop_script(&self, id: &str, name: &str) {
+        self.log(format!("stop script {id} {name}"));
+    }
+    fn script_output(&self, id: &str, name: &str, seen: u64) {
+        self.log(format!("script output {id} {name} {seen}"));
+    }
+    fn set_mcp_off(&self, id: Option<&str>, name: &str, off: bool) {
+        self.log(format!("mcp {id:?} {name} off {off}"));
     }
     fn use_reset(&self, connector: &str) {
         self.log(format!("use reset {connector}"));
@@ -474,11 +640,26 @@ impl Port for FakePort {
     fn instructions(&self, id: &str) {
         self.log(format!("instructions {id}"));
     }
+    fn work_in_copy(&self, id: &str, from: alpaa_engine::copies::CopyFrom) {
+        match from {
+            alpaa_engine::copies::CopyFrom::New => self.log(format!("work_in_copy {id}")),
+            from => self.log(format!("work_in_copy {id} {from:?}")),
+        }
+    }
+    fn prepare_copy(&self, id: &str) {
+        self.log(format!("prepare_copy {id}"));
+    }
     fn optimize(&self, id: &str, pick: Option<Pick>) {
         self.log(format!("optimize {id} {:?}", pick.map(|p| p.connector)));
     }
     fn optimize_undo(&self, id: &str) {
         self.log(format!("optimize undo {id}"));
+    }
+    fn add_tool_rules(&self, rules: Vec<alpaa_engine::tool_rules::ToolRule>) {
+        self.log(format!("add rules {}", rules.len()));
+    }
+    fn tool_rules_undo(&self, added: Vec<alpaa_engine::tool_rules::add::Added>) {
+        self.log(format!("rules undo {}", added.len()));
     }
 }
 
@@ -553,6 +734,7 @@ pub fn connector(id: &str, kind: ConnectorKind, name: &str, used: Option<f32>) -
         offered: Vec::new(),
         commands: Vec::new(),
         in_folders: Vec::new(),
+        images: false,
         cli: None,
     }
 }
@@ -1283,4 +1465,38 @@ fn a_pasted_path_joins_the_draft_and_goes_with_the_message() {
         app.composer().map(|c| c.text.as_str()),
         Some("see C:\\x.pdf")
     );
+}
+
+#[test]
+fn alt_e_writes_the_draft_in_an_editor_and_takes_back_what_it_left() {
+    use crate::own_editor::{Ask, Back, Miss};
+    let mut app = app();
+    type_text(&mut app, "a long draft written here");
+    app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::ALT));
+    assert_eq!(app.outside, Some(Ask::Edit("a".into())));
+    assert_eq!(app.draft_of("a"), "a long draft written here");
+    // The screen's loop ran it: its text is the draft from now on, the former in the history.
+    app.outside = None;
+    let back = Back::Text {
+        text: "written at ease".into(),
+        failed: false,
+    };
+    app.wrote_outside("a".into(), Ok(back));
+    assert_eq!(
+        app.composer().map(|c| c.text.as_str()),
+        Some("written at ease")
+    );
+    assert!(app.port.took("keep cleared \"a long draft written here\""));
+    // Back at once, the file open there: the next Alt+E takes its text.
+    let at = std::path::PathBuf::from("a-1.md");
+    app.wrote_outside("a".into(), Ok(Back::Open(at.clone())));
+    app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::ALT));
+    assert_eq!(app.outside, Some(Ask::Take("a".into(), at)));
+    // Closed on a failure: the draft as it was, and why under the field.
+    app.wrote_outside("a".into(), Err(Miss::Failed));
+    assert_eq!(
+        app.composer().map(|c| c.text.as_str()),
+        Some("written at ease")
+    );
+    assert_eq!(app.said_line.as_deref(), Some(Miss::Failed.said().as_str()));
 }

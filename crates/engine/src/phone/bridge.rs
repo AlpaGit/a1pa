@@ -16,6 +16,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use alpaa_relay::client::Channel;
+use alpaa_relay::e2e::CloseReason;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -58,8 +59,9 @@ struct PhoneHello {
 pub(crate) struct Gate {
     pub inner: std::sync::Weak<crate::Inner>,
     pub phone: alpaa_relay::e2e::PublicKey,
-    /// True once accepted; the sender dropped: refused.
-    pub heard: tokio::sync::watch::Receiver<bool>,
+    /// The answer once given (true: let in); the sender dropped unanswered: a newer link of the
+    /// same phone took the wait.
+    pub heard: tokio::sync::watch::Receiver<Option<bool>>,
 }
 
 /// What the bridge tells the phone at each connection, beyond what every client gets: where to
@@ -83,7 +85,8 @@ pub struct Routes {
 /// A model as the phone's picker lists it: its name, what its provider says of it
 /// (`Offering::about`), the other ids that name it there (an alias a conversation's pick may
 /// hold, as `opus`), the speeds it runs at beyond its normal one, its effort levels and the one
-/// it runs at when none is chosen (`Offering::default_effort`); none written when it has none.
+/// it runs at when none is chosen (`Offering::default_effort`), and the one from which it searches
+/// a conversation's memory on its own (`Offering::recalls_from`); none written when it has none.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct ModelLine {
     pub id: String,
@@ -98,6 +101,8 @@ pub struct ModelLine {
     pub efforts: Vec<EffortLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recall: Option<String>,
 }
 
 /// An effort level of a model, named in the PC's language (`effort::word`).
@@ -160,6 +165,9 @@ pub(crate) fn front_of(key: &alpaa_relay::e2e::PublicKey) -> Writer {
 /// what was written; the host sees its client leave.
 pub(crate) async fn run(channel: Channel, door: Door, routes: Routes, gate: Option<Gate>) {
     let front = front_of(&channel.peer());
+    // A phone at the gate may be refused: told inside the channel, before it is let go (a
+    // closer shares the channel's queue, a pointer and a sender).
+    let gate = gate.map(|g| (g, channel.closer()));
     let (from_phone, mut to_phone) = tokio::io::split(channel.into_io());
     let mut from_phone = BufReader::new(from_phone);
     let Some(hello) = read_hello(&mut from_phone).await else {
@@ -195,7 +203,7 @@ pub(crate) async fn run(channel: Channel, door: Door, routes: Routes, gate: Opti
         }
         return;
     }
-    if let Some(gate) = gate {
+    if let Some((gate, closer)) = gate {
         if let Some(inner) = gate.inner.upgrade() {
             // A short line of the phone's own, kept for the card: its first characters, no
             // control character.
@@ -210,8 +218,15 @@ pub(crate) async fn run(channel: Channel, door: Door, routes: Routes, gate: Opti
             // Owned by the card's state; a few characters once per pairing.
             super::named(&inner, &gate.phone, name.trim().to_string());
         }
-        if !answered(&mut to_phone, gate.heard).await {
-            return;
+        match answered(&mut to_phone, gate.heard).await {
+            Some(true) => {}
+            // Queued after the lines already written, before the channel's halves are dropped:
+            // dropped first, they would end it as a normal close.
+            Some(false) => {
+                closer.close(CloseReason::Refused).await;
+                return;
+            }
+            None => return,
         }
     }
     let Some((from_host, to_host, welcome)) = knock(&door, front).await else {
@@ -230,22 +245,24 @@ pub(crate) async fn run(channel: Channel, door: Door, routes: Routes, gate: Opti
     }
 }
 
-/// Waits for the user's answer, the phone told so meanwhile: true once accepted.
+/// Waits for the user's answer, the phone told so meanwhile: the answer (true: let in), or None
+/// when the phone left or a newer link of it took the wait.
 async fn answered<W: AsyncWrite + Unpin>(
     phone: &mut W,
-    mut heard: tokio::sync::watch::Receiver<bool>,
-) -> bool {
+    mut heard: tokio::sync::watch::Receiver<Option<bool>>,
+) -> Option<bool> {
     loop {
-        if *heard.borrow_and_update() {
-            return true;
+        if let Some(answer) = *heard.borrow_and_update() {
+            return Some(answer);
         }
         if phone.write_all(ASKING).await.is_err() {
-            return false;
+            return None;
         }
         tokio::select! {
+            // An answer sent just before its sender is dropped is still seen first.
             changed = heard.changed() => {
                 if changed.is_err() {
-                    return false;
+                    return None;
                 }
             }
             _ = tokio::time::sleep(ASKING_EVERY) => {}
@@ -404,6 +421,7 @@ pub(crate) fn sample_lines() -> Vec<String> {
                     label: "H".into(),
                 }],
                 effort: Some("high".into()),
+                recall: Some("high".into()),
             }],
         )]
         .into(),
@@ -461,9 +479,13 @@ mod tests {
             }
             assert_eq!(rest, b"\":1}\n\"Beat\"\n");
         };
+        // The clock stands still between steps: a beat that never comes fails at once, past the
+        // test's own two quiet spans and before the next quiet one would bring a beat anyway,
+        // rather than lets the clock run on for ever.
+        let check = tokio::time::timeout(QUIET * 2 + QUIET / 2, check);
         tokio::select! {
             _ = carry => panic!("the bridge stopped"),
-            _ = check => {}
+            done = check => done.expect("the beat after the line"),
         }
     }
 }

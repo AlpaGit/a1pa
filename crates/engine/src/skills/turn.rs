@@ -248,6 +248,8 @@ impl Inner {
     /// pool; `plugin`: its call goes to an account's coding agent, whose plugin folder is written
     /// (`skills::materialize`). A read that cannot finish reads as no skill (said in the log).
     pub(crate) async fn turn_skills(self: &Arc<Self>, id: &str, plugin: bool) -> ForTurn {
+        // Read before every call: the copy the conversation works in is there first.
+        self.copy_ready(id).await;
         // Shared with the read, which runs on the blocking pool; the id copied for it.
         let (inner, id) = (Arc::clone(self), id.to_string());
         let read = tokio::task::spawn_blocking(move || {

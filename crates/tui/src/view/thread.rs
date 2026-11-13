@@ -127,8 +127,18 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>, cache: &m
     let Some(id) = app.current.clone() else {
         return;
     };
+    // The end asked for under a window around a far message ("Go to bottom", a message sent):
+    // the end loads again.
+    if app
+        .threads
+        .get(&id)
+        .is_some_and(|t| t.detached() && t.scroll.follow)
+    {
+        app.back_to_end(&id);
+    }
     let width = area.width as usize;
-    cache.reset_for(&id, width);
+    let window = app.threads.get(&id).map_or(0, |t| t.window);
+    cache.reset_for(&id, width, window);
     let no_connector = app.connectors.is_empty();
     let Ends {
         failure,
@@ -161,7 +171,13 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>, cache: &m
     let Some(t) = app.threads.get_mut(&id) else {
         return;
     };
-    let (live, live_links) = cache.live(t, width);
+    // A window around a far message: what is being written is past it, a quiet line says what
+    // follows; the cards of the end (what waits now) come after that line.
+    let (detached, held) = (t.detached(), t.held());
+    let (live, live_links) = match detached {
+        true => (Vec::new(), Links::default()),
+        false => cache.live(t, width),
+    };
     let clock = (now_ms, frame, still);
     let (thinking, thinking_links) =
         turn_lines(t, &id, live.is_empty(), approval.is_some(), clock, width);
@@ -174,16 +190,20 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>, cache: &m
         // Not opened yet: a local read, at once; nothing to wait for on screen.
         return;
     }
+    let last_reply = t.items.iter().rev().find_map(|i| match i {
+        Item::Agent { first, .. } => Some(*first),
+        _ => None,
+    });
     let around = Around {
         roots: &t.roots,
         folders,
+        data: app.port.data(),
         unfolded,
-        over: matches!(t.turn, None | Some(TurnState::Idle)),
+        // Under a window, its last reply's turn may go on past it.
+        over: matches!(t.turn, None | Some(TurnState::Idle)) && !detached,
         begans: &t.begans,
-        last_reply: t.items.iter().rev().find_map(|i| match i {
-            Item::Agent { first, .. } => Some(*first),
-            _ => None,
-        }),
+        last_reply,
+        edge: last_reply.filter(|_| detached),
     };
     for item in &t.items {
         cache.item(item, &around, width);
@@ -227,9 +247,23 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>, cache: &m
     for (_, (lines, links)) in &notes[noted..] {
         pieces.push((None, lines, links));
     }
+    // Under a window: how many messages follow it, before what waits now. Allocated: one line,
+    // drawn under a window only.
+    let newer = match t.loaded_to {
+        Some(to) => {
+            let n = t.count.unwrap_or(to).saturating_sub(to);
+            quiet_linked("◇", &texts::newer_below(n), width)
+        }
+        None => (Vec::new(), Links::default()),
+    };
+    // The agent's own list in the turn at work, under what it writes.
+    let todos = if t.turn.is_some() { &t.todos[..] } else { &[] };
+    let todo_lines = super::todos::lines(todos, unfolded, width);
     for (extra, links) in [
+        (&newer.0, &newer.1),
         (&live, &live_links),
         (&thinking, &thinking_links),
+        (&todo_lines, &NO_LINKS),
         (&elsewhere, &NO_LINKS),
     ] {
         if !extra.is_empty() {
@@ -266,7 +300,7 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>, cache: &m
         _ => place(
             &mut t.scroll,
             &mut t.reveal,
-            t.loaded_from,
+            (t.loaded_from, held),
             &pieces,
             &starts,
             total,
@@ -342,6 +376,8 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>, cache: &m
     }
     let follow = t.scroll.follow;
     let near_top = top < h && t.loaded_from > 0 && !t.loading_older && !t.roots.is_empty();
+    // A window's end within a screen of the bottom: its next page loads.
+    let near_end = detached && t.asked.is_none() && top + 2 * h >= total;
     // The approval's answers, where they show: for the mouse.
     if let Some(asked) = &approval
         && let Some(start) = starts.last()
@@ -376,14 +412,18 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>, cache: &m
     if near_top {
         app.load_older();
     }
+    if near_end {
+        app.load_newer();
+    }
 }
 
 /// The first line to show, and where the thread now stands: following the end, or held on the
-/// line the user reads.
+/// line the user reads (always, under a window around a far message: its end is not the
+/// conversation's).
 fn place(
     s: &mut Scroll,
     reveal: &mut Option<u64>,
-    loaded_from: u64,
+    (loaded_from, detached): (u64, bool),
     pieces: &[Piece<'_>],
     starts: &[usize],
     total: usize,
@@ -424,7 +464,7 @@ fn place(
         .saturating_add(s.delta)
         .clamp(0, max_top as isize) as usize;
     s.delta = 0;
-    s.follow = top >= max_top;
+    s.follow = !detached && top >= max_top;
     s.anchor = if s.follow {
         None
     } else {
@@ -435,7 +475,7 @@ fn place(
             .find_map(|q| pieces[q].0.map(|key| (key, top - starts[q])))
     };
     if s.anchor.is_none() {
-        s.follow = top >= max_top;
+        s.follow = !detached && top >= max_top;
     }
     top
 }

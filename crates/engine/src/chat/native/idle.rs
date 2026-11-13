@@ -139,6 +139,7 @@ async fn compact(inner: &Arc<Inner>, id: &str, pick: &Pick, session: &crate::sma
         profile: None,
         goal: None,
         ours: None,
+        web: false,
     });
     let ask = Ask {
         // Cloned: the call owns its pick.

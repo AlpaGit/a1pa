@@ -1,0 +1,15 @@
+[package]
+name = "testdir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# The tests' temporary folders (AGENTS.md §9): a dev-dependency of every crate whose tests make
+# one, taken under the name `tempfile`; never a dependency of a1pa itself.
+[lib]
+name = "alpaa_testdir"
+
+[dependencies]
+# The folders themselves, made and removed as before (already in the workspace, for the tests).
+tempfile = "3"

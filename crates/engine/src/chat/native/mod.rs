@@ -26,7 +26,7 @@ use alpaa_core::{Ask, Block, End, Native, Past, Pick, Provider};
 use parking_lot::Mutex;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) use handoff::{HANDOFF, HANDOFF_MAX, handoff};
+pub(crate) use handoff::{HANDOFF, HANDOFF_MAX, Reader, handoff};
 
 use super::{Chat, Range};
 use crate::Inner;
@@ -95,6 +95,14 @@ pub(super) async fn ask(
         (Some(g), Some(w)) => Some(format!("{g}{w}")),
         (g, w) => g.or(w),
     };
+    // The CLI's own subagents a usage limit cut in the last turn, with them (`cli_agents`).
+    let cut = crate::cli_agents::cut_block(&chat.st.lock().agents_cut);
+    let cut_told = cut.is_some();
+    let goal = match (goal, cut) {
+        // Allocated: both blocks, once per turn while some were cut.
+        (Some(g), Some(c)) => Some(format!("{g}{c}")),
+        (g, c) => g.or(c),
+    };
     let with_goal = |news: String| match &goal {
         // Allocated: the goal, then the messages, as the session is sent them.
         Some(goal) => format!("{goal}{news}"),
@@ -118,7 +126,10 @@ pub(super) async fn ask(
             Some(s) => (Some(s.id), s.upto),
             None => (None, 0),
         };
-        let before = handoff::handoff(&chat.mem, from, first, budget, resume.is_some());
+        let reader = handoff::Reader::Session {
+            resumed: resume.is_some(),
+        };
+        let before = handoff::handoff(&chat.mem, from, first, budget, reader);
         // The files earlier messages name, where they are on this machine, as the news name
         // theirs (`attach::for_model`).
         let before = match inner.files.expand(&before) {
@@ -128,6 +139,8 @@ pub(super) async fn ask(
         // A command of the CLI, sent alone on the session: as typed, the CLI runs it.
         let command = before.is_empty() && inner.command_now(&chat.id, &news, first);
         let news = if command { news } else { with_goal(news) };
+        // The cut subagents go with the messages, never with a command alone.
+        chat.st.lock().agents_told = cut_told && !command;
         let off = Off {
             native: Some(Native { resume, command }),
             past: Vec::new(),
@@ -148,6 +161,7 @@ pub(super) async fn ask(
             connector: pick.connector.clone(),
             folder,
         };
+        chat.st.lock().agents_told = cut_told;
         (off, with_goal(news))
     };
     let mcp = account
@@ -185,6 +199,7 @@ pub(super) async fn ask(
         goal: goal_tool.then(|| (Arc::clone(inner), chat.id.clone())),
         // Shared with the call's tools; the id copied for them.
         ours: goal_tool.then(|| (Arc::clone(inner), chat.id.clone())),
+        web: goal_tool && inner.web_search_offered(&chat.id),
     });
     let ask = Ask {
         // Cloned: the call owns its pick.

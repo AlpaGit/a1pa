@@ -24,9 +24,13 @@ pub enum SelectionUse {
     Quote,
     Ask,
     Search,
+    /// A command a reply writes, put at the start of the field (never sent).
+    Command,
 }
 
 /// Text selected in a reply, used as its menu says. Shared (`Rc`, one thread): the menu takes it
 /// out of the thread to call it once no view is being updated, since what it opens (the palette,
 /// the side question) updates the thread in turn.
-pub type SelectionHook = Option<std::rc::Rc<dyn Fn(SelectionUse, String, &mut Window, &mut App)>>;
+pub type SelectionHook = Option<SelectionUser>;
+/// What takes text selected in a reply (a command it writes too), once taken out of its thread.
+pub type SelectionUser = std::rc::Rc<dyn Fn(SelectionUse, String, &mut Window, &mut App)>;

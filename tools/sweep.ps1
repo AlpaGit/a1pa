@@ -29,6 +29,8 @@
 #   ellipsis     no GPUI ellipsis (`text_ellipsis()`, `truncate()`, `TextOverflow`) in the crates:
 #                it lays a wider measure out with the runs it cut for a narrower one, and a run
 #                that ends inside a character crashes the app; a line cut with "…" is `OneLine`.
+#   test folders a test's temporary folders come from crates/testdir (AGENTS.md §9): no real
+#                tempfile in a crate's manifest, no `TempDir` made another way.
 #   web modules  each module the phone's web app imports is preloaded by its page, which the
 #                engine gives its hash (docs/MOBILE.md §2.1).
 #   line endings every text file uses LF alone, never CRLF (rustfmt.toml keeps Rust files there).
@@ -379,6 +381,31 @@ foreach ($path in $files) {
     if ($null -ne $read.text -and [regex]::IsMatch($read.text, $ellipsisPattern)) { $ellipsis.Add($rel) }
 }
 Add-Failure "GPUI ellipsis (use OneLine)" $ellipsis
+
+# --- Test folders -------------------------------------------------------------------------------
+
+# A test's temporary folders come from the tests' crate (crates/testdir, AGENTS.md §9), which each
+# crate takes as its `tempfile`: never the real tempfile in a manifest, never a `TempDir` made
+# another way. A test that names a folder of the system's own is left to the review: a test may
+# read what a1pa itself puts there. The patterns are put together from parts, so this file does
+# not match itself.
+$madePattern = '\b' + 'TempDir::(new|new_in|with_prefix|with_suffix)\b|\b' + 'tempfile::Builder\b|' + 'tempdir_in\('
+$keyPattern = '(?m)^\s*' + 'tempfile\s*=(?!.*package\s*=\s*"testdir")'
+$testFolders = New-Object System.Collections.Generic.List[string]
+foreach ($path in $files) {
+    $rel = Get-Rel $path
+    if (-not $rel.StartsWith("crates/") -or $rel.StartsWith("crates/testdir/")) { continue }
+    $name = [System.IO.Path]::GetFileName($path)
+    $read = Read-Text $path
+    if ($null -eq $read.text) { continue }
+    if ($name -eq "Cargo.toml") {
+        if ([regex]::IsMatch($read.text, $keyPattern)) { $testFolders.Add("${rel}: tempfile") }
+        continue
+    }
+    if ([System.IO.Path]::GetExtension($path) -ne ".rs") { continue }
+    if ([regex]::IsMatch($read.text, $madePattern)) { $testFolders.Add("${rel}: a folder made another way") }
+}
+Add-Failure "test folders (crates/testdir)" $testFolders
 
 # --- Phone web app modules ------------------------------------------------------------------------
 

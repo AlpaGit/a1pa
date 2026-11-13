@@ -145,7 +145,7 @@ mod tests {
         e.set_snoozed(&due, Some(past));
         // The list as it is told: first with the snooze set, then woken.
         let woken = rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::time::timeout(Duration::from_secs(20), async {
                 let mut set = false;
                 loop {
                     let Some(ev) = rx.recv().await else {
@@ -177,10 +177,11 @@ mod tests {
                 what: "ls".into(),
                 why: None,
                 input: serde_json::Value::Null,
+                covers: Default::default(),
             },
         });
         rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::time::timeout(Duration::from_secs(20), async {
                 loop {
                     match rx.recv().await {
                         Some(EngineEvent::Conversations(list))

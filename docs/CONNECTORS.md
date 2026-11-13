@@ -71,7 +71,9 @@ Mistral, Google, modèles locaux…), sans rien changer au moteur.
   son premier ; un modèle pris pour sa gamme (là, pour un palier ou par la bascule) n'est jamais un modèle de
   complétion seule (`instruct`, `davinci`, `babbage`, `curie`, `ada` dans son nom, une liste d'OpenAI ne disant rien
   de l'usage d'un modèle) ni un modèle affiné (`ft:`), et le modèle même de la gamme (`gpt-7-sol`) passe avant une
-  variante (`gpt-7-sol-mini`) ; tous restent dans le sélecteur (choix de l'utilisateur du 2026-11-10) ;
+  variante (`gpt-7-sol-mini`) ; tous restent dans le sélecteur (choix de l'utilisateur du 2026-11-10) ; la liste
+  écrite d'OpenAI met Sol, son modèle principal, en premier, puis Astra et Luna (le léger) : une clé OpenAI montre et
+  prend d'abord Sol (choix de l'utilisateur, 2026-11-10) ;
   un dernier choix que la clé ne liste plus passe au modèle qui le remplace sur la clé (même gamme), sinon à son
   modèle par défaut ; le choix par défaut des réglages qui nomme un tel modèle passe une fois au modèle qui le remplace, pour que
   chaque interface montre ce sur quoi une nouvelle conversation tourne. Un compte garde l'alias de la liste écrite
@@ -139,7 +141,8 @@ machine. C'est lui qui gère la connexion : a1pa ne lit ni ne copie jamais ses i
 - **L'environnement du shell de connexion** (macOS et Linux, `alpaa_engine::login_env`) : lancée depuis le Dock,
   le Finder ou un lanceur, l'app reçoit un environnement appauvri, et un CLI installé par nvm, asdf ou mise paraît
   absent. Hors d'un terminal (et jamais pour une capture ou un script), a1pa lance une fois, à côté de la première
-  image, `$SHELL -i -l -c` (puis `-l -c` quand il ne donne rien ; `/bin/sh` sans `$SHELL`), qui relance a1pa
+  image, `$SHELL -i -l -c` (puis `-l -c` quand il ne donne rien ; `/bin/sh` sans `$SHELL` ; fish aussi, avec ses guillemets à lui ;
+  les autres shells qui ne sont pas POSIX, sur demande de l'utilisateur), qui relance a1pa
   (`--a1pa-env`) pour imprimer l'environnement qu'il voit entre deux marques, 30 s au plus en tout (20 pour le premier
   essai, le reste au second), dans une session à lui sans terminal (un shell interactif dans un groupe à lui sous un
   terminal s'arrêtait en le touchant). Il est lu dès que les deux marques sont là : ce que les fichiers de démarrage
@@ -167,8 +170,46 @@ machine. C'est lui qui gère la connexion : a1pa ne lit ni ne copie jamais ses i
   simulée, pour un test ou une capture).
 - **Ce que lancent les CLI meurt avec l'app**, même tuée ou plantée, et survit à la fin d'un appel (un
   serveur de dev que l'utilisateur a demandé) : sous Windows, un job object de l'app (`KILL_ON_JOB_CLOSE`) où
-  entre chaque CLI ; ailleurs, un shell gardien, dans son propre groupe, qui tue les groupes des CLI quand le
-  pipe de l'app se ferme.
+  entre chaque CLI, sans sortie permise : Git Bash (MSYS2) lance chaque commande hors de son job dès que le job le
+  permet, si bien qu'une commande de Claude Code survivait à l'app (Codex lit son job avant d'en sortir et ne
+  demande la sortie que pour son démon, qu'a1pa ne lance pas). **Ce qui montre une fenêtre survit à l'app** (un
+  navigateur, un éditeur qu'une commande d'agent a ouvert), avec tout ce qu'il a lancé (ses processus d'aide) : un
+  gardien, le binaire d'a1pa lancé à côté de lui (`--a1pa-guard`, hors du job où a1pa est peut-être lui-même quand ce
+  job le permet), tient l'autre handle du job, dès que le premier CLI y est entré ; une fois l'app finie (fermée,
+  tuée ou plantée), il finit dans le job tout ce qui n'a pas de fenêtre, puis, seulement si tout ce qui y reste
+  montre une fenêtre (la liste lue en entier, chaque processus ouvert), retire au job sa mise à mort et laisse ce que
+  ces programmes lanceront ensuite naître hors de lui ; il finit ce qui y est né entre-temps et sort
+  (`platform::spare`). Un processus montre une fenêtre s'il a une fenêtre de premier niveau visible au moment du
+  regard ; la fenêtre d'une console ne compte jamais (un serveur lancé dans une console meurt quel que soit le
+  terminal qui la dessine), seuls ses parents dans le même job comptent (tout CLI descend de l'app, qui a la
+  sienne), et ce qu'a1pa a lancé lui-même (un CLI, un agent) est toujours fini. Un processus n'est fini que s'il est
+  encore dans le job quand on l'ouvre (un numéro repris entre-temps n'est jamais touché). Un gardien qui ne démarre
+  pas, une attente qui échoue, un processus qui ne s'ouvre pas, ou un gardien mort avec l'app (« Terminer
+  l'arborescence ») laissent le job tout tuer comme avant. Limites dites telles quelles : un programme qui n'a pas
+  encore ouvert sa fenêtre est fini comme le reste ; un programme gardé perd l'hôte de console caché du CLI (sans
+  effet pour un programme à fenêtre, qui n'en a pas) ; le gardien est un second processus `a1pa.exe`. Ailleurs, un
+  shell gardien, dans son propre groupe, qui tue les groupes qu'on lui a dits quand le pipe de l'app se ferme, et
+  tout ce qui est sous leurs processus (lu dans la liste des processus avant de tuer). Claude Code lance le shell de chaque commande dans une session à lui,
+  hors du groupe du CLI : à la fin de chaque appel qui n'est pas un arrêt, avant de fermer l'entrée du CLI, les
+  groupes de ces sessions sont dits au gardien (`platform::adopt`), sinon un serveur de dev laissé par un appel fini
+  échapperait au gardien. Un groupe qui n'existe plus est oublié au groupe suivant dit (un numéro repris entre-temps
+  par un autre groupe reste dit : rare, les numéros tournent lentement). Limite dite telle quelle, hors de Windows :
+  un programme lancé en arrière-plan (`&`) par le shell d'une commande déjà sorti avant la fin de l'appel n'est plus
+  sous le CLI ni chef de son groupe ; ni l'arrêt ni le gardien ne le trouvent.
+- **Un arrêt de l'utilisateur finit tout ce que l'appel a lancé** (`platform::stop`), comme une lecture finie (une
+  lecture ne laisse rien derrière elle) : sous Windows, chaque CLI a aussi un job à lui, dans celui de l'app et sans
+  limite (la fin de l'appel le ferme sans rien tuer), dont l'arrêt finit chaque processus, même si le CLI est déjà
+  sorti (on lui a fermé son entrée), puis l'arbre des processus pour ce qui est né avant que le CLI y entre ; sauf,
+  dans le job comme dans l'arbre, ce qui montre une fenêtre et ce qu'il a lancé, qui reste (la même règle qu'à la
+  fin de l'app). L'arbre seul ne suffit
+  pas : le `exec` de Git Bash lance le programme depuis un shell fourché qui sort aussitôt, et ce programme n'a plus
+  de parent vivant. Ailleurs, le groupe du CLI et tout ce qui est sous lui dans la liste des processus (`/proc` sous
+  Linux, `ps` sous macOS), lue avant de dire au CLI de s'arrêter (sorti, ce qu'il a lancé n'est plus sous lui). Une
+  autre fin (un appel cassé, un CLI qui ne sort pas 10 s après sa réponse, une connexion finie, dont le navigateur
+  ouvert reste) ne prend que le CLI et son arbre (son groupe ailleurs ; sous Windows, sans ce qui montre une
+  fenêtre) : ce qui n'y est plus rattaché, un serveur de
+  dev, reste et meurt avec l'app (`platform::kill`). Un job à soi reste tant que quelque chose y tourne ; celui d'un
+  CLI dont le numéro est repris par un nouveau CLI est oublié, ce qu'il tenait restant dans le job de l'app.
 - Le CLI gère son propre cache de prompt et sa fenêtre de contexte : nos marques ne s'y appliquent pas. Mais la
   disposition de nos appels (préfixe stable, vue qui ne grandit qu'à sa fin) maximise quand même son cache automatique.
 - Les compactions faites via un compte consomment aussi l'usage de ce compte.
@@ -575,6 +616,12 @@ sous le pointeur.
 - **Une machine de scénario** (`A1PA_SCENARIO`) n'appelle aucun fournisseur et n'installe rien : une clé contenant
   « refused » est refusée, « credit » est sans crédit, « wait » ne reçoit jamais de réponse, toute autre est prise ;
   une installation dure une minute puis dit qu'un scénario n'installe rien.
+- **Le diagnostic d'un fournisseur** (`alpaa_engine::providers::seen`) : pour un connecteur qui lance un programme,
+  où il est trouvé (ou cherché), ce qu'il répond à `--version`, lancé avec les variables du connecteur, et le PATH
+  que voit a1pa. Lu sur un geste seulement, jamais au repos (le bouton « Diagnostic » de sa ligne, la palette, et de
+  lui-même quand le programme est introuvable) ; le programme et ce qu'il a lancé sont arrêtés dès que la réponse est
+  là ou que le délai passe ; « Copier le diagnostic » ne porte aucun secret ; un scénario ne lance aucun programme de
+  l'utilisateur.
 
 ---
 
@@ -710,6 +757,9 @@ sous le pointeur.
 
 ## 4. Bascule automatique (si l'utilisateur la veut)
 
+La bascule entre comptes, abonnements compris, est gardée malgré le risque lié aux conditions d'utilisation des
+fournisseurs ; elle reste optionnelle (choix de l'utilisateur, en connaissance de cause).
+
 Elle est **désactivée par défaut** et se règle en quelques secondes, dans les réglages de la fenêtre comme dans le
 dialogue « Bascule automatique » du terminal, par un seul chemin (`Engine::switch_change`) ; le moteur dans
 `crates/engine/src/chat/switch`, le choix lui-même dans `switch/policy.rs`, une fonction pure :
@@ -743,7 +793,9 @@ dialogue « Bascule automatique » du terminal, par un seul chemin (`Engine::swi
   à Boulot »), gardé dans `projects.json` (`account`). Une conversation créée dans ce projet le prend (sur le
   modèle qui tient lieu du sien), et la bascule le préfère : elle y va d'abord quand elle part (une clé comprise,
   puisque l'utilisateur l'a choisie), et y revient dès qu'il a de la place, sauf par-dessus un choix à la main ou
-  hors bascule ;
+  hors bascule. Lier un projet à un compte y fait passer ses conversations déjà ouvertes, chacune à son tour suivant,
+  jamais au milieu d'un tour, avec la ligne d'une bascule, que la bascule soit active ou non (`Meta::to_project`,
+  rien d'écrit au repos) ; un choix à la main fait ensuite dans la conversation l'emporte ;
 - **l'ordre** : sous « Mon ordre », chaque connecteur de la liste monte ou descend d'un clic dans les réglages
   (Maj+flèches dans le dialogue du terminal) ;
 - **les clés d'API** (et les serveurs) coûtent de l'argent : la bascule n'en prend une qu'en dernier recours (quand
@@ -780,7 +832,8 @@ Comportement :
   aussi un compte prêt aux fenêtres moins fraîches (moins d'une heure) plutôt que d'attendre (principe zéro).
 - **Le choix de l'utilisateur d'abord** : un compte choisi à la main reste jusqu'à sa propre ligne, puis la bascule
   repart comme d'habitude (le choix à la main est gardé dans la méta, `Meta::by_hand`, ou se lit dans la dernière
-  marque de la conversation).
+  marque de la conversation). Une conversation qui n'a jamais changé de compte n'est pas un choix à la main : la
+  bascule la déplace comme les autres (décision de l'utilisateur, 2026-11-09).
 - La bascule part sur le modèle équivalent, parmi ceux que l'autre connecteur offre maintenant (ce que son compte ou
   la liste de sa clé a dit, sinon sa liste écrite) : le même modèle s'il l'offre, sinon le premier de la même gamme
   dans la même famille ; s'il n'y en a pas, le choix de l'utilisateur pour ce connecteur s'il l'offre encore, sinon son
@@ -954,7 +1007,8 @@ ou de modèle sur place, et si rien n'est fait, la file repart toute seule quand
   complet, il ne répond qu'aux CLI d'a1pa : une requête doit nommer le serveur dans son en-tête `Host`
   (`127.0.0.1`, `localhost` ou `[::1]`, sur son port), et toute requête qui porte un `Origin` (celle d'une page web)
   est refusée (403). Une page qui le joindrait par un nom à elle (DNS rebinding) n'en obtient rien ; rien ne change
-  pour l'utilisateur.
+  pour l'utilisateur. Claude Code le reçoit marqué `alwaysLoad` : sa recherche d'outils diffère sinon chaque outil
+  MCP, dont le modèle ne voit que le nom (essai réel du 2026-11-09 : « fais un goal interne » n'atteignait pas `goal`).
 - Les connecteurs **API** (clés Anthropic et OpenAI) restent des chats pour l'instant : notre propre boucle n'a pas
   d'outils de fichier ni de shell.
 - Contrat (`crates/core`) : le moteur passe les dossiers et le mode par `ToolHost::work()` (`Work`), et répond aux
@@ -969,7 +1023,7 @@ Cinq modes, du plus surveillé au plus libre, avec pour défaut l'**accès compl
 
 | Mode | Ce qu'il fait | Claude Code | Codex (`approvalPolicy`, `approvalsReviewer`, sandbox) |
 |---|---|---|---|
-| **Plan** | lit et propose un plan, ne modifie rien ; l'utilisateur change de mode pour l'exécuter | `--permission-mode plan` : son mode plan, les modifications bloquées ; ce qu'il demande encore (sortir du plan) vient en carte | `never`, `user`, `read-only` (ce qui écrirait échoue dans le sandbox) |
+| **Plan** | lit et propose un plan, ne modifie rien ; « Exécuter le plan » le rend au mode d'avant et demande de l'exécuter | `--permission-mode plan` : son mode plan, les modifications bloquées ; ce qu'il demande encore (sortir du plan) vient en carte | `never`, `user`, `read-only` (ce qui écrirait échoue dans le sandbox) |
 | **Supervisé** | demande avant les commandes et les modifications de fichiers | `--permission-mode default` (« Manual ») : les lectures dans les dossiers passent ; éditions, commandes et réseau demandent | `untrusted`, `user`, `workspace-write` |
 | **Modifications acceptées** | les modifications dans les dossiers passent, le reste demande | `acceptEdits` : éditions et commandes de fichiers courantes dans les dossiers | `on-request`, `user`, `workspace-write` |
 | **Auto** | le fournisseur approuve la routine, le reste demande encore | `auto` : son classifieur décide ; une règle « ask » ou des blocages répétés demandent | `on-request`, `auto_review`, `workspace-write` |
@@ -983,6 +1037,36 @@ Cinq modes, du plus surveillé au plus libre, avec pour défaut l'**accès compl
   `workspace-write` au lieu de `read-only`, pour qu'une commande approuvée puisse vraiment écrire dans les dossiers
   (§6.5).
 - Le mode est mémorisé par conversation ; le défaut n'est jamais écrit (0 octet).
+- **« Exécuter le plan »** (`crates/engine/src/plus/plan.rs`, la même règle dans chaque interface) : quand
+  l'utilisateur passe en Plan, la méta note le mode d'avant (`Meta::plan`, écrit `[mode d'avant, réponse]`, rien hors
+  de Plan). Un tour en Plan qui finit sur une réponse entière de l'agent (ni arrêtée, ni coupée par la limite de
+  sortie, ni refusée), sans rien derrière elle (la file, des réponses à des questions), commencé une fois Plan allumé,
+  et dont aucun appel passé n'a rien fait (lu dans ses appels journalisés : aucun fichier changé hors du dossier où
+  Claude Code garde ses plans, `plans` dans le dossier de son compte ; aucune commande qui fait plus que lire) a pour
+  réponse le plan. Tant qu'elle est le dernier message et qu'aucun tour ne tourne, une ligne « Le plan est prêt » et
+  son bouton s'affichent au-dessus du composer (fenêtre, téléphone ; le terminal la dit dans son dock, Ctrl+K puis
+  Entrée), et la palette le propose en tête de ses suggestions. Quand Plan est le mode des réglages, une conversation
+  qui les suit (son mode à elle absent), dans des dossiers et sur un agent qui travaille en Plan, a la même ligne :
+  la méta prend son plan à la fin d'un tel tour (`[null, réponse]`), et le perd si les réglages quittent Plan
+  (décision de l'utilisateur, 2026-11-11). À côté du bouton, un chevron ouvre les autres modes où l'agent travaille,
+  une phrase chacun (fenêtre : le menu des modes, posé au-dessus du chevron ; terminal : « Exécuter le plan en mode
+  … » dans la palette ; téléphone : une feuille) ; la commande de l'hôte `run_plan` porte le mode choisi (protocole
+  84). Le geste rend la conversation au mode d'avant (celui des réglages s'il n'y en avait pas, Supervisé si c'est
+  Plan), ou au mode choisi, et envoie, comme un message de l'utilisateur journalisé
+  tel quel et dans la langue de l'interface qui le fait, « Exécute le plan que tu viens de proposer (message N). » :
+  Smart-Compact actif, le plan est avant le message du tour, résumé dans la vue, et le modèle l'ouvre entier par
+  `zoom(N, 1)`. Le brouillon reste tel qu'il est. Une seule fois : vérifié et pris sous le même verrou, un second
+  geste, ici ou dans une autre interface, ne fait rien. Un tour qui a quitté le mode plan avec l'accord de
+  l'utilisateur (la carte `ExitPlanMode` de Claude Code acceptée) a exécuté le plan dans le même tour : rien n'est
+  offert, et la conversation revient au mode d'avant. Une branche et une conversation reprise à neuf gardent le mode
+  d'avant, jamais la réponse. Une conversation mise en Plan par a1pa lui-même (un relecteur, les autres modèles d'un
+  message envoyé à plusieurs, le passage d'une tâche planifiée, une sous-conversation) n'a pas de mode d'avant : rien
+  à exécuter, aussi quand Plan est le mode des réglages. Choisir Plan sur une conversation qui suit déjà le Plan des
+  réglages garde son plan ; quitter Plan depuis le menu « + » la passe en Supervisé quand les réglages sont en Plan.
+  Un tour qui tournait quand les réglages passent en Plan n'est pas un plan. Essai réel avec Claude
+  Code (2026-11-11, Haiku, dépôt jetable) : en Plan, rien n'est écrit dans le dossier, le plan va dans
+  `~/.claude/plans` et la demande de sortir du plan (`ExitPlanMode`) vient en carte ; refusée, la réponse suit, et le
+  tour suivant, dans le mode d'avant, exécute.
 - **Auto avec Claude Code** : ce que Claude Code transmet encore en Auto est approuvé tout seul, sans
   carte (décision du 2026-11-08). Les formulaires d'un serveur MCP, eux, restent des cartes : ce ne sont pas des
   actions de ses outils.
@@ -1025,7 +1109,12 @@ Cinq modes, du plus surveillé au plus libre, avec pour défaut l'**accès compl
   (`pending_permission_requests`) ; une demande livrée deux fois n'est posée qu'une fois. Toute autre requête de
   contrôle est refusée tout de suite, pour que rien n'attende une réponse qui ne viendrait pas. Pas d'outil MCP de
   permission : le protocole de contrôle est déjà celui de nos lectures d'usage, et il ne passe pas par le serveur
-  MCP du moteur.
+  MCP du moteur. Les outils d'a1pa qui ne font que lire les conversations de l'utilisateur (`list_chats`,
+  `read_chat`, `mcp__a1pa__…` pour Claude Code) sont autorisés aussitôt, dans tous les modes, Plan compris, sans
+  carte : il n'y a rien à approuver dans la lecture de ce que tient son propre a1pa, et une carte retiendrait un tour
+  que personne ne regarde (l'hôte de la ligne de commande, en arrière-plan). Vu à l'essai : le relecteur automatique,
+  en Plan, demandait l'accord pour `read_chat`. Un agent ACP n'est pas concerné : il nomme un outil MCP dans un titre
+  libre, qui ne dit pas d'une façon sûre que l'outil est celui d'a1pa ; ses demandes suivent leur sorte, comme ses autres outils.
 - **Codex** : ses requêtes JSON-RPC `item/commandExecution/requestApproval` et `item/fileChange/requestApproval`
   (réponse `{decision: accept | acceptForSession | decline}`) et `item/permissions/requestApproval`
   (`{permissions, scope: turn | session}`, rien d'accordé en cas de refus ; une écriture compte comme une
@@ -1042,7 +1131,19 @@ Cinq modes, du plus surveillé au plus libre, avec pour défaut l'**accès compl
 - **Ce que voit l'utilisateur** (`Approval`) : le besoin (commande, modification, lecture, autre), l'outil tel que
   le CLI le nomme, ce que l'action ferait (la commande elle-même, les fichiers et leur diff, l'accès demandé), la
   raison donnée par le CLI, et l'entrée brute pour le détail. Trois réponses (`Decision`) : autoriser, autoriser
-  pour ce tour, refuser. L'agent continue après un refus.
+  pour ce tour, refuser. L'agent continue après un refus. La carte dit, en une ligne calme, ce que « Autoriser pour
+  ce tour » couvrira quand a1pa le sait (`Approval::covers`, `alpaa_engine::approval::covers`) : les règles qu'ajoutent
+  les suggestions de Claude Code (`addRules` seulement, telles qu'il les écrit : « Pour tout ce tour : git tag * »),
+  tout l'outil quand il ne suggère rien, toutes les commandes ou toutes les modifications pour Codex (la règle qu'a1pa
+  garde lui-même pour l'appel). Ailleurs, rien (`Covers::Unknown`, aussi la valeur d'un hôte plus ancien) : un mode ou
+  des dossiers que Claude Code accorderait, un formulaire dont le serveur garde ce qu'il veut, un accès que Codex
+  accorde pour l'appel par l'une ou l'autre réponse, les sortes d'un agent ACP, d'OpenCode ou de Pi (des mots de leur
+  protocole, et une sorte peut tenir les garde-fous d'une extension). Sur la carte que les touches tranchent, tant
+  que son appel tourne, une seconde ligne dit qu'un message écrit à la place la refuse et part dans ce tour (« ces
+  demandes » quand la fenêtre en montre plusieurs, que le message refuse toutes ; le terminal et le téléphone n'en
+  montrent et n'en nomment qu'une) ; rien pour la carte d'un processus gardé pour son travail d'arrière-plan ni pour
+  une demande reposée après un redémarrage, qu'un message ne tranche pas dans un tour. Les mêmes mots dans la
+  fenêtre, le terminal et la page du téléphone.
 - **Plusieurs demandes** peuvent attendre en même temps, chacune aussi longtemps qu'il faut : un CLI qui attend
   l'utilisateur n'est jamais pris pour un CLI bloqué. Une demande retirée (par le CLI, par la fin de l'appel ou par
   Stop) lâche son attente : sa carte disparaît. **Stop** tue l'arbre de processus tout de suite, demandes en cours
@@ -1059,23 +1160,44 @@ Cinq modes, du plus surveillé au plus libre, avec pour défaut l'**accès compl
   longtemps qu'il faut ; s'il finit avant (Stop, coupure), la question reste et sa réponse part en message.
   L'outil `ask` d'a1pa est servi en plus par le serveur MCP local, à tous les agents.
 - **Un message envoyé pendant une demande y répond** : c'est un message comme un autre, journalisé, transmis à
-  l'appel en cours, et les demandes de cet appel qui attendent depuis 1,5 s au moins sont refusées pour lui
-  (`Decision::Answered`, `crates/engine/src/approvals.rs`) : le moteur met le message dans la boîte de l'appel, puis
-  tranche. Le refus dit, mot pour mot, « The user answered with a message instead of approving. Their message
+  l'appel en cours, et les demandes de cet appel qu'il nomme, qui attendent depuis 1,5 s au moins, sont refusées pour
+  lui (`Decision::Answered`, `crates/engine/src/approvals.rs`) : le moteur met le message dans la boîte de l'appel,
+  puis tranche. L'interface qui l'envoie nomme les cartes qu'elle a vues le prendre (`Going::Answer`, la commande
+  d'hôte `send_answer` ; protocole 85) ; un message qui n'en nomme aucune (`send`, `send_now`, un message en file
+  envoyé maintenant, un appel renvoyé sans elles) n'en tranche aucune, si bien qu'un message gardé hors ligne, une
+  vue en retard ou une carte venue pendant la frappe ne tranchent jamais une carte que l'utilisateur n'a pas vue. Le refus dit, mot pour mot, « The user answered with a message instead of approving. Their message
   follows. » (`alpaa_core::ANSWERED`), et le résultat journalisé le dit après `error: `, quel que soit le CLI ; les
   étapes dépliées le lisent « (refus : tu as répondu par un message) », la carte de la fenêtre garde sa ligne calme.
   Entrée envoie alors au lieu de mettre en file (le bouton principal, l'aide du terminal et le bouton du téléphone
-  disent « Envoyer ») ; une carte plus jeune garde la garde de 1,5 s : le message va en file comme avant. Seules les
-  demandes de l'appel en cours sont tranchées, jamais celles d'un processus gardé pour son travail d'arrière-plan ;
-  les demandes d'un tour coupé reposées au démarrage le sont aussi, et le tour reste coupé. Un front ne répond jamais
-  `Answered` lui-même (`Engine::answer` le lit comme un refus).
+  disent « Répondre par ce message », la fenêtre dès que la carte le prend, sans attendre une touche) ; une carte ne
+  prend un message qu'une fois montrée 1,5 s **et** passée 1,5 s sans frappe depuis son arrivée (la garde de
+  `AGENTS.md` §3, « Focus » ; décision de l'utilisateur, 2026-11-11) : tapé d'une traite à travers son arrivée, le
+  message va en file sans nommer la carte, Entrée comme Ctrl+Entrée (qui le dit alors), et la carte attend ; une
+  pause l'arme, et la réponse tapée ensuite la tranche. Chaque interface voit ses propres frappes (le composer, un
+  dialogue, un champ du téléphone) et compte les 1,5 s depuis que la carte se montre (la conversation ouverte, son
+  volet actif, la fenêtre revenue devant) ; un envoi retenu (des fichiers qui s'ajoutent, des mots dictés) garde les
+  cartes décidées à l'appui, et une frappe d'ici là le fait décider de nouveau. Le moteur garde aussi l'âge de
+  1,5 s. Seuls les mots que l'utilisateur écrit et
+  envoie répondent ainsi, jamais un message qu'a1pa envoie pour un geste (les réponses aux questions de l'agent,
+  « Exécuter le plan »). Seules les demandes de l'appel en cours sont tranchées, jamais celles d'un processus gardé
+  pour son travail d'arrière-plan (l'appel fini, aucun appel ne tourne plus : `Approvals::ended`) ; les demandes d'un
+  tour coupé reposées au démarrage le sont aussi, et le tour reste coupé. Un appel qui ne peut pas prendre le message
+  tout de suite (il ne prend pas de message en cours, ou d'autres messages attendent avant lui) a ses demandes
+  tranchées quand même, et le message va à l'appel suivant. Un message qui répond à une carte passe devant ceux de la
+  file, qui partent ensuite comme avant : c'est la réponse que la carte attend. Un front ne répond jamais `Answered` lui-même
+  (`Engine::answer` le lit comme un refus). Dans les étapes d'un tour, les refus journalisés après le message
+  restent avec leurs appels, avant lui (fenêtre, terminal, téléphone).
   - **Claude Code** ne lit un message qu'à la fin de son tour : refus, puis la requête de contrôle `interrupt`, puis
     le message dans la même session, comme ses propres mots suivants (comme « dire à Claude quoi faire autrement »
     dans son interface). Il écrit alors son propre texte de refus dans le résultat ; a1pa journalise la phrase fixe.
     Essai réel du 2026-11-11 (Claude Code, Haiku, Supervisé) : le message dit dans le refus seul était passé outre,
     l'action redemandée ; avec l'interruption, l'action n'est pas refaite et le message est suivi, dans le même appel.
+    Sans message à suivre ici (il attend l'appel suivant), le tour interrompu finit comme l'utilisateur l'a demandé,
+    jamais en échec.
   - **Codex** : `decline`, et le message part par `turn/steer`, tout de suite.
-  - **Agents ACP, Pi, OpenCode** : refus, et le message suit dans le même appel.
+  - **Agents ACP** : refus, puis le prompt en cours est annulé (`session/cancel`) et le message part dans la même
+    session, comme pour Claude Code ; sans message à suivre ici, l'appel finit calmement.
+  - **Pi, OpenCode** : refus, et le message suit dans le même appel.
 - **Focus** : une demande qui apparaît ne prend ni le focus ni la touche Entrée si l'utilisateur a tapé dans les
   1,5 s précédentes (`AGENTS.md` §3) ; ses actions sont accessibles au clavier.
 
@@ -1116,6 +1238,15 @@ Cinq modes, du plus surveillé au plus libre, avec pour défaut l'**accès compl
 - Un dossier introuvable (n'importe lequel d'entre eux) met le tour en attente comme une panne, avec une phrase
   qui le nomme, et le CLI n'est pas lancé : le tour repart tout seul quand le dossier revient (un disque rebranché,
   un lecteur réseau reconnecté). La conversation reste utilisable (lier un autre dossier, ou aucun).
+- **Les dossiers d'un appel** (`a1pa-<claude|codex|codex-image|probe>-<pid>-<n>` dans le dossier temporaire : le
+  system prompt de Claude Code, le dossier d'une sonde) partent avec leur appel, ou un moment après s'ils sont encore
+  tenus (avec le travail en arrière-plan d'un tour qui les garde) ; un départ d'a1pa attend une seconde au plus que
+  les appels qu'il vient d'arrêter aient retiré les leurs, jamais ceux qu'un travail en arrière-plan garde. Un dossier
+  du même nom laissé par un processus fini au même numéro est vidé à la création (encore tenu, l'appel prend le nom
+  suivant).
+  Ceux qu'un processus fini a laissés (tué, planté) sont retirés par le prochain hôte, en tâche de fond, une fois par
+  processus, quand le processus de leur numéro ne tourne plus (`alpaa_connectors::tidy_scratch`) ; les dossiers fixes
+  (`a1pa-<kind>-chat`) et tout autre nom restent.
 
 ### 6.5 Codex par son app-server
 
@@ -1123,16 +1254,65 @@ Cinq modes, du plus surveillé au plus libre, avec pour défaut l'**accès compl
   et aussi, depuis le 2026-11-08, le chat et les compactions (décision du coordinateur, pour le cache, §6.7).
   `initialize` (API expérimentale), `initialized`, le thread de la conversation (`thread/resume`, §6.7 ; sinon un
   `thread/start` éphémère) puis `turn/start` avec les politiques du mode, nos blocs en entrée, tels que le moteur
-  les met bout à bout (les images en `localImage`). Un processus par appel, tué avec son arbre à l'arrêt.
+  les met bout à bout (les images en `localImage`). Un processus par appel, tué avec son arbre à l'arrêt (l'hôte
+  du mode code, que Codex lance au premier appel d'`exec`, en fait partie).
 - **Un chat ou une compaction** : un dossier vide et fixe (`a1pa-codex-chat` dans le dossier temporaire), les outils
   propres de Codex coupés (`--disable` pour chacun), la recherche web et les instructions de projet coupées
   (`web_search="disabled"`, `project_doc_max_bytes=0`), jamais de demande (`approval_policy="never"`, sandbox en
-  lecture seule), notre serveur MCP seul pour un chat, aucun outil pour une compaction. L'app-server lit malgré
-  tout le `config.toml` du compte (il n'a pas d'option pour l'ignorer, contrairement à `codex exec`, qui n'est plus
+  lecture seule), notre serveur MCP seul pour un chat, aucun outil pour une compaction. L'app-server lit malgré tout
+  le `config.toml` du compte (il n'a pas d'option pour l'ignorer, contrairement à `codex exec`, qui n'est plus
   utilisé), et un `-c` se fond dans ce fichier sans pouvoir en vider une table : chaque serveur MCP qu'il déclare
   est donc coupé par son propre `mcp_servers.<nom>.enabled=false` (les noms sont lus dans le fichier à chaque
   appel), et son programme `notify` aussi (`notify=[]`), qui se lancerait à la fin de chaque tour. Le reste du
   fichier s'applique : accepté.
+- **Un chat ne voit que les outils fixes d'a1pa** (décision de l'utilisateur du 2026-11-13) : en plus des outils
+  coupés par `--disable` (le shell, les applications et les plugins du compte avec leurs serveurs MCP, les agents,
+  le navigateur, les images…), ceux que sa config allume sont coupés par elle : son plan
+  (`tools.update_plan.enabled=false`), ses questions à l'utilisateur
+  (`tools.experimental_request_user_input.enabled=false`, allumées par défaut), et ceux qu'une version suivante ou
+  le `config.toml` du compte allumeraient (`features.<nom>=false`, qu'une version qui ne connaît pas le nom laisse
+  passer, quand `--disable` la ferait refuser de démarrer : demander une permission, attendre un environnement, un
+  message à l'utilisateur, une nouvelle fenêtre de contexte, sa recherche à lui, ses agents v2, le navigateur
+  externe). Ce que son mode code range encore dans `exec` (`apply_patch`, que le catalogue de modèles de Codex
+  donne à un modèle quels que soient les réglages, la lecture des ressources MCP, son horloge) en est retiré
+  (`features.code_mode.excluded_tool_namespaces=["functions","clock"]`) : `exec` n'y porte plus rien, et le modèle
+  ne voit que `exec`, `wait` (que Codex donne à tout modèle `code_mode_only`) et les outils d'a1pa, vu à l'essai
+  réel du 2026-11-13 (la liste que le modèle en donne). Nos outils sont des outils à part entière,
+  à côté d'`exec` et `wait`, jamais différés derrière la recherche d'outils de Codex (qui, en 0.166, diffère tout
+  outil MCP pour un modèle qui sait chercher) ni seulement dans `exec`
+  (`features.code_mode.direct_only_tool_namespaces=["mcp__a1pa"]`, dans un chat comme dans un tour de code) : le
+  modèle voit `zoom` comme le modèle de n'importe quel fournisseur. Trois réglages qui défont cela sont coupés dans
+  chaque appel, tour de code compris (`features.<nom>=false`) : les outils tiers remis en recherche dans le mode
+  code (`code_mode_only_strict_3p_tools`, `zoom` compris), les outils MCP nommés sans leur serveur
+  (`non_prefixed_mcp_tool_names`, que `mcp__a1pa` ne nommerait plus), et l'heure dite au modèle à chaque tour
+  (`current_time_reminder`, une date dans la requête, qu'aucun cache ne garde). Une exception : un modèle que le
+  catalogue de Codex déclare sans mode d'outils (`gpt-5.5` en 0.166) appelle directement ce que son catalogue lui
+  donne (`apply_patch`, la lecture des ressources MCP), à côté des nôtres ; son chat est en lecture seule et ne
+  demande jamais, rien n'est écrit ; lui imposer le mode code le dégraderait (l'avertissement de Codex le dit).
+  À l'essai réel du 2026-11-13 (compte ChatGPT,
+  `gpt-6-luna`, une conversation de 322 messages dont le premier finit par un mot de code que sa ligne de la vue
+  coupe, une question qui ne parle pas de mémoire) : à l'effort par défaut, aucun zoom en trois essais (« je ne vois
+  pas de mot de code ») ; à l'effort haut, `zoom {"id":0,"n":1}` de lui-même et la bonne réponse, deux fois sur
+  deux, en 12 s.
+- **Le mode code** reste allumé dans un chat et dans un tour de code (`--enable code_mode_host`, en toutes lettres :
+  le `config.toml` du compte peut le couper) : Codex 0.166 déclare tous ses modèles sauf un `code_mode_only` (sa
+  liste des modèles, celle de son binaire comme celle de son source), et un tel modèle ne voit que `exec` et `wait`,
+  chaque outil étant une fonction dans `exec` (`tools.mcp__a1pa__zoom(…)`), que l'hôte du mode code tourne ou non ;
+  sans lui, `exec` échoue (« Code mode will fail closed »), et le modèle d'un chat n'atteignait ni `zoom` ni aucun
+  autre outil d'a1pa (trouvé à l'essai réel du 2026-11-12 ; nos outils sont depuis le 2026-11-13 hors d'`exec`,
+  voir plus haut, mais les outils propres de Codex d'un tour de code y restent) ; un tour de code dont le compte coupe l'hôte
+  n'atteindrait aucun outil. Chaque appel imbriqué reste un élément `mcpToolCall`, journalisé comme avant. Pour un
+  tel modèle, l'hôte allumé ou coupé laisse la requête telle quelle (les mêmes outils, les mêmes mots : le mode des
+  outils vient de la liste des modèles, pas de l'hôte, d'après le source de Codex ; le rejeu du §12 ne passe pas par
+  Codex et ne peut pas le montrer) : ni le préfixe ni le cache ne changent. Une compaction le garde coupé (elle n'a
+  aucun outil à atteindre) ; sa requête porte quand même `exec` et `wait`, que Codex ajoute à tout modèle
+  `code_mode_only` et dont un appel échoue aussitôt (seul un catalogue de modèles à nous, `model_catalog_json`, les
+  retirerait, au prix d'une copie de celui de Codex à tenir à jour). Un modèle déclaré sans mode d'outils
+  (`gpt-5.5`) appelle ses outils directement, sauf si le `config.toml` du compte allume lui-même `code_mode` : il
+  passe alors par `exec`, que l'hôte sert (sans lui, un tel modèle revenait aux appels directs).
+- **Un tour de code** garde les outils propres de Codex, sauf sa mémoire, ses objectifs et son outil d'images
+  (`--disable memories`, `goals`, `image_generation`) : une image passe par `generate_image`, celle d'a1pa, dont
+  l'image s'affiche (§6.19), et qui demande au besoin l'image au Codex du compte.
 - Les flux deviennent nos événements : texte (`item/agentMessage/delta`), pensées
   (`item/reasoning/summaryTextDelta`), appels et résultats (`item/started`, `item/completed`), usage de chaque
   requête (`thread/tokenUsage/updated`, compté une fois par thread, ceux des sous-agents de Codex compris : ils
@@ -1469,7 +1649,8 @@ Un skill est un fichier Markdown à en-tête `name` et `description` (le format 
 Codex), son corps en anglais (`crates/engine/src/skills`). a1pa en livre treize, dans le binaire
 (`crates/engine/skills/*.md`, textes des points 38 et 39 de la liste de reprises, et du point 5 de la liste tirée de
 Paseo) : `natural-writing`, `unfinished-work`, `frontend-design`, `testing`, `rust`, `agents-md`, `quiet-windows`,
-`windows-shell`, `parallel-agents`, `adversarial-review`, et trois d'orchestration par les outils des conversations
+`windows-shell`, `parallel-agents`, `adversarial-review`, `hardcutover` et `hardcutover-feature` (point 54 de la
+liste de reprises), et trois d'orchestration par les outils des conversations
 (`docs/MEMORY.md` §7.2) : `handoff` (passer la tâche à une conversation neuve, avec un briefing à sections fixes),
 `second-opinion` (un seul avis, d'un autre fournisseur de préférence, briefé sans la conclusion, sans rien modifier),
 `committee` (deux conversations aux positions contrastées, leurs désaccords renvoyés de l'une à l'autre jusqu'au
@@ -1497,14 +1678,25 @@ des dossiers sans aucun code : un dossier neuf et vide, où l'on demande souvent
 dossiers tiennent du code d'une autre sorte (essai réel du 2026-11-09 : dans un dossier vide, `frontend-design` était
 absent, et une demande de page web ne l'aurait jamais reçu) ; `testing`
 présent avec du code, proposé sinon ; `quiet-windows` présent avec un dossier ; `windows-shell` présent sous Windows
-pour un agent de code ; `parallel-agents`, `handoff`, `second-opinion` et `committee` toujours proposés ; `natural-writing` et `unfinished-work` toujours présents ;
+pour un agent de code ; `parallel-agents`, `handoff`, `second-opinion` et `committee` toujours proposés ; `natural-writing` et `unfinished-work` toujours présents
+(tant que `unfinished-work` l'est, les marques TEMP ouvertes des dossiers suivent la vue en liste courte, et
+`list_unfinished` du serveur MCP local les donne toutes : `docs/MEMORY.md` §7.12) ;
+`hardcutover` présent quand le projet de chaque dossier de la conversation
+est « En développement », `hardcutover-feature` quand la conversation (ou celle qui l'a lancée) est marquée
+« Feature pas encore en production » dans un projet en production (`alpaa_engine::cutover` : rien n'est deviné, un
+projet en développement couvre tout, et sans dossier rien n'est un hardcutover), absents sinon, quel que soit leur
+mode, et sous ces conditions même quand l'utilisateur en réécrit le texte : le réglage est celui de chaque projet des
+dossiers et de la conversation (menu du dossier de la fenêtre, feuille du dossier du téléphone, palettes, terminal ;
+une marque qui vient de la conversation qui l'a lancée s'y montre, sans s'y changer) ; un tour d'a1pa les reçoit comme
+un agent de code, jamais une compaction ;
 `adversarial-review` (la revue adversariale) présent tant que la revue est active pour la conversation (réglage
 « Revue adversariale », actif par défaut, et le choix de la conversation, qui l'emporte : menu du mode de l'agent,
 palette, terminal), absent sinon ; ni consigne dans le prompt système ni bloc après la vue. Depuis le point 23 de la
 liste Paseo, c'est une consigne : a1pa relit lui-même le travail d'un tour (`alpaa_engine::review`), après tout tour
 qui a modifié des fichiers ou lancé des commandes, quoi qui l'ait ouvert (l'utilisateur, un réveil, une tâche planifiée,
 le rapport d'une sous-conversation), par un relecteur neuf (une sous-conversation en mode Plan, dans les mêmes dossiers,
-sur le « Modèle du relecteur » des réglages, sinon celui de la conversation ; `Meta::reviewer`) qui reçoit ce que le tour
+sur le « Modèle du relecteur » des réglages, sinon l'agent tout fait Relecteur, sinon celui de la conversation ;
+`Meta::reviewer`) qui reçoit ce que le tour
 a demandé (chaque message avec sa sorte), les changements, les commandes et ce que la réponse affirme, jamais le
 raisonnement de l'agent ; l'agent ne lance pas de revue lui-même, et corrige ou conteste chaque point du rapport. Le
 rapport dit le modèle qui a relu et ses points comptés (« [Relecture : …] Chat <id> reviewed the work of your last turn
@@ -1601,6 +1793,81 @@ temps du tour, sans outil offert). Limite dite telle quelle : le serveur part av
 moteur qui ne répond plus est gardé sur disque (`outbox`) et pris par le prochain hôte. Le terminal ne montre pas encore
 la commande.
 
+**La ligne de commande, depuis le shell d'un agent** (point 10 de la liste tirée de Paseo, `alpaa_engine::command_line`,
+`alpaa_tui::command_line`). `a1pa-tui run`, `send`, `ls`, `wait`, `logs` et `stop` sont un client de l'hôte sans écran,
+comme ce serveur ; sans moteur qui tourne, `run`, `send`, `wait` et `stop` lancent d'abord un hôte détaché d'elles
+(`command_line::hosted` : sans console et hors de leur job sous Windows quand le job le permet, sa propre session
+ailleurs, ses handles standard à lui pour qu'un shell qui lit la réponse par un tuyau ne l'attende pas). Là où le
+programme de la fenêtre est à côté et où le système montre le signe d'a1pa (Windows, macOS, un bureau Linux), c'est
+le mode en arrière-plan d'a1pa (`a1pa --a1pa-background --data <dossier>`) : la fenêtre n'est pas ouverte, le signe
+d'une fenêtre fermée dit ce qui garde a1pa (ou qu'il reste prêt pour la ligne de commande), Ouvrir montre la fenêtre
+dans le même processus et Quitter le quitte, et ce qui le garde est ce qui garde une fenêtre fermée (un téléphone
+appairé, un réveil, une tâche planifiée compris), plus une minute après la dernière fois que quelque chose l'a gardé,
+pour la commande suivante ; sans signe que le système prend, il héberge quand même pour la commande. Sinon (un serveur
+joint par SSH, sans programme de fenêtre), c'est ce programme sans écran (`a1pa-tui --a1pa-host --data <dossier>`), qui
+garde le dossier tant qu'un tour, une attente, un travail en arrière-plan ou un service tourne, puis une minute, et le
+laisse à une fenêtre ou un terminal qui le veut. `ls` et `logs` n'en lancent jamais : sans moteur qui tient le dossier
+(son verrou d'instance demandé en partage, sans rien créer), ou face à une autre version ou à un moteur qui ne répond
+pas, ils lisent le dossier tel qu'il est (`command_line::offline` : les `meta.json`, le journal depuis sa fin sans
+verrou, `STORAGE.md` §8), chaque conversation au repos. `--help` (ou `help`, ou `-h` après une commande) dit tout,
+l'usage du terminal et des commandes, et ce qu'elles font depuis le shell d'un agent, en anglais là ; rien n'est
+ajouté aux prompts des agents. Ctrl+C sur une commande qui attend n'arrête que l'attente : l'hôte est hors du groupe et
+de la session de la commande, et le tour continue ; `wait <id>` reprend l'attente. Une commande qui attend (`wait`, et
+`run` ou `send` sauf `--no-wait`) attend
+que la conversation **soit au repos** (`command_line::rest`), pas la première fin d'un tour : aucun tour au travail,
+jugé, qui attend de redemander ou qui se termine (ce qui suit un tour ou le verdict d'un objectif : son rapport, son
+relecteur, le relecteur de l'objectif ; `chat::Following`, compté sous le même verrou que la fin du tour), rien en
+file, en route ni dans son courrier, aucune des conversations qu'elle a lancées dans l'un de ces états (leur rapport
+ouvrirait un tour, celui d'un relecteur compris), aucun chantier qu'elle coordonne avec des points encore à faire ;
+puis elle dit la réponse de son dernier tour (à partir de là où le moteur l'a vu commencer : une revue sans point, le
+verdict d'un objectif ou un courrier journalisés après la réponse n'en ouvrent pas), à
+partir de son message (jamais celle du tour derrière lequel il attendait en file), ou l'échec que seul l'utilisateur
+répare qui l'a arrêté (un échec d'un tour d'avant n'en est pas un : il s'oublie quand un tour demande de nouveau) ;
+sans réponse, la sortie standard reste vide et la sortie d'erreur le dit ; en JSON, l'échec porte sa sorte. Une
+demande d'accord, une question d'un CLI qui tient son appel, et une limite ou une panne qui fait attendre l'un d'eux,
+le disent une fois sur la sortie d'erreur
+et l'attente continue ; tant qu'une commande attend sa conversation (elle l'a lue dans les 10 dernières secondes,
+`command_line::AWAITED`), une demande qui attend la réponse de l'utilisateur garde l'hôte, comme un tour au travail
+(`Background::awaited`, et le signe le dit : « 1 conversation attend ta réponse ») ; sans commande qui attend, elle ne
+garde rien. Du travail laissé en arrière-plan qui tourne encore au repos le dit aussi (sa fin ouvrira un
+autre tour) ; un `wait` sur une conversation au repos dit l'échec qu'elle montre. Un hôte qui part pendant l'attente
+est attendu de nouveau (30 s) ; pour une personne, un hôte est relancé après 3 s sans aucun, comme au départ, et
+reprend le tour coupé, sauf si le tour attendait sa réponse (l'hôte relancé redemanderait, puis repartirait) : la
+commande dit alors d'ouvrir a1pa pour répondre ; sans hôte, la commande le dit au lieu d'attendre sans fin. Un hôte
+que l'utilisateur quitte exprès (tout départ qu'a1pa ne fait pas de lui-même : Quitter depuis le signe, les touches,
+la palette, le Dock ou le menu du système ; les touches du terminal qui héberge) le dit à ses clients
+(`Out::QuitByUser`) : une commande qui attend l'écrit (« a1pa a été quitté : la commande s'arrête là ») et s'arrête,
+code 1, sans relancer d'hôte ; un terminal ouvert prend le dossier comme avant. L'hôte
+sans écran fait au départ ce que fait tout hôte (fenêtres des comptes, modèles des clés, Git Bash, dossiers
+d'appel laissés). Un premier mot qui
+n'est pas une option est une commande : une commande inconnue le dit avec l'usage de la ligne de commande. Un `send` à un salon y pose les mots
+de l'utilisateur et n'attend pas (aucun tour n'y commence) ; `logs` lit des messages entiers (leurs pages jointes,
+1 000 au plus), en coupe un de plus de 4 000 caractères en son milieu, comme une sortie d'outil, et les donne en liste
+en JSON. Un `run` d'une personne dit d'abord, sur la sortie d'erreur, la conversation qu'il attend ; `-p` nomme un
+agent tout fait (`explorer`, `planner`, `reviewer`, `worker`, `MEMORY.md` §7.2, même masqué aux agents : il ne l'est
+qu'à eux) ou un préréglage, dans l'ordre de `start_chat` (le préréglage du nom exact, puis l'agent, puis le
+préréglage sans la casse), l'agent résolu par l'hôte sur le choix de la conversation neuve et dans son mode ; le
+modèle de `-m` l'emporte, et garde l'effort et la vitesse d'un préréglage de son connecteur quand il les prend ; ce
+que `-m` et `-p` choisissent ne vaut que pour la conversation que la commande crée (`cli_pick`, `apply_agent`) :
+aucune commande ne change le modèle des nouvelles conversations de la fenêtre ; un nom qui n'est
+ni l'un ni l'autre (ou un préréglage dont le connecteur est parti), un modèle inconnu, ou un dossier qui n'existe
+pas, est refusé avec ce qui existe, comme une option qui ne va pas avec sa commande ; un `run` renvoyé à un nouvel
+hôte rend l'enfant déjà fait.
+Chaque CLI et chaque agent qu'a1pa lance pour le travail d'une conversation (Claude Code, Codex, un agent ACP, Pi) a
+dans son environnement `A1PA_CONVERSATION` (l'id de la conversation) et `A1PA_CLI` (le programme de la ligne de
+commande, quand il est à côté de celui qui tourne) : un `run` tapé dans son shell lance un **enfant** de sa conversation
+par le chemin de `start_chat` (ses dossiers, jamais un mode plus libre, l'agent ou le préréglage nommé par `-p`,
+un agent masqué aux agents refusé, et le modèle nommé par `-m`, qui l'emporte), rend aussitôt l'id de l'enfant et dit sur la sortie d'erreur, dans les mots de l'outil,
+que son rapport lui reviendra comme celui de tout enfant ; un `send` part comme `message_chat` et le dit de même ; un
+`stop` arrête une autre conversation comme `stop_chat` (pas la sienne ; celle qu'il arrête le rapporte à sa parente en
+nommant qui l'a arrêtée). Un chat n'a ni l'un ni l'autre. Depuis le shell d'un agent, tout est dit en anglais, comme
+ses outils le disent ; une commande n'y lance jamais d'hôte (son bac à sable pourrait lui cacher celui qui l'a lancé,
+et le dit) ; attendre sa propre conversation ou l'une de celles qui l'ont lancée est refusé (elle ne serait au repos
+qu'après la commande) ; une conversation de `A1PA_CONVERSATION` que le moteur joint ne connaît pas (un autre dossier
+de données) fait de la commande celle d'une personne. Limites dites telles quelles : un `send` d'un agent renvoyé à un
+nouvel hôte peut poser ses mots deux fois ; un message d'une personne rendu au brouillon par un Stop alors qu'un
+rapport arrivait entre deux appels d'outils peut se dire envoyé.
+
 
 ### 6.14 Où part le contexte d'un appel
 
@@ -1676,6 +1943,20 @@ le contexte », Tab d'une sorte à l'autre, la même barre en caractères de blo
 pour qu'elle se lise sans ses couleurs), dont les lignes défilent aux flèches quand elles ne tiennent pas ; le
 téléphone, en une ligne au pied du panneau du modèle qui ouvre une feuille des mêmes lignes.
 
+**Optimiser les instructions** (`crates/engine/src/optimize`) : offert dans une conversation liée à des dossiers
+qui ont un fichier d'instructions (la palette, le menu du dossier, le menu des dossiers du panneau Git, et de
+lui-même pour un fichier de plus de 40 Ko ou qui grossit vite, jamais optimisé ; un fichier optimisé ne la propose
+de nouveau que s'il a grossi d'un cinquième depuis la fin du dernier appel de son travail, ou depuis ses fichiers
+rendus, quelle que soit sa taille, dans son dépôt comme dans ses copies de travail). Il tourne sur un agent de code, celui de la
+conversation d'abord, sur le meilleur modèle de son catalogue à l'effort élevé, un seul travail à la fois sur des
+dossiers. a1pa garde d'abord une copie des fichiers d'instructions et des docs (`STORAGE.md`), sort de lui-même les
+journaux d'un fichier de plus de 40 Ko pour qu'il se charge (le journal des décisions, un changelog ; jamais une
+autre section), puis envoie la consigne en anglais, qui joint les fichiers d'avant et demande de ne rien perdre, de
+ne viser aucune taille (garder dans le fichier toute règle qui vaut pour toutes les tâches, n'en sortir que les
+journaux et le détail que seules certaines tâches lisent), de ne rien committer, de dire quelles tâches lisent
+chaque doc et de faire relire le résultat par un agent neuf. « Rendre les fichiers d'avant » échange tous les
+fichiers ou aucun, sans toucher un fichier changé depuis par un autre, et son Annuler refait le travail.
+
 ### 6.15 Le travail en arrière-plan d'un agent de code
 
 Un agent de code peut laisser tourner du travail en arrière-plan : une commande (un serveur de dev, un long build), une
@@ -1691,6 +1972,14 @@ de ce qu'il écrit et un moyen de l'arrêter (`alpaa_engine::jobs`, `alpaa_core:
   dessus : `stop_task` et `get_task_output` (les 8 derniers Kio écrits, que l'interface relit chaque seconde tant
   qu'elle les montre, sans les séquences d'échappement et en gardant de chaque ligne ce qu'un retour chariot a laissé
   en dernier).
+- **Un travail arrêté finit en entier**, aussi sous Windows : Claude Code l'arrête par `taskkill /T` sur son shell, que
+  ce soit à la demande de l'utilisateur ou de lui-même (sa limite de temps), ce qui n'atteint pas ce que Git Bash a
+  lancé par `exec` (son parent, un shell fourché, est déjà sorti ; vu à l'essai réel, un `sleep 300` survivait à
+  l'arrêt). Chaque processus du travail écrit dans le fichier de sa sortie : quand la notification d'un travail arrêté
+  (`stopped`) nomme ce fichier, a1pa demande au système (le Restart Manager) quels processus le tiennent encore, et
+  finit ceux que ce CLI a lancés (son job), sauf le CLI lui-même, avec ce qu'ils ont lancé (sauf ce qui montre une
+  fenêtre, §1.2) ; un processus hors du CLI qui le lit (un éditeur, un `tail`) reste. Limite dite telle quelle : un processus du travail qui ne tient plus ce
+  fichier (sa sortie envoyée ailleurs, `> dev.log`) n'est pas trouvé, et meurt avec l'app.
 - **Un tour qui finit pendant que du travail tourne garde son processus** : en mode `-p`, Claude Code attend son travail
   d'arrière-plan une fois son entrée finie, et prend des tours à lui sur ce qui en sort, que la conversation ne
   verrait pas ; avant, a1pa le tuait avec son arbre 10 s après la réponse (le serveur de dev mourait, et le tour durait
@@ -1715,9 +2004,11 @@ de ce qu'il écrit et un moyen de l'arrêter (`alpaa_engine::jobs`, `alpaa_core:
   dans un autre processus : il n'y fait plus de tour (chacun est interrompu), mais Claude Code peut y noter la fin de
   son travail, et `--resume` pourrait suivre cette branche (à vérifier avec un vrai CLI). Limites dites telles
   quelles, comme deux autres : une surveillance qui se déclenche après le tour réveille un tour de Claude Code, qui
-  est interrompu, si bien que la conversation ne voit pas encore ce qu'elle a vu ; et le tour suivant, Smart-Compact
-  actif, ne sait pas que le travail d'un processus précédent tourne encore (un second serveur de dev peut se heurter
-  au premier).
+  est interrompu, si bien que la conversation ne voit pas encore ce qu'elle a vu.
+- **Le tour suivant**, Smart-Compact actif, lit dans l'état du tour, après la vue, ce qu'un tour précédent a laissé
+  tourner et qui tourne encore, une ligne par travail (son genre et ce qu'il fait), et rien quand rien ne tourne
+  (`jobs::still_running`, `docs/MEMORY.md` §7.2) : un second serveur de dev ne se heurte plus au premier sans que
+  l'agent le sache.
 - **Codex** : son app-server offre, en expérimental (`capabilities.experimentalApi`), `thread/backgroundTerminals/list`,
   `terminate` et `clean`, sans événement quand un terminal change ; l'app-server d'a1pa vit le temps d'un appel, et ses
   terminaux avec lui. Pas encore suivi.
@@ -1745,8 +2036,8 @@ lui-même (une API, un serveur de l'utilisateur), a1pa est leur client (`alpaa_c
   lancés dans le premier dossier de la conversation), ceux de Codex (`[mcp_servers]` du `config.toml` de
   `CODEX_HOME`, `enabled = false` respecté, `bearer_token_env_var` en en-tête), et ceux qu'il écrit pour a1pa
   (`[mcp.<nom>]` : `command`, `args`, `env`, `cwd`, ou `url` et `headers`, gardés tels qu'écrits ; `off = true` coupe
-  aussi un serveur trouvé ailleurs). Une adresse sans `type` est en HTTP. Un même nom est celui de la première source,
-  dans cet ordre depuis a1pa.
+  aussi un serveur trouvé ailleurs, `off = false` rallume un serveur que Codex coupe). Une adresse sans `type` est en
+  HTTP. Un même nom est celui de la première source, dans cet ordre depuis a1pa.
 - **Deux outils fixes** (`docs/MEMORY.md` §7.10) : `mcp_tools` (sans serveur, chaque serveur, d'où il vient, et ses
   outils s'il tourne déjà : une liste ne démarre rien ; avec un serveur, il démarre et donne ses outils entiers avec
   leur schéma, un seul avec `tool`) et `mcp_call` (un serveur, un outil, son entrée ; ce que le modèle met à côté de
@@ -1765,11 +2056,409 @@ lui-même (une API, un serveur de l'utilisateur), a1pa est leur client (`alpaa_c
   les images pour un modèle qui lit les images (sinon leur nombre, dit), une ressource par son texte ou son adresse ;
   un outil qui dit avoir échoué commence par « error: ». Un serveur qui demande une connexion (401, 403) le dit : a1pa
   ne sait pas encore la faire pour lui.
-- **Pas encore** : la liste des serveurs dans les réglages et le terminal (leur origine, leur état, un interrupteur),
-  pour que l'utilisateur voie ce qu'a1pa a trouvé sans demander au modèle ; la connexion OAuth d'un serveur distant ;
-  plusieurs appels à la fois sur un même serveur (un appel attend le précédent).
+- **La liste** (Réglages > Agents, « Serveurs MCP » ; dans le terminal, le dialogue du même nom de la palette) :
+  chaque serveur trouvé pour la conversation montrée (les `.mcp.json` de ses dossiers avec les autres), d'où il vient,
+  comment il se joint, tel qu'écrit dans ses réglages (un `${VAR}` reste son nom ; ni l'utilisateur, ni le mot de
+  passe, ni la requête d'une adresse, ni la valeur d'un argument qui nomme un secret, `--token x`, `API_KEY=x`), et
+  son état lu sans rien démarrer : en marche avec ses outils comptés (où qu'il tourne), démarre au premier usage,
+  coupé, ou joint d'une façon qu'a1pa ne parle pas. Un fichier qui ne se lit pas (un JSON abîmé) est dit plutôt
+  que de ne rien trouver. Un bouton par serveur (Entrée dans le terminal) le coupe, par son nom partout où il est
+  réglé, et l'arrête partout où il tourne, ou le rallume, dans les réglages d'a1pa (`[mcp.<nom>] off`, une entrée
+  devenue vide retirée) ; c'est montré tout de suite, écrit hors du fil de l'interface, et fusionné serveur par
+  serveur avec ce que l'utilisateur écrit à la main dans le fichier entre-temps. Commandes de l'hôte `mcp_servers`
+  et `set_mcp_off` (protocole 80), lues à côté de la ligne du client, la seconde gardée pour l'hôte suivant. Une
+  capture ou une démo ne lit pas les réglages des CLI de l'utilisateur ; `A1PA_DEMO_MCP` lui donne trois serveurs.
+- **Pas encore** : la connexion OAuth d'un serveur distant ; plusieurs appels à la fois sur un même serveur (un appel
+  attend le précédent).
 
 ---
+
+### 6.17 La liste de tâches d'un agent
+
+Ce qu'un agent dit faire dans le tour en cours se lit dans son propre flux, jamais deviné, et devient une seule forme
+(`alpaa_core::todos`, une étape : ses mots et son état, à faire, en cours ou faite), montrée en carte discrète sous ce
+que l'agent écrit, dans les trois interfaces (`EngineEvent::Todos`, la liste entière à chaque changement) :
+
+- **Claude Code** : ses outils de tâches, `TaskCreate` (un sujet ; son numéro vient dans son résultat, « Task #3
+  created successfully: ... »), puis `TaskUpdate` par ce numéro (un état, `deleted` qui la retire, un nouveau sujet),
+  et l'ancien `TodoWrite` (la liste entière d'un coup). Ceux d'un sous-agent (`parent_tool_use_id`) ne comptent pas.
+  Depuis sa 2.1.268, Claude Code ne les donne d'office qu'aux modèles que sa documentation nomme (jusqu'à Opus 4.7,
+  Sonnet 4.6 et Haiku 4.5) et les laisse de côté sur les plus récents, sauf si une règle en nomme un
+  (code.claude.com, Tools reference, « Task tool availability », lu le 2026-11-12) : un appel d'agent de code passe
+  `--allowedTools TaskCreate` (`claude_args`), qui ne change aucune permission (ces outils ne demandent rien) et
+  laisse gagner une règle de refus de l'utilisateur. Le modèle les charge par `ToolSearch`, comme Claude Code le
+  fait pour ses outils différés. Un chat (sans dossier) n'a aucun outil de Claude Code, ni celui-là.
+  Ces appels restent journalisés comme les autres : la carte en est une lecture de plus. L'`activeForm` d'une tâche
+  (« Running the tests » pour « Run the tests »), que sa documentation dit montrée pendant qu'elle est en cours,
+  devient les mots de l'étape en cours (`Todo::doing`, lu par `Todo::words`) dans les trois interfaces ; une étape
+  faite ou à faire garde son sujet.
+- **Codex** : `turn/plan/updated` de l'app-server (`plan`, chaque `step` et son `status`), seulement pour le tour en
+  cours (un autre fil, un autre tour, n'en changent rien). Codex n'enregistre son outil `update_plan` que si sa
+  configuration l'allume (`tools.update_plan.enabled`, faux par défaut en 0.166 : son source, `UpdatePlanToolConfig`,
+  lu le 2026-11-12 ; sa documentation n'en dit rien) : un appel d'agent de code passe
+  `-c tools.update_plan.enabled=true`, un chat et une compaction non.
+- **Agent ACP** : la mise à jour `plan` de la session (`entries`, chaque `content` et son `status`), qui remplace la
+  liste entière, comme le protocole le dit.
+
+Un état qu'un agent plus récent ajouterait se montre « à faire », jamais coché sur une supposition. La liste est
+celle de l'appel : un nouvel appel (le message suivant, une reprise après une limite) part sans elle, et elle s'en va
+à la fin du tour ; une liste redite telle quelle n'est pas redite aux interfaces. L'hôte la garde pour une interface
+qui le rejoint. Ses mots passent par `words::plain`, comme toute parole d'un fournisseur affichée.
+
+
+### 6.18 La recherche web du fournisseur
+
+Une clé d'Anthropic ou d'OpenAI offre la recherche web que son API fait elle-même, quand la conversation la propose
+(`ToolHost::web_search`, `alpaa_engine::web_search`) et que la liste du fournisseur ne dit pas que le modèle ne l'a pas
+(`capabilities.server_tools.web_search` chez Anthropic ; la liste d'OpenAI n'en dit rien). Aucun service tiers : le
+fournisseur cherche et facture ses recherches, 10 dollars les 1 000 chez l'un comme chez l'autre, sans le facteur d'une
+vitesse, les pages lues comptées comme entrée (platform.claude.com, pricing : une recherche en échec n'est pas facturée ;
+developers.openai.com, pricing, « Web search (incl. images) », et son guide : seule une action `search` est facturée ;
+lus le 2026-11-12).
+
+- **Anthropic** (platform.claude.com, web search tool, lu le 2026-11-12) : `{"type": "web_search_20250305", "name":
+  "web_search"}` à la fin des outils, la version que tous les modèles prennent et appellent directement. Les blocs
+  `server_tool_use` et `web_search_tool_result` reviennent tels quels dans la requête suivante d'un même appel
+  (`encrypted_content` et `encrypted_index` compris) ; l'appel est journalisé en `tool` (`web_search {"query": …}`),
+  les pages lues en `echo` (« titre adresse », une par ligne ; une recherche en échec, `error: <code>`), et la réponse
+  garde ses mots. `pause_turn` redemande.
+- **OpenAI** (developers.openai.com, web search, lu le 2026-11-12) : `{"type": "web_search"}` et `include:
+  ["web_search_call.action.sources"]` ; un `web_search_call` est journalisé en `tool` (`web_search {"query": …}`, ou
+  `{"url": …}` pour une page ouverte ou parcourue) et ses pages en `echo` (une adresse par ligne ; une recherche en
+  échec, `error: …`) ; il ne repart pas dans la requête suivante (rien n'est gardé chez OpenAI, `store` à faux). Les
+  citations de la réponse (`url_citation`) nomment des pages que la recherche a déjà journalisées : elles ne sont pas
+  journalisées à part (un résultat sans appel répondrait à l'appel suivant dans chaque lecture des étapes).
+- **Le coût** : chaque requête dit ses recherches facturées (`Usage::web_searches` : `usage.server_tool_use.
+  web_search_requests` chez Anthropic ; chez OpenAI, ses `web_search_call` d'action `search` qui n'ont pas échoué), et
+  le prix d'un modèle, celui de la table ou celui de l'utilisateur (`[prices."modèle"]`, qui reste le prix des tokens),
+  y ajoute 10 000 micro-dollars par recherche (`alpaa_connectors::searches_cost`) ; un modèle dont les tokens n'ont pas
+  de prix connu compte quand même ses recherches, à leur prix fixe. Le relevé garde ce coût dans celui de chaque ligne
+  (`STORAGE.md` §8), sans format nouveau ; le nombre des recherches n'est écrit nulle part.
+- **Repli** : une requête que le fournisseur refuse pour sa recherche (une organisation qui l'a coupée dans sa console,
+  un modèle qui ne l'a pas : la liste d'OpenAI n'en dit rien) repart tout de suite sans elle, et ce modèle de cette clé
+  ne la reçoit plus jusqu'au prochain lancement (`Said::refused_web`). La recherche est lue une fois au début d'un
+  appel (`MemoryTools::web`) : la couper pendant un appel prend l'appel suivant ; elle compte dans la clé du vol unique
+  (§6 de `MEMORY.md`). Une branche et une conversation reprise à neuf gardent le choix de l'utilisateur.
+- **Les outils restent fixes** : la recherche est proposée par défaut aux conversations commencées depuis
+  (`Meta::prompt` 8) ; une conversation commencée avant garde ses outils. L'utilisateur la coupe ou l'allume pour une
+  conversation depuis la palette de la fenêtre et du terminal (`Meta::web`, commande de l'hôte `set_web`) : ses outils
+  changent une fois. Les compactions, les titres et la question à côté n'ont aucun outil.
+- **Les étapes** : une recherche se compte « 1 recherche web » dans la ligne des étapes et se déplie en « Web : sa
+  requête », puis les pages qu'elle a lues (`activity::unfold::Step`, la même lecture pour chaque interface) : dans la
+  fenêtre, cinq liens (son titre, puis son domaine en petit ; un clic l'ouvre, son adresse en info-bulle), puis « et N
+  autres pages », qui les montre toutes d'un clic ; dans le terminal, toutes, chacune son titre et son adresse en lien
+  (OSC 8, Ctrl et un clic, « Ouvrir un lien »). Le téléphone ne déplie pas les étapes.
+
+### 6.19 Les images faites par un fournisseur
+
+`generate_image` (`MEMORY.md` §7.14) passe par les connecteurs qui font des images (`alpaa_connectors::image_gen`) :
+une clé d'OpenAI, par son API Images (developers.openai.com, guide de la génération d'images et référence de l'API, lus
+le 2026-11-12), et un serveur de l'utilisateur fait du préréglage d'un service dont l'API d'images prend le même point
+d'entrée et la même réponse (`Maker::of_preset`) : xAI et Google Gemini, avec sa clé ; et un compte ChatGPT, par
+l'outil d'images propre de Codex (ci-dessous). Together AI n'est pas relié : son API d'images prend d'autres champs
+(`width`, `height`,
+`response_format: "base64"`) ; aucun autre préréglage ne documente ce point d'entrée. Un serveur fait de zéro n'en fait
+pas : rien ne dit qu'il en a.
+
+- **Qui la fait** (« Modèle d'image », Réglages, section Modèles, la palette de la fenêtre et celle du terminal ;
+  `image_order` dans le fichier de config, absent : automatique, le défaut) : automatique, le connecteur de la
+  conversation d'abord s'il en fait (celui des réglages pour une conversation qui n'en a pas choisi), puis les autres
+  dans l'ordre des connecteurs ; « Mon ordre » (les flèches des Réglages, « X d'abord » dans les palettes) vaut tel
+  quel, celui de la conversation à sa place dedans, et ceux qu'il ne nomme pas viennent après lui dans l'ordre des
+  connecteurs ; un connecteur retiré en sort, et un ordre qui n'en nomme plus aucun redevient automatique. Un
+  connecteur à sa limite est sauté. La section ne se montre que si un connecteur fait des images (une ligne qui le
+  nomme quand il est seul), « Automatique » et « Mon ordre » disant lequel vaut ; les palettes ne proposent pas le
+  choix en vigueur. Commande de l'hôte `set_image_order` (protocole 106) ; un client, qui ne reçoit aucune clé, sait
+  par `ConnectorView::images` quels connecteurs en font.
+
+- **La requête** : `POST /images/generations`, `{"model", "prompt", "size", "n": 1}`, la taille parmi `auto`,
+  `1024x1024`, `1536x1024`, `1024x1536` ; l'image revient en base64 (`data[0].b64_json`, toujours pour un modèle GPT
+  Image), PNG. Le modèle : `gpt-image-2.6-flare` (celui que le guide nomme pour une nouvelle intégration, lu le
+  2026-11-12), puis `gpt-image-2.5-flare`, `gpt-image-2`, `gpt-image-1.5` et `gpt-image-1-mini` quand la clé n'a pas le
+  précédent (404 « does not exist », ou 403 « does not have access ») ; une clé qui n'en a aucun passe au connecteur
+  suivant, jamais dite comme un refus.
+- **xAI** (docs.x.ai, référence de l'API des images et page des modèles, lues le 2026-11-12) : la même adresse sous
+  celle du serveur, `"response_format": "b64_json"`, la taille dite en rapport (`aspect_ratio` `1:1`, `3:2`, `2:3`,
+  `auto` envoyé tel quel ; aucun `size`) ; `grok-imagine-image-2.0` puis `grok-imagine-image`. Le coût est celui que la
+  réponse compte (`usage.cost_in_usd_ticks`, 10 000 000 000 au dollar), sinon le prix de la page (0,04 et 0,02 dollar
+  l'image). L'image peut revenir en JPEG.
+- **Google Gemini** (aistudio.google.com, compatibilité OpenAI, guide de la génération d'images et page des prix, lus
+  le 2026-11-12) : `prompt`, `model`, `n` et `"response_format": "b64_json"` ; aucune taille envoyée (les valeurs de
+  `size` ne sont dites nulle part, et `aspect_ratio` passe par `extra_body` sous une forme que la page ne montre pas :
+  à essayer pour de vrai avant de l'envoyer) ; `gemini-nano-banana-2.1` (que le guide
+  recommande), puis `gemini-3.1-flash-image`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image` et
+  `gemini-2.5-flash-image` (arrêté le 2027-03-15). La réponse ne dit pas ses tokens : l'image compte au prix de la page
+  pour 1K (0,0336 dollar ; 0,067 pour `3.1-flash-image`, 0,134 pour `3-pro-image`, 0,039 pour `2.5-flash-image`), sans
+  l'entrée. Aucun point d'entrée d'édition n'est documenté : pour une image d'après d'autres, il est écarté avant
+  que les images soient lues (et si aucun connecteur ne peut, l'agent l'entend).
+- Les en-têtes du serveur partent avec la requête, un nom qu'a1pa envoie déjà (`authorization`, `content-type`)
+  remplacé ; un serveur xAI ou Gemini sans clé ne fait pas d'images.
+- **Un compte ChatGPT, par Codex** (`CodexCli::make_image`, `cli/codex_image.rs` ; source de Codex 0.166 lue, puis
+  essai réel du 2026-11-12) : l'app-server de Codex n'a aucune demande d'image à lui ; son outil d'images
+  (`image_generation`, stable et actif par défaut, son extension d'images) demande `gpt-image-2` au service du compte
+  avec sa connexion, garde l'image sous `CODEX_HOME/generated_images/<fil>/<appel>.png` et le dit par un élément
+  `imageGeneration` (`status`, `savedPath`, `result` en base64, `failure`, qui ne dit qu'une limite). a1pa lance donc
+  un app-server sur le dossier du compte, avec les réglages d'un chat (nos instructions à la place de celles de
+  Codex, ses serveurs MCP et son `notify` coupés, jamais de demande, sandbox en lecture seule, dans un dossier
+  temporaire à lui), ses outils coupés sauf l'outil d'images et le mode code, allumés en toutes lettres
+  (`--enable`, le `config.toml` du compte pouvant les couper ; `codex_args::image_args`) : chaque modèle du catalogue
+  de Codex déclare ses outils `code_mode_only` (sa liste des modèles), et sans l'hôte du mode code un tel modèle n'en
+  atteint aucun (vu à l'essai : le tour finit par « done » sans image). Un fil éphémère (60 s pour l'ouvrir), puis un
+  tour (le temps d'une image, 300 s) sur le modèle léger du compte (celui par défaut si le compte liste ses modèles
+  sans lui) à l'effort « low » (`serviceTier` `default`, le `config.toml` du compte pouvant fixer un niveau plus
+  cher), dont l'entrée donne la description, la forme en mots (l'outil ne prend aucune taille : `auto` toujours) et
+  les chemins des images dont partir (`referenced_image_paths`, 5 au plus : `Way::most_images` ; PNG, JPEG, WebP ou
+  GIF, ce que Codex lit : pour une image d'un autre type, le compte est écarté, et Codex lit lui-même le fichier, qu'a1pa
+  ne lit alors que pour son type). Les instructions demandent, en cas d'échec de l'outil, son message d'erreur mot
+  pour mot. Dès que l'élément arrive terminé, a1pa interrompt le tour (`turn/interrupt`) et ferme l'entrée : la
+  suite (l'image renvoyée au modèle, une réponse) ne coûterait que de l'usage. L'image est lue dans `savedPath`,
+  sinon dans `result` ; le dossier du fil sous `generated_images` (un fil éphémère d'a1pa) est retiré, et
+  `generated_images` s'il reste vide. Aucun coût compté (l'abonnement) ; les fenêtres du compte sont relues ensuite.
+  Une limite de l'élément (`failure.type` `usageLimitExceeded`, `resetsAt`) passe au suivant, donne l'heure du retour,
+  et le compte n'est plus demandé avant elle (en mémoire, `Resting` : une limite d'images ne lie aucun tour) ; un
+  échec dont les mots parlent des règles de contenu est un refus, transmis ; un autre échec de l'outil est une panne
+  (redemandée 2 puis 8 secondes plus tard) ; un tour fini sans image (l'outil absent, une image dont partir que
+  Codex n'a pas pu lire) passe au suivant, ses mots dits, comme une image faite qu'a1pa ne peut pas lire. Un compte
+  dont le plan dit Free n'a pas l'outil : il ne compte pas parmi ceux qui font des images (`image_gen::makes`, qui
+  dit aussi `ConnectorView::images`). Un compte déconnecté, sur une clé d'API, ou sans Codex installé passe au
+  suivant. L'essai : une image faite en 24 s, une autre d'après elle en 20 s, sur le modèle léger à « low » ; rien
+  n'est resté dans le dossier du compte.
+- **D'après des images** (`images`, de 1 à 16, `MEMORY.md` §7.14) : la même requête part à `POST /images/edits`, les
+  images dans le corps JSON en adresses `data:` (`"images": [{"image_url": "data:image/png;base64,..."}]`, jusqu'à 16
+  images pour un modèle GPT Image ; chez xAI une dans `image`, plusieurs dans `images`, 5 au plus ; un connecteur qui en
+  prend moins est écarté, 20 971 520 caractères au plus pour une, les mêmes tailles et la même réponse ; référence de l'API,
+  lue le 2026-11-12). Une image plus lourde que ce qu'une adresse de cette longueur porte (15 Mio moins sa tête) est
+  réduite avant l'envoi ; PNG, JPEG et WebP gardent leur type, GIF, BMP et TIFF partent en PNG ; une image qui ne peut
+  pas être rendue assez petite n'est pas envoyée, et l'agent l'entend. Elle est préparée une fois pour tous les
+  connecteurs et les modèles demandés. Les mêmes modèles, dans le même ordre ; un refus, l'image donnée, se dit « this
+  request (its description or its image) ».
+- **Le coût** : ses tokens (`usage.input_tokens_details.text_tokens` et `image_tokens`, `output_tokens`) aux prix de la
+  page (texte en entrée 5 dollars le million, image en entrée 8, image en sortie 30, 32 pour `gpt-image-1.5` ;
+  `gpt-image-1-mini` 2, 2,50 et 8), comptés pour la conversation comme un appel « autre » du connecteur
+  (`Inner::count`, le relevé).
+- **Les échecs** : un refus pour le contenu (une erreur 4xx qui le dit : « safety », « moderation », « content
+  policy ») revient à l'agent dans les mots du fournisseur ; toute autre erreur 4xx (une clé que Gemini refuse par un
+  400 `API key not valid`, une taille qu'un modèle ne prend pas) passe au connecteur suivant, ses mots lus aussi dans
+  une liste d'erreurs ;
+  une panne (pas de réponse, un fournisseur occupé ou en échec) est redemandée au même connecteur 2 puis 8 secondes plus
+  tard, puis passe au suivant, comme une limite, une clé refusée ou sans crédit ; un connecteur à sa limite est sauté,
+  et la réponse dit l'heure du premier retour connu.
+  Quand aucune image ne se fait, le résultat est une erreur (il commence par `error:`, le mot d'a1pa pour un résultat
+  en échec ; `is_error` chez Anthropic, `isError` par le serveur MCP local) : une phrase qui dit pourquoi, et l'heure
+  du retour d'un connecteur à sa limite ; les interfaces marquent l'étape en échec (« 1 image non faite »). Dans la
+  boucle d'a1pa, toute réponse d'un outil qui commence par `error:` part ainsi en échec dans le protocole du fournisseur,
+  ses mots gardés. Une démo ou une capture ne joint jamais un fournisseur : une image à elle tient lieu de réponse.
+  Un Stop de la conversation arrête l'image en route, sa requête avec elle, aussi quand un CLI l'a demandée par le
+  serveur MCP local (le jeton de l'appel en cours) : un appel déjà arrêté n'en fait aucune.
+- **L'affichage** : le résultat de l'outil dit où l'image est gardée (son chemin sur la machine pour le modèle,
+  `files/<id>.png` dans le journal, `.jpg` ou `.webp` pour une image de ce type, lu dans ses premiers octets ; l'id
+  dans le champ `images` de l'écho) ;
+  `Activity::made` le lit, et l'image se montre sous la ligne des étapes, pliées ou non : dans la fenêtre en vignette
+  qu'un clic agrandit, dans le terminal son chemin en lien que le système ouvre, au téléphone en vignette.
+
+### 6.20 Un cache plus long (*écart validé*)
+
+« Cache d'une heure des clés Anthropic » (Réglages, section Mémoire, la palette de la fenêtre et celle du terminal ;
+`long_cache = true` dans le fichier de config, absent : coupé, le défaut) garde le cache des clés d'API plus longtemps,
+là où le fournisseur l'offre, pour qu'une pause ne le fasse pas expirer ; c'est un écart du §6 de `MEMORY.md` (« pas
+d'entrées d'une heure »), validé par l'utilisateur le 2026-11-12 sur ses mesures (`MEMORY.md` §12.2). Changé, il
+vaut dès le tour suivant, sans redémarrage (les connecteurs sont construits de nouveau).
+
+- **Anthropic** : chaque marque du cache demande une heure (`"cache_control": {"type": "ephemeral", "ttl": "1h"}`),
+  toutes à la fois, puisqu'une entrée d'une heure doit précéder celles de cinq minutes ; l'écriture coûte 2 fois
+  l'entrée au lieu de 1,25, la lecture ne change pas ; l'usage dit la part écrite pour une heure
+  (`usage.cache_creation.ephemeral_1h_input_tokens`). Platform.claude.com, prompt caching, lu le 2026-11-12.
+- **OpenAI** : pas allumé par `long_cache` : mesurées de la même façon (`cache_kept_twelve_hours`, lecture à 0,05 fois
+  l'entrée pour gpt-6.1-sol et terra, à 0,1 pour astra et luna, écriture à 1,25 pour trente minutes et à 2,5 pour douze
+  heures), ses douze heures ne gagnent rien avec une pause de 10 minutes tous les dix tours (tours 98,23 % lus depuis
+  le cache pour trente minutes, 98,27 % pour douze heures, de 1,18 à 1,30 fois le coût du préfixe ; compactions
+  96,46 % et 96,47 %, de 1,17 à 1,26 fois), ses trente minutes couvrant déjà la pause ; avec des pauses de 45 minutes
+  ou de 2 heures, les tours passent de 95,82 % à 98,27 % pour 0,92 à 0,96 fois le coût, mais les compactions coûtent
+  1,07 à 1,10 fois plus. La construction des connecteurs ne le donne donc qu'aux clés d'Anthropic. Prêt dans le connecteur : la requête demande douze heures (`prompt_cache_options.ttl = "12h"`, pour ses marques et la marque
+  implicite), seulement pour un modèle du catalogue d'a1pa (tous d'après GPT-5.6, qui seuls l'acceptent dans l'API
+  Responses ; un modèle que seule la liste de la clé nomme garde ses trente minutes) ; l'écriture coûte 2,5 fois
+  l'entrée au lieu de 1,25 ; l'usage dit la part écrite pour douze heures
+  (`usage.input_tokens_details.cache_write_tokens_details.ttl_12h_tokens`). Developers.openai.com, prompt caching, lu
+  le 2026-11-12.
+- **Le coût** se voit comme tout autre : chaque modèle connu a son prix d'écriture longue (`Rate::long_write`), compté
+  sur la part que l'usage dit écrite longtemps (`Usage::cache_write_long`, jamais écrit sur le disque) ; un prix de
+  l'utilisateur (`[prices."modèle"]`) compte ces écritures à son prix d'écriture. Les économies du cache de la page
+  Analytics, calculées à la lecture sur les tokens du relevé, ne voient pas cette part : elles restent celles d'une
+  écriture courte.
+- **Le vol unique** compte une entrée vivante une heure ou douze, et les capacités du modèle le disent (`ttl_ms`).
+- Les comptes et les agents gardent le cache de leur CLI ; un serveur de l'utilisateur ne dit rien d'un cache plus
+  long. Aucune requête de maintien n'est envoyée pendant une pause : elle demanderait de refaire le préfixe d'un tour au
+  repos, et l'entrée longue suffit.
+
+### 6.21 Les sous-agents propres à un CLI
+
+Les sous-agents que Claude Code lance lui-même (son outil `Agent`, `Task` avant) sont suivis dans leur conversation,
+en direct puis au rejeu (point 3 de la liste tirée de Paseo, `alpaa_connectors::cli::claude_subagents`,
+`alpaa_engine::cli_agents`) ; lu dans le binaire de Claude Code 2.1.322 et essayé en vrai avec lui (2026-11-12).
+
+- **Ce qui vient** : la requête `initialize` d'un agent de code porte `forwardSubagentText` (un champ de son schéma ;
+  une version qui ne l'a pas le laisse sans lire) : chaque réponse, appel d'outil et résultat d'un sous-agent arrive
+  alors en message à lui, `parent_tool_use_id` posé sur l'appel qui l'a lancé ; ses pensées ne sont jamais gardées,
+  comme celles d'un tour (le champ fait aussi écrire à Claude Code les résumés de pensée de ses sous-agents, qu'a1pa
+  laisse). Un sous-agent naît de cet appel (sa `description`, son `subagent_type`, aucune sorte quand l'appel
+  n'en nomme pas, son `prompt`, la tâche qui ouvre son fil) et n'est dit qu'une fois qu'il tourne :
+  `system`/`task_started` lie sa tâche à l'appel, ou un message à lui arrive d'abord ; un appel refusé avant que son
+  sous-agent tourne (l'utilisateur l'a refusé, l'outil a échoué) n'est jamais dit et n'a pas de fil. Il dit s'il
+  tourne en arrière-plan (`is_backgrounded`, plus tard un `task_updated`, ou l'appel répondu `async_launched`, le
+  premier qui le dit ; `Subagent::Background` quand il y passe après son début). Au premier plan, il finit avec le résultat de son appel ; en arrière-plan (le défaut de
+  Claude Code), avec la notification de sa tâche, l'appel répondu tout de suite : le
+  processus gardé pour le travail en arrière-plan (§6.15) continue de lire ses messages après la fin du tour. Un
+  sous-agent qu'un sous-agent lance arrive de même, son appel parmi ceux du premier, et finit de même. Le rapport
+  d'un sous-agent en mode auto, par son outil `SubagentHandback` (son `message`), se montre comme sa réponse. Le
+  résultat d'un outil d'un sous-agent est dit avant la fin que ce résultat apporte (celle du sous-agent qu'il avait
+  lancé, puis la sienne s'il n'attendait que lui). Les identifiants de tâche valent pour la session : un sous-agent à
+  qui l'agent donne encore du travail (son `SendMessage`) revient par `task_started` sous l'identifiant de sa tâche et
+  celui d'un autre appel, autre nom du premier ; il repart en arrière-plan (`Subagent::Resumed`, le message qui le
+  relance en tête), son fil relu de son fichier et tenu de nouveau, puis réécrit en entier quand il finit. Un message
+  sous un appel jamais dit (une session reprise) n'a pas de fil : un sous-agent relancé par un processus qui ne l'a
+  pas lancé (Smart-Compact coupé, un tour suivant) travaille sans fil, sa ligne reste « fini » et son travail se montre
+  parmi les travaux en arrière-plan ; un processus qui s'en va finit ceux qui tournaient
+  encore, en échec.
+- **Son travail en arrière-plan** : un sous-agent en arrière-plan est aussi un travail en arrière-plan de Claude Code
+  (`local_agent`, §6.15) ; ce travail porte l'appel du sous-agent (`Job::agent`, posé dès que le sous-agent est dit,
+  même si l'ensemble des travaux l'annonce avant). Les interfaces le montrent dans la piste, avec son fil, jamais
+  parmi les travaux en arrière-plan au-dessus du composer ; le moteur le compte toujours comme un travail qui tourne
+  (le processus gardé, le rapport de sa fin, la ligne de l'état du tour suivant), et la palette garde son « Arrêter ».
+- **Ce qui est gardé** : le fil d'un sous-agent en cours est tenu en mémoire et dit aux interfaces à chaque entrée
+  (`EngineEvent::CliAgent` pour sa ligne quand il commence, passe en arrière-plan, finit ou repart ; `CliAgentEntry`
+  pour chaque entrée, avec sa place dans le fil, si bien qu'une interface qui vient de lire le fil ne prend que la
+  suite et relit le fil si une entrée lui manque ou arrive pendant qu'elle le lit ; une interface qui retrouve
+  l'hôte oublie les sous-agents qu'elle croyait au travail, l'hôte lui redit ceux qui tournent ; protocole de l'hôte
+  relevé à 105) ; une fois fini, il est écrit en entier à côté de la conversation (`agents/<appel>.zst`, `STORAGE.md` §8), une écriture à la fois (celle qui n'est
+  plus le dernier état de son fil, repris entre-temps, est laissée) et lâché. Jamais dans le journal de la conversation, jamais lu par un modèle : le journal garde
+  l'appel qui l'a lancé et son résultat, comme tout appel d'outil. Un appel d'un de ses outils et sa sortie sont coupés
+  comme la sortie d'un tour (`clip_output`, sa tête et sa queue) : ils ne sont que montrés, et c'est ce qui borne un
+  fil tenu pendant qu'il tourne ; ses réponses restent entières. Un sous-agent fini reste tenu jusqu'à ce que son
+  fichier soit écrit. `Engine::cli_agents` donne les sous-agents d'une conversation (ceux gardés, la tête de leur
+  fichier seule, puis ceux en cours), `Engine::cli_agent` le fil d'un sous-agent, lus hors du fil de l'appelant ; un
+  client de l'hôte les demande par les commandes `cli_agents` et `cli_agent`, et un client qui rejoint reçoit la
+  ligne de chaque sous-agent qui tourne (`Mirror`).
+- **Ce qui se montre** (`subchats::track::agents`, les mêmes règles dans les trois interfaces, copie fidèle
+  `web/track.js`) : la piste d'une conversation montre, après ses enfants, ceux qui tournent puis ceux du dernier tour
+  (commencés depuis le dernier message de l'utilisateur que l'interface a chargé), les plus récents d'abord ; sa ligne
+  compte ceux au travail (« 1 sous-agent au travail »), et seuls les autres quand elle n'a pas d'enfants. Une ligne
+  par sous-agent : ce qu'on lui a demandé (sinon sa sorte), puis ce qu'il fait d'abord (au travail, fini, pas fini),
+  « en arrière-plan », sa sorte, sous le titre qui nomme son CLI (« Sous-agents de Codex » ; « Sous-agents » seul
+  pour ceux de deux CLI, une conversation passée de l'un à l'autre par la bascule ; le terminal, sans titre au-dessus,
+  ajoute « Sous-agent de Codex » à la fin). Chaque sous-agent porte le nom de son CLI (`CliAgent::cli`, dit par le
+  connecteur qui le suit, gardé dans la tête de son fichier, `STORAGE.md` §8). Rien d'un sous-agent ne remonte à la liste : ce que son CLI demande
+  arrive à la conversation elle-même. Un clic (Entrée dans le terminal, un appui sur le téléphone) ouvre son fil en
+  lecture seule, sans champ : sa tâche, ses réponses en Markdown, une ligne calme par étape (l'appel, puis la première
+  ligne de son résultat), en direct pendant qu'il tourne, relu de son fichier ensuite ; un sous-agent au travail en
+  arrière-plan s'y arrête (« Arrêter », Suppr dans le terminal, par son travail en arrière-plan ; la palette n'offre
+  pour ce travail que son arrêt, jamais sa sortie). Dans la fenêtre, un dialogue au-dessus de la
+  conversation (Échap ou un clic à côté le ferment) ; dans le terminal, un dialogue de la piste (les flèches et les
+  pages défilent) ; sur le téléphone, une feuille qui prend la place de celle de la piste.
+- **Après une limite** (point 51 de la liste de reprises) : les sous-agents lancés par l'appel en cours
+  (`ChatState::agents_now`, avec celui qui a lancé chacun ; jamais ceux d'un processus gardé après son appel) et
+  qu'il finit en échec sont notés (`agents_failed`) ; si l'appel finit à une limite d'usage, ils passent à la
+  conversation (`agents_cut`), sauf ceux qu'un autre sous-agent coupé avait lancés (son travail tient le leur), et
+  chaque appel suivant les nomme avec l'état du tour (`cli_agents::cut_block` : après la vue en mode Smart-Compact,
+  avec l'objectif devant les nouveaux messages sans lui ; jamais avec une commande du CLI envoyée seule) : « The last
+  turn was cut off before these subagents finished: », une ligne chacun, puis « Their work is still to do. The rest of
+  that turn's work is in the conversation. ». Un fait que l'agent pèse contre la conversation, jamais un ordre ni la
+  raison de la coupure : rien de son usage (AGENTS.md §3). La note tombe dès qu'un appel qui l'a portée répond, est
+  coupé par la limite de sortie ou arrêté par l'utilisateur ; une panne ou un refus la gardent pour l'essai suivant
+  (un autre modèle compris). En mémoire : après un redémarrage, rien ne les nomme.
+- **Codex** (`codex_app::agents`, essayé en vrai avec son app-server 0.166 le 2026-11-13, les flux gardés dans
+  `D:\a1pa-notes\trials\` : `p20-codex-subagents.jsonl`, `p21-codex-v1.jsonl`). Deux façons de lancer un
+  sous-agent, toutes deux vues à l'essai et suivies :
+  - un modèle dont le multi-agent est `v2` (`Model::multiAgentVersion`), sur un fil ouvert par `thread/start` : le
+    sous-agent est dit sur le fil du tour par un élément `subAgentActivity` `started` (son fil, `agentThreadId`, et son
+    chemin, `/root/read_readme`, dont la dernière partie le nomme : « read readme »), puis `completed` ; sa tâche n'est
+    pas dite ;
+  - un modèle dont le multi-agent est `v1` (`gpt-5.6-luna` à l'essai), et tout modèle dans le tour de code d'a1pa, qui
+    reprend le fil de sa conversation (`codex_app::session`, Smart-Compact allumé : `gpt-6.1-sol`, pourtant `v2` au
+    catalogue, l'a fait ainsi) : un `collabAgentToolCall` `spawnAgent`, dont la fin nomme le fil du sous-agent
+    (`receiverThreadIds`) et dit sa tâche (`prompt`, sa première phrase en titre, la tâche entière en tête de son
+    fil) ; sa fin est celle de son propre tour.
+
+  Dans les deux cas, son fil arrive sur la même connexion, sous son id, comme celui d'un tour (son tour, sa commande,
+  sa sortie, sa réponse ; un `userMessage` de sa tâche en `v1`, déjà dite) ; la fin de son tour est sa fin, et un tour
+  à lui après sa fin le relance (`Subagent::Resumed`, au premier plan comme au départ). L'attendre est un
+  `collabAgentToolCall` `wait`. Le journal de la conversation garde son lancement comme une étape du tour (par son
+  chemin, ou l'appel `spawnAgent` et sa tâche) ; sa fin et l'attente sont la tenue des comptes de Codex, rien à garder.
+  Archiver puis supprimer le fil du tour emporte ceux de ses sous-agents (vu à l'essai). Lu dans le schéma, pas vu :
+  `interrupted` à sa fin, `interacted` quand on lui redonne du travail, plusieurs sous-agents, celui qu'un sous-agent
+  lance (dit sur le fil de son parent), ses appels d'outils MCP et ses fichiers modifiés ; ses pensées ne sont jamais
+  gardées. Codex ne lance aucun sous-agent depuis un fil éphémère (« no rollout found ») : le tour de code qui ne peut
+  pas reprendre le fil de sa conversation (sans clé, ou Codex qui refuse la reprise) n'en a pas. La fonction
+  `multi_agent` reste coupée dans un chat et une compaction (`OWN_TOOLS`), allumée dans un tour de code. Un sous-agent
+  encore au travail quand l'appel finit (sa fin, un Stop, un silence, une sortie fermée) part avec son processus, pas
+  fini. Les interfaces le montrent comme ceux de Claude Code, sous « Sous-agents de Codex » ; dans la fenêtre, son
+  état reste entier et un titre trop long est coupé avant lui (`MenuItem::state`). Ses fils ne restent pas chez Codex
+  (`codex_app::tidy`) : l'appel fini, en arrière-plan et sans que la réponse l'attende, un app-server à a1pa (lancé
+  dans un dossier fixe d'a1pa, les serveurs MCP du compte coupés, jamais l'app de l'utilisateur) archive puis supprime
+  chacun (`thread/archive`, puis `thread/delete`, qui ne prend qu'un fil archivé), jamais en écrivant dans la base de
+  Codex, que l'app de l'utilisateur peut tenir ouverte ; un fil qu'il ne peut pas retirer reste tel quel, dit au
+  journal (archivé si seule la suppression a échoué). Le fil de la conversation, lui, reste (il porte le cache de ses tours) ; avec Smart-Compact coupé, ses
+  sous-agents restent aussi (le fil est celui de Codex, son historique gardé : un tour suivant peut leur parler).
+
+### 6.22 Les règles qu'un projet ne garde que dans un outil
+
+Certaines règles d'un projet ne vivent que dans un outil : la mémoire automatique de Claude Code d'un dossier
+(`<config>/projects/<son nom>/memory/*.md`, son index `MEMORY.md` à part, l'en-tête `name` et `description` de
+chaque fichier lu ; une mémoire `type: user`, qui parle de l'utilisateur et pas du projet, à part), et les fichiers
+d'instructions qu'un seul outil lit (`CLAUDE.md`, `.claude/CLAUDE.md`, `GEMINI.md`,
+`.github/copilot-instructions.md` ; `CLAUDE.local.md`, personnel, à part) quand le dossier a aussi `AGENTS.md` et
+qu'ils disent plus qu'un renvoi vers lui. Les autres agents travaillent sans elles. `alpaa_engine::tool_rules` les
+trouve (dans le dossier de chaque compte Claude et celui de l'utilisateur, le même texte une fois ; une mémoire ou
+un fichier de plus de 64 Kio n'est pas une règle), sans rien écrire ; ce qu'« Optimiser les instructions » regarde
+les porte (`Instructions::rules`, la règle avec le dossier où elle va), celles qu'`AGENTS.md` dit mot pour mot à
+part. **Le nom**, tel que Claude Code 2.1.322 le fait (lu dans son binaire installé, 2026-11-12 ; 2.1.323 de même,
+`tool_rules::claude_project`) : la mémoire suit la racine du dépôt git où est le chemin réel du dossier (ses liens
+suivis ; le premier dossier au-dessus de lui qui a un `.git`, dossier ou fichier), celle de la copie de travail
+principale pour une copie liée (son `.git` est un fichier qui nomme son dossier dans les `worktrees` du dépôt, qui
+la nomme en retour ; un chemin de périphérique, un chemin réseau d'un autre serveur, un fichier de ces noms qui est
+un lien ne sont pas suivis ; les liens le long de ces chemins, que Claude Code regarde aussi, ne sont pas vérifiés
+ici), sinon ce chemin réel lui-même ; ce chemin, chaque unité UTF-16 hors lettres et chiffres ASCII changée en
+tiret, est le nom ; au-delà de 200 unités, les 200 premières, un tiret, et l'empreinte du chemin (chaque unité
+ajoutée à 31 fois l'empreinte, sur 32 bits, sa valeur absolue) en base 36. Des dossiers d'un même dépôt partagent
+cette mémoire : elle est proposée une fois, pour le premier. Ce qui déplace la mémoire (`autoMemoryDirectory` dans
+ses réglages, un nom imposé par `CLAUDE_CODE_PROJECT_DIR_NAME`, un dossier de mémoire donné par une variable) n'est
+pas suivi : seul l'endroit par défaut est lu.
+
+- **Les fichiers d'un seul outil** : ce qu'ils disent au-delà de leurs renvois (`@AGENTS.md`, une courte ligne qui
+  ne fait qu'y envoyer : « voir », « lire », « suivre »), paragraphe par paragraphe : seuls ceux qu'`AGENTS.md` ne
+  tient pas mot pour mot font la règle (un fichier qui recopie `AGENTS.md` n'en donne aucune, un fichier plus complet
+  ne donne que ce qui manque), sans rien demander à un modèle ; un texte qu'une mémoire dit déjà n'est pas repris.
+- **Ce qui manque d'une mémoire** (`tool_rules::judge`, choix de l'utilisateur du 2026-11-12) : une comparaison au
+  mot près montrerait presque toutes les règles comme manquantes, une mémoire disant une règle avec ses propres mots.
+  Un modèle léger des connecteurs de l'utilisateur (celui du connecteur de la conversation d'abord, puis ceux des
+  autres, ceux à leur limite à part ; sur un serveur de la machine, le modèle de la conversation seul) reçoit
+  `AGENTS.md` et les règles numérotées, et répond les numéros de celles que le fichier ne dit pas encore, en aucun
+  mot, ou `none` (toute autre réponse n'est pas un verdict). Chaque règle est jugée une fois tant que son texte et
+  `AGENTS.md` ne changent pas ; quand `AGENTS.md` a changé hors d'a1pa, toutes ses règles sont jugées de nouveau, en
+  un seul appel : une règle manquante a pu y être écrite avec les mots de l'utilisateur, une règle dite a pu s'y
+  perdre (elle redevient manquante et se propose de nouveau ; décision du 2026-11-13). Les changements d'a1pa lui-même
+  gardent les verdicts (ses ajouts et leur Annuler, `Verdicts::moved`). Rien n'est envoyé tant qu'aucune règle n'est à juger (pas de mémoire, rien de nouveau) ; un dossier sans
+  `AGENTS.md` ne dit aucune règle, sans rien demander. Le jugement tourne en tâche de fond, lancé par le regard
+  d'« Optimiser les instructions » (conversation montrée, palette ouverte), et les interfaces regardent de nouveau
+  quand il finit (`EngineEvent::RulesJudged`) ; un jugement que personne n'a pu rendre est redemandé 15 minutes plus
+  tard, jamais en boucle. Sur le disque (`STORAGE.md`) : `<data>/optimize/rules.bin`, 18 octets par dossier jugé plus
+  9 par règle.
+- **Ajouter** : la palette de la fenêtre propose « Ajouter les N règles à AGENTS.md » (aussi en tête quand elle
+  s'ouvre vide, `suggest::Suggestion::AddRules`) et « Ajouter à AGENTS.md : <règle> » pour chacune, trouvée par ses
+  mots ; le menu du dossier du composer a une ligne qui les ajoute toutes, celui du panneau Git celles du dossier
+  montré ; la palette du terminal les mêmes entrées, trouvées par leurs mots (celle qui les ajoute toutes est aussi au
+  bout de la liste sans rien taper). Le titre montré passe par les mots simples (`words::plain`), le fichier reçoit la
+  règle telle qu'elle est. Elles vont à la fin d'`AGENTS.md` (fait s'il manque), chacune sous un titre (ce que la
+  mémoire dit d'elle, sinon son nom) ; ce que le fichier tenait est gardé à l'octet près, et les lignes ajoutées
+  prennent sa fin de ligne la plus fréquente ; une règle que le fichier dit déjà mot pour mot n'y va pas deux fois ;
+  plusieurs dossiers : tous les fichiers ou aucun ; un ajout ou un Annuler à la fois. La notice dit « N règles
+  ajoutées à AGENTS.md » avec Annuler (Ctrl+Z dans le terminal), qui rend chaque fichier tel qu'il était tant qu'il
+  tient ce qu'a1pa a écrit (un fichier changé depuis est laissé, et dit) ; plusieurs ajouts regroupés dans la notice
+  sont défaits ensemble, le dernier d'abord. Le diff se voit dans le panneau Git comme toute modification. Commandes de
+  l'hôte `add_tool_rules` et `tool_rules_undo` (protocole 107).
+- **L'import** : une conversation importée (de Claude Code ou d'ailleurs) est liée à son dossier ; ouverte, ses
+  règles sont jugées et proposées comme partout. Rien n'est jugé d'avance pour les dossiers d'un import : un dossier
+  que l'utilisateur n'ouvre pas ne coûte rien.
+- La mémoire de Codex (`CODEX_HOME/memories`) est globale, pas propre à un projet : elle n'en est pas.
 
 ## 7. La vitesse d'un modèle
 

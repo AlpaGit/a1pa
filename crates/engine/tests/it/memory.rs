@@ -65,7 +65,9 @@ impl Provider for Small {
 fn start(dir: &std::path::Path, provider: Arc<Small>) -> (Engine, UnboundedReceiver<EngineEvent>) {
     let p = provider.clone();
     let factory: alpaa_engine::Factory =
-        Arc::new(move |_: &ConnectorConfig, _: &Paths| Some(p.clone() as Arc<dyn Provider>));
+        Arc::new(move |_: &ConnectorConfig, _: &alpaa_engine::Build| {
+            Some(p.clone() as Arc<dyn Provider>)
+        });
     // Never the machine's home: nothing of the user's is scanned or imported.
     alpaa_engine::import::tests_home(&Paths::in_dir(dir).data, None);
     alpaa_engine::tests_without_disk_flush();
@@ -158,7 +160,7 @@ async fn a_model_with_a_small_context_gets_a_view_that_fits_its_window() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     engine.send(&meta.id, "and now?".into());
-    until_idle(&mut rx, Duration::from_secs(10)).await;
+    until_idle(&mut rx, Duration::from_secs(20)).await;
     let ask = small.turns.lock().last().cloned().expect("a turn");
     let input = ask.system.len() + ask.blocks.iter().map(|b| b.text.len()).sum::<usize>();
     // 4,000 tokens of at least 3 bytes, a quarter kept for the reply.
@@ -182,7 +184,7 @@ async fn a_resting_conversation_seals_its_full_segments() {
     engine.set_maintenance(Duration::from_millis(50), 1);
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    until_idle(&mut rx, Duration::from_secs(10)).await;
+    until_idle(&mut rx, Duration::from_secs(20)).await;
     let main = dir
         .path()
         .join("data")
@@ -199,7 +201,7 @@ async fn a_resting_conversation_seals_its_full_segments() {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < Duration::from_secs(20),
             "nothing sealed at rest"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;

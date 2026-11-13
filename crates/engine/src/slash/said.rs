@@ -31,6 +31,7 @@ pub fn about(cmd: Cmd) -> &'static str {
         Cmd::Wake => cmd_wake(),
         Cmd::Schedule => cmd_schedule(),
         Cmd::Issue => cmd_issue(),
+        Cmd::Copy => cmd_copy(),
         Cmd::Help => cmd_help(),
     }
 }
@@ -63,6 +64,7 @@ pub fn key(cmd: Cmd) -> &'static str {
         Cmd::Wake => "cmd_wake",
         Cmd::Schedule => "cmd_schedule",
         Cmd::Issue => "cmd_issue",
+        Cmd::Copy => "cmd_copy",
         Cmd::Help => "cmd_help",
     }
 }
@@ -133,6 +135,10 @@ said! {
     cmd_issue {
         fr: "Joindre une issue ou une PR du dépôt par son numéro : /issue 12",
         en: "Attach an issue or a PR of the repository by its number: /issue 12",
+    }
+    cmd_copy {
+        fr: "Travailler dans une copie du dépôt : /copie, /copie une-branche ou /copie #12 pour une PR",
+        en: "Work in a copy of the repository: /copy, /copy a-branch or /copy #12 for a PR",
     }
     cmd_help { fr: "Voir les touches et les commandes", en: "See the keys and the commands" }
 }

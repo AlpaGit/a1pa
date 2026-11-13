@@ -30,6 +30,7 @@ impl Workspace {
                 })
                 .detach(),
             Undoable::Detached { id, from } => engine.reattach(&id, &from),
+            Undoable::Keys { action, before } => self.restore_keys(action, before, cx),
             Undoable::Trash { ids, panes, .. } => {
                 for id in &ids {
                     engine.restore(id);
@@ -43,6 +44,7 @@ impl Workspace {
             }
             Undoable::Import { ids } => self.trash_imported(ids, cx),
             Undoable::Always(rule) => self.model.update(cx, |m, cx| m.always_undo(*rule, cx)),
+            Undoable::Rules(added) => self.model.update(cx, |m, cx| m.tool_rules_undo(added, cx)),
             Undoable::Room(undo) => self.model.update(cx, |m, _| m.room_undo(*undo)),
             Undoable::Optimize { conversation } => self
                 .model
@@ -71,6 +73,7 @@ impl Workspace {
                 });
             }
             Undoable::Preset { at, preset } => engine.put_preset(at, *preset),
+            Undoable::Ready(was) => _ = engine.set_ready_agent(*was),
             Undoable::Schedule { at, schedule } => engine.put_schedule(at, *schedule),
             Undoable::Wake { id, at, wake } => engine.put_wake(&id, at, *wake),
             Undoable::ServerModel {

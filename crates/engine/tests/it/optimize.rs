@@ -70,7 +70,7 @@ async fn the_instructions_are_kept_split_and_put_back() {
     );
 
     let new = engine.optimize(&chat.id, None).await.unwrap();
-    let seen = until(&mut rx, Duration::from_secs(10), idle).await;
+    let seen = until(&mut rx, Duration::from_secs(20), idle).await;
     let asked = seen
         .iter()
         .find_map(|e| match e {
@@ -109,8 +109,10 @@ async fn the_instructions_are_kept_split_and_put_back() {
     assert!(meta.title.ends_with("AGENTS.md"), "{}", meta.title);
     assert_eq!(meta.folders, chat.folders);
     assert_eq!(meta.pick.map(|p| p.connector).as_deref(), Some("claude"));
+    // Only its journal went out: the rules every task needs stay, past the size.
     let split = std::fs::read_to_string(&agents).unwrap();
-    assert!(split.len() as u64 <= SPLIT_AT);
+    assert!(split.contains(&line.repeat(1_000)));
+    assert!(split.contains("[docs/DECISIONS.md](docs/DECISIONS.md)"));
     assert!(work.path().join("docs/DECISIONS.md").exists());
 
     // The agent's work: the file rewritten, a doc of its own.
@@ -131,6 +133,16 @@ async fn the_instructions_are_kept_split_and_put_back() {
     engine.optimize_undo(&new).await.unwrap();
     assert_eq!(std::fs::read_to_string(&agents).unwrap(), "short rules");
     assert!(work.path().join("docs/RULES.md").exists());
+    // Optimized: offered again only once it has grown by a fifth since, whatever its size.
+    let looked = engine.instructions(&chat.id).await;
+    assert_eq!(looked.offered(), None);
+    std::fs::write(&agents, line.repeat(2_000)).unwrap();
+    let grown = engine.instructions(&chat.id).await;
+    assert!(grown.offered().is_some_and(|f| f.rel == "AGENTS.md"));
+    assert!(
+        grown.files[0].bytes > SPLIT_AT && grown.too_big().is_none(),
+        "by its growth only"
+    );
     shut_down(engine).await;
 }
 

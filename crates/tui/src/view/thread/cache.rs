@@ -14,15 +14,19 @@ use crate::items::Item;
 use crate::markdown::{self, Links};
 use crate::{texts, theme, wrap};
 
-/// What an item's lines were drawn from: its length (or its steps' count), and for a reply the
-/// duration of the turn it ended (`waiting::kept`).
-type Drawn = (usize, Option<i64>);
+/// What an item's lines were drawn from: its length (or its steps' count), for a reply the
+/// duration of the turn it ended (`waiting::kept`), and whether it was the last reply of a window
+/// (its turn may go on past it: drawn again once more is loaded).
+type Drawn = (usize, Option<i64>, bool);
 
 /// Replies rendered once per width: the conversation shown's, by item.
 #[derive(Default)]
 pub struct Cache {
     id: Option<String>,
     width: usize,
+    /// The thread's window (`Thread::window`): another one drops the lines of the messages it
+    /// replaced.
+    window: u64,
     /// The theme they were drawn with (`theme::generation`).
     theme: u64,
     /// The language they were drawn in: a step's line is the engine's text.
@@ -34,11 +38,12 @@ pub struct Cache {
 }
 
 impl Cache {
-    pub(super) fn reset_for(&mut self, id: &str, width: usize) {
+    pub(super) fn reset_for(&mut self, id: &str, width: usize, window: u64) {
         let theme = crate::theme::generation();
         let lang = Some(alpaa_engine::lang::current());
         if self.id.as_deref() != Some(id)
             || self.width != width
+            || self.window != window
             || self.theme != theme
             || self.lang != lang
         {
@@ -46,6 +51,7 @@ impl Cache {
                 // The conversation's id, kept to tell when another is shown.
                 id: Some(id.to_string()),
                 width,
+                window,
                 theme,
                 lang,
                 ..Cache::default()
@@ -73,10 +79,11 @@ impl Cache {
         // Looked up for a reply drawn again or the last one only (the others' cannot change):
         // a lookup walks back to its turn's first message.
         let cached = self.items.get(&first);
+        let edge = around.edge == Some(first);
         let took = match item {
             Item::Agent { first, .. }
                 if around.last_reply == Some(*first)
-                    || cached.is_none_or(|(drawn, ..)| drawn.0 != len) =>
+                    || cached.is_none_or(|(drawn, ..)| drawn.0 != len || drawn.2) =>
             {
                 alpaa_engine::waiting::kept(around.roots, *first, around.over, around.begans)
             }
@@ -86,13 +93,13 @@ impl Cache {
         if self
             .items
             .get(&first)
-            .is_some_and(|(l, ..)| *l == (len, took))
+            .is_some_and(|(l, ..)| *l == (len, took, edge))
         {
             return;
         }
         let (mut lines, links) = item_lines(item, around, width);
         lines.extend(took.map(super::super::waiting::took));
-        self.items.insert(first, ((len, took), lines, links));
+        self.items.insert(first, ((len, took, edge), lines, links));
     }
 
     /// The reply being written, rendered again only when more of it can show. Cloned: the
@@ -158,6 +165,8 @@ pub(super) fn quiet_text(text: &str, width: usize) -> Vec<Line<'static>> {
 pub(super) struct Around<'a> {
     pub roots: &'a std::collections::BTreeMap<u64, alpaa_engine::Root>,
     pub folders: &'a [std::path::PathBuf],
+    /// The data folder: where a file a message names is on this machine.
+    pub data: &'a std::path::Path,
     pub unfolded: bool,
     /// No turn is at work: the last reply of all ends its turn.
     pub over: bool,
@@ -165,6 +174,8 @@ pub(super) struct Around<'a> {
     pub begans: &'a [alpaa_engine::Began],
     /// The last reply's first message: its duration may still change.
     pub last_reply: Option<u64>,
+    /// The last reply of a window around a far message (its turn may go on past the window).
+    pub edge: Option<u64>,
 }
 
 /// An item's lines, and the links of a reply among them.
@@ -184,15 +195,31 @@ fn item_lines(item: &Item, around: &Around<'_>, width: usize) -> (Vec<Line<'stat
             last,
             ..
         } => {
-            let (mut lines, links) = quiet_linked("◇", &activity_line(activity, *live), width);
-            if around.unfolded {
-                lines.extend(steps::unfolded(
-                    around.roots,
-                    (*first, *last),
-                    *live,
-                    around.folders,
+            let (mut lines, mut links) = quiet_linked("◇", &activity_line(activity, *live), width);
+            // The images its calls made, folded or not: each where it is, a link the system
+            // opens (its viewer), Ctrl and a click.
+            for image in &activity.made {
+                // Allocated: a few spaces a line, owned by its span; the image's place on this
+                // machine (the journal names it from the data folder), once per drawing.
+                let pad = || Span::raw(" ".repeat(crate::view::INSET + 2));
+                let path = alpaa_engine::files::on_machine(around.data, &image.path);
+                let path = path.to_string_lossy();
+                let (more, linked) = crate::markdown::labeled_link(
+                    alpaa_engine::activity::said::image_kept(),
+                    &path,
+                    &crate::markdown::file_url(&path),
+                    crate::theme::faint(),
                     width,
-                ));
+                    (&[pad()], &[pad()]),
+                );
+                links.put_below(linked, lines.len(), 0);
+                lines.extend(more);
+            }
+            if around.unfolded {
+                let (more, linked) =
+                    steps::unfolded(around.roots, (*first, *last), *live, around.folders, width);
+                links.put_below(linked, lines.len(), 0);
+                lines.extend(more);
             }
             (lines, links)
         }
@@ -207,6 +234,19 @@ fn item_lines(item: &Item, around: &Around<'_>, width: usize) -> (Vec<Line<'stat
         {
             quiet_linked("◇", &line, width)
         }
+        // The note that opens a fresh start: its head as a quiet line, in the interface's
+        // language, the brief under it.
+        Item::Other { kind, text, .. }
+            if *kind == Kind::Note
+                && let Some((title, brief)) = alpaa_engine::fresh::read_note(text) =>
+        {
+            let head = alpaa_engine::fresh::note_head(title);
+            let (mut lines, mut links) = quiet_linked("◇", &head, width);
+            let (body, found) = reply(brief, width);
+            links.put_below(found, lines.len(), 0);
+            lines.extend(body);
+            (lines, links)
+        }
         // A report or a message of another conversation: one quiet line that names who sent it,
         // its words under it (a reply's and an approval's only with the steps unfolded, Ctrl+O).
         Item::Other { kind, text, .. }
@@ -218,7 +258,8 @@ fn item_lines(item: &Item, around: &Around<'_>, width: usize) -> (Vec<Line<'stat
             if !shown || r.body.trim().is_empty() {
                 return (lines, links);
             }
-            let (body, found) = reply(r.body, width);
+            // A command's output cut in its message says where the whole of it is kept.
+            let (body, found) = reply(&said::body(&r), width);
             links.put_below(found, lines.len(), 0);
             lines.extend(body);
             (lines, links)

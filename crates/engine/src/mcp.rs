@@ -278,19 +278,36 @@ async fn answer(inner: &Weak<Inner>, conv: &str, msg: Value) -> (u16, Option<Val
 /// on, recall with it off), the goal's and the skills', from every conversation's first turn on
 /// (the tools stay fixed), those that start, write to, read and stop other conversations
 /// (`subchats`), the conversation's own wake-ups (`wake`), its questions to the user (`ask`,
-/// `questions`), its room's (`rooms`), the work lists' (`worklists`), and, for one that began with
-/// them (`timed`, `Meta::prompt`), the scheduled tasks' (`schedules`).
-pub(crate) fn listed(compacts: bool, timed: bool) -> Vec<alpaa_core::ToolSpec> {
+/// `questions`), its room's (`rooms`), the work lists' (`worklists`), the project's scripts'
+/// (`scripts`), and, for one that began with them (`timed`, `Meta::prompt`), the scheduled
+/// tasks' (`schedules`); `scoped`: the words a conversation that began with them reads
+/// (`conversations::SCOPED_TOOLS`); `images`: the `Meta::prompt` it began with, while a connector
+/// makes images (`image_gen::spec`); `agents`: `start_chat` takes `agent` (one that began with it,
+/// `conversations::AGENT_PARAM`).
+pub(crate) fn listed(
+    compacts: bool,
+    timed: bool,
+    images: Option<u8>,
+    scoped: bool,
+    agents: bool,
+) -> Vec<alpaa_core::ToolSpec> {
     let mut specs = specs_for(compacts);
     specs.push(crate::goal::prompt::spec());
     specs.push(crate::skills::turn::spec());
-    specs.extend(crate::subchats::prompt::specs());
+    specs.extend(crate::subchats::prompt::specs(agents));
     specs.extend(crate::wake::prompt::specs());
     specs.push(crate::questions::prompt::spec());
     specs.extend(crate::rooms::prompt::specs());
-    specs.extend(crate::worklists::prompt::specs());
+    specs.extend(crate::worklists::prompt::specs(scoped));
+    specs.extend(crate::scripts::prompt::specs());
+    // The TEMP markers of the chat's folders, a CLI's or an agent's only (`unfinished`).
+    specs.push(crate::unfinished::spec());
     if timed {
         specs.extend(crate::schedules::prompt::specs());
+    }
+    // Images made by a connector of the user's, while one makes them (`image_gen`).
+    if let Some(began) = images {
+        specs.push(crate::image_gen::spec(began));
     }
     specs
 }
@@ -310,7 +327,13 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
         "tools/list" => {
             let compacts = inner.upgrade().is_none_or(|i| i.compacts(conv));
             let timed = inner.upgrade().is_some_and(|i| i.timed_tools(conv));
-            let specs = listed(compacts, timed);
+            let images = inner
+                .upgrade()
+                .filter(|i| i.makes_images())
+                .map(|i| i.began(conv));
+            let scoped = inner.upgrade().is_some_and(|i| i.scoped_tools(conv));
+            let agents = inner.upgrade().is_some_and(|i| i.agent_param(conv));
+            let specs = listed(compacts, timed, images, scoped, agents);
             json!({
                 "tools": specs.into_iter().map(|s| json!({ "name": s.name, "description": s.description, "inputSchema": s.schema })).collect::<Vec<_>>()
             })
@@ -359,6 +382,33 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
                     let text = i.worklist_tool(conv, &name, &args).await;
                     json!({ "content": [{ "type": "text", "text": text }], "isError": false })
                 }
+                Some((_, i)) if crate::scripts::prompt::is_ours(&name) => {
+                    let text = i.script_tool(conv, &name, &args).await;
+                    json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+                }
+                Some((chat, i)) if name == crate::image_gen::TOOL && i.makes_images() => {
+                    // A Stop of the conversation stops the image on its way, its request with
+                    // it, as it stops the CLI's call. Cloned: the call's token, out of the lock.
+                    let halt = chat.st.lock().halt.clone();
+                    let made = i.image_tool(conv, &args, false);
+                    // A CLI opens the image by its path: the answer's text alone, an error
+                    // flagged as one.
+                    let text = match halt {
+                        // A call stopped already makes none.
+                        Some(halt) => tokio::select! {
+                            biased;
+                            _ = halt.cancelled() => "error: the user stopped the call.".to_string(),
+                            said = made => said.text,
+                        },
+                        None => made.await.text,
+                    };
+                    let failed = text.starts_with("error:");
+                    json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
+                }
+                Some((_, i)) if name == crate::unfinished::TOOL => {
+                    let text = i.unfinished_tool(conv, &args).await;
+                    json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+                }
                 Some((chat, i)) => {
                     let text = crate::tools::answer(&chat.mem, &i.files, &name, &args);
                     json!({ "content": [{ "type": "text", "text": text }], "isError": false })
@@ -371,4 +421,133 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
         _ => return Some(rpc_error(id, -32601, "Method not found")),
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::config::{ConnectorConfig, ConnectorKind, Paths};
+    use crate::{Engine, Options};
+
+    /// An engine on `rt` in `dir`, with an OpenAI key (it makes images).
+    fn engine(rt: &tokio::runtime::Runtime, dir: &std::path::Path) -> Engine {
+        let (engine, _rx) = Engine::start_on(
+            rt.handle().clone(),
+            Options {
+                paths: Paths::in_dir(dir),
+                factory: Arc::new(|_, _| None),
+                pricer: Arc::new(|_, _| 0),
+                features: Default::default(),
+            },
+        );
+        let _ = engine
+            .inner
+            .pretend
+            .set(crate::demo::machine::Machine::from_env());
+        engine.add_connector(ConnectorConfig {
+            id: "k".into(),
+            kind: ConnectorKind::OpenaiApi,
+            name: "Clé".into(),
+            key: Some("sk-test".into()),
+            base_url: None,
+            config_dir: None,
+            server: None,
+            agent: None,
+            cli: None,
+            own_models: None,
+        });
+        engine
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// A CLI's call the user stopped makes no image: its tool call ends with the stop, and the
+    /// store holds nothing.
+    #[test]
+    fn a_stopped_call_makes_no_image() {
+        let rt = runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(&rt, dir.path());
+        let id = engine.create().id;
+        let inner = Arc::clone(&engine.inner);
+        let chat = rt.block_on(inner.chat(&id)).expect("the conversation");
+        let halt = tokio_util::sync::CancellationToken::new();
+        halt.cancel();
+        chat.st.lock().halt = Some(halt);
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": crate::image_gen::TOOL, "arguments": {"prompt": "a red bicycle"}}});
+        let said = rt
+            .block_on(super::one(&Arc::downgrade(&inner), &id, call))
+            .expect("an answer");
+        assert_eq!(said["result"]["isError"], true, "{said}");
+        let files = dir.path().join("data").join("files");
+        let kept = std::fs::read_dir(&files).map_or(0, |d| d.count());
+        assert_eq!(kept, 0, "no image kept");
+        engine.shutdown();
+    }
+
+    /// A new conversation's work lists' and image tools say what they are not for; one that began
+    /// before keeps the words it began with, byte for byte (its cached prefix holds).
+    #[test]
+    fn a_conversation_keeps_the_tool_words_it_began_with() {
+        let rt = runtime();
+        let dir = tempfile::tempdir().unwrap();
+        let engine = engine(&rt, dir.path());
+        let (new, old) = (engine.create().id, engine.create().id);
+        engine
+            .inner
+            .convs
+            .lock()
+            .update(&old, |m| m.prompt = crate::conversations::SCOPED_TOOLS - 1);
+        let inner = Arc::downgrade(&engine.inner);
+        let list = |id: &str| {
+            let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+            let said = rt.block_on(super::one(&inner, id, ask)).expect("an answer");
+            said["result"]["tools"]
+                .as_array()
+                .expect("the tools")
+                .clone()
+        };
+        let words = |tools: &[serde_json::Value], name: &str| {
+            let tool = tools.iter().find(|t| t["name"] == name).expect(name);
+            tool["description"].as_str().unwrap().to_string()
+        };
+        let (new, old) = (list(&new), list(&old));
+        let began = [
+            crate::conversations::PROMPT,
+            crate::conversations::SCOPED_TOOLS - 1,
+        ];
+        for ((scoped, tools), began) in [(true, &new), (false, &old)].into_iter().zip(began) {
+            let mut specs = crate::worklists::prompt::specs(scoped);
+            specs.push(crate::image_gen::spec(began));
+            for s in specs {
+                assert_eq!(words(tools, &s.name), s.description, "{}", s.name);
+                let tool = tools.iter().find(|t| t["name"] == s.name.as_str()).unwrap();
+                assert_eq!(tool["inputSchema"], s.schema, "{}", s.name);
+            }
+        }
+        // Images to start from only in the schema of one that began with it.
+        let image = |tools: &[serde_json::Value]| {
+            let tool = tools
+                .iter()
+                .find(|t| t["name"] == crate::image_gen::TOOL)
+                .unwrap();
+            tool["inputSchema"]["properties"].get("images").is_some()
+        };
+        assert!(image(&new) && !image(&old));
+        // And the two differ: the new words are not the old ones.
+        for name in [crate::worklists::prompt::NEXT, crate::image_gen::TOOL] {
+            assert_ne!(words(&new, name), words(&old, name), "{name}");
+        }
+        engine.shutdown();
+    }
 }

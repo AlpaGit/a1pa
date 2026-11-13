@@ -1,20 +1,26 @@
-//! Settings, grouped by subject in sections with an index beside them (`page`, `index`): the
-//! providers, one row each (`connectors`, docs/CONNECTORS.md §1.6), the models hidden from the
-//! picker (`models`), appearance and language (`prefs`), the signature color (`signature`), the
-//! user's instructions, the automatic switch, the coding agents' default mode (`mode`), memory,
-//! the phones, conversations to import from other apps (`import`). Everything works without
+//! Settings, one section at a time (`page`), their index in the conversation list's place or the
+//! narrow page's first screen (`index`, `nav`), each setting a row of a card (`rows`): the
+//! providers, one row each, and the automatic switch (`connectors`, `switch`, docs/CONNECTORS.md
+//! §1.6), the background tasks' models and those hidden from the picker (`models`, `images`),
+//! the appearance and the conversations (`prefs`, `signature`), dictation (`dictation`), the
+//! agents (`mode`), memory, the phones, the imports, "About" (`about`). Everything works without
 //! touching them (AGENTS.md §3).
 
+mod about;
 mod agents;
 mod connectors;
 mod dictation;
+mod dictation_sheet;
 mod env_rows;
+mod images;
 mod import;
 mod index;
 mod instance;
 mod keys;
+mod mcp;
 mod mode;
 mod models;
+mod nav;
 mod opened;
 mod outside;
 mod own_theme;
@@ -22,19 +28,24 @@ mod page;
 mod phone;
 mod prefs;
 mod presets;
+mod ready;
 mod registry;
 mod resume;
 mod review;
+mod rows;
 mod schedules;
 mod server_form;
 mod server_models;
 mod servers;
 mod shell;
+mod shortcuts;
 pub(crate) mod signature;
 mod skills;
 mod smart;
 mod switch;
 
+pub use nav::SettingsNav;
+pub(crate) use page::wide;
 pub use prefs::set_text_scale;
 pub use signature::{follow_signature, set_signature};
 
@@ -45,7 +56,7 @@ use std::time::Duration;
 use alpaa_engine::config::ConnectorKind;
 use alpaa_engine::providers::{KeyCheck, ProviderId};
 use alpaa_engine::setting_list::{Section, Setting};
-use alpaa_ui::{ActiveTheme, StyledExt, TextArea, TextAreaEvent, TextSize, space};
+use alpaa_ui::{TextArea, TextAreaEvent};
 use gpui::{
     AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, ParentElement, Pixels,
     ScrollHandle, Styled, Subscription, Task, Window, div,
@@ -81,6 +92,8 @@ pub enum SettingsEvent {
     RemovePhone(String),
     /// A preset to remove (`presets`): the window removes it and offers to undo it.
     RemovePreset(String),
+    /// A ready-made agent back to a1pa's (`ready`): the window does it and offers to undo it.
+    ReadyBack(alpaa_engine::ready::Agent),
     /// A scheduled task to remove (`schedules`): the window removes it and offers to undo it.
     RemoveSchedule(String),
     /// A conversation to open (a scheduled task's run).
@@ -91,6 +104,13 @@ pub enum SettingsEvent {
     RemoveModel {
         connector: String,
         model: String,
+    },
+    /// An action's keys changed in the Shortcuts section (empty: none; None: a1pa's own again),
+    /// and what the palette calls it: the window writes them and offers to undo it.
+    SetKeys {
+        action: &'static str,
+        label: gpui::SharedString,
+        keys: Option<Vec<String>>,
     },
 }
 
@@ -115,12 +135,24 @@ pub struct Settings {
     stayed: Vec<ProviderId>,
     /// The index of the sections (`index`).
     index: index::Index,
-    /// The section in view, as the last frame found it.
-    active_section: Option<Section>,
+    /// The section shown, one at a time.
+    section: Section,
+    /// In a narrow window, the list of the sections shows rather than one of them.
+    listing: bool,
+    /// What holds the section's page for the keyboard, once opened from the narrow list.
+    page_focus: FocusHandle,
+    /// Held by the row the palette brought into view (`tagged`), never a tab stop itself: Tab
+    /// from the page goes on from that row, not from the section's top.
+    reveal_focus: FocusHandle,
+    /// Whether the version before this one is kept beside it, read when the page is shown
+    /// (`about`): None until then.
+    previous_kept: Option<bool>,
     rules: Entity<TextArea>,
     rules_save: Option<Task<()>>,
     /// The presets' fields (`presets`).
     presets: presets::PresetRows,
+    /// The ready-made agents' card: the one opened, its note (`ready`).
+    ready: ready::ReadyRows,
     /// The scheduled tasks' rows (`schedules`).
     tasks: schedules::TaskRows,
     /// Dictation's section: its words' field, its models shown (`dictation`).
@@ -158,19 +190,25 @@ pub struct Settings {
     skills: alpaa_engine::skills::Skills,
     skills_read: Option<Task<()>>,
     skill_menu: Option<(String, alpaa_ui::PointerMenu)>,
-    /// The account whose menu of thresholds is open in the automatic switch's list.
-    line_menu: Option<(String, alpaa_ui::PointerMenu)>,
-    /// A setting the palette asked for, and how many frames more its section is brought to
-    /// the top: the sections above settle over the first frames (fields, gauges measured).
+    /// The user's MCP servers for the conversation shown, as last read (None: not read yet),
+    /// and the read under way.
+    mcp: Option<alpaa_engine::user_mcp::McpList>,
+    mcp_read: Option<Task<()>>,
+    /// The writes of the servers' switches, one after the other (`mcp`).
+    mcp_write: Option<Task<()>>,
+    /// A setting the palette asked for, and how many frames more it is brought to the top:
+    /// the groups above settle over the first frames (fields, gauges measured).
     revealing_setting: Option<(Setting, u8)>,
-    /// A section the index asked for, and how many frames more it is brought to the top.
-    revealing_section: Option<(Section, u8)>,
     /// How many frames more the row just opened is brought into view (`open_bounds`): low on
     /// the page, or at the smallest size, it opens below the fold.
     pub(super) revealing_row: u8,
+    /// The setting the palette brought into view: its row is measured (`Settings::tagged`).
+    reveal_target: Option<Setting>,
     /// Where the open row was drawn on the last frame, written as it is drawn.
     // Rc: shared between the page and the row's measuring element, on the UI thread.
     pub(super) open_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The Shortcuts section: its actions, and the one listening for keys.
+    shortcuts: shortcuts::Shortcuts,
     _subs: Vec<Subscription>,
 }
 
@@ -253,6 +291,7 @@ impl Settings {
             |this: &mut Settings, _, ch: &Change, window, cx| {
                 if *ch == Change::Connectors {
                     this.sync_presets(window, cx);
+                    this.sync_ready(window, cx);
                 }
                 // The tasks' rows follow the engine's list, and their runs the conversations'.
                 match ch {
@@ -275,10 +314,15 @@ impl Settings {
             open_provider: None,
             stayed: Vec::new(),
             index,
-            active_section: None,
+            section: Section::Connectors,
+            listing: true,
+            page_focus: cx.focus_handle(),
+            reveal_focus: cx.focus_handle(),
+            previous_kept: None,
             rules,
             rules_save: None,
             presets: Default::default(),
+            ready: Default::default(),
             tasks: Default::default(),
             dictation,
             own,
@@ -299,26 +343,47 @@ impl Settings {
             skills: Default::default(),
             skills_read: None,
             skill_menu: None,
-            line_menu: None,
+            mcp: None,
+            mcp_read: None,
+            mcp_write: None,
             revealing_setting: None,
-            revealing_section: None,
             revealing_row: 0,
+            reveal_target: None,
             open_bounds: Rc::default(),
+            shortcuts: Default::default(),
             _subs: subs,
         };
         this.sync_presets(window, cx);
         this.sync_tasks(window, cx);
+        // Read with the page, off the window's thread: "About" says it from its first frame
+        // (read again each time the page shows).
+        this.read_previous(cx);
         this
     }
 
-    /// Brings a setting's section into view, at the top (the palette's "Settings: ...").
-    /// The instructions take the keys at once: they are opened to be written.
+    /// Opens a setting's section and brings the setting to the top (the palette's "Settings:
+    /// ..."). The instructions take the keys at once: they are opened to be written; anything
+    /// else gives them to the page, where Tab and the arrows go on from (what had them, the
+    /// palette or the dictation's sheet, is gone).
     pub fn reveal(&mut self, setting: Setting, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_section(alpaa_engine::setting_list::section_of(setting), cx);
         self.revealing_setting = Some((setting, REVEAL_FRAMES));
-        if setting == Setting::Rules {
-            self.rules.read(cx).focus(window);
+        self.reveal_target = Some(setting);
+        self.open_bounds.set(None);
+        match setting {
+            Setting::Rules => self.rules.read(cx).focus(window),
+            _ => window.focus(&self.page_focus),
         }
         cx.notify();
+    }
+
+    /// What holds the keys while a sheet is open over the page (the dictation's models): the
+    /// palette closed above it gives them back there.
+    pub fn sheet_focus(&self) -> Option<FocusHandle> {
+        // A handle is a shared count: the window focuses its own.
+        self.dictation
+            .sheet
+            .then(|| self.dictation.sheet_focus.clone())
     }
 
     /// What holds the index of the sections for the keyboard: a zone of F6.
@@ -333,12 +398,23 @@ impl Settings {
         if shown {
             self.stayed.clear();
             self.read_skills(cx);
+            self.read_mcp(cx);
+            self.read_previous(cx);
+        } else {
+            // The dictation's sheet does not outlive the page, nor where the keys were before
+            // it; nor does listening for an action's keys.
+            self.dictation.sheet = false;
+            self.dictation.back = None;
+            self.shortcuts = Default::default();
         }
+
         self.model.update(cx, |m, cx| m.show_providers(shown, cx));
     }
 
-    /// Brings the imports into view (the palette's "Import conversations"): they come last.
+    /// Opens the imports (the palette's "Import conversations"): the sources found, once the
+    /// machine is read, are kept in view.
     pub fn reveal_import(&mut self, cx: &mut Context<Self>) {
+        self.show_section(Section::Import, cx);
         self.scroll.scroll_to_bottom();
         self.revealing = !self.model.read(cx).import.scanned;
         cx.notify();
@@ -353,20 +429,5 @@ impl Settings {
                 .await;
             engine.set_config(|c| c.rules = text);
         }));
-    }
-
-    fn section(title: &'static str, cx: &Context<Self>) -> gpui::Div {
-        let theme = cx.theme().clone();
-        div().flex().flex_col().gap(space::S3).child(
-            div()
-                .text_scale(TextSize::Sm)
-                .text_color(theme.text_muted)
-                .child(title),
-        )
-    }
-
-    /// A setting alone in its section: the section's title says what it is.
-    fn untitled() -> gpui::Div {
-        div().flex().flex_col().gap(space::S3)
     }
 }

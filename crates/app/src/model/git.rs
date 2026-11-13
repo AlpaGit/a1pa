@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use alpaa_engine::forge::{ForgeError, PrLook};
 use alpaa_engine::git::{Draft, GitError, GitUpdate, Op, Phase, Probe, Progress};
+use alpaa_engine::git_sync::{SyncEnd, Syncing};
 use alpaa_engine::resolve::Resolving;
 use gpui::Context;
 
@@ -52,6 +53,14 @@ pub struct Repo {
     /// A pull request being made, and why the last one was not.
     pub pr_creating: bool,
     pub pr_error: Option<ForgeError>,
+    /// What turns left heavy in it, and its last commit when unusual, as last weighed (None:
+    /// not yet).
+    pub weighed: Option<alpaa_engine::heavy::Weighed>,
+    /// The sync with no gesture at work (its step), and how the last one that did anything
+    /// ended (until the next action of the user's, or until it is dismissed; shared with the
+    /// engine's event).
+    pub syncing: Option<Syncing>,
+    pub synced: Option<std::sync::Arc<SyncEnd>>,
 }
 
 impl Model {
@@ -101,7 +110,9 @@ impl Model {
         let repo = self.repos.entry(folder.clone()).or_default();
         repo.busy = Some(op.clone());
         repo.error = None;
-        self.engine.git(folder.clone(), Some(op));
+        // The conversation's id, copied for the engine: a commit is synced for it.
+        self.engine
+            .git_by(folder.clone(), Some(op), self.current.clone());
         cx.emit(Change::Git(folder));
         cx.notify();
     }
@@ -232,6 +243,36 @@ impl Model {
         }
     }
 
+    /// The user read how the last sync ended: it goes.
+    pub fn clear_synced(&mut self, cx: &mut Context<Model>) {
+        if let Some(folder) = self.folder()
+            && let Some(repo) = self.repos.get_mut(&folder)
+            && repo.synced.is_some()
+        {
+            repo.synced = None;
+            cx.emit(Change::Git(folder));
+            cx.notify();
+        }
+    }
+
+    /// Whether the sync after each commit is on in the project of `folder` (on unless the user
+    /// turned it off).
+    pub fn sync_on(&self, folder: &std::path::Path) -> bool {
+        !self.projects.state(self.projects.of(folder)).sync_off
+    }
+
+    /// Turns the sync after each commit on or off in the project of `folder`.
+    pub fn set_sync(&mut self, folder: &std::path::Path, on: bool, cx: &mut Context<Model>) {
+        // Owned: the engine keeps the key.
+        let key = self.projects.of(folder).to_path_buf();
+        let state = alpaa_engine::projects::ProjectState {
+            sync_off: !on,
+            ..self.projects.state(&key)
+        };
+        self.engine.set_project(&key, state);
+        cx.notify();
+    }
+
     /// The user read the last git failure: it goes.
     pub fn clear_git_error(&mut self, cx: &mut Context<Model>) {
         if let Some(folder) = self.folder()
@@ -241,6 +282,17 @@ impl Model {
             cx.emit(Change::Git(folder));
             cx.notify();
         }
+    }
+
+    /// An entry put aside in the folder shown: its row goes at once (the next weighing says the
+    /// same; an Undo brings it back with the weighing after it).
+    pub fn forget_heavy(&mut self, path: &str, cx: &mut Context<Model>) {
+        let Some(folder) = self.folder() else { return };
+        if let Some(w) = self.repos.get_mut(&folder).and_then(|r| r.weighed.as_mut()) {
+            w.rows.retain(|l| l.heavy.path != path);
+        }
+        cx.emit(Change::Git(folder));
+        cx.notify();
     }
 
     /// What the engine says of a folder's repository.
@@ -263,6 +315,14 @@ impl Model {
                         repo.earlier.clear();
                     }
                     repo.error = None;
+                    // How the last sync ended was read; its own Undo, push or pull keeps it until
+                    // it went through, a look again keeps it too.
+                    if !matches!(
+                        op,
+                        Op::Unsync(_) | Op::PushOver(_) | Op::Push | Op::Pull | Op::Refresh
+                    ) {
+                        repo.synced = None;
+                    }
                     repo.busy = Some(op);
                     repo.phase = None;
                     repo.said = None;
@@ -292,6 +352,13 @@ impl Model {
                         } else if repo.resolve.as_ref().is_some_and(|r| !resolving(r)) {
                             repo.resolve = repo.earlier.pop();
                         }
+                    }
+                    // A sync's Undo, push over it, or the push or pull its line offered, gone
+                    // through: its outcome has nothing left to offer.
+                    if matches!(op, Op::Unsync(_) | Op::PushOver(_) | Op::Push | Op::Pull)
+                        && result.is_ok()
+                    {
+                        repo.synced = None;
                     }
                     repo.error = result.err();
                     repo.last = Some(op);
@@ -342,6 +409,21 @@ impl Model {
                     repo.pr_draft = Some(d);
                 }
             }
+            GitUpdate::Weighed(w) => repo.weighed = Some(w),
+            GitUpdate::Sync(s) => match s {
+                Syncing::Done(end) => {
+                    // The push a commit could not make was tried again by the sync: its line
+                    // says how that went now (pushed, or why not), not twice.
+                    if matches!(repo.error, Some(GitError::NotPushed(_))) {
+                        repo.error = None;
+                    }
+                    repo.syncing = None;
+                    repo.synced = Some(end);
+                }
+                // Nothing done: what the last one said stays.
+                Syncing::Idle => repo.syncing = None,
+                s => repo.syncing = Some(s),
+            },
             GitUpdate::PrCreated(made) => {
                 repo.pr_creating = false;
                 match made {

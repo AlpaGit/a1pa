@@ -22,7 +22,7 @@ use crate::usage::{ConnectorUsage, Window};
 use crate::{ConnectorView, Failure, FailureKind, Link, Root};
 
 /// The print of the protocol's shape as `protocol!()` stands for it.
-const SHAPE: u64 = 0xe9b1_d2dd_a8a3_c0b1;
+const SHAPE: u64 = 0x02cb_3434_ec07_e3e5;
 
 /// A room with every field filled.
 fn room() -> crate::rooms::Room {
@@ -90,14 +90,28 @@ fn meta() -> Meta {
         "sending": [[1, "x"], [null, "y", [["i", "n"]]], [2, "z", [], [7, 4]]],
         "folders": ["f"], "src": ["k", 1, 2], "pinned": 5,
         "snoozed": 6, "settled": true, "back": 7,
-        "launched_by": "p", "reviewer": true, "answer_to": ["q"], "mail": [[1, "m"], [null, "n"]], "prompt": 1,
+        "launched_by": "p", "reviewer": true, "answer_to": ["q"], "mail": [[1, "m"], [null, "n", [7, 5]]], "ran": [[7, 6]], "prompt": 1,
         "run": ["r", 5, true], "carries_on": "o", "plan": ["edits", 3],
     }))
     .expect("a meta");
     m.pick = Some(pick());
     m.mode = Some(Mode::ALL[0]);
     m.profile = Some((s(), s()));
+    m.web = Some(true);
     m.goal = Some(goal());
+    m.copy = Some(crate::copies::WorkCopy {
+        repo: "r".into(),
+        path: "p".into(),
+        branch: s(),
+        base: s(),
+        at: s(),
+        named: true,
+        given: true,
+        pr: Some(1),
+        held: true,
+        unprepared: true,
+        cut: true,
+    });
     // A queued message's id is a process's own: fixed here, as a host would send it.
     m.queue[0].id = 9;
     m.queue[1].id = 10;
@@ -213,6 +227,7 @@ fn worklist() -> crate::worklists::List {
             item(State::Done, Phase::Answering),
             item(State::Verified, Phase::None),
             item(State::Dropped, Phase::None),
+            item(State::Done, Phase::Stopped),
         ],
         coordinator: Some(s()),
         running: true,
@@ -351,10 +366,12 @@ fn config() -> Config {
         put_away_days: Some(3),
         commit_model: Some(pick()),
         review_model: Some(pick()),
+        image_order: vec![s()],
         text_scale: Some(110),
         signature: Some(crate::palette::Signature::default()),
         resume_turns: Some(false),
         notifications: Some(false),
+        long_cache: Some(true),
         ..Config::default()
     };
     c.tui.theme = TuiTheme::Terminal;
@@ -383,6 +400,12 @@ fn approvals() -> Vec<Approval> {
             what: s(),
             why: Some(s()),
             input: serde_json::json!({"k": 1}),
+            // Each way of covering the turn, as it travels.
+            covers: match need {
+                Need::Command => alpaa_core::Covers::Patterns(vec![s()]),
+                Need::Edit => alpaa_core::Covers::Tool,
+                Need::Read | Need::Other => alpaa_core::Covers::Need,
+            },
         })
         .collect()
 }
@@ -556,6 +579,7 @@ fn views() -> Vec<ConnectorView> {
                 folders: vec![s().into()],
                 commands: Vec::new(),
             }],
+            images: true,
         })
         .collect()
 }
@@ -579,6 +603,12 @@ fn commands() -> Vec<Command> {
             id: s(),
             text: s(),
             files: vec![attachment()],
+        },
+        Command::send_answer {
+            id: s(),
+            text: s(),
+            files: vec![attachment()],
+            cards: vec![s()],
         },
         Command::send_now {
             id: s(),
@@ -609,7 +639,40 @@ fn commands() -> Vec<Command> {
             job: Some(s()),
         },
         Command::job_output { id: s(), job: s() },
+        Command::scripts { id: s() },
+        Command::start_script { id: s(), name: s() },
+        Command::stop_script { id: s(), name: s() },
+        Command::script_output {
+            id: s(),
+            name: s(),
+            seen: 1,
+        },
+        Command::cli_child {
+            parent: s(),
+            text: s(),
+            folders: vec!["/a".into()],
+            pick: Some(pick()),
+            preset: Some(s()),
+        },
+        Command::cli_mail {
+            from: s(),
+            to: s(),
+            text: s(),
+        },
+        Command::cli_send { id: s(), text: s() },
+        Command::cli_stop {
+            id: s(),
+            from: Some(s()),
+        },
+        Command::cli_reply {
+            id: s(),
+            after: Some(1),
+        },
+        Command::cli_tail { id: s(), n: 1 },
+        Command::project_icon { key: "/a".into() },
         Command::used { id: s() },
+        Command::cli_agents { id: s() },
+        Command::cli_agent { id: s(), call: s() },
         Command::resume { id: s() },
         Command::rename {
             id: s(),
@@ -751,6 +814,10 @@ fn commands() -> Vec<Command> {
             list: s(),
             edit: crate::worklists::Edit::Trash(true),
         },
+        Command::worklist_edit {
+            list: s(),
+            edit: crate::worklists::Edit::Review { item: 1 },
+        },
         Command::worklist_run {
             list: s(),
             on: true,
@@ -817,14 +884,42 @@ fn commands() -> Vec<Command> {
                 more: toml::Table::new(),
             },
         },
+        Command::ready_now {},
+        Command::apply_agent {
+            id: s(),
+            name: s(),
+            pick: Some(pick()),
+        },
+        Command::cli_pick {
+            id: s(),
+            preset: Some(s()),
+            pick: Some(pick()),
+        },
+        Command::set_ready_agent {
+            changed: crate::ready::Changed {
+                name: s(),
+                connector: Some(s()),
+                model: Some(s()),
+                effort: Some(s()),
+                mode: Some(Mode::ALL[0]),
+                when: Some(s()),
+                hidden: true,
+                more: toml::Table::new(),
+            },
+        },
         Command::set_compact {
             id: s(),
             on: Some(false),
         },
         Command::set_smart_compact { on: false },
+        Command::set_unreleased { id: s(), on: true },
         Command::set_review {
             id: s(),
             on: Some(false),
+        },
+        Command::set_web {
+            id: s(),
+            on: Some(true),
         },
         Command::answer {
             id: s(),
@@ -934,6 +1029,10 @@ fn commands() -> Vec<Command> {
                 closed: true,
                 pinned: Some(1),
                 account: Some(s()),
+                editor: Some(s()),
+                icon: Some(s()),
+                dev: true,
+                sync_off: true,
             },
         },
         Command::side_chat { id: s() },
@@ -947,7 +1046,11 @@ fn commands() -> Vec<Command> {
         Command::side_restore { id: s() },
         Command::fresh_brief { id: s() },
         Command::fresh_stop { id: s() },
-        Command::run_plan { id: s() },
+        Command::run_plan {
+            id: s(),
+            words: s(),
+            mode: Some(Mode::Edits),
+        },
         Command::fresh_start {
             id: s(),
             brief: s(),
@@ -960,6 +1063,40 @@ fn commands() -> Vec<Command> {
         Command::search {
             query: s(),
             limit: 1,
+        },
+        Command::recall {
+            query: s(),
+            limit: 1,
+        },
+        Command::keep_cleared { text: s() },
+        Command::sent_in {
+            id: s(),
+            query: s(),
+            limit: 1,
+        },
+        Command::sent_text { id: s(), first: 1 },
+        Command::files_in {
+            id: s(),
+            query: s(),
+            most: 1,
+        },
+        Command::file_picked {
+            id: s(),
+            path: s(),
+            lines: Some((2, 3)),
+            join: true,
+        },
+        Command::machine {},
+        Command::end_processes { id: s() },
+        Command::export {
+            id: s(),
+            format: crate::export::Format::Markdown,
+            steps: true,
+        },
+        Command::export {
+            id: s(),
+            format: crate::export::Format::Json,
+            steps: false,
         },
         Command::read_conversation {
             id: s(),
@@ -1029,9 +1166,43 @@ fn commands() -> Vec<Command> {
             pick: Some(pick()),
         },
         Command::optimize_undo { id: s() },
+        Command::add_tool_rules {
+            rules: vec![crate::tool_rules::ToolRule {
+                source: crate::tool_rules::Source::ToolFile,
+                title: s(),
+                about: s(),
+                text: s(),
+                path: s().into(),
+                folder: s().into(),
+            }],
+        },
+        Command::tool_rules_undo {
+            added: vec![crate::tool_rules::add::Added {
+                path: s().into(),
+                before: Some(s()),
+                after: s(),
+                rules: 1,
+            }],
+        },
+        Command::work_in_copy {
+            id: s(),
+            from: crate::copies::CopyFrom::Pr(1),
+        },
+        Command::prepare_copy { id: s() },
         Command::update_cli { connector: s() },
         Command::install_agent { connector: s() },
         Command::found_clis {},
+        Command::look_for_worked {},
+        Command::look_unfinished { id: s() },
+        Command::open_at {
+            target: "/a/b.rs".into(),
+            line: 3,
+            key: Some("/a".into()),
+        },
+        Command::set_project_dev {
+            key: "/a".into(),
+            dev: true,
+        },
         Command::program_seen { id: s() },
         Command::forge_item {
             folder: "/a".into(),
@@ -1071,6 +1242,9 @@ fn commands() -> Vec<Command> {
             change: crate::setting_list::Change::ResumeTurns(false),
         },
         Command::apply_setting {
+            change: crate::setting_list::Change::LongCache(true),
+        },
+        Command::apply_setting {
             change: crate::setting_list::Change::Notifications(false),
         },
         Command::apply_setting {
@@ -1078,6 +1252,12 @@ fn commands() -> Vec<Command> {
         },
         Command::apply_setting {
             change: crate::setting_list::Change::TerminalInline(true),
+        },
+        Command::apply_setting {
+            change: crate::setting_list::Change::Theme(crate::config::ThemeChoice::Light),
+        },
+        Command::apply_setting {
+            change: crate::setting_list::Change::Language(crate::lang::LanguageChoice::French),
         },
         Command::switch_change {
             change: crate::setting_list::SwitchChange::Strategy(
@@ -1120,10 +1300,25 @@ fn commands() -> Vec<Command> {
                 by: -1,
             },
         },
+        Command::set_image_order { order: vec![s()] },
+        Command::set_commit_model {
+            pick: Some(alpaa_core::Pick {
+                connector: s(),
+                model: s(),
+                effort: None,
+                speed: None,
+            }),
+        },
         Command::skills_in { id: s() },
         Command::set_skill {
             name: s(),
             mode: crate::skills::Mode::Offered,
+        },
+        Command::mcp_servers { id: Some(s()) },
+        Command::set_mcp_off {
+            id: Some(s()),
+            name: s(),
+            off: true,
         },
         Command::open_pairing {},
         Command::close_pairing {},
@@ -1150,6 +1345,7 @@ fn commands() -> Vec<Command> {
             | Command::create_in { .. }
             | Command::seen { .. }
             | Command::send { .. }
+            | Command::send_answer { .. }
             | Command::send_now { .. }
             | Command::send_queued { .. }
             | Command::unqueue { .. }
@@ -1163,7 +1359,20 @@ fn commands() -> Vec<Command> {
             | Command::stop { .. }
             | Command::stop_jobs { .. }
             | Command::job_output { .. }
+            | Command::scripts { .. }
+            | Command::start_script { .. }
+            | Command::stop_script { .. }
+            | Command::script_output { .. }
+            | Command::cli_child { .. }
+            | Command::cli_mail { .. }
+            | Command::cli_send { .. }
+            | Command::cli_stop { .. }
+            | Command::cli_reply { .. }
+            | Command::cli_tail { .. }
+            | Command::project_icon { .. }
             | Command::used { .. }
+            | Command::cli_agents { .. }
+            | Command::cli_agent { .. }
             | Command::resume { .. }
             | Command::rename { .. }
             | Command::set_draft { .. }
@@ -1177,6 +1386,10 @@ fn commands() -> Vec<Command> {
             | Command::edit_preset { .. }
             | Command::remove_preset { .. }
             | Command::put_preset { .. }
+            | Command::set_ready_agent { .. }
+            | Command::ready_now {}
+            | Command::apply_agent { .. }
+            | Command::cli_pick { .. }
             | Command::set_wake { .. }
             | Command::remove_wake { .. }
             | Command::put_wake { .. }
@@ -1195,6 +1408,8 @@ fn commands() -> Vec<Command> {
             | Command::set_compact { .. }
             | Command::set_smart_compact { .. }
             | Command::set_review { .. }
+            | Command::set_web { .. }
+            | Command::set_unreleased { .. }
             | Command::answer { .. }
             | Command::answer_question { .. }
             | Command::accept_questions { .. }
@@ -1233,6 +1448,15 @@ fn commands() -> Vec<Command> {
             | Command::fresh_start { .. }
             | Command::branch { .. }
             | Command::search { .. }
+            | Command::recall { .. }
+            | Command::keep_cleared { .. }
+            | Command::sent_in { .. }
+            | Command::sent_text { .. }
+            | Command::files_in { .. }
+            | Command::file_picked { .. }
+            | Command::machine { .. }
+            | Command::end_processes { .. }
+            | Command::export { .. }
             | Command::read_conversation { .. }
             | Command::send_outside { .. }
             | Command::context { .. }
@@ -1253,9 +1477,17 @@ fn commands() -> Vec<Command> {
             | Command::instructions { .. }
             | Command::optimize { .. }
             | Command::optimize_undo { .. }
+            | Command::add_tool_rules { .. }
+            | Command::tool_rules_undo { .. }
+            | Command::work_in_copy { .. }
+            | Command::prepare_copy { .. }
             | Command::update_cli { .. }
             | Command::install_agent { .. }
             | Command::found_clis {}
+            | Command::look_for_worked {}
+            | Command::look_unfinished { .. }
+            | Command::open_at { .. }
+            | Command::set_project_dev { .. }
             | Command::program_seen { .. }
             | Command::forge_item { .. }
             | Command::add_account { .. }
@@ -1266,8 +1498,12 @@ fn commands() -> Vec<Command> {
             | Command::set_tui_theme { .. }
             | Command::apply_setting { .. }
             | Command::switch_change { .. }
+            | Command::set_image_order { .. }
+            | Command::set_commit_model { .. }
             | Command::skills_in { .. }
             | Command::set_skill { .. }
+            | Command::mcp_servers { .. }
+            | Command::set_mcp_off { .. }
             | Command::open_pairing {}
             | Command::close_pairing {}
             | Command::answer_phone { .. }
@@ -1410,6 +1646,8 @@ fn events() -> Vec<EngineEvent> {
             cron.every = crate::wake::Every::Cron(s());
             cron
         }]),
+        EngineEvent::Worked(vec!["/a".into()]),
+        EngineEvent::RulesJudged,
         EngineEvent::Projects(crate::projects::Projects {
             keys: [("/a/b".into(), "/a".into())].into(),
             states: [(
@@ -1419,6 +1657,10 @@ fn events() -> Vec<EngineEvent> {
                     closed: true,
                     pinned: Some(1),
                     account: Some(s()),
+                    editor: Some(s()),
+                    icon: Some(s()),
+                    dev: true,
+                    sync_off: true,
                 },
             )]
             .into(),
@@ -1558,6 +1800,7 @@ fn events() -> Vec<EngineEvent> {
             kind,
             what: s(),
             since: 1,
+            agent: Some(s()),
         })
         .collect(),
     });
@@ -1566,6 +1809,44 @@ fn events() -> Vec<EngineEvent> {
         asked: Some(s()),
         ran: Some(s()),
         why: Some(s()),
+    });
+    all.push(EngineEvent::CliAgent {
+        id: id(),
+        agent: crate::cli_agents::CliAgent {
+            call: s(),
+            what: s(),
+            kind: s(),
+            started: 1,
+            ended: Some(2),
+            ok: true,
+            background: true,
+            cli: s(),
+        },
+    });
+    all.push(EngineEvent::CliAgentEntry {
+        id: id(),
+        call: s(),
+        n: 3,
+        entry: crate::cli_agents::ThreadEntry {
+            kind: alpaa_core::Kind::Agent,
+            date: 1,
+            text: s(),
+        },
+    });
+    all.push(EngineEvent::Todos {
+        id: id(),
+        todos: [
+            alpaa_core::TodoState::Pending,
+            alpaa_core::TodoState::Doing,
+            alpaa_core::TodoState::Done,
+        ]
+        .into_iter()
+        .map(|state| alpaa_core::Todo {
+            text: s(),
+            state,
+            doing: Some(s()),
+        })
+        .collect(),
     });
     all.extend(
         sides()
@@ -1583,6 +1864,82 @@ fn events() -> Vec<EngineEvent> {
         ] {
             all.push(EngineEvent::Brief { id: id(), update });
         }
+    }
+    all.push(EngineEvent::Unfinished(crate::unfinished::Marks {
+        folder: "/a".into(),
+        marks: vec![crate::unfinished::Mark {
+            file: s(),
+            line: 1,
+            text: s(),
+            waits: Some(s()),
+        }],
+        more: 1,
+    }));
+    all.push(EngineEvent::Scripts(vec![
+        crate::scripts::Run {
+            root: "r".into(),
+            name: s(),
+            service: true,
+            state: crate::scripts::State::Healthy,
+            port: Some(1),
+            started: 1,
+        },
+        crate::scripts::Run {
+            root: "r".into(),
+            name: s(),
+            service: false,
+            state: crate::scripts::State::Failed(s()),
+            port: None,
+            started: 1,
+        },
+        crate::scripts::Run {
+            root: "r".into(),
+            name: s(),
+            service: true,
+            state: crate::scripts::State::NoAnswer,
+            port: Some(1),
+            started: 1,
+        },
+    ]));
+    all.push(EngineEvent::CopyAside {
+        ids: vec![id()],
+        aside: crate::copies::Aside::Setup(vec![crate::copies::StepFailed {
+            line: s(),
+            why: crate::copies::StepWhy::Exit(Some(1)),
+            said: Some(s()),
+        }]),
+    });
+    all.push(EngineEvent::CopyAside {
+        ids: vec![id()],
+        aside: crate::copies::Aside::NotMadeAgain(s()),
+    });
+    use crate::git_sync::SyncSaid;
+    for said in [
+        SyncSaid::Synced {
+            integrated: true,
+            pushed: true,
+            published: false,
+            resolved: 2,
+            both: vec![s()],
+        },
+        SyncSaid::Changes,
+        SyncSaid::Rewritten,
+        SyncSaid::Signs,
+        SyncSaid::Unusual,
+        SyncSaid::Hook {
+            hook: s(),
+            sent: true,
+        },
+        SyncSaid::SignIn,
+        SyncSaid::Offline(s()),
+        SyncSaid::Unsettled(s()),
+        SyncSaid::Failed(s()),
+        SyncSaid::Undone,
+    ] {
+        all.push(EngineEvent::Synced {
+            ids: vec![id()],
+            said,
+        });
     }
     use crate::own_git::GitBash;
     for git_bash in [
@@ -1641,6 +1998,8 @@ fn events() -> Vec<EngineEvent> {
         match e {
             EngineEvent::Conversations(_)
             | EngineEvent::Projects(_)
+            | EngineEvent::RulesJudged
+            | EngineEvent::Worked(_)
             | EngineEvent::Schedules(_)
             | EngineEvent::Worklists(_)
             | EngineEvent::WorklistDone { .. }
@@ -1662,9 +2021,16 @@ fn events() -> Vec<EngineEvent> {
             | EngineEvent::Approved { .. }
             | EngineEvent::RanIn { .. }
             | EngineEvent::Jobs { .. }
+            | EngineEvent::Todos { .. }
+            | EngineEvent::CliAgent { .. }
+            | EngineEvent::CliAgentEntry { .. }
             | EngineEvent::SpeedRan { .. }
             | EngineEvent::Side { .. }
             | EngineEvent::Brief { .. }
+            | EngineEvent::CopyAside { .. }
+            | EngineEvent::Synced { .. }
+            | EngineEvent::Scripts(_)
+            | EngineEvent::Unfinished(_)
             | EngineEvent::GitBash(_)
             | EngineEvent::Pairing(_)
             | EngineEvent::ResetSpent { .. }
@@ -1713,6 +2079,11 @@ fn analytics() -> crate::tally::Analytics {
         summaries: share,
         other: share,
         time: crate::timing::Times([6, 7, 8, 9, 10]),
+        reviews: crate::tally::Reviews {
+            started: 1,
+            findings: 2,
+            addressed: 3,
+        },
     }
 }
 
@@ -1758,6 +2129,49 @@ fn lines() -> Vec<String> {
             n: 1,
             value: serde_json::Value::Null,
         },
+        // What the machine runs for the conversations (`machine`).
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(crate::machine::Machine {
+                conversations: vec![crate::machine::Ran {
+                    id: s(),
+                    procs: vec![crate::machine::Proc {
+                        pid: 1,
+                        parent: 2,
+                        name: s(),
+                        memory: 3,
+                        cpu: Some(4),
+                    }],
+                }],
+                load: Some(5),
+            })
+            .expect("serializes"),
+        },
+        // What the ready-made agents run on now (`ready::Now`).
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(vec![
+                crate::ready::Now {
+                    name: s(),
+                    pick: Some(pick()),
+                },
+                crate::ready::Now {
+                    name: s(),
+                    pick: None,
+                },
+            ])
+            .expect("serializes"),
+        },
+        // The files an `@` finds (`plus::files`).
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(crate::plus::files::Offered {
+                rows: vec![s()],
+                written: vec![s()],
+                agent: true,
+            })
+            .expect("serializes"),
+        },
         // The Analytics page, as the host answers them (`tally`).
         Out::Reply {
             n: 1,
@@ -1783,6 +2197,15 @@ fn lines() -> Vec<String> {
                     rel: s(),
                     bytes: 1,
                 }),
+                settled: vec![s().into()],
+                rules: vec![crate::tool_rules::ToolRule {
+                    source: crate::tool_rules::Source::ClaudeMemory,
+                    title: s(),
+                    about: s(),
+                    text: s(),
+                    path: s().into(),
+                    folder: s().into(),
+                }],
             })
             .expect("serializes"),
         },
@@ -1790,6 +2213,26 @@ fn lines() -> Vec<String> {
             n: 1,
             value: serde_json::to_value(Err::<String, _>(crate::optimize::Refused::Disk(s())))
                 .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Err::<crate::copies::Made, _>(
+                crate::copies::CopyFailed::NoBranch(s()),
+            ))
+            .expect("serializes"),
+        },
+        // A copy made, a setup step failed with its reason and its last words.
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Ok::<_, crate::copies::CopyFailed>(crate::copies::Made {
+                copy: crate::copies::WorkCopy::default(),
+                failed: vec![crate::copies::StepFailed {
+                    line: s(),
+                    why: crate::copies::StepWhy::Exit(Some(1)),
+                    said: Some(s()),
+                }],
+            }))
+            .expect("serializes"),
         },
         Out::Reply {
             n: 1,
@@ -1852,6 +2295,82 @@ fn lines() -> Vec<String> {
             })
             .expect("serializes"),
         },
+        // The user's MCP servers (`user_mcp`), one of each place and state, and a file that
+        // does not read.
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value({
+                use crate::user_mcp::{McpList, Origin, ServerView, State};
+                McpList {
+                    of: Some(s()),
+                    servers: [
+                        (Origin::A1pa, State::Off),
+                        (Origin::Project(s()), State::Unread),
+                        (Origin::ClaudeCode, State::Waiting),
+                        (Origin::Codex, State::Running(2)),
+                    ]
+                    .into_iter()
+                    .map(|(origin, state)| ServerView {
+                        name: s(),
+                        origin,
+                        how: s(),
+                        state,
+                    })
+                    .collect(),
+                    unread: vec![s()],
+                }
+            })
+            .expect("serializes"),
+        },
+        // The history (`history`): a message sent, a text cleared.
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(crate::history::Recall {
+                items: [Some(s()), None]
+                    .into_iter()
+                    .map(|from| crate::history::Recalled {
+                        text: s(),
+                        date: 1,
+                        from,
+                        snippet: s(),
+                        found: vec![0..1, 2..3],
+                    })
+                    .collect(),
+                partial: true,
+            })
+            .expect("serializes"),
+        },
+        // The command line's answers: a journal read, a child started, the last messages.
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Some(crate::command_line::Reply {
+                count: 1,
+                text: s(),
+                rest: true,
+                asks: true,
+                waiting: true,
+                jobs: true,
+                opened: true,
+            }))
+            .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Ok::<_, String>(crate::command_line::Started {
+                id: s(),
+                said: s(),
+            }))
+            .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Some(vec![crate::command_line::Logged {
+                id: 1,
+                kind: s(),
+                text: s(),
+            }]))
+            .expect("serializes"),
+        },
         Out::Failed { n: 1 },
         Out::List(vec![listed(&meta())]),
         Out::Metas {
@@ -1860,6 +2379,7 @@ fn lines() -> Vec<String> {
         },
         Out::Config(Box::new(config())),
         Out::HandingOver,
+        Out::QuitByUser,
         Out::CaughtUp,
     ]);
     out.extend(outs.map(|o| json(serde_json::to_string(&o))));

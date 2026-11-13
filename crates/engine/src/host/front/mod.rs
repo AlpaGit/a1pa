@@ -21,6 +21,7 @@
 mod client;
 mod files;
 mod link;
+mod reads;
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::Shutdown;
@@ -119,6 +120,7 @@ impl Front {
                 waiting: BTreeMap::new(),
                 config: Config::default(),
                 grace: None,
+                quit_by_user: false,
                 linking: true,
                 quit: false,
                 told_other: None,
@@ -163,6 +165,23 @@ impl Front {
             .collect()
     }
 
+    /// Whether an engine is reached now: this process runs it, or a link to the one that does
+    /// stands (a host that left is noticed when its link closes, before another is found).
+    pub fn reached(&self) -> bool {
+        !matches!(self.link.st.lock().role, Role::Off)
+    }
+
+    /// Whether the host this front end was a client of said the user quit it on purpose: a
+    /// command that waits stops there, rather than starting a host of its own.
+    pub fn host_quit_by_user(&self) -> bool {
+        self.link.st.lock().quit_by_user
+    }
+
+    /// The data folder it is a front end of.
+    pub fn data(&self) -> &Path {
+        &self.link.data
+    }
+
     /// Whether this process runs the engine now.
     pub fn hosting(&self) -> bool {
         matches!(self.link.st.lock().role, Role::Host { .. })
@@ -183,6 +202,17 @@ impl Front {
         match &st.role {
             Role::Host { engine, .. } => engine.conversations(),
             _ => st.list.clone(),
+        }
+    }
+
+    /// Conversation `id` as last known (as `known_conversations`), the list not copied.
+    pub fn known_conversation(&self, id: &str) -> Option<Meta> {
+        let st = self.link.st.lock();
+        match &st.role {
+            // Copied: the one meta, out of the lock.
+            Role::Host { engine, .. } => engine.inner.convs.lock().get(id).cloned(),
+            // Copied: the one meta, out of the lock.
+            _ => st.list.iter().find(|m| m.id == id).cloned(),
         }
     }
 
@@ -208,6 +238,16 @@ impl Front {
     /// turn where it is, closes every memory and writes its files first. What no host answered
     /// yet is kept on disk first, for the next host to take in (`outbox`).
     pub fn quit(&self) {
+        self.quit_as(false);
+    }
+
+    /// The same, the user quitting on purpose (Quit): hosting, its clients are told so first
+    /// (`Out::QuitByUser`).
+    pub fn quit_by_user(&self) {
+        self.quit_as(true);
+    }
+
+    fn quit_as(&self, by_user: bool) {
         let (role, kept, outboxed) = {
             let mut st = self.link.st.lock();
             st.quit = true;
@@ -226,10 +266,13 @@ impl Front {
         match role {
             Role::Host { engine, serving } => {
                 if let Some(s) = &serving {
-                    s.close();
+                    s.close(by_user);
                 }
                 engine.hand_over();
                 drop(serving);
+                // The front end goes, its process with it: the calls the handover stopped take
+                // their scratch folders first (left, they would wait for the next start's repair).
+                alpaa_connectors::scratch_settled(crate::leave::SCRATCH_END);
             }
             Role::Client { stream, .. } => {
                 let _ = stream.shutdown(Shutdown::Both);
@@ -247,25 +290,6 @@ impl Front {
     /// never asked again.
     pub(crate) fn ask<T: DeserializeOwned>(&self, command: Command) -> Option<T> {
         self.ask_within(command, ASK)
-    }
-
-    /// The ACP registry's agents, as the host reads them on the network: its wait is that read's
-    /// (two minutes at most), not a quick question's.
-    pub fn registry_read(&self) -> Option<Result<Vec<crate::agents::registry::Listed>, String>> {
-        self.ask_within(Command::registry {}, Duration::from_secs(130))
-    }
-
-    /// Issue or pull request `number` of `folder`'s forge (`Command::forge_item`): its CLI goes to
-    /// the network, twice for a pull request, each bounded at 60 s.
-    pub fn forge_item_read(
-        &self,
-        folder: std::path::PathBuf,
-        number: u64,
-    ) -> Option<Result<(String, String), crate::forge::ForgeError>> {
-        self.ask_within(
-            Command::forge_item { folder, number },
-            Duration::from_secs(130),
-        )
     }
 
     /// Asks and waits for the answer, `within` at most (none at all while no host can answer).

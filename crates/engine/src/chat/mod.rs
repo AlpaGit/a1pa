@@ -80,10 +80,26 @@ pub struct Began {
 /// Pages `[id, end)` logged as one message.
 pub(crate) type Range = (u64, u64);
 
+/// What a turn that is ending looks at again before it waits (`ChatState::recheck`), the
+/// wider last.
+// Copy: a flag of three values, set and taken under the chat's lock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Recheck {
+    #[default]
+    None,
+    /// A usage limit lifted: what waits on a limit goes.
+    Limits,
+    /// A connector repaired, or the user's "Retry": whatever it waits on goes.
+    All,
+}
+
 pub(crate) struct ChatState {
     pub busy: bool,
     /// Messages for the next call; `sent`: those the running call has.
     pub wait: Vec<Range>,
+    /// What goes whole with the next call without asking for one: a command the user ran
+    /// (`bang`). No turn starts for it, and it is never asked again after a restart.
+    pub carry: Vec<Range>,
     pub sent: Vec<Range>,
     /// The messages of `wait` as the user sent them, by their first page, until a model gets
     /// them: a stop gives them back so, their files as files (the journal holds a text file's
@@ -125,8 +141,11 @@ pub(crate) struct ChatState {
     /// The wake-up armed waits for a usage limit's end.
     pub limit_wait: bool,
     /// Something the turn waits on changed while it was ending (a limit lifted, a connector
-    /// back): it looks again before it waits.
-    pub recheck: bool,
+    /// back or repaired, the user's "Retry"): it looks again before it waits.
+    pub recheck: Recheck,
+    /// The last call answered to its end (not stopped, cut or refused): a turn in Plan that ends
+    /// so has a plan (`plus::plan`).
+    pub answered: bool,
     /// Smart-Compact off, on an API: the summary the chat goes on from, once read or made
     /// (`native::api`); its file may still be being written.
     pub summary: Option<native::api::Summary>,
@@ -153,6 +172,30 @@ pub(crate) struct ChatState {
     pub idle: u32,
     /// The turns' parts this run, for their average (`context`).
     pub sums: crate::context::Sums,
+    /// Work after a turn or a goal's verdict that may lead to another turn (its report to its
+    /// parent, a reviewer made, the goal's reviewer, the work lists led on), counted while it
+    /// runs: the conversation does not rest meanwhile (`command_line::rest`, `Following`).
+    pub following: u32,
+    /// The CLI's own subagents started during the running call (each its call and the subagent
+    /// that started it), those of them that ended without finishing, and those a usage limit
+    /// cut, each its kind and what it was asked, which the next calls name
+    /// (`cli_agents::cut_block`) until one that carried them ends answered or stopped
+    /// (`agents_told`). In memory: after a restart, nothing names them.
+    pub agents_now: Vec<(String, Option<String>)>,
+    pub agents_failed: Vec<crate::cli_agents::Unfinished>,
+    pub agents_cut: Vec<(String, String)>,
+    pub agents_told: bool,
+}
+
+/// One piece of work counted in `ChatState::following` (counted where it begins, under the lock
+/// that changes what it follows), let go when it is dropped, whichever way it ends.
+pub(crate) struct Following(pub Arc<Chat>);
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        let mut st = self.0.st.lock();
+        st.following = st.following.saturating_sub(1);
+    }
 }
 
 impl ChatState {
@@ -160,6 +203,7 @@ impl ChatState {
         ChatState {
             busy: false,
             wait: Vec::new(),
+            carry: Vec::new(),
             sent: Vec::new(),
             outs: Vec::new(),
             inbox: None,
@@ -176,7 +220,8 @@ impl ChatState {
             anyway: false,
             compact_once: false,
             limit_wait: false,
-            recheck: false,
+            recheck: Recheck::None,
+            answered: false,
             summary: None,
             shrink: false,
             shrunk: false,
@@ -188,6 +233,11 @@ impl ChatState {
             turn_from: None,
             idle: 0,
             sums: crate::context::Sums::default(),
+            following: 0,
+            agents_now: Vec::new(),
+            agents_failed: Vec::new(),
+            agents_cut: Vec::new(),
+            agents_told: false,
         }
     }
 }
@@ -199,6 +249,8 @@ pub(crate) struct Chat {
     /// Held while entries are logged: what a call logs keeps its order with what a disk error
     /// kept back, and with what is logged outside a call (`logged`).
     log: Mutex<()>,
+    /// A call told the agent's own list (`EngineEvent::Todos`): the next call starts without it.
+    pub(crate) todos_told: std::sync::atomic::AtomicBool,
 }
 
 impl Chat {
@@ -215,6 +267,7 @@ impl Chat {
             mem,
             st: Mutex::new(ChatState::new()),
             log: Mutex::new(()),
+            todos_told: std::sync::atomic::AtomicBool::new(false),
         })
     }
 }
@@ -315,11 +368,15 @@ impl Inner {
 
     fn resume_where(self: &Arc<Self>, all: bool) {
         let chats: Vec<Arc<Chat>> = self.chats.lock().values().cloned().collect();
+        let what = match all {
+            true => Recheck::All,
+            false => Recheck::Limits,
+        };
         for chat in chats {
             let go = {
                 let mut st = chat.st.lock();
                 if st.busy {
-                    st.recheck = true;
+                    st.recheck = st.recheck.max(what);
                     false
                 } else {
                     all || st.limit_wait
@@ -329,6 +386,19 @@ impl Inner {
                 kick(self, &chat);
             }
         }
+    }
+
+    /// What waits in conversation `id` asked now (the user's "Retry"): at once at rest; a turn
+    /// that is ending looks again before it waits, whatever it was going to wait for.
+    pub(crate) fn resume_one(self: &Arc<Self>, chat: &Arc<Chat>) {
+        {
+            let mut st = chat.st.lock();
+            if st.busy {
+                st.recheck = Recheck::All;
+                return;
+            }
+        }
+        kick(self, chat);
     }
 
     /// A pick changed: what a model refused is asked again on the new one, what waited goes,

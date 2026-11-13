@@ -79,12 +79,9 @@ pub(super) fn speeds(engine: &Engine) {
             &["low", "medium", "high"],
             std::slice::from_ref(&codex_fast),
         ),
-        told(
-            "gpt-6-luna",
-            "gpt-6-luna",
-            &["low", "medium"],
-            &[codex_fast],
-        ),
+        // Every level, as Codex's own catalog lists it: its panel says from which it searches
+        // its memory on its own (`Model::recalls_from`).
+        told("gpt-6-luna", "gpt-6-luna", &EFFORTS, &[codex_fast]),
     ];
     // What each CLI's own list says of its models, as Claude Code 2.1.319 and Codex 0.166 say
     // it (none for the ones they say nothing of here): the list shows it after the name.

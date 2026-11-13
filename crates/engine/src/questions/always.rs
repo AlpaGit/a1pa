@@ -71,12 +71,7 @@ fn file_name(path: &Path) -> String {
 
 /// The system's words for `e`, without the code the system adds (" (os error 5)").
 fn words_of(e: &std::io::Error) -> String {
-    // Owned: the words told to the front end.
-    let text = e.to_string();
-    match text.rfind(" (os error ") {
-        Some(at) if text.ends_with(')') => text[..at].to_string(),
-        _ => text,
-    }
+    crate::words::system(e)
 }
 
 /// The instructions files a rule may go to.

@@ -8,10 +8,13 @@
 //! sessions (a second continuity beside the view).
 //!
 //! A coding conversation: the account's own setup (its `config.toml`, rules, AGENTS.md, MCP
-//! servers, hooks, skills), Codex's own tools, and each mode's policies (`policy`). A chat and a
-//! compaction: Codex's own tools, web search and project instructions off, never asking
-//! (`chat_policy`), our MCP server only for a chat; the app server reads the account's
-//! `config.toml` all the same (it has no option to leave it out).
+//! servers, hooks, skills), Codex's own tools with its plan, and each mode's policies
+//! (`policy`). A chat and a compaction: Codex's own tools, web search and project instructions
+//! off, never asking (`chat_policy`), our MCP server only for a chat; a chat and a coding turn keep
+//! the code mode (`CODE_MODE`), and our tools are tools of their own beside it, never deferred;
+//! the app server reads the account's `config.toml` all the same (it has no option to leave it
+//! out). What its code mode still nests in `exec` of its own (`apply_patch`, which its model
+//! catalog gives a model whatever the settings) is left out of `exec` in a chat.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -43,7 +46,10 @@ pub(crate) const STRIP: [&str; 7] = [
     "CODEX_THREAD_ID",
 ];
 
-/// Codex features that bring tools of its own: none may run beside ours.
+/// Codex features that bring tools of its own, off in a chat and a compaction: none may run
+/// beside ours. Its code mode is one (`CODE_MODE`), on wherever a tool must be reached through it.
+/// Turned off by `--disable`, which Codex refuses for a name it does not know: only names every
+/// version a1pa runs knows (the others go by `LATER_TOOLS`).
 const OWN_TOOLS: [&str; 17] = [
     "shell_tool",
     "unified_exec",
@@ -60,9 +66,49 @@ const OWN_TOOLS: [&str; 17] = [
     "sleep_tool",
     "tool_suggest",
     "view_image",
-    "code_mode_host",
+    CODE_MODE,
     "memories",
 ];
+
+/// More of Codex's own tools, off in a chat and a compaction by its config (`features.<name>`),
+/// which a version that does not know a name leaves as it is: tools still being built (asking
+/// for permissions, waiting for an environment, a message to the user, a new context window, a
+/// search of its own, its second way of starting agents), off by default in 0.166 and turned on
+/// by the account's `config.toml` or a later version, and a browser outside its app, on by
+/// default.
+const LATER_TOOLS: [&str; 7] = [
+    "request_permissions_tool",
+    "deferred_executor",
+    "send_message_to_user_async",
+    "token_budget",
+    "standalone_web_search",
+    "multi_agent_v2",
+    "browser_use_external",
+];
+
+/// Codex features off in every call, a coding turn's included, by its config as `LATER_TOOLS`:
+/// tools of a third party made searchable again in its code mode (`zoom` among them, deferred
+/// behind a search), MCP tools named without their server (`mcp__a1pa` would no longer name
+/// ours), and the time told to the model at each turn (a date in the request, which no cache
+/// keeps). Each off by default in 0.166, turned on by the account's `config.toml` or a later
+/// version.
+const NEVER_ON: [&str; 3] = [
+    "code_mode_only_strict_3p_tools",
+    "non_prefixed_mcp_tool_names",
+    "current_time_reminder",
+];
+
+/// Codex's code mode. Codex 0.166 lists all its models but one as `code_mode_only` (its model
+/// list), and such a model sees only the code mode's `exec` and `wait`, each tool a function
+/// inside `exec` (`tools.mcp__a1pa__zoom(…)`), whether the code-mode host runs or not. Without
+/// the host, `exec` fails ("Code mode will fail closed", its source): the model of a chat reached
+/// neither `zoom` nor any other tool of ours (seen at a real trial on 2026-11-12). For such a
+/// model the host on or off leaves the request as it is (the same tools, the same words): a chat
+/// and a coding turn keep it on, a compaction (no tool to reach) off, their prefixes and caches
+/// unchanged. A model listed without a tool mode (`gpt-5.5`) calls its tools directly, unless the
+/// account's `config.toml` turns on `code_mode` itself: then through `exec`, which the host serves
+/// (without it, such a model falls back to calling them directly).
+const CODE_MODE: &str = "code_mode_host";
 
 /// The environment of an account's Codex, from `vars` (the app's own).
 pub(crate) fn env(
@@ -93,12 +139,14 @@ pub(crate) fn status(out: &str) -> AccountStatus {
 }
 
 /// Our MCP server's settings, required (a call never runs without the memory) and never asked
-/// about (its tools only read it).
-fn our_server(url: &str) -> [String; 3] {
+/// about (its tools only read it); a call of its tools may take as long as an image does (several
+/// minutes, past Codex's own 300 s for a tool, its source).
+fn our_server(url: &str) -> [String; 4] {
     [
         format!("mcp_servers.{SERVER}.url={}", toml_str(url)),
         format!("mcp_servers.{SERVER}.default_tools_approval_mode=\"approve\""),
         format!("mcp_servers.{SERVER}.required=true"),
+        format!("mcp_servers.{SERVER}.tool_timeout_sec=900"),
     ]
 }
 
@@ -130,7 +178,9 @@ pub(crate) fn their_servers(config: &str) -> Vec<String> {
 /// tools, web search, project instructions, its notify program and the account's MCP servers
 /// (`chat` names them) off, never asking: what the app server lets us turn off of the account's
 /// setup, as it reads its `config.toml` all the same. An override is merged into that file, so
-/// a server goes off by its own `enabled`.
+/// a server goes off by its own `enabled`. A chat (our server, `mcp`) and a coding turn keep
+/// the code mode on (`CODE_MODE`), turned on in so many words: the account's `config.toml` may
+/// turn it off, and no tool, `zoom` included, is reached without it.
 ///
 /// `prompt` None: Smart-Compact off (docs/MEMORY.md §9 bis), Codex's own prompt with its
 /// sections (folder, date, permissions) on the conversation's own thread, as a session of its
@@ -143,6 +193,24 @@ pub(crate) fn app_args(
     mcp: Option<&str>,
     chat: Option<&[String]>,
     outside: bool,
+) -> Vec<String> {
+    // A compaction has no tool to reach; a chat reaches ours, a coding turn every tool.
+    let on: &[&str] = if chat.is_some() && mcp.is_none() {
+        &[]
+    } else {
+        &[CODE_MODE]
+    };
+    args_with(prompt, mcp, chat, outside, on)
+}
+
+/// `app_args`, with `on` among Codex's own tools turned on in so many words (in a chat or a
+/// compaction, the others off).
+fn args_with(
+    prompt: Option<&Path>,
+    mcp: Option<&str>,
+    chat: Option<&[String]>,
+    outside: bool,
+    on: &[&str],
 ) -> Vec<String> {
     // Allocated: the command line, once per call.
     let mut config = Vec::new();
@@ -165,13 +233,28 @@ pub(crate) fn app_args(
         // The account's subscription, whatever provider its config names.
         "model_provider=\"openai\"".into(),
     ]);
+    // Allocated: each override's words, once per call.
+    config.extend(NEVER_ON.iter().map(|f| format!("features.{f}=false")));
     if let Some(theirs) = chat {
         config.extend([
             "approval_policy=\"never\"".to_string(),
             "project_doc_max_bytes=0".into(),
             "web_search=\"disabled\"".into(),
             "notify=[]".into(),
+            // Its tools that its config turns on, its plan and its questions to the user (on by
+            // default): the model sees only a1pa's fixed tools.
+            "tools.update_plan.enabled=false".into(),
+            "tools.experimental_request_user_input.enabled=false".into(),
         ]);
+        // Allocated: as above.
+        config.extend(LATER_TOOLS.iter().map(|f| format!("features.{f}=false")));
+        // What its code mode still nests in `exec` of its own (`apply_patch`, which its model
+        // catalog gives a model whatever the settings, its MCP resources' reading, its clock):
+        // left out of `exec`, where nothing of ours is. A model its catalog lists with no tool
+        // mode (`gpt-5.5` in 0.166) calls them directly, beside ours: its chat is read-only and
+        // never asks (`chat_policy`), so nothing is written; code mode forced on it would make
+        // it worse, as Codex's own warning says (docs/CONNECTORS.md §6.5).
+        config.push("features.code_mode.excluded_tool_namespaces=[\"functions\",\"clock\"]".into());
         config.extend(
             theirs
                 .iter()
@@ -181,26 +264,57 @@ pub(crate) fn app_args(
     if outside && chat.is_none() {
         config.push(format!("mcp_servers.{}.enabled=false", super::OUTSIDE));
     }
+    if chat.is_none() {
+        // Its plan (docs/CONNECTORS.md §6.17): Codex registers `update_plan` only when its
+        // config turns it on (`tools.update_plan.enabled`, false by default in 0.166: its source,
+        // `UpdatePlanToolConfig`, read 2026-11-12; its docs say nothing of it).
+        config.push("tools.update_plan.enabled=true".into());
+    }
     if let Some(url) = mcp {
         config.extend(our_server(url));
+        // Our tools as tools of their own, beside `exec` and `wait`: never deferred behind a
+        // search of Codex's (its 0.166 defers every MCP tool for a model that can search), nor
+        // only inside its code mode. The model sees `zoom` the way any provider's model does.
+        config.push(format!(
+            "features.code_mode.direct_only_tool_namespaces=[\"mcp__{SERVER}\"]"
+        ));
     }
     let mut out = vec!["app-server".to_string()];
     for c in config {
         out.extend(["-c".into(), c]);
     }
-    if chat.is_some() {
-        for feature in OWN_TOOLS {
-            out.extend(["--disable".into(), feature.into()]);
-        }
+    let off: &[&str] = if chat.is_some() {
+        &OWN_TOOLS
     } else {
-        // A coding turn keeps Codex's own tools, but not its memories nor its goals: a goal of
-        // Codex's own would live under the thread id a1pa reuses and start turns by itself, behind
-        // a1pa's back. Goals are a1pa's, the same for every provider.
-        for feature in ["memories", "goals"] {
-            out.extend(["--disable".into(), feature.into()]);
-        }
+        // A coding turn keeps Codex's own tools, but not its memories, its goals nor its images:
+        // a goal of Codex's own would live under the thread id a1pa reuses and start turns by
+        // itself, behind a1pa's back (goals are a1pa's, the same for every provider); an image
+        // goes through a1pa's `generate_image`, whose image shows, and which asks this account's
+        // Codex in its turn when it is the one to make it (docs/CONNECTORS.md §6.19).
+        &["memories", "goals", "image_generation"]
+    };
+    for feature in off.iter().filter(|f| !on.contains(f)) {
+        out.extend(["--disable".into(), (*feature).into()]);
+    }
+    for feature in on {
+        out.extend(["--enable".into(), (*feature).into()]);
     }
     out
+}
+
+/// The arguments of Codex's app server for an image (`codex_image`): a chat's without our server
+/// (`app_args`, our `prompt`, the account's MCP servers `theirs` off, never asking), with its own
+/// image tool the only one of its tools on, and its code mode, the only way a model of Codex's
+/// catalog calls it (`CODE_MODE`). Both turned on in so many words (`--enable`): the account's
+/// `config.toml` may turn them off.
+pub(crate) fn image_args(prompt: &Path, theirs: &[String]) -> Vec<String> {
+    args_with(
+        Some(prompt),
+        None,
+        Some(theirs),
+        false,
+        &["image_generation", CODE_MODE],
+    )
 }
 
 /// A chat's or a compaction's policies: never asking, nothing written (it has no tools of
@@ -316,6 +430,16 @@ mod tests {
         assert!(configs.contains(&"notify=[]"));
         assert!(configs.contains(&"mcp_servers.docs.enabled=false"));
         assert!(configs.contains(&r#"mcp_servers.a1pa.url="http://127.0.0.1:9/mcp""#));
+        for c in [
+            "tools.update_plan.enabled=false",
+            "tools.experimental_request_user_input.enabled=false",
+            "features.request_permissions_tool=false",
+            "features.current_time_reminder=false",
+            r#"features.code_mode.direct_only_tool_namespaces=["mcp__a1pa"]"#,
+            r#"features.code_mode.excluded_tool_namespaces=["functions","clock"]"#,
+        ] {
+            assert!(configs.contains(&c), "{c}: only our tools, ours direct");
+        }
         let off: Vec<&str> = a
             .windows(2)
             .filter(|w| w[0] == "--disable")
@@ -325,10 +449,18 @@ mod tests {
             off.contains(&"shell_tool") && off.contains(&"memories"),
             "{off:?}"
         );
+        assert!(
+            a.windows(2).any(|w| w == ["--enable", CODE_MODE]) && !off.contains(&CODE_MODE),
+            "the code mode, the way to our tools"
+        );
         let none = app_args(Some(Path::new("p.md")), None, Some(&[]), false);
         assert!(
             !none.iter().any(|x| x.contains("mcp_servers")),
             "a compaction: no tools"
+        );
+        assert!(
+            none.windows(2).any(|w| w == ["--disable", CODE_MODE]),
+            "nor the code mode that would reach them"
         );
         assert_eq!(chat_policy().approval, "never");
         assert_eq!(chat_policy().sandbox, "read-only");
@@ -381,6 +513,16 @@ mod tests {
         assert!(configs.contains(&r#"mcp_servers.a1pa.url="http://127.0.0.1:9/mcp""#));
         assert!(configs.contains(&"mcp_servers.a1pa.required=true"));
         assert!(
+            configs.contains(&"tools.update_plan.enabled=true"),
+            "its plan, which it leaves out unless told"
+        );
+        assert!(
+            configs.contains(&r#"features.code_mode.direct_only_tool_namespaces=["mcp__a1pa"]"#)
+                && configs.contains(&"features.code_mode_only_strict_3p_tools=false")
+                && configs.contains(&"features.non_prefixed_mcp_tool_names=false"),
+            "our tools direct, never deferred, under their server's name"
+        );
+        assert!(
             configs.contains(&"mcp_servers.a1pa-conversations.enabled=false"),
             "the server of a1pa's conversations, tied by the user: never in a1pa's own calls"
         );
@@ -398,8 +540,12 @@ mod tests {
             .collect();
         assert_eq!(
             off,
-            ["memories", "goals"],
-            "its own tools, but no memory nor goal of its own"
+            ["memories", "goals", "image_generation"],
+            "its own tools, but no memory, goal nor image of its own"
+        );
+        assert!(
+            a.windows(2).any(|w| w == ["--enable", CODE_MODE]),
+            "the code mode, the way to every tool"
         );
     }
 

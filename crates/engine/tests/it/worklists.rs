@@ -6,11 +6,12 @@
 //! goes on after a restart.
 
 use crate::common;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alpaa_core::{Answer, Kind};
 use alpaa_engine::config::ConnectorKind;
-use alpaa_engine::worklists::{NewItem, State};
+use alpaa_engine::worklists::{Edit, NewItem, Phase, State};
 use alpaa_engine::{Engine, EngineEvent};
 use common::*;
 use futures::FutureExt;
@@ -263,6 +264,53 @@ async fn a_list_is_worked_two_at_a_time_and_each_item_reviewed() {
     engine.shutdown();
 }
 
+/// An item's agent that ends its turn without marking its item done (it never calls
+/// `update_item`), and only answers (it changed nothing): the item goes to its review all the
+/// same, read against its "done when"; found unfinished, it goes back to its agent, and its next
+/// turn ends in a second review, which verifies it once it finds nothing. Never verified unread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_its_agent_never_marks_done_goes_to_review() {
+    alpaa_engine::subchats::tests_quiet(QUIET);
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let reviews = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&reviews);
+    let fake = Fake::new(move |c: Call| {
+        let reviews = Arc::clone(&counted);
+        async move {
+            let turn = turn_text(&c.ask);
+            if turn.contains("Review, adversarially") {
+                assert!(turn.contains("Its tests pass."), "its done when: {turn}");
+                let n = reviews.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                return match n {
+                    0 => reply(&c.events, "1. Nothing was done: the tests were never run."),
+                    _ => reply(&c.events, "No findings."),
+                };
+            }
+            reply(&c.events, "The input is read; the tests pass.")
+        }
+        .boxed()
+    });
+    let (engine, _rx) = engine(
+        dir.path(),
+        vec![("a", ConnectorKind::AnthropicApi, fake.clone())],
+    );
+    let coordinator = engine.create_in(vec![work.path().to_path_buf()]);
+    let list = engine.worklist_new(Some(work.path().to_path_buf()), "Parser".into());
+    let one = add(&engine, &list, "Read", &[]);
+    engine.worklist_run(&list, true, Some(coordinator.id.clone()));
+    until_list(&engine, &list, |l| {
+        l.item(one).is_some_and(|i| i.state == State::Verified)
+    })
+    .await;
+    assert_eq!(
+        reviews.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "back to its agent once, then read again"
+    );
+    engine.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_list_that_ran_goes_on_after_a_restart() {
     alpaa_engine::subchats::tests_quiet(QUIET);
@@ -315,6 +363,176 @@ async fn a_list_that_ran_goes_on_after_a_restart() {
     crashed.shutdown();
 }
 
+/// The reviewer of an item stopped by the user: the item stays done, unreviewed, and no other
+/// review starts on its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stopped_review_leaves_its_item_done() {
+    alpaa_engine::subchats::tests_quiet(QUIET);
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    // The reviewer works until stopped (counted while it waits); item 1's agent does its item at
+    // once. Item 2's agent works until the end: done, it would get a review of its own, racing
+    // the ones this test counts (no order holds between them).
+    let reviewing = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&reviewing);
+    let fake = Fake::new(move |c: Call| {
+        let counted = std::sync::Arc::clone(&counted);
+        async move {
+            if turn_text(&c.ask).contains("Review, adversarially") {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                c.stop.cancelled().await;
+                counted.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                return alpaa_core::End::ok("");
+            }
+            if item_of(&all_text(&c.ask)) == Some(2) {
+                c.stop.cancelled().await;
+                return alpaa_core::End::ok("");
+            }
+            let tools = c.ask.tools.clone().unwrap();
+            let _ = c.events.send(alpaa_core::Event::Entry {
+                kind: Kind::Tool,
+                text: r#"Edit {"file_path":"a.rs","old_string":"a","new_string":"b"}"#.into(),
+            });
+            let _ = c.events.send(alpaa_core::Event::Entry {
+                kind: Kind::Echo,
+                text: "The file a.rs has been updated.".into(),
+            });
+            tools
+                .call("update_item".into(), json!({ "item": 1, "state": "done" }))
+                .await;
+            reply(&c.events, "Did it.")
+        }
+        .boxed()
+    });
+    let (engine, _rx) = engine(
+        dir.path(),
+        vec![("a", ConnectorKind::AnthropicApi, fake.clone())],
+    );
+    let coordinator = engine.create_in(vec![work.path().to_path_buf()]);
+    let list = engine.worklist_new(Some(work.path().to_path_buf()), "Parser".into());
+    let n = add(&engine, &list, "Read", &[]);
+    // One at a time: a stopped review frees its slot for the next item.
+    let next = add(&engine, &list, "Write", &[]);
+    assert_eq!((n, next), (1, 2), "the items the agents know by number");
+    engine.worklist_edit(&list, Edit::Parallel(1));
+    engine.worklist_run(&list, true, Some(coordinator.id.clone()));
+    let reviewers = |engine: &Engine| -> Vec<String> {
+        engine
+            .conversations()
+            .into_iter()
+            .filter(|m| m.reviewer)
+            .map(|m| m.id)
+            .collect()
+    };
+    until_true("its review at work", || reviewers(&engine).len() == 1).await;
+    let reviewer = reviewers(&engine).remove(0);
+    until_true("the item under review", || {
+        matches!(
+            engine.worklists()[0].item(n).unwrap().review,
+            Phase::Running(_)
+        )
+    })
+    .await;
+    engine.stop(&reviewer);
+    until_true("the review stopped", || {
+        engine.worklists()[0].item(n).unwrap().review == Phase::Stopped
+    })
+    .await;
+    assert_eq!(engine.worklists()[0].item(n).unwrap().state, State::Done);
+    until_true("the next item started", || {
+        engine.worklists()[0].item(next).unwrap().holder.is_some()
+    })
+    .await;
+    // Asked again by the user: a fresh reviewer reads it.
+    assert!(engine.worklist_edit(&list, Edit::Review { item: n }));
+    until_true("a second review at work", || {
+        reviewers(&engine).len() == 2
+            && matches!(
+                engine.worklists()[0].item(n).unwrap().review,
+                Phase::Running(_)
+            )
+    })
+    .await;
+    // Marked verified under its review: its reviewer stops, and the item stays verified.
+    let at_work = || reviewing.load(std::sync::atomic::Ordering::SeqCst);
+    until_true("the second reviewer at work", || at_work() == 1).await;
+    assert!(engine.worklist_edit(
+        &list,
+        Edit::State {
+            item: n,
+            state: State::Verified
+        }
+    ));
+    until_true("the second reviewer stopped", || at_work() == 0).await;
+    let item = engine.worklists()[0].item(n).unwrap().clone();
+    assert_eq!((item.state, item.review), (State::Verified, Phase::None));
+    engine.shutdown();
+}
+
+/// With "Décisions auto" on in the coordinator, an item's question takes its recommended choice
+/// at once: the tool says it to the agent that asked, the item notes it, and nothing is left
+/// waiting for the user.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn decisions_auto_answers_an_items_question_at_once() {
+    alpaa_engine::subchats::tests_quiet(QUIET);
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    // The item's agent asks, then does its item; what the tool said is kept for the test.
+    let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let heard = std::sync::Arc::clone(&said);
+    let fake = Fake::new(move |c: Call| {
+        let heard = std::sync::Arc::clone(&heard);
+        async move {
+            if turn_text(&c.ask).contains("Review, adversarially")
+                || !all_text(&c.ask).contains("you hold item ")
+            {
+                return reply(&c.events, "noted");
+            }
+            let tools = c.ask.tools.clone().unwrap();
+            let asked = tools
+                .call(
+                    "ask_user".into(),
+                    json!({ "question": "Keep the old name?", "options": [{"label": "Yes", "recommended": true}, {"label": "No"}] }),
+                )
+                .await;
+            *heard.lock().unwrap() = asked.text;
+            reply(&c.events, "Did it.")
+        }
+        .boxed()
+    });
+    let (engine, _rx) = engine(dir.path(), vec![("a", ConnectorKind::AnthropicApi, fake)]);
+    let coordinator = engine.create_in(vec![work.path().to_path_buf()]);
+    engine.set_auto_answers(&coordinator.id, Some(true));
+    let list = engine.worklist_new(Some(work.path().to_path_buf()), "Parser".into());
+    let n = add(&engine, &list, "Docs", &[]);
+    engine.worklist_run(&list, true, Some(coordinator.id.clone()));
+    until_true("the answer noted on the item", || {
+        engine.worklists()[0]
+            .item(n)
+            .unwrap()
+            .asked
+            .first()
+            .and_then(|a| a.answer.as_deref())
+            == Some("Yes")
+    })
+    .await;
+    until_true("the tool's answer", || !said.lock().unwrap().is_empty()).await;
+    let told = said.lock().unwrap().clone();
+    assert!(
+        told.contains("Yes") && !told.contains("not answered yet"),
+        "{told}"
+    );
+    let m = engine
+        .conversations()
+        .into_iter()
+        .find(|m| m.id == coordinator.id)
+        .unwrap();
+    assert!(
+        !alpaa_engine::questions::waits_for_user(&m),
+        "nothing left for the user"
+    );
+    engine.shutdown();
+}
 /// Waits until `done` holds of the engine.
 async fn until_true(what: &str, done: impl Fn() -> bool) {
     let end = Instant::now() + WITHIN;
@@ -386,9 +604,9 @@ async fn the_users_gestures_reach_an_item_at_work() {
     ));
     assert_eq!(item(&engine).holder.as_deref(), Some(holder.as_str()));
 
-    // The coordinator to the trash: the work stays as it was, for an Undo to bring back.
+    // The coordinator to the trash (its items told at once): the work stays as it was, for an
+    // Undo to bring back.
     engine.trash(&coordinator.id);
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(item(&engine).holder.as_deref(), Some(holder.as_str()));
     engine.restore(&coordinator.id);
     // Its agent's chat to the trash: the item is free again, to do.

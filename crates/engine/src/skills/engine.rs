@@ -133,7 +133,7 @@ impl Inner {
             .default_pick
             .as_ref()
             .map(|p| p.connector.clone());
-        let (folders, connector, review, child) = id
+        let (folders, connector, review, child, unreleased) = id
             .and_then(|id| {
                 let convs = self.convs.lock();
                 let m = convs.get(id)?;
@@ -146,9 +146,13 @@ impl Inner {
                     // A child is never reviewed on its own (`review`): the one that started it
                     // reads what it reports.
                     m.launched_by.is_some(),
+                    // A conversation it launched works on the same feature (a sub-conversation,
+                    // its reviewer, a work list's item).
+                    crate::cutover::launched_unreleased(&convs, m),
                 ))
             })
             .unwrap_or_default();
+        let cutover = self.projects.cutover(&folders, unreleased);
         let (modes, kind, review, served) = {
             let cfg = self.config.read();
             let review = !child && review.unwrap_or_else(|| cfg.review());
@@ -178,6 +182,7 @@ impl Inner {
             windows: cfg!(windows),
             review,
             asks,
+            cutover,
             facts: &facts,
         };
         let list = super::all(&super::own_folder(&self.paths.config))

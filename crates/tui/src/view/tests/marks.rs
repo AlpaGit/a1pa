@@ -50,7 +50,8 @@ fn a_turn_ended_elsewhere_is_marked_until_shown() {
         a.apply(turn("c", TurnState::Idle));
         let (lines, _) = draw(&mut a, 120, 40);
         show("En 120x40 list marks failed", &lines);
-        assert!(row(&lines, "week-end").contains("failed"));
+        // Its failure shows: it waits for the user, the mark that comes first.
+        assert!(row(&lines, "week-end").contains('△'));
 
         // Ctrl+L: the next one marked after the conversation shown, then it is seen.
         a.input(ctrl('l'));
@@ -103,7 +104,8 @@ fn a_closed_project_says_the_worst_of_what_it_holds() {
         a.apply(turn("c", TurnState::Idle));
         let (lines, _) = draw(&mut a, 120, 40);
         show("En 120x40 closed project failed", &lines);
-        assert!(row(&lines).contains("1 waiting"), "{lines:?}");
+        // A failure to act on waits for the user: its mark, before a turn at work.
+        assert!(row(&lines).contains('△'), "{lines:?}");
     });
 }
 

@@ -3,13 +3,15 @@
 //! to the same folders (`run`). a1pa finds the files and their size (`found`), offers the coding
 //! agents that may do it, best first (`agents`), keeps a copy of what the work may change so it
 //! can be put back with one gesture (`keep`), and first splits a file too large for an agent to
-//! load comfortably (`split`): its decision log and its longest sections go to `docs/`, a
-//! one-line pointer in their place.
+//! load comfortably (`split`): its journals (a decision log, a changelog) go to `docs/`, a one-line
+//! pointer in their place, never a rule every task needs. Once a file was optimized, the action
+//! offers itself again for it only when it has grown by a fifth since (`since`).
 
 mod agents;
 mod keep;
 mod run;
 pub mod said;
+mod since;
 
 use std::path::{Path, PathBuf};
 
@@ -17,8 +19,10 @@ use alpaa_core::Pick;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use keep::Kept;
+pub(crate) use since::Since;
 
-/// A file this large is split by a1pa before the agent starts, and the action offers itself.
+/// A file this large has its journals split out by a1pa before the agent starts (it loads
+/// then), and the action offers itself for it until it was optimized once.
 pub const SPLIT_AT: u64 = 40 * 1024;
 
 /// A file that grew by a fifth of its size, and by this much at least, within `GROWING_MS` of
@@ -69,6 +73,18 @@ impl Found {
         self.folder.join(&self.rel)
     }
 
+    /// Whether `path` is this file (its folder, then its path from it, part by part), without
+    /// making its path: asked at each frame of the line that offers the action.
+    pub fn is_at(&self, path: &std::path::Path) -> bool {
+        path.strip_prefix(&self.folder)
+            .is_ok_and(|rest| rest == std::path::Path::new(&self.rel))
+    }
+
+    /// Whether this file is one of `paths`.
+    pub fn is_among(&self, paths: &[PathBuf]) -> bool {
+        paths.iter().any(|p| self.is_at(p))
+    }
+
     /// A rough count of the tokens it costs every session (about four bytes a token).
     pub fn tokens(&self) -> u64 {
         self.bytes / 4
@@ -94,17 +110,26 @@ pub struct Instructions {
     pub files: Vec<Found>,
     pub agents: Vec<Agent>,
     pub kept: bool,
-    /// The largest file that grows fast (`GROWN_BY`, `GROWING_MS`), as this run measured it.
+    /// The largest file that grows: one optimized before that grew by a fifth since (`since`),
+    /// else one never optimized that grows fast (`GROWN_BY`, `GROWING_MS`, as this run measured).
     #[serde(default)]
     pub growing: Option<Found>,
+    /// The files optimized before (`since`), by their paths: past `SPLIT_AT` or not, only their
+    /// growth since offers the action again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settled: Vec<PathBuf>,
+    /// The rules the folders keep in one tool only (`tool_rules`), those the shared file holds
+    /// word for word aside.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<crate::tool_rules::ToolRule>,
 }
 
 impl Instructions {
-    /// The largest file, past `SPLIT_AT`: the action offers itself for it.
+    /// The largest file never optimized, past `SPLIT_AT`: the action offers itself for it.
     pub fn too_big(&self) -> Option<&Found> {
         self.files
             .iter()
-            .filter(|f| f.bytes > SPLIT_AT)
+            .filter(|f| f.bytes > SPLIT_AT && !f.is_among(&self.settled))
             .max_by_key(|f| f.bytes)
     }
 
@@ -121,12 +146,16 @@ impl Instructions {
 pub(crate) struct Sizes(parking_lot::Mutex<std::collections::HashMap<PathBuf, (i64, u64)>>);
 
 impl Sizes {
-    /// The largest of `files` that grew fast since its measure, at `now` (ms); each file not
-    /// measured within `GROWING_MS` is measured now.
-    pub(crate) fn growing(&self, files: &[Found], now: i64) -> Option<Found> {
+    /// The largest of `files` that grew fast since its measure, at `now` (ms), those optimized
+    /// before (`settled`, whose growth since counts instead) aside; each file not measured
+    /// within `GROWING_MS` is measured now.
+    pub(crate) fn growing(&self, files: &[Found], settled: &[PathBuf], now: i64) -> Option<Found> {
         let mut seen = self.0.lock();
         let mut out: Option<&Found> = None;
         for f in files {
+            if f.is_among(settled) {
+                continue;
+            }
             // Allocated: the file's path, the measure's key (one per file looked at).
             let path = f.path();
             let base = match seen.get(&path) {
@@ -278,22 +307,18 @@ pub struct Split {
     pub docs: Vec<(String, String)>,
 }
 
-/// `text` split until it holds under `SPLIT_AT`: its `## ` sections go to `docs/<name>.md`, a
-/// decision log first (a section named Decisions, Décisions, Journal or Changelog, as
-/// `docs/DECISIONS.md`), then the longest, each leaving its heading and a one-line pointer in
-/// its place. None: it is small enough, or it has no section to move. `taken`: the paths of
-/// `docs/` already there, never written over.
+/// `text` split when it is past `SPLIT_AT`: its journals (each `## ` section named Decisions,
+/// Décisions, Journal or Changelog) go to `docs/<name>.md`, the first as `docs/DECISIONS.md`,
+/// each leaving its heading and a one-line pointer in its place; never another section, whatever
+/// the size left (what every task needs stays in the file). None: it is small enough, or it has
+/// no journal. `taken`: the paths of `docs/` already there, never written over.
 pub fn split(text: &str, taken: &[String]) -> Option<Split> {
     if text.len() as u64 <= SPLIT_AT {
         return None;
     }
     let starts = headings(text);
-    if starts.is_empty() {
-        return None;
-    }
     // Allocated: the sections' ends, then the sections, by their places.
     let ends: Vec<usize> = starts.iter().skip(1).copied().chain([text.len()]).collect();
-    let mut sections: Vec<(usize, usize)> = starts.into_iter().zip(ends).collect();
     let title = |(a, b): (usize, usize)| text[a + 3..b].lines().next().unwrap_or_default().trim();
     let is_log = |t: &str| {
         // Allocated: the title in lower case, once per section weighed.
@@ -302,26 +327,20 @@ pub fn split(text: &str, taken: &[String]) -> Option<Split> {
             .iter()
             .any(|w| t.contains(w))
     };
-    // The order they go in: a decision log first, then the longest.
-    sections.sort_by_key(|&s| (!is_log(title(s)), std::cmp::Reverse(s.1 - s.0)));
-    // Allocated: the sections moved and the docs' paths (to never write one twice, nor one an
-    // agent would load as instructions of its own), a few.
-    let mut moved: Vec<(usize, usize, String)> = Vec::new();
+    // Allocated: the docs' paths (to never write one twice), and the journals moved, a few.
     let mut names: Vec<String> = taken.to_vec();
-    names.extend(RESERVED.iter().map(|r| format!("docs/{r}.md")));
-    let mut size = text.len();
-    for (a, b) in sections {
-        if size as u64 <= SPLIT_AT {
-            break;
-        }
+    let mut moved: Vec<(usize, usize, String)> = Vec::new();
+    for (a, b) in starts.into_iter().zip(ends) {
         let t = title((a, b));
+        if !is_log(t) {
+            continue;
+        }
         // Compared without case: a file system that ignores it would take one for the other.
-        let name = match is_log(t) && !names.iter().any(|n| n.eq_ignore_ascii_case(DECISIONS)) {
+        let name = match names.iter().any(|n| n.eq_ignore_ascii_case(DECISIONS)) {
+            true => free(&slug(t), &names),
             // Owned: the doc's path, kept by the list below.
-            true => DECISIONS.to_string(),
-            false => free(&slug(t), &names),
+            false => DECISIONS.to_string(),
         };
-        size = size - (b - a) + pointer(t, &name).len();
         // Copied: the list checks the next names against it, the move keeps its own.
         names.push(name.clone());
         moved.push((a, b, name));
@@ -329,9 +348,8 @@ pub fn split(text: &str, taken: &[String]) -> Option<Split> {
     if moved.is_empty() {
         return None;
     }
-    moved.sort_by_key(|m| m.0);
     // Allocated: the kept text and the docs, once per file split.
-    let mut kept = String::with_capacity(size);
+    let mut kept = String::with_capacity(text.len());
     let mut docs = Vec::with_capacity(moved.len());
     let mut at = 0;
     for (a, b, name) in moved {
@@ -352,9 +370,6 @@ fn pointer(title: &str, doc: &str) -> String {
     // Allocated: a few words, once per section moved.
     format!("## {title}\n\n[{doc}]({doc})\n\n")
 }
-
-/// Names a doc never takes: an agent would load it as instructions of its own.
-const RESERVED: [&str; 4] = ["AGENTS", "CLAUDE", "GEMINI", "README"];
 
 /// Where the `## ` headings of `text` start, outside its fenced code blocks (a `## ` line in a
 /// shell example is no heading). Allocated: their places, a few dozen, once per file split.
@@ -434,9 +449,8 @@ pub fn prompt(a: &Asked<'_>) -> String {
     if !a.split.is_empty() {
         let _ = write!(
             out,
-            "\n\nBefore you started, a1pa moved the longest sections into {} so the files would \
-             load, choosing them by their length only: check that move as part of the same work, \
-             and bring back to its file what every task needs.",
+            "\n\nBefore you started, a1pa moved the journals into {} so the files would load: \
+             check that move as part of the same work.",
             a.split.join(", ")
         );
     }
@@ -463,14 +477,15 @@ pub fn prompt(a: &Asked<'_>) -> String {
 }
 
 /// What the agent is asked to do, written once.
-const BODY: &str = "- Make them smaller without losing a single rule or changing what any rule means. \
-Write each rule in one place and point to it from the others. Remove repetition, filler and \
-redundant examples. Keep each file's language and tone.\n\
-- Keep in the file what every task needs. Move detail that is rarely needed into files under the \
-`docs/` folder beside it (the project's own for `.github/copilot-instructions.md`), with a one-line \
-pointer where it was (a decision log can go to `docs/DECISIONS.md` if the file allows it). Say in \
-the file which tasks must read each of those docs. The docs already there only gain text: remove \
-nothing from them.\n\
+const BODY: &str = "- Lose no rule and change no rule's meaning. Write each rule in one place and \
+point to it from the others. Remove repetition, filler and redundant examples. Keep each file's \
+language and tone.\n\
+- Aim at no size. Keep in the file every rule that applies to every task, however long the file \
+stays. Move out only journals (a decision log, a changelog) and detail that only some tasks read, \
+into files under the `docs/` folder beside it (the project's own for \
+`.github/copilot-instructions.md`), with a one-line pointer where it was (a decision log can go to \
+`docs/DECISIONS.md` if the file allows it). Say in the file which tasks must read each of those \
+docs. The docs already there only gain text: remove nothing from them.\n\
 - Keep every heading and section number other files cite, so their references still lead there. \
 Update references only in the instruction files and those `docs/` folders; list in your report \
 any other reference that no longer points where it says.\n\

@@ -22,6 +22,7 @@ fn keys() -> Vec<(String, String)> {
         ("↑", texts::help_unqueue()),
         ("Alt+V", texts::help_attach()),
         (Action::AttachEditor.key(), texts::help_editor()),
+        (Action::Outside.key(), texts::help_own_editor()),
         (texts::key_backspace(), texts::help_detach()),
         (texts::key_esc(), texts::help_stop()),
         (texts::key_scroll(), texts::help_scroll()),
@@ -37,10 +38,11 @@ fn keys() -> Vec<(String, String)> {
         Action::Mode,
         Action::List,
         Action::Bottom,
-        Action::Reconnect,
     ] {
         out.push((a.key(), a.label()));
     }
+    out.push((Action::Recall.key(), texts::help_recall()));
+    out.push((Action::Goto.key(), Action::Goto.label()));
     out.push(("Alt+↑ ↓", texts::help_steps()));
     out.push((Action::UnfoldSteps.key(), texts::help_unfold()));
     out.push((Action::CopyReply.key(), texts::help_copy()));

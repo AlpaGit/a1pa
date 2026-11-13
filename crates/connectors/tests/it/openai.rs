@@ -74,7 +74,9 @@ async fn reasoning_text_and_usage() {
             input: 500,
             cache_read: 30_000,
             cache_write: 1_500,
-            output: 50
+            output: 50,
+            web_searches: 0,
+            cache_write_long: 0,
         }]
     );
     assert!(events.contains(&Event::Window {
@@ -413,4 +415,76 @@ async fn a_fast_request_served_at_the_normal_speed_says_so() {
         speed.is_some() && speed < usage,
         "told before the usage: {events:?}"
     );
+}
+
+/// The provider's own web search (developers.openai.com, web search, read 2026-11-12): offered
+/// with the pages each search read, its call and its pages logged, and left out of what goes
+/// back (nothing is stored there); only a search that ran is counted, a page it opened is not.
+#[tokio::test]
+async fn the_providers_web_search_is_offered_and_logged() {
+    let search = json!({"type": "web_search_call", "id": "ws_1", "status": "completed",
+        "action": {"type": "search", "query": "rust 1.95", "sources": [{"type": "url", "url": "https://blog.rust-lang.org/"}]}});
+    let opened = json!({"type": "web_search_call", "id": "ws_2", "status": "completed",
+        "action": {"type": "open_page", "url": "https://blog.rust-lang.org/"}});
+    let failed = json!({"type": "web_search_call", "id": "ws_3", "status": "failed",
+        "action": {"type": "search", "query": "rust 1.96"}});
+    let cited = json!({"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "Rust 1.95 is out.",
+        "annotations": [{"type": "url_citation", "start_index": 0, "end_index": 9, "url": "https://blog.rust-lang.org/", "title": "Rust Blog"}]}]});
+    let call = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "zoom", "arguments": "{\"id\": 0, \"n\": 1}"});
+    let server = Server::start(vec![
+        Reply::sse(&[
+            json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "web_search_call", "id": "ws_1"}}),
+            completed(
+                "completed",
+                json!([search, opened, failed, cited, call]),
+                usage(100, 0, 0, 5),
+            ),
+        ]),
+        reply("Done."),
+    ])
+    .await;
+    let tools = FakeTools::new(None);
+    tools.web.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (end, events) = run(&connector(&server), ask("gpt-6.1-sol", Some(tools)), vec![]).await;
+    assert!(end.ok, "{end:?}");
+    let reqs = server.requests();
+    let body = &reqs[0].body;
+    assert!(
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"type": "web_search"}))
+    );
+    assert_eq!(body["include"], json!(["web_search_call.action.sources"]));
+    let got = entries(&events);
+    // Each call, then its result, in order: the pages titled by the reply's citations; a page
+    // opened named by its address; a failed search said so.
+    let cited = "https://blog.rust-lang.org/ Rust Blog".to_string();
+    let mut at = 0;
+    for want in [
+        (
+            Kind::Tool,
+            r#"web_search {"query":"rust 1.95"}"#.to_string(),
+        ),
+        (Kind::Echo, cited.clone()),
+        (
+            Kind::Tool,
+            r#"web_search {"url":"https://blog.rust-lang.org/"}"#.to_string(),
+        ),
+        (Kind::Echo, cited),
+        (
+            Kind::Tool,
+            r#"web_search {"query":"rust 1.96"}"#.to_string(),
+        ),
+        (Kind::Echo, "error: the search failed".to_string()),
+        (Kind::Agent, "Rust 1.95 is out.".to_string()),
+    ] {
+        let Some(k) = got[at..].iter().position(|g| *g == want) else {
+            panic!("{want:?} after {at} in {got:?}");
+        };
+        at += k + 1;
+    }
+    let back = reqs[1].body["input"].as_array().unwrap();
+    assert!(back.iter().all(|i| i["type"] != "web_search_call"));
+    assert_eq!(usages(&events)[0].web_searches, 1, "{events:?}");
 }

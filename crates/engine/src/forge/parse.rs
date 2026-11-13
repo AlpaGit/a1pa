@@ -209,12 +209,46 @@ pub(super) fn item(kind: ForgeKind, json: &str, pr: bool) -> Option<Item> {
         ForgeKind::Gitlab => ("iid", "description", "web_url"),
         ForgeKind::Gitea => ("index", "body", "url"),
     };
+    let url = text(&v, url);
     Some(Item {
         number: number(v.get(n)?)?,
-        pr,
+        // A pull request read as an issue (GitHub's issues hold its pull requests too, under
+        // the same numbers): its page says it is one, by the part just before its number.
+        pr: pr
+            || matches!(
+                url.trim_end_matches('/').rsplit('/').nth(1),
+                Some("pull" | "pulls" | "merge_requests")
+            ),
         title: text(&v, "title"),
         state: text(&v, "state").to_lowercase(),
-        url: text(&v, url),
+        url,
         body: text(&v, body),
     })
+}
+
+/// A pull request's head as its CLI says it: its branch, whether it comes from another
+/// repository (a fork: its code is a stranger's), and whether it is still open.
+pub(super) fn head(kind: ForgeKind, json: &str) -> Option<super::PrHead> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let (branch, fork, open) = match kind {
+        ForgeKind::Github => (
+            text(&v, "headRefName"),
+            v.get("isCrossRepository").and_then(Value::as_bool)?,
+            text(&v, "state").eq_ignore_ascii_case("open"),
+        ),
+        ForgeKind::Gitlab => (
+            text(&v, "source_branch"),
+            // Either id missing: taken for a fork, so that nothing runs unasked.
+            match (v.get("source_project_id"), v.get("target_project_id")) {
+                (Some(a), Some(b)) => a != b,
+                _ => true,
+            },
+            text(&v, "state") == "opened",
+        ),
+        // Its JSON says nothing of where the head lives: taken for a fork, so that nothing of
+        // its code runs before the user says so.
+        ForgeKind::Gitea => (text(&v, "head"), true, text(&v, "state") == "open"),
+    };
+    // A fork is fetched by the ref its forge publishes: its branch's name is not needed.
+    (fork || !branch.is_empty()).then_some(super::PrHead { branch, fork, open })
 }

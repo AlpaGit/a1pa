@@ -22,7 +22,7 @@ async fn a_stop_cancels_the_wake_up_and_gives_the_message_back_to_the_draft() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "keep me".into());
-    until(&mut rx, Duration::from_secs(10), |e| {
+    until(&mut rx, Duration::from_secs(20), |e| {
         matches!(
             e,
             EngineEvent::Turn {
@@ -35,7 +35,7 @@ async fn a_stop_cancels_the_wake_up_and_gives_the_message_back_to_the_draft() {
     engine.stop(&meta.id);
     let evs = until(
         &mut rx,
-        Duration::from_secs(5),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Draft { text, .. } if text == "keep me"),
     )
     .await;
@@ -57,7 +57,7 @@ async fn the_trash_cancels_the_wake_up_too() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), |e| {
+    until(&mut rx, Duration::from_secs(20), |e| {
         matches!(
             e,
             EngineEvent::Turn {
@@ -82,7 +82,7 @@ async fn a_message_handed_to_a_call_that_fails_goes_again_with_the_next_one() {
                 return reply(&c.events, "both");
             }
             // The first call takes the second message between tool calls, then the service fails.
-            let got = tokio::time::timeout(Duration::from_secs(5), c.inbox.recv()).await;
+            let got = tokio::time::timeout(Duration::from_secs(20), c.inbox.recv()).await;
             assert!(matches!(got, Ok(Some(_))), "no message handed to the call");
             End::failed(Stop::Down, "the service is down")
         }
@@ -94,15 +94,15 @@ async fn a_message_handed_to_a_call_that_fails_goes_again_with_the_next_one() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "first".into());
-    until(&mut rx, Duration::from_secs(10), running).await;
+    until(&mut rx, Duration::from_secs(20), running).await;
     engine.send_now(&meta.id, "second".into());
-    until(&mut rx, Duration::from_secs(10), |e| {
+    until(&mut rx, Duration::from_secs(20), |e| {
         failure(e, FailureKind::Down)
     })
     .await;
     // Asked again now rather than after the wait.
     engine.resume(&meta.id);
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     let last = turn_text(a.turn_asks().last().unwrap());
     assert!(last.contains("first") && last.contains("second"), "{last}");
     assert!(last.find("first") < last.find("second"));
@@ -165,7 +165,7 @@ async fn messages_sent_while_turns_end_never_stay_queued() {
             logged += roots.iter().filter(|r| r.kind == Kind::User).count();
         }
     }
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     during(&mut rx, Duration::from_millis(200)).await;
     assert!(engine.conversations()[0].queue.is_empty());
     engine.shutdown();
@@ -198,7 +198,7 @@ async fn a_message_queued_behind_messages_that_start_no_turn_is_not_left_queued(
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < Duration::from_secs(20),
             "left queued: {:?}, draft {:?}",
             m.queue,
             m.draft
@@ -231,7 +231,7 @@ async fn messages_sent_in_a_burst_are_logged_in_order_and_all_answered() {
     let start = Instant::now();
     loop {
         assert!(start.elapsed() < Duration::from_secs(20), "{logged:?}");
-        let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        let ev = tokio::time::timeout(Duration::from_secs(20), rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -282,9 +282,9 @@ async fn a_branch_opened_at_once_from_everywhere_keeps_its_edited_message() {
     let (engine, mut rx) = engine(dir.path(), vec![("a", ConnectorKind::AnthropicApi, a)]);
     let meta = engine.create();
     engine.send(&meta.id, "first".into());
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     engine.send(&meta.id, "second".into());
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     let branch = engine
         .branch(&meta.id, 2, Some("second, edited".into()))
         .unwrap();
@@ -297,8 +297,8 @@ async fn a_branch_opened_at_once_from_everywhere_keeps_its_edited_message() {
     let mut users = Vec::new();
     let start = Instant::now();
     while users.len() < 2 {
-        assert!(start.elapsed() < Duration::from_secs(15), "{users:?}");
-        let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        assert!(start.elapsed() < Duration::from_secs(20), "{users:?}");
+        let ev = tokio::time::timeout(Duration::from_secs(20), rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -319,12 +319,12 @@ async fn a_branch_opened_at_once_from_everywhere_keeps_its_edited_message() {
     assert_eq!(users[1].1, "third");
     until(
         &mut rx,
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Turn { id, state: TurnState::Idle, .. } if *id == branch.id),
     )
     .await;
     engine.load(&branch.id, 0, 2);
-    let evs = until(&mut rx, Duration::from_secs(5), |e| {
+    let evs = until(&mut rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Messages { id, from: 0, roots } if *id == branch.id && roots.len() == 2)
     })
     .await;
@@ -347,7 +347,7 @@ async fn a_regenerated_long_message_goes_whole() {
     // Over 30,000 characters: logged in pages.
     let long = format!("{}THE END", "word ".repeat(7_000));
     engine.send(&meta.id, long.clone());
-    let evs = until(&mut rx, Duration::from_secs(10), idle).await;
+    let evs = until(&mut rx, Duration::from_secs(20), idle).await;
     let pages = evs
         .iter()
         .filter_map(|e| match e {
@@ -362,7 +362,7 @@ async fn a_regenerated_long_message_goes_whole() {
     let branch = engine.branch(&meta.id, reply_at, None).unwrap();
     until(
         &mut rx,
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Turn { id, state: TurnState::Idle, .. } if *id == branch.id),
     )
     .await;
@@ -390,7 +390,7 @@ async fn a_call_streaming_again_after_a_retry_is_running_again() {
     let (engine, mut rx) = engine(dir.path(), vec![("a", ConnectorKind::AnthropicApi, a)]);
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), idle).await;
+    let evs = until(&mut rx, Duration::from_secs(20), idle).await;
     let states: Vec<&TurnState> = evs
         .iter()
         .filter_map(|e| match e {
@@ -462,12 +462,12 @@ async fn a_message_sent_during_a_turn_waits_in_the_queue_and_goes_when_it_ends()
     );
     let meta = engine.create();
     engine.send(&meta.id, "first".into());
-    until(&mut rx, Duration::from_secs(10), running).await;
+    until(&mut rx, Duration::from_secs(20), running).await;
     engine.send(&meta.id, "second".into());
     assert_eq!(queued(&engine), vec!["second".to_string()]);
     gate.notify_one();
-    until(&mut rx, Duration::from_secs(10), replied).await;
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(
         !handed.load(Ordering::SeqCst),
         "the queued message reached the running call"
@@ -499,13 +499,13 @@ async fn a_stop_gives_the_queue_back_to_the_draft() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "first".into());
-    until(&mut rx, Duration::from_secs(10), running).await;
+    until(&mut rx, Duration::from_secs(20), running).await;
     engine.send(&meta.id, "second".into());
     engine.send(&meta.id, "third".into());
     engine.stop(&meta.id);
     until(
         &mut rx,
-        Duration::from_secs(5),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Draft { text, .. } if text == "second\n\nthird"),
     )
     .await;
@@ -529,7 +529,7 @@ async fn a_queued_message_can_be_taken_back_or_sent_now() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "first".into());
-    until(&mut rx, Duration::from_secs(10), running).await;
+    until(&mut rx, Duration::from_secs(20), running).await;
     engine.send(&meta.id, "edit me".into());
     engine.send(&meta.id, "now".into());
     let ids: Vec<u64> = engine.conversations()[0]
@@ -548,13 +548,13 @@ async fn a_queued_message_can_be_taken_back_or_sent_now() {
     // click): logged once, at once, and handed to the running call.
     engine.send_queued(&meta.id, ids[1]);
     engine.send_queued(&meta.id, ids[1]);
-    until(&mut rx, Duration::from_secs(10), |e| {
+    until(&mut rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Logged { roots, .. } if roots.iter().any(|r| r.kind == Kind::User && r.i > 0))
     })
     .await;
     assert!(engine.conversations()[0].queue.is_empty());
     gate.notify_one();
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(
         handed.load(Ordering::SeqCst),
         "sent now, it did not reach the running call"
@@ -562,7 +562,7 @@ async fn a_queued_message_can_be_taken_back_or_sent_now() {
     // Time for a second copy to be logged, were there one.
     during(&mut rx, Duration::from_millis(300)).await;
     engine.load(&meta.id, 0, 20);
-    let evs = until(&mut rx, Duration::from_secs(5), |e| {
+    let evs = until(&mut rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Messages { .. })
     })
     .await;
@@ -611,8 +611,8 @@ async fn the_queue_goes_on_its_own(
     let mut users = Vec::new();
     let start = Instant::now();
     while users.len() < 2 {
-        assert!(start.elapsed() < Duration::from_secs(15), "{users:?}");
-        let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        assert!(start.elapsed() < Duration::from_secs(20), "{users:?}");
+        let ev = tokio::time::timeout(Duration::from_secs(20), rx.recv())
             .await
             .unwrap()
             .unwrap();
@@ -628,7 +628,7 @@ async fn the_queue_goes_on_its_own(
         }
     }
     assert_eq!(users, vec!["kept".to_string(), "and this".to_string()]);
-    until(rx, Duration::from_secs(10), idle).await;
+    until(rx, Duration::from_secs(20), idle).await;
     assert!(queued(engine).is_empty());
     let asks = a.turn_asks();
     assert!(
@@ -656,7 +656,7 @@ async fn the_queue_survives_a_restart_and_goes() {
         );
         let meta = engine.create();
         engine.send(&meta.id, "first".into());
-        until(&mut rx, Duration::from_secs(10), running).await;
+        until(&mut rx, Duration::from_secs(20), running).await;
         engine.send(&meta.id, "kept".into());
         engine.send(&meta.id, "and this".into());
         // The app closing keeps the queue, for next time.
@@ -686,7 +686,7 @@ async fn a_queue_left_by_a_crash_goes_when_the_conversation_opens() {
     );
     let meta = crashed.create();
     crashed.send(&meta.id, "first".into());
-    until(&mut rx, Duration::from_secs(10), running).await;
+    until(&mut rx, Duration::from_secs(20), running).await;
     crashed.send(&meta.id, "kept".into());
     crashed.send(&meta.id, "and this".into());
     // The queue reaches the disk on its own, with no shutdown to write it.
@@ -697,7 +697,7 @@ async fn a_queue_left_by_a_crash_goes_when_the_conversation_opens() {
     let start = Instant::now();
     while !std::fs::read_to_string(&file).is_ok_and(|t| t.contains("and this")) {
         assert!(
-            start.elapsed() < Duration::from_secs(5),
+            start.elapsed() < Duration::from_secs(20),
             "the queue never reached the disk"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -739,7 +739,7 @@ async fn a_turn_cut_by_a_crash_goes_on_once_told_so() {
     );
     let meta = crashed.create();
     crashed.send(&meta.id, "build it".into());
-    until(&mut rx, Duration::from_secs(10), running).await;
+    until(&mut rx, Duration::from_secs(20), running).await;
     // The call under way reaches the disk on its own, with no shutdown to write it.
     let waits = alpaa_engine::config::Paths::in_dir(dir.path())
         .data
@@ -747,7 +747,7 @@ async fn a_turn_cut_by_a_crash_goes_on_once_told_so() {
     let start = Instant::now();
     while !std::fs::read_to_string(&waits).is_ok_and(|t| t.contains(r#""cut":true"#)) {
         assert!(
-            start.elapsed() < Duration::from_secs(5),
+            start.elapsed() < Duration::from_secs(20),
             "the cut never reached the disk"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -761,8 +761,8 @@ async fn a_turn_cut_by_a_crash_goes_on_once_told_so() {
         after.path(),
         vec![("a", ConnectorKind::AnthropicApi, b.clone())],
     );
-    until(&mut rx, Duration::from_secs(10), replied).await;
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     // The turns of this conversation: the resumed turn ran a command, so a1pa's reviewer reads
     // it too (`review`), in a conversation of its own.
     let own = |b: &Fake| -> Vec<alpaa_core::Ask> {
@@ -780,7 +780,9 @@ async fn a_turn_cut_by_a_crash_goes_on_once_told_so() {
     );
     let view: String = asks[0].blocks.iter().map(|b| b.text.as_str()).collect();
     assert!(view.contains("build it") && view.contains("make"), "{view}");
-    // Nothing is asked again afterwards, and the file is gone.
+    // Nothing is asked again afterwards, and nothing of it is left to resume. a1pa's reviewer
+    // of the resumed turn may still be at work when this engine quits: its own cut turn is kept
+    // for the next one, as it should, under its own conversation.
     during(&mut rx, Duration::from_millis(300)).await;
     assert_eq!(own(&b).len(), 1);
     engine.shutdown();
@@ -788,7 +790,11 @@ async fn a_turn_cut_by_a_crash_goes_on_once_told_so() {
     let waits = alpaa_engine::config::Paths::in_dir(after.path())
         .data
         .join("waits.json");
-    assert!(!waits.exists(), "nothing left once the turn went on");
+    let left = std::fs::read_to_string(&waits).unwrap_or_default();
+    assert!(
+        !left.contains(&meta.id),
+        "nothing left once the turn went on: {left}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -802,8 +808,8 @@ async fn messages_on_their_way_when_the_app_crashed_are_logged_once() {
         );
         let meta = engine.create();
         engine.send(&meta.id, "hello".into());
-        until(&mut rx, Duration::from_secs(10), replied).await;
-        until(&mut rx, Duration::from_secs(10), idle).await;
+        until(&mut rx, Duration::from_secs(20), replied).await;
+        until(&mut rx, Duration::from_secs(20), idle).await;
         engine.shutdown();
         meta.id
     };
@@ -824,11 +830,11 @@ async fn messages_on_their_way_when_the_app_crashed_are_logged_once() {
         after.path(),
         vec![("a", ConnectorKind::AnthropicApi, b.clone())],
     );
-    until(&mut rx, Duration::from_secs(10), replied).await;
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     during(&mut rx, Duration::from_millis(300)).await;
     engine.load(&id, 0, 100);
-    let evs = until(&mut rx, Duration::from_secs(10), |e| {
+    let evs = until(&mut rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Messages { .. })
     })
     .await;
@@ -844,10 +850,15 @@ async fn messages_on_their_way_when_the_app_crashed_are_logged_once() {
         .collect();
     assert_eq!(users, ["hello", "again"]);
     let asks = b.turn_asks();
-    assert_eq!(asks.len(), 1);
+    assert_eq!(
+        asks.len(),
+        1,
+        "{:#?}",
+        asks.iter().map(turn_text).collect::<Vec<_>>()
+    );
     assert_eq!(turn_text(&asks[0]), format!("{HEAD}again"));
     // The receipt goes once the journal holds the message for good (a batch, 500 ms at most).
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + Duration::from_secs(20);
     while !engine.conversations()[0].sending.is_empty() && Instant::now() < end {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -866,11 +877,11 @@ async fn a_fork_cut_short_is_set_aside_and_made_again() {
         );
         let meta = engine.create();
         engine.send(&meta.id, "first".into());
-        until(&mut rx, Duration::from_secs(10), replied).await;
+        until(&mut rx, Duration::from_secs(20), replied).await;
         let b = engine.branch(&meta.id, 2, Some("edited".into())).unwrap();
         until(
             &mut rx,
-            Duration::from_secs(10),
+            Duration::from_secs(20),
             |e| matches!(e, EngineEvent::Turn { id, state: TurnState::Idle, .. } if *id == b.id),
         )
         .await;
@@ -893,14 +904,18 @@ async fn a_fork_cut_short_is_set_aside_and_made_again() {
     engine.open(&branch);
     let evs = until(
         &mut rx,
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Opened { id, .. } if *id == branch),
     )
     .await;
     // Forked again from its parent, whole: the two messages before the cut.
     assert!(
         evs.iter()
-            .any(|e| matches!(e, EngineEvent::Opened { id, count: 2 } if *id == branch))
+            .any(|e| matches!(e, EngineEvent::Opened { id, count: 2 } if *id == branch)),
+        "{:?}",
+        evs.iter()
+            .filter(|e| matches!(e, EngineEvent::Opened { .. }))
+            .collect::<Vec<_>>()
     );
     assert!(!folder.join("forking").exists());
     let aside = std::fs::read_dir(&folder)

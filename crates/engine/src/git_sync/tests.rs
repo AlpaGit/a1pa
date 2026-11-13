@@ -1,0 +1,410 @@
+//! Git with no gesture through the engine, on throwaway repositories with a bare remote made by
+//! the tests: a commit synced, its conflicts resolved by a fake model and a binary kept both ways;
+//! a hook's no sent back to the agent of the conversation. Never a real model or remote.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, Mode, Pick, Provider, Say};
+use alpaa_git::Op;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+use crate::config::Paths;
+use crate::git::GitUpdate;
+use crate::{Engine, EngineEvent, Options, demo};
+
+/// An agent of code that keeps both sides of every conflict it is asked about, and answers
+/// anything else in a word.
+struct Agent;
+
+impl Provider for Agent {
+    fn caps(&self, _model: &str) -> Caps {
+        Caps {
+            vision: false,
+            tools: false,
+            reasoning: false,
+            context: 200_000,
+            cache: CacheCaps {
+                explicit: false,
+                marks: 0,
+                lookback: 0,
+                ttl_ms: 0,
+            },
+            concurrency: 4,
+            images: alpaa_core::ImageCaps::ANY,
+            pdf_bytes: 0,
+        }
+    }
+
+    fn modes(&self, _model: &str) -> &'static [Mode] {
+        &Mode::ALL
+    }
+
+    fn call(
+        &self,
+        ask: Ask,
+        _events: UnboundedSender<Event>,
+        _inbox: UnboundedReceiver<Say>,
+        _stop: CancellationToken,
+    ) -> BoxFuture<'static, End> {
+        let request = ask
+            .blocks
+            .last()
+            .map(|b| b.text.clone())
+            .unwrap_or_default();
+        let answer = match request.contains("File: ") {
+            true => crate::resolve::both_sides(&request),
+            false => "Fixed.".to_string(),
+        };
+        Box::pin(async move { End::ok(answer) })
+    }
+}
+
+fn rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime")
+}
+
+fn engine(rt: &tokio::runtime::Runtime, dir: &Path) -> (Engine, UnboundedReceiver<EngineEvent>) {
+    let (e, rx) = Engine::start_on(
+        rt.handle().clone(),
+        Options {
+            paths: Paths::in_dir(dir),
+            factory: Arc::new(|_, _| Some(Arc::new(Agent) as Arc<dyn Provider>)),
+            pricer: Arc::new(|_, _| 0),
+            features: Default::default(),
+        },
+    );
+    e.add_connector(demo::connector());
+    (e, rx)
+}
+
+/// Git in `dir`, to its end; None where git is missing (the test is skipped) or it failed.
+fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// Nothing of the machine's own configuration changes what git does in `dir`.
+fn configure(dir: &Path) -> Option<()> {
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join(".git").join("config"))
+        .ok()?;
+    std::io::Write::write_all(
+        &mut config,
+        b"[user]\n\tname = Test\n\temail = test@example.com\n\
+          [core]\n\tautocrlf = false\n\thooksPath = .git/no-hooks\n\
+          [commit]\n\tgpgsign = false\n\
+          [merge]\n\tconflictStyle = merge\n\
+          [pull]\n\trebase = false\n\
+          [rerere]\n\tenabled = false\n\
+          [maintenance]\n\tauto = false\n",
+    )
+    .ok()
+}
+
+/// A bare remote in `dir/remote.git`, `dir/work` on `main` following it with `a.txt` and
+/// `logo.png` pushed, and someone else's change to both pushed since from `dir/other`: `work`
+/// then changes them its own way (not committed yet).
+fn apart(dir: &Path) -> Option<std::path::PathBuf> {
+    let (remote, work, other) = (dir.join("remote.git"), dir.join("work"), dir.join("other"));
+    git(
+        dir,
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            "--initial-branch=main",
+            "remote.git",
+        ],
+    )?;
+    git(dir, &["init", "--quiet", "--initial-branch=main", "work"])?;
+    configure(&work)?;
+    git(
+        &work,
+        &["remote", "add", "origin", &remote.to_string_lossy()],
+    )?;
+    let write = |at: &Path, side: &str| {
+        std::fs::write(at.join("a.txt"), format!("top\n{side}\nbottom\n")).ok();
+        std::fs::write(at.join("logo.png"), format!("\0{side}")).ok();
+    };
+    write(&work, "base");
+    git(&work, &["add", "--all"])?;
+    git(&work, &["commit", "--quiet", "-m", "base"])?;
+    git(&work, &["push", "--quiet", "-u", "origin", "main"])?;
+    git(
+        dir,
+        &["clone", "--quiet", &remote.to_string_lossy(), "other"],
+    )?;
+    configure(&other)?;
+    write(&other, "theirs");
+    git(&other, &["commit", "--quiet", "-am", "theirs"])?;
+    git(&other, &["push", "--quiet"])?;
+    write(&work, "ours");
+    Some(work)
+}
+
+/// Waits (20 s at most) until what follows in the engine is done, its git there ended: the
+/// folders of the test may go then.
+fn settled(rt: &tokio::runtime::Runtime, e: &Engine, id: &str) {
+    rt.block_on(async {
+        let start = std::time::Instant::now();
+        while !e.tests_settled(id) {
+            assert!(start.elapsed() < Duration::from_secs(20), "its git ends");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+}
+
+/// The sync's end, and the line every interface was told (or 20 s).
+fn ended(
+    rt: &tokio::runtime::Runtime,
+    rx: &mut UnboundedReceiver<EngineEvent>,
+) -> (Arc<SyncEnd>, Option<(Vec<String>, SyncSaid)>) {
+    rt.block_on(async {
+        let mut end = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+            match ev {
+                EngineEvent::Git {
+                    update: GitUpdate::Sync(Syncing::Done(done)),
+                    ..
+                } => end = Some(done),
+                EngineEvent::Synced { ids, said } => {
+                    if let Some(end) = end {
+                        return (end, Some((ids, said)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (end.expect("a sync's end"), None)
+    })
+}
+
+/// A commit made from the panel, with the remote gone ahead on the same lines and the same
+/// binary: the merge's text conflict resolved by the model, the binary kept both ways, the merge
+/// pushed; the conversations in the repository are told, and Undo is offered.
+#[test]
+fn a_commit_is_synced_its_conflicts_settled_and_pushed() {
+    let rt = rt();
+    let (data, repos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let Some(work) = apart(repos.path()) else {
+        return;
+    };
+    let (e, mut rx) = engine(&rt, data.path());
+    let chat = e.create_in(vec![work.clone()]);
+    // The panel looks, then commits.
+    e.git(work.clone(), None);
+    rt.block_on(async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+            if matches!(
+                ev,
+                EngineEvent::Git {
+                    update: GitUpdate::Probe(_),
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+    });
+    e.git_by(
+        work.clone(),
+        Some(Op::Commit("ours".into())),
+        Some(chat.id.clone()),
+    );
+    let (end, told) = ended(&rt, &mut rx);
+
+    assert_eq!(end.resolved, ["a.txt"]);
+    assert_eq!(
+        end.both,
+        [("logo.png".to_string(), Some("logo.origin.png".to_string()))]
+    );
+    assert_eq!(
+        end.said,
+        SyncSaid::Synced {
+            integrated: true,
+            pushed: true,
+            published: false,
+            resolved: 1,
+            both: vec!["logo.png".into()],
+        }
+    );
+    assert!(end.undo.is_some());
+    assert_eq!(
+        std::fs::read_to_string(work.join("a.txt")).unwrap(),
+        "top\nours\ntheirs\nbottom\n"
+    );
+    let remote = repos.path().join("remote.git");
+    assert_eq!(
+        git(&remote, &["rev-parse", "main"]),
+        git(&work, &["rev-parse", "HEAD"])
+    );
+    let (ids, said) = told.expect("told to every interface");
+    assert_eq!((ids, said), (vec![chat.id.clone()], end.said.clone()));
+    settled(&rt, &e, &chat.id);
+}
+
+/// The remote's pre-push hook... the user's own, here: it says no. The sync takes nothing
+/// halfway, and the conversation whose commit it followed hears it from a1pa, as the user's
+/// message, for its agent to fix and commit again.
+#[test]
+fn a_hook_that_says_no_goes_back_to_the_agent() {
+    let rt = rt();
+    let (data, repos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let Some(work) = apart(repos.path()) else {
+        return;
+    };
+    // Nothing to resolve: only our own file changes.
+    git(&work, &["checkout", "--", "a.txt", "logo.png"]).unwrap();
+    std::fs::write(work.join("b.txt"), "b\n").unwrap();
+    let hooks = work.join(".git").join("no-hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(
+        hooks.join("pre-push"),
+        "#!/bin/sh\necho 'lint: two errors' >&2\nexit 1\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            hooks.join("pre-push"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let (e, mut rx) = engine(&rt, data.path());
+    let chat = e.create_in(vec![work.clone()]);
+    e.set_pick(
+        &chat.id,
+        Pick {
+            connector: "demo".into(),
+            model: demo::MODEL.into(),
+            effort: None,
+            speed: None,
+        },
+    );
+    e.git(work.clone(), None);
+    rt.block_on(async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+            if matches!(
+                ev,
+                EngineEvent::Git {
+                    update: GitUpdate::Probe(_),
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+    });
+    e.git_by(
+        work.clone(),
+        Some(Op::Commit("b".into())),
+        Some(chat.id.clone()),
+    );
+    // The sync's end and the message to the agent, in whichever order they come.
+    let (end, heard) = rt.block_on(async {
+        let (mut end, mut heard) = (None, false);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while end.is_none() || !heard {
+            let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await else {
+                break;
+            };
+            match ev {
+                EngineEvent::Git {
+                    update: GitUpdate::Sync(Syncing::Done(done)),
+                    ..
+                } => end = Some(done),
+                EngineEvent::Logged { id, roots } if id == chat.id => {
+                    heard |= roots.iter().any(|r| {
+                        r.kind == alpaa_core::Kind::User && r.text.contains("lint: two errors")
+                    });
+                }
+                _ => {}
+            }
+        }
+        (end.expect("a sync's end"), heard)
+    });
+    assert_eq!(
+        end.said,
+        SyncSaid::Hook {
+            hook: "pre-push".into(),
+            sent: true
+        }
+    );
+    assert!(
+        end.words
+            .as_deref()
+            .is_some_and(|w| w.contains("lint: two errors"))
+    );
+    assert!(heard, "the agent was told what the hook said");
+    settled(&rt, &e, &chat.id);
+}
+
+/// A sync a1pa's closing cut short in the middle of its merge, conflicts and all: the next look
+/// takes it up again. Nothing stays halfway: the merge is taken back, a file changed meanwhile
+/// kept as it is, and the sync then waits on that change.
+#[test]
+fn a_sync_cut_short_is_taken_up_again() {
+    let rt = rt();
+    let (data, repos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let Some(work) = apart(repos.path()) else {
+        return;
+    };
+    std::fs::write(work.join("b.txt"), "b\n").unwrap();
+    git(&work, &["add", "--all"]).unwrap();
+    git(&work, &["commit", "--quiet", "-m", "ours"]).unwrap();
+    let kept = alpaa_git::kept_ref(1);
+    git(&work, &["update-ref", &kept, "HEAD"]).unwrap();
+    git(&work, &["fetch", "--quiet"]).unwrap();
+    assert!(
+        git(&work, &["merge", "--quiet", "origin/main"]).is_none(),
+        "conflicts"
+    );
+    // Someone's editor writes to a file of the branch meanwhile.
+    std::fs::write(work.join("b.txt"), "being written\n").unwrap();
+    let (e, mut rx) = engine(&rt, data.path());
+    // A conversation in it hears how it ended.
+    let chat = e.create_in(vec![work.clone()]);
+    let root = std::path::PathBuf::from(
+        git(&work, &["rev-parse", "--show-toplevel"])
+            .unwrap()
+            .trim(),
+    );
+    let note = e.inner.sync_note(&root);
+    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+    std::fs::write(&note, &kept).unwrap();
+
+    e.git(work.clone(), None);
+    let (end, _) = ended(&rt, &mut rx);
+    assert_eq!(end.said, SyncSaid::Changes);
+    assert!(!note.exists(), "no longer under way");
+    assert!(!work.join(".git").join("MERGE_HEAD").exists(), "taken back");
+    assert_eq!(
+        git(&work, &["rev-parse", "HEAD"]),
+        git(&work, &["rev-parse", &kept])
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("b.txt")).unwrap(),
+        "being written\n"
+    );
+    settled(&rt, &e, &chat.id);
+}

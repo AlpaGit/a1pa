@@ -62,6 +62,62 @@ impl<P: Port> App<P> {
         }
     }
 
+    /// The rules the conversation's folders keep in one tool only, that their shared file does
+    /// not say yet (`alpaa_engine::tool_rules`): all at once when there are several, there with
+    /// nothing typed; each, found by its words.
+    pub(super) fn rules_entries(&self, out: &mut Vec<Entry>) {
+        use alpaa_engine::tool_rules::said as rules;
+        let Some(found) = self.instructions().map(|i| &i.rules) else {
+            return;
+        };
+        if found.len() > 1 {
+            // Copied: the entry keeps the rules it adds.
+            out.push(Entry::Rules(
+                found.clone(),
+                rules::add_all(found.len()),
+                true,
+            ));
+        }
+        for r in found {
+            // Copied: the entry keeps the rule it adds.
+            out.push(Entry::Rules(
+                vec![r.clone()],
+                rules::add_one(r),
+                found.len() == 1,
+            ));
+        }
+    }
+
+    /// What came of rules added: offered back a moment, or why not in the status line; what the
+    /// action offers is asked again.
+    pub(super) fn rules_added(
+        &mut self,
+        added: Result<Vec<alpaa_engine::tool_rules::add::Added>, String>,
+    ) {
+        use alpaa_engine::tool_rules::said as rules;
+        match added {
+            Ok(added) if !added.is_empty() => {
+                let said = rules::added(added.iter().map(|a| a.rules).sum());
+                self.undo = Some((super::list::Undo::Rules { added, said }, self.now));
+            }
+            Ok(_) => {}
+            Err(why) => {
+                // Owned: the status line keeps its words.
+                let line = rules::add_failed().replace("{why}", &alpaa_engine::words::plain(&why));
+                self.said_line = Some(line.into());
+            }
+        }
+        self.look_instructions();
+    }
+
+    /// What came of rules taken back: a file changed since is said in the status line.
+    pub(super) fn rules_undone(&mut self, undone: alpaa_engine::optimize::Undone) {
+        if undone.left > 0 {
+            self.said_line = Some(alpaa_engine::tool_rules::said::undo_left().into());
+        }
+        self.look_instructions();
+    }
+
     /// Starts the work on `pick` (None: the agent offered first).
     pub(super) fn optimize(&mut self, pick: Option<Pick>) {
         let Some(id) = self.current.clone() else {

@@ -484,10 +484,12 @@ impl Inner {
                 // receipt) made without it. An agent's as its child's task, the user's as their
                 // message, queued (a queue left on disk goes at the next start).
                 match (&owner, s.by.as_deref()) {
-                    (Some(title), Some(by)) => m.mail.push(crate::conversations::Mail {
-                        at: None,
-                        text: prompt::run_task(title, by, s),
-                    }),
+                    (Some(title), Some(by)) => {
+                        m.mail
+                            .push(crate::conversations::Mail::new(prompt::run_task(
+                                title, by, s,
+                            )))
+                    }
                     // Cloned: the message goes to the journal, the task keeps its instruction.
                     _ => m
                         .queue

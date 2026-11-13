@@ -35,21 +35,34 @@ pub fn render<P: Port>(f: &mut Frame, area: Rect, app: &mut App<P>) {
         Some(Overlay::Instance(d)) => super::instance::dialog(f, area, d),
         Some(Overlay::Registry(d)) => super::registry::dialog(f, area, d),
         Some(Overlay::Side(d)) => super::side::dialog_of(f, area, app, d, &mut links),
+        Some(Overlay::Fresh(d)) => super::fresh::dialog_of(f, area, app, d),
         Some(Overlay::Context(p)) => super::adds::context(f, area, app, p),
         Some(Overlay::Folders(d)) => super::adds::folders(f, area, d),
         Some(Overlay::Phone(d)) => super::phone::dialog(f, area, app, d),
         Some(Overlay::Usage(u)) => super::usage::usage(f, area, app, u),
         Some(Overlay::Switch(d)) => super::switch::switch(f, area, app, d),
         Some(Overlay::Skills(d)) => super::skills::skills(f, area, app, d),
+        Some(Overlay::Mcp(d)) => super::mcp::mcp(f, area, app, d),
+        Some(Overlay::Scripts(d)) => super::scripts::scripts(f, area, app, d),
         Some(Overlay::Goal(d)) => super::goal::goal(f, area, app, d),
         Some(Overlay::Decisions(d)) => super::decisions::decisions(f, area, app, d),
         Some(Overlay::Spread(top, call)) => super::spread::dialog_of(f, area, app, *top, *call),
         Some(Overlay::Analytics(a)) => super::usage::analytics(f, area, app, a),
         Some(Overlay::Import(p)) => super::imports::dialog_of(f, area, p),
         Some(Overlay::Track(d)) => super::track::track(f, area, app, d.sel),
+        Some(Overlay::Agent(d)) => super::agent_thread::thread(f, area, app, d),
         Some(Overlay::Tasks(d)) => super::tasks::tasks(f, area, app, d.sel),
+        Some(Overlay::Presets(d)) => super::presets::presets(f, area, app, d),
+        Some(Overlay::Settings(d)) => super::settings::settings(f, area, app, d),
+        Some(Overlay::Ready(d)) => super::ready::ready(f, area, app, d),
         Some(Overlay::Worklists(d)) => super::worklists::worklists(f, area, app, d),
         Some(Overlay::Links(d)) => super::link_list::dialog_of(f, area, d),
+        Some(Overlay::Unfinished(d)) => super::unfinished::dialog_of(f, area, d),
+        Some(Overlay::Machine(d)) => super::machine::dialog_of(f, area, app, d),
+        Some(Overlay::Recall(d)) => super::recall::dialog_of(f, area, app, d),
+        Some(Overlay::Goto(d)) => super::goto::goto_of(f, area, app, d),
+        Some(Overlay::EditSent(d)) => super::goto::edit_of(f, area, d),
+        Some(Overlay::Export(d)) => super::export::dialog_of(f, area, app, d),
         None => Shown::default(),
     };
     (app.areas.dialog, app.areas.dialog_rows) = shown;
@@ -146,13 +159,20 @@ pub(super) fn field(f: &mut Frame, at: Rect, input: &Composer, placeholder: &str
         f.set_cursor_position((at.x + 2, at.y));
         return;
     }
+    // A line break shows as a space (the same byte, the cursor stays where it is): the field is
+    // one line. Allocated only for a text that holds one (a list's rules).
+    let text: std::borrow::Cow<str> = if input.text.contains('\n') {
+        input.text.replace('\n', " ").into()
+    } else {
+        input.text.as_str().into()
+    };
     // From the start, unless the cursor would fall past the field's end.
-    let before = &input.text[..input.cursor];
+    let before = &text[..input.cursor];
     let mut start = 0;
     while wrap::width(&before[start..]) > room - 1 {
         start += before[start..].chars().next().map_or(1, char::len_utf8);
     }
-    let shown = wrap::truncate(&input.text[start..], room);
+    let shown = wrap::truncate(&text[start..], room);
     let line = Line::from(vec![mark, Span::styled(shown, theme::text())]);
     f.buffer_mut().set_line(at.x, at.y, &line, at.width);
     let col = wrap::width(&before[start..]);
@@ -199,7 +219,11 @@ pub(super) fn row(line: Line<'static>, sel: bool, w: usize) -> Line<'static> {
 }
 
 /// `left`, then `right` against the row's right end (dropped if both do not fit).
-fn split(mut left: Vec<Span<'static>>, right: Vec<Span<'static>>, w: usize) -> Line<'static> {
+pub(super) fn split(
+    mut left: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+    w: usize,
+) -> Line<'static> {
     let (lw, rw) = (spans_width(&left), spans_width(&right));
     if rw > 0 && lw + 2 + rw <= w {
         left.push(Span::raw(" ".repeat(w - lw - rw)));
@@ -378,7 +402,12 @@ fn palette<P: Port>(f: &mut Frame, area: Rect, app: &App<P>) -> Shown {
                     group = 1;
                 }
                 let left = vec![Span::styled(a.words().into_owned(), theme::text())];
-                let right = vec![Span::styled(a.key().to_string(), theme::faint())];
+                // Ctrl+R reconnects while a card asks for it: the history shows no key then.
+                let key = match a {
+                    crate::app::Action::Recall if app.reconnectable().is_some() => "",
+                    a => a.key(),
+                };
+                let right = vec![Span::styled(key.to_string(), theme::faint())];
                 lines.push((row(split(left, right, inner_w), sel, inner_w), Some(k)));
             }
             // The model's speeds and its connector's other models, among the actions.
@@ -388,9 +417,13 @@ fn palette<P: Port>(f: &mut Frame, area: Rect, app: &App<P>) -> Shown {
             | Entry::Preset(_, words)
             | Entry::Wake(_, words)
             | Entry::Job(_, words)
+            | Entry::Script(_, words)
             | Entry::Instance(_, words)
             | Entry::Rotation(_, words)
             | Entry::Room(_, words)
+            | Entry::ImageOrder(_, words)
+            | Entry::CommitModel(_, words)
+            | Entry::Rules(_, words, _)
             | Entry::Optimize(_, words) => {
                 if group != 1 {
                     label(&mut lines, texts::palette_actions());
@@ -426,7 +459,8 @@ fn palette<P: Port>(f: &mut Frame, area: Rect, app: &App<P>) -> Shown {
                     label(&mut lines, texts::search_messages());
                     group = 3;
                 }
-                lines.push((row(snippet(hit, inner_w), sel, inner_w), Some(k)));
+                let line = snippet(&hit.snippet, &hit.found, inner_w);
+                lines.push((row(line, sel, inner_w), Some(k)));
                 let title = app
                     .meta(&hit.conversation)
                     .map(items::title)
@@ -456,30 +490,29 @@ fn palette<P: Port>(f: &mut Frame, area: Rect, app: &App<P>) -> Shown {
     (room.rect, list(f, &room, lines, s.sel))
 }
 
-/// A hit's excerpt, the words found in bold, cut to `w` cells.
-fn snippet(hit: &alpaa_engine::search::Hit, w: usize) -> Line<'static> {
+/// An excerpt, the words `found` in it in bold, cut to `w` cells (a message found, a text the
+/// history recalls).
+pub(super) fn snippet(text: &str, found: &[std::ops::Range<usize>], w: usize) -> Line<'static> {
     let mut spans = Vec::new();
     let mut at = 0;
-    let mut ranges = hit.found.clone();
+    // Copied: the ranges sorted, a few.
+    let mut ranges = found.to_vec();
     ranges.sort_by_key(|r| r.start);
     for r in ranges {
-        if r.start < at || r.end > hit.snippet.len() || !hit.snippet.is_char_boundary(r.start) {
+        if r.start < at || r.end > text.len() || !text.is_char_boundary(r.start) {
             continue;
         }
-        if !hit.snippet.is_char_boundary(r.end) {
+        if !text.is_char_boundary(r.end) {
             continue;
         }
+        spans.push(Span::styled(text[at..r.start].to_string(), theme::text()));
         spans.push(Span::styled(
-            hit.snippet[at..r.start].to_string(),
-            theme::text(),
-        ));
-        spans.push(Span::styled(
-            hit.snippet[r.start..r.end].to_string(),
+            text[r.start..r.end].to_string(),
             theme::found(),
         ));
         at = r.end;
     }
-    spans.push(Span::styled(hit.snippet[at..].to_string(), theme::text()));
+    spans.push(Span::styled(text[at..].to_string(), theme::text()));
     // Cut to the width, styles kept.
     let mut out = Vec::new();
     let mut used = 0;

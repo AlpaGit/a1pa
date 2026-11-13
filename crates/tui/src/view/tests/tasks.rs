@@ -62,8 +62,9 @@ fn a_task_is_set_listed_removed_and_brought_back() {
         a.input(key(KeyCode::Enter));
         let (lines, _) = draw(&mut a, 120, 40);
         show("fr 120x40 the scheduled tasks", &lines);
-        // Its state first: a narrow dialog cuts the end.
-        assert!(has(&lines, "chaque jour à 09:00"), "{lines:#?}");
+        // Its state first: a narrow dialog cuts the end (an hour from now may be tomorrow: its
+        // next run then says its date, and the cut falls earlier).
+        assert!(has(&lines, "chaque jour à"), "{lines:#?}");
         assert!(
             has(&lines, "en pause, chaque vendredi à 17:00"),
             "{lines:#?}"

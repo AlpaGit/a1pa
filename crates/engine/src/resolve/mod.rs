@@ -96,6 +96,9 @@ pub struct Resolved {
     pub conflicts: usize,
     /// The files left in conflict, and why.
     pub left: Vec<(String, Left)>,
+    /// For a sync, the files no model settled kept both ways (`alpaa_git::keep_both`): each one,
+    /// and the remote's version beside it (None: one side had deleted it, the other's kept).
+    pub both: Vec<(String, Option<String>)>,
     /// The model that resolved the most files (its connector and id), when one answered.
     pub pick: Option<Pick>,
     /// The operation went on, or git's words why not (a rebase stopped on its next commit);
@@ -156,9 +159,9 @@ impl Engine {
                     update: GitUpdate::Resolve(at, r),
                 });
             };
-            let done = resolve(&inner, &folder, conversation.as_deref(), &stop, &send).await;
+            let done = resolve(&inner, &folder, conversation.as_deref(), None, &stop, &send).await;
             // The look first: the outcome is shown over the repository as it now is.
-            let probe = alpaa_git::probe(&folder).await;
+            let probe = inner.probe_git(&folder).await;
             let _ = inner.events.send(EngineEvent::Git {
                 // Owned: the event outlives the task's folder.
                 folder: folder.clone(),
@@ -177,11 +180,14 @@ impl Engine {
 }
 
 /// Keeps the repository, reads its conflicts, has each file resolved in turn, and goes on with
-/// the operation once none is left.
-async fn resolve(
+/// the operation once none is left. For a sync (`both`: the remote's name), a file no model
+/// settles (a binary, one a side deleted, one a model left or refused) is kept both ways
+/// rather than left in conflict.
+pub(crate) async fn resolve(
     inner: &Arc<Inner>,
     folder: &Path,
     conversation: Option<&str>,
+    both: Option<&str>,
     stop: &CancellationToken,
     send: &(impl Fn(Resolving) + Sync),
 ) -> Resolved {
@@ -189,6 +195,7 @@ async fn resolve(
         files: Vec::new(),
         conflicts: 0,
         left: Vec::new(),
+        both: Vec::new(),
         pick: None,
         continued: None,
         stopped: false,
@@ -322,7 +329,15 @@ async fn resolve(
     // The first of those that resolved the most.
     let most = by.iter().map(|(_, n)| *n).max().unwrap_or(0);
     out.pick = by.into_iter().find(|(_, n)| *n == most).map(|(p, _)| p);
-    if out.left.is_empty() && !out.files.is_empty() && !out.stopped {
+    if let Some(remote) = both
+        && !out.stopped
+        && out.failure.is_none()
+    {
+        let _guard = lock.lock().await;
+        keep_left(&conflicts.root, remote, &mut out).await;
+    }
+    let settled = !out.files.is_empty() || !out.both.is_empty();
+    if out.left.is_empty() && settled && !out.stopped {
         send(Resolving::Continuing(None));
         let live = |p: Progress| {
             if let Progress::Line(line) = p {
@@ -338,6 +353,32 @@ async fn resolve(
         out.undo = Some(Op::Restore(Arc::new(snapshot)));
     }
     out
+}
+
+/// The files left that nothing else settles, kept both ways (`alpaa_git::keep_both`): moved
+/// from `left` to `both`; one that changed since it was read, a model stopped, git's or the
+/// system's refusal, stays left.
+async fn keep_left(root: &Path, remote: &str, out: &mut Resolved) {
+    let left = std::mem::take(&mut out.left);
+    for (path, why) in left {
+        let undecided = matches!(
+            why,
+            Left::Binary
+                | Left::Encoding
+                | Left::NoBlocks
+                | Left::TooLarge
+                | Left::Unresolved
+                | Left::Refused(_)
+        );
+        if !undecided {
+            out.left.push((path, why));
+            continue;
+        }
+        match alpaa_git::keep_both(root, &path, remote).await {
+            Ok(beside) => out.both.push((path, beside)),
+            Err(e) => out.left.push((path, Left::Git(e.to_string()))),
+        }
+    }
 }
 
 /// Asks the models in turn for `request` (its context `spread`), an outage tried again a few

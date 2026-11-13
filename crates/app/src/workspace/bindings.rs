@@ -1,7 +1,6 @@
 //! The window's actions, as the keymap and the palette run them (AGENTS.md §7: no shortcut
 //! hard-coded in a handler), and the keys that reach the window itself.
 
-use alpaa_core::{Decision, Mode};
 use alpaa_engine::conversations::Out;
 use alpaa_engine::git::Op;
 use gpui::{
@@ -11,6 +10,9 @@ use gpui::{
 
 use super::{Page, Workspace};
 use crate::actions::*;
+
+mod agent;
+mod git;
 
 impl Workspace {
     /// Files dropped on the window (or by a script, as the system drops them): they join the
@@ -144,6 +146,8 @@ impl Workspace {
             // One dialog at a time: the palette and the side question close under the picker.
             this.palette = None;
             this.side = None;
+            this.close_fresh(cx);
+            this.close_cli_agent();
             this.show(Page::Thread, window, cx);
             this.composer.update(cx, |c, cx| c.open_picker(window, cx));
         }))
@@ -157,6 +161,11 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &OpenSettings, window, cx| this.show(Page::Settings, window, cx)),
         )
+        .on_action(cx.listener(|this, _: &ShowSettings, window, cx| {
+            if this.page != Page::Settings {
+                this.show(Page::Settings, window, cx)
+            }
+        }))
         .on_action(cx.listener(|this, _: &UseReset, _, cx| {
             if let Some(id) = crate::thread::resettable(this.model.read(cx)) {
                 this.ask_reset(id, cx);
@@ -186,11 +195,11 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &OpenTrash, window, cx| this.show(Page::Trash, window, cx)),
         )
-        .on_action(cx.listener(|this, _: &EditKeys, _, cx| {
-            // What the palette calls each action, beside its name in the file.
-            let labels = crate::palette::action_labels(&this.model, cx);
-            crate::user_keys::edit(labels, cx)
-        }))
+        .on_action(
+            cx.listener(|this, _: &OpenMachine, window, cx| this.show(Page::Machine, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &EndProcesses, _, cx| this.end_processes(cx)))
+        .on_action(cx.listener(|_, _: &EditKeys, _, cx| crate::user_keys::edit(cx)))
         .on_action(
             cx.listener(|this, _: &ConnectPhone, window, cx| this.show(Page::Phone, window, cx)),
         )
@@ -313,8 +322,14 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &TakeBackDraft, window, cx| this.take_back_draft(window, cx)),
         )
+        .on_action(cx.listener(|this, _: &RecallMessage, window, cx| this.recall(window, cx)))
+        .on_action(cx.listener(|this, _: &GoToMessage, window, cx| this.goto(window, cx)))
+        .on_action(
+            cx.listener(|this, _: &ExportConversation, window, cx| this.open_export(window, cx)),
+        )
         .on_action(cx.listener(|this, _: &PinConversation, window, cx| this.pin_key(window, cx)))
         .on_action(cx.listener(|this, _: &OpenSideChat, window, cx| this.open_side(window, cx)))
+        .on_action(cx.listener(|this, _: &StartFresh, window, cx| this.open_fresh(window, cx)))
         .on_action(
             cx.listener(|this, _: &SetGoal, window, cx| this.goal_words("", true, window, cx)),
         )
@@ -333,82 +348,6 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &RegenerateTitle, _, cx| {
             if let Some(id) = this.model.read(cx).current.clone() {
                 this.regenerate_title(&id, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, _: &WriteCommitMessage, window, cx| {
-            // The panel opens if it was closed, on the conversation shown.
-            this.show(Page::Thread, window, cx);
-            if !this.git.read(cx).is_open() {
-                this.set_git(true, cx);
-            }
-            this.git.update(cx, |g, cx| g.write_message(cx));
-        }))
-        .on_action(cx.listener(|this, _: &ResolveConflicts, window, cx| {
-            // The panel opens if it was closed, beside the conversation or the lines shown.
-            if !matches!(this.page, Page::Thread | Page::Diff) {
-                this.show(Page::Thread, window, cx);
-            }
-            if !this.git.read(cx).is_open() {
-                this.set_git(true, cx);
-            }
-            this.git.update(cx, |g, cx| g.resolve(cx));
-        }))
-        .on_action(cx.listener(|this, _: &CreatePullRequest, window, cx| {
-            // As resolving: the panel opens beside the conversation if it was closed.
-            if !matches!(this.page, Page::Thread | Page::Diff) {
-                this.show(Page::Thread, window, cx);
-            }
-            if !this.git.read(cx).is_open() {
-                this.set_git(true, cx);
-            }
-            this.git.update(cx, |g, cx| g.open_pr_offered(window, cx));
-        }))
-        .on_action(cx.listener(|this, _: &StopResolving, _, cx| {
-            this.git.update(cx, |g, cx| g.stop_resolving(cx));
-        }))
-        .on_action(cx.listener(|this, _: &CycleEffort, _, cx| {
-            if !this.composer.update(cx, |c, cx| c.cycle_effort(cx)) {
-                this.notify(alpaa_engine::effort::effort_none(), None, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, _: &NextRecentModel, _, cx| {
-            if !this.composer.update(cx, |c, cx| c.cycle_model(false, cx)) {
-                this.notify(crate::strings::recent_models_none(), None, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, _: &PreviousRecentModel, _, cx| {
-            if !this.composer.update(cx, |c, cx| c.cycle_model(true, cx)) {
-                this.notify(crate::strings::recent_models_none(), None, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, _: &NextModel, _, cx| {
-            if !this.composer.update(cx, |c, cx| c.step_model(false, cx)) {
-                this.notify(crate::strings::connector_models_none(), None, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, _: &PreviousModel, _, cx| {
-            if !this.composer.update(cx, |c, cx| c.step_model(true, cx)) {
-                this.notify(crate::strings::connector_models_none(), None, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, _: &ResetModelOptions, _, cx| {
-            this.composer.update(cx, |c, cx| c.reset_options(cx));
-        }))
-        .on_action(cx.listener(|this, _: &CycleSpeed, _, cx| {
-            if !this.composer.update(cx, |c, cx| c.cycle_speed(cx)) {
-                this.notify(crate::strings::speed_none(), None, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, _: &EffortUp, _, cx| {
-            let takes = this.composer.read(cx).takes_efforts(cx);
-            if !this.composer.update(cx, |c, cx| c.step_effort(true, cx)) && !takes {
-                this.notify(alpaa_engine::effort::effort_none(), None, cx);
-            }
-        }))
-        .on_action(cx.listener(|this, _: &EffortDown, _, cx| {
-            let takes = this.composer.read(cx).takes_efforts(cx);
-            if !this.composer.update(cx, |c, cx| c.step_effort(false, cx)) && !takes {
-                this.notify(alpaa_engine::effort::effort_none(), None, cx);
             }
         }))
         .on_action(cx.listener(|this, _: &FocusDecisions, window, cx| {
@@ -482,56 +421,9 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &FlipPanes, _, cx| this.model.update(cx, |m, cx| m.flip_row(cx))),
         )
+        .map(|root| self.bind_git(root, cx))
+        .map(|root| self.bind_model(root, cx))
         .map(|root| self.bind_agent(root, cx))
         .on_mouse_down(MouseButton::Left, |_, _, _| {})
-    }
-
-    /// The coding agent's mode for the conversation shown, and its approvals' answers
-    /// (docs/CONNECTORS.md §6).
-    fn bind_agent(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
-        root.on_action(
-            cx.listener(|this, _: &ModePlan, _, cx| this.agent_mode(Some(Mode::Plan), cx)),
-        )
-        .on_action(cx.listener(|this, _: &ModeSupervised, _, cx| {
-            this.agent_mode(Some(Mode::Supervised), cx)
-        }))
-        .on_action(cx.listener(|this, _: &ModeEdits, _, cx| this.agent_mode(Some(Mode::Edits), cx)))
-        .on_action(cx.listener(|this, _: &ModeAuto, _, cx| this.agent_mode(Some(Mode::Auto), cx)))
-        .on_action(cx.listener(|this, _: &ModeFull, _, cx| this.agent_mode(Some(Mode::Full), cx)))
-        .on_action(
-            cx.listener(|this, _: &RunPlan, _, cx| this.model.update(cx, |m, cx| m.run_plan(cx))),
-        )
-        .on_action(cx.listener(|this, _: &ModeAsSettings, _, cx| this.agent_mode(None, cx)))
-        .on_action(cx.listener(|this, _: &SmartCompactFlip, _, cx| {
-            this.model.update(cx, |m, cx| m.flip_smart(cx))
-        }))
-        .on_action(cx.listener(|this, _: &SmartCompactAsSettings, _, cx| {
-            this.model.update(cx, |m, cx| m.set_compact(None, cx))
-        }))
-        .on_action(cx.listener(|this, _: &ReviewFlip, _, cx| {
-            this.model.update(cx, |m, cx| m.flip_review(cx))
-        }))
-        .on_action(cx.listener(|this, _: &ReviewAsSettings, _, cx| {
-            this.model.update(cx, |m, cx| m.set_review(None, cx))
-        }))
-        .on_action(
-            cx.listener(|this, _: &AllowApproval, _, cx| this.answer_first(Decision::Allow, cx)),
-        )
-        .on_action(cx.listener(|this, _: &AllowApprovalTurn, _, cx| {
-            this.answer_first(Decision::AllowTurn, cx)
-        }))
-        .on_action(
-            cx.listener(|this, _: &DenyApproval, _, cx| this.answer_first(Decision::Deny, cx)),
-        )
-    }
-
-    fn agent_mode(&mut self, mode: Option<Mode>, cx: &mut Context<Self>) {
-        self.model.update(cx, |m, cx| m.set_mode(mode, cx));
-    }
-
-    fn answer_first(&mut self, decision: Decision, cx: &mut Context<Self>) {
-        self.model.update(cx, |m, _| {
-            m.answer_first(decision);
-        });
     }
 }

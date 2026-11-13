@@ -346,3 +346,39 @@ mod tests {
         );
     }
 }
+
+/// The first line file `path` (from the repository's root `root`) changes, as its copy on disk
+/// has it, against `HEAD`: where an editor opens it. None: no change git can place (a new or
+/// untracked file opens at its top).
+pub async fn first_changed_line(root: &Path, path: &Path) -> Option<u32> {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let rel = rel.to_string_lossy();
+    // Allocated: the few arguments, once per opening. Paths as paths (`DIFF`), and only the
+    // diff's first bytes, where its first hunk is.
+    let mut args: Vec<&str> = DIFF.to_vec();
+    args.extend(["-U0", "HEAD", "--", &rel]);
+    let (out, _) = head(root, &args, LOCAL, 4096, &[]).await.ok()?;
+    first_hunk_line(&out)
+}
+
+/// The new side's first line in a diff's first hunk (`@@ -a,b +c,d @@`); a hunk that only takes
+/// lines away (`+c,0`) places the change at line `c`, the first line 1.
+fn first_hunk_line(diff: &str) -> Option<u32> {
+    let hunk = diff.lines().find(|l| l.starts_with("@@ "))?;
+    let new = hunk.split_whitespace().find(|w| w.starts_with('+'))?;
+    let start = new[1..].split(',').next()?;
+    start.parse::<u32>().ok().map(|n| n.max(1))
+}
+
+#[cfg(test)]
+mod first_line_tests {
+    /// The first hunk places the line an editor opens a changed file at.
+    #[test]
+    fn the_first_hunk_says_where_a_file_changed() {
+        let diff = "diff --git a/x b/x\n@@ -3,2 +4,5 @@ fn main\n+a\n@@ -9 +12 @@\n";
+        assert_eq!(super::first_hunk_line(diff), Some(4));
+        assert_eq!(super::first_hunk_line("@@ -5,2 +4,0 @@\n"), Some(4));
+        assert_eq!(super::first_hunk_line("@@ -0,0 +1 @@\n"), Some(1));
+        assert_eq!(super::first_hunk_line(""), None);
+    }
+}

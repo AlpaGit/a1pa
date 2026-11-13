@@ -79,8 +79,9 @@ impl ThreadView {
     }
 
     /// Enter: the cursor's line of steps unfolds, or folds; on a message with images, its first
-    /// image opens whole (the arrows go through the others there).
-    pub fn cursor_confirm(&mut self, cx: &mut Context<Self>) {
+    /// image opens whole (the arrows go through the others there); on a reply that writes known
+    /// commands, its last one goes to the field (the menu offers each).
+    pub fn cursor_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(first) = self.cursor else {
             return;
         };
@@ -108,6 +109,10 @@ impl ThreadView {
                 files: Some(files),
                 ..
             }) => super::sent_files::open_first(&self.model, &text, &files, cx),
+            // A reply that writes a known command: its last one goes to the field.
+            Some(Item::Agent { .. }) => {
+                self.cursor_command(first, window, cx);
+            }
             _ => {}
         }
     }

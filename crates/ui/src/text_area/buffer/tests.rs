@@ -110,6 +110,38 @@ fn consecutive_backspaces_are_one_step() {
     assert_eq!(b.text(), "abc");
 }
 
+/// What an edit that emptied the field took away is the text before its step: all of it, for a
+/// run of Backspace as for a selection deleted, a piece unfolded.
+#[test]
+fn a_run_of_deletions_that_empties_the_field_gives_the_text_it_began_on() {
+    let mut b = EditBuffer::new("abc def ghi");
+    assert_eq!(b.take_emptied(), None, "nothing deleted yet");
+    // Words deleted one by one, each its own undo step: the run is one.
+    for _ in 0..3 {
+        b.delete_word_left();
+    }
+    assert_eq!(b.text(), "");
+    assert_eq!(b.take_emptied().as_deref(), Some("abc def ghi"));
+    assert_eq!(b.take_emptied(), None, "taken once");
+    // Something written ends the run: the next one begins on what the field holds then.
+    b.insert("xy", EditKind::Typing);
+    b.backspace();
+    b.backspace();
+    assert_eq!(b.take_emptied().as_deref(), Some("xy"));
+    // An undo that empties the field is no deletion.
+    b.insert("z", EditKind::Other);
+    b.undo();
+    assert_eq!(b.text(), "");
+    assert_eq!(b.take_emptied(), None);
+    let mut b = with_piece();
+    b.select_all();
+    b.backspace();
+    assert_eq!(
+        b.take_emptied().as_deref(),
+        Some("Look: one\ntwo\nthree thanks")
+    );
+}
+
 #[test]
 fn paste_is_its_own_step() {
     let mut b = EditBuffer::new("");

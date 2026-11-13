@@ -105,7 +105,7 @@ fn engine_with(dir: &std::path::Path, factory: Factory) -> Engine {
 }
 
 fn engine(dir: &std::path::Path) -> Engine {
-    engine_with(dir, Arc::new(|_: &ConnectorConfig, _: &Paths| None))
+    engine_with(dir, Arc::new(|_: &ConnectorConfig, _: &crate::Build| None))
 }
 
 fn key() -> ConnectorConfig {
@@ -236,7 +236,9 @@ async fn a_gesture_reads_a_refused_key_at_once() {
         }
     };
     until_reads(1).await;
+    let start = std::time::Instant::now();
     while !inner.cadence.kept("key").refused {
+        assert!(start.elapsed() < Duration::from_secs(20), "kept as refused");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let waiting = inner.cadence.kept("key");
@@ -252,7 +254,9 @@ async fn a_gesture_reads_a_refused_key_at_once() {
     );
     until_reads(2).await;
     // Its read over (it holds one of the reads at a time until it has told what it found).
+    let start = std::time::Instant::now();
     while inner.cadence.reading.available_permits() < 2 {
+        assert!(start.elapsed() < Duration::from_secs(20), "its read over");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let touched = inner.cadence.kept("key").touched;
@@ -357,12 +361,20 @@ async fn a_list_read_for_a_key_since_changed_is_dropped() {
         let inner = Arc::clone(&inner);
         async move { inner.read_models_of(key(), Read::Now).await }
     });
+    let start = std::time::Instant::now();
     while reads.load(Ordering::SeqCst) == 0 {
-        tokio::task::yield_now().await;
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the old key read"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
     }
     engine.set_config(|c| c.connectors[0].key = Some("sk-ant-two".into()));
     go.notify_one();
-    old.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), old)
+        .await
+        .expect("the old key's read ended in time")
+        .unwrap();
     assert_eq!(picker(&engine), CATALOG);
 }
 

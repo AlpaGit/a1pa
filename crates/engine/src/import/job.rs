@@ -93,7 +93,7 @@ fn home(data: &Path) -> PathBuf {
     // A scenario (a capture, a demo) never reads the user's sessions, not even at its first
     // scan: its home is a folder of its own throwaway data, empty (`Engine::pretend` too).
     if std::env::var_os("A1PA_SCENARIO").is_some_and(|s| !s.is_empty()) {
-        return data.join("no-home");
+        return data.join(crate::user_mcp::PRETEND_HOME);
     }
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))

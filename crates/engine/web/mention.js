@@ -3,7 +3,9 @@
 // conversations found by what follows it, the most recent first (the "+" menu's list finds them
 // the same way), and the one picked is named in the field while its key points join the draft as
 // a text file. A mention made stays made: once its key points are joined, or once words follow a
-// whole title that no longer title begins, the list does not come back for it.
+// whole title that no longer title begins, the list does not come back for it. In a conversation
+// tied to folders, the files the PC finds come first (`plus/files.rs`): `named` and `spelled` read
+// and write their ranges as the engine does.
 
 import { fold } from "./fold.js";
 
@@ -98,6 +100,50 @@ function replacedEnd(text, a, titled) {
     if (named.startsWith(t) && ends(named.slice(t.length))) end = Math.max(end, a.start + 1 + t.length);
   }
   return end;
+}
+
+/** A range's number as Rust's `u32` parse reads it, or NaN. */
+function number(text) {
+  const n = /^\+?\d+$/.test(text) ? Number(text) : NaN;
+  return n <= 0xffffffff ? n : NaN;
+}
+
+/**
+ * What follows an `@`, read as a file and its lines (`plus::files::named`): `{ path, lines }`,
+ * `lines` a pair `[a, b]` when a range follows the path (`#20-45`, `#20`), else null.
+ */
+export function named(after) {
+  const k = after.lastIndexOf("#");
+  if (k < 0) return { path: after, lines: null };
+  const range = after.slice(k + 1);
+  const dash = range.indexOf("-");
+  const [x, y] = dash < 0 ? [number(range), number(range)] : [number(range.slice(0, dash)), number(range.slice(dash + 1))];
+  // Written the other way round (`#45-20`), the same lines.
+  const [a, b] = [Math.min(x, y), Math.max(x, y)];
+  if (!(a >= 1)) return { path: after, lines: null };
+  return { path: after.slice(0, k), lines: [a, b] };
+}
+
+/** The path in what follows an `@` (`plus::files::path_of`), a range left out, one being typed
+ * too (`#`, `#7`, `#7-`). */
+export function pathOf(after) {
+  const k = after.lastIndexOf("#");
+  if (k < 0) return after;
+  const range = after.slice(k + 1);
+  return /^[0-9]*-?[0-9]*$/.test(range) ? after.slice(0, k) : after;
+}
+
+/** Whether files found for path `asked` may show while `typed` follows the `@`
+ * (`plus::files::answers`): they answer the start of what is typed, and no space follows it. */
+export function answers(asked, typed) {
+  return !SPACE.test(typed) && pathOf(typed).startsWith(asked);
+}
+
+/** How a file picked is written after the `@` (`plus::files::spelled`): its path, then the
+ * range typed before the pick. */
+export function spelled(path, lines) {
+  if (!lines) return path;
+  return lines[0] === lines[1] ? `${path}#${lines[0]}` : `${path}#${lines[0]}-${lines[1]}`;
 }
 
 /** What takes the place of the `@` and the words after it once conversation `title` is picked. */

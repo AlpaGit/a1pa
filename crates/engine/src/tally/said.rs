@@ -23,7 +23,7 @@ macro_rules! words {
 
 /// What finds the page in a palette, besides its name: words in French and in English, without
 /// accents (as the palettes fold what is typed).
-pub const FOUND_BY: &str = "statistiques statistics consommation consumption tokens jetons historique history annee year jours days graphique chart cout cost depenses spending economie savings cache temps time agents build tests";
+pub const FOUND_BY: &str = "statistiques statistics consommation consumption tokens jetons historique history annee year jours days graphique chart cout cost depenses spending economie savings cache temps time agents build tests revues reviews relectures";
 
 /// What the cache saved is said from a cent on, in micro-USD: less would read as nothing.
 pub const SAVED_FROM: u64 = 10_000;
@@ -88,12 +88,25 @@ words! {
     saved { fr: "{cost} d'économie", en: "{cost} saved" }
     week_of { fr: "Semaine du {date}", en: "Week of {date}" }
     reading { fr: "Lecture…", en: "Reading…" }
+    /// The reviews a1pa started after an agent's work in the period (`Reviews`): how many, the
+    /// findings their reviewers counted, and those an answer took up by changing files.
+    reviews_title { fr: "Revues adversariales", en: "Adversarial reviews" }
+    reviews_started { fr: "Lancées", en: "Started" }
+    reviews_findings { fr: "Points trouvés", en: "Findings" }
+    reviews_addressed { fr: "Traités", en: "Addressed" }
+    reviews_addressed_about {
+        fr: "la réponse a modifié des fichiers",
+        en: "the answer changed files",
+    }
     /// What one conversation used, as the tally counted it (`Used`): the memory's inspector,
     /// the terminal's and the phone's context.
     used_tokens { fr: "Consommé : {n} tokens", en: "Used: {n} tokens" }
     used_cached { fr: "{n} lus depuis le cache", en: "{n} read from the cache" }
     used_none { fr: "Rien de consommé pour l'instant.", en: "Nothing used yet." }
     used_summaries { fr: "Résumés", en: "Summaries" }
+    /// The conversations it started, and a1pa's reviews of its turns.
+    used_subchats { fr: "Sous-conversations", en: "Sub-conversations" }
+    used_reviews { fr: "Relectures", en: "Reviews" }
 }
 
 /// What a conversation took, in one line: its tokens, the share read from the cache where a
@@ -121,15 +134,18 @@ pub fn used(t: &super::Used, cost: impl Fn(u64) -> String) -> String {
     out
 }
 
-/// Where a conversation's tokens went, in one line: its turns, its summaries and the rest, those
-/// that took any ("Tours : 1,2 M, Smart-Compact : 80 k"). Empty when only its turns took any.
+/// Where a conversation's tokens went, in one line: its turns, its summaries, the rest, the
+/// conversations it started and its reviews, those that took any ("Tours : 1,2 M, Résumés :
+/// 80 k, Relectures : 40 k"). Empty when only its turns took any.
 pub fn used_parts(t: &super::Used) -> String {
     let parts = [
         (purpose_turns(), t.turns),
         (used_summaries(), t.summaries),
         (purpose_other(), t.other),
+        (used_subchats(), t.subchats),
+        (used_reviews(), t.reviewers),
     ];
-    if t.summaries.tokens.total() == 0 && t.other.tokens.total() == 0 {
+    if parts[1..].iter().all(|(_, s)| s.tokens.total() == 0) {
         return String::new();
     }
     let sep = match current() {
@@ -314,6 +330,24 @@ pub fn tokens(n: u64) -> String {
         _ if fr => format!("{} Md", dec(n as f64 / 1e9)),
         _ => format!("{} B", dec(n as f64 / 1e9)),
     }
+}
+
+/// A count as people read it, its thousands apart: `1 043` in French, `1,043` in English.
+pub fn count(n: u64) -> String {
+    let sep = match current() {
+        Lang::Fr => ' ',
+        Lang::En => ',',
+    };
+    // Allocated: a few characters, once per count drawn.
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (k, c) in digits.chars().enumerate() {
+        if k > 0 && (digits.len() - k).is_multiple_of(3) {
+            out.push(sep);
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A size in bytes as people read it: `512 o`, `1,5 Ko` in French, `1.5 KB` in English.

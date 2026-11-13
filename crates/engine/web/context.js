@@ -157,12 +157,18 @@ function usedLine(u) {
 /** Where its tokens went, past its turns (`tally::said::used_parts`); empty for turns alone. */
 function usedParts(u) {
   const total = (s) => s.tokens.input + s.tokens.cache_read + s.tokens.cache_write + s.tokens.output;
-  if (!total(u.summaries) && !total(u.other)) return "";
+  // The conversations it started and its reviews, in its total (a newer PC's fields).
+  const zero = { tokens: { input: 0, cache_read: 0, cache_write: 0, output: 0 } };
+  const subs = u.subchats || zero;
+  const reviews = u.reviewers || zero;
+  if (!total(u.summaries) && !total(u.other) && !total(subs) && !total(reviews)) return "";
   const sep = language() === "fr" ? " : " : ": ";
   return [
     ["analytics.purpose_turns", u.turns],
     ["analytics.used_summaries", u.summaries],
     ["analytics.purpose_other", u.other],
+    ["analytics.used_subchats", subs],
+    ["analytics.used_reviews", reviews],
   ]
     .filter(([, s]) => total(s) > 0)
     .map(([name, s]) => t(name) + sep + tokens(total(s)))

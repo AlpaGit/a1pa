@@ -33,7 +33,7 @@ async fn each_turn_says_when_it_began_and_its_end_says_which_turn_ended() {
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
     let first = starts(
-        &until(&mut rx, Duration::from_secs(10), idle).await,
+        &until(&mut rx, Duration::from_secs(20), idle).await,
         &meta.id,
     );
     // Every state of the turn says the same start, opened by the message sent; its end too.
@@ -44,7 +44,7 @@ async fn each_turn_says_when_it_began_and_its_end_says_which_turn_ended() {
     // The next message begins another turn, opened by it.
     engine.send(&meta.id, "again".into());
     let second = starts(
-        &until(&mut rx, Duration::from_secs(10), idle).await,
+        &until(&mut rx, Duration::from_secs(20), idle).await,
         &meta.id,
     );
     let next = second.first().and_then(|(_, b)| *b).expect("a start");

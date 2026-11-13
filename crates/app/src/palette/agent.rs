@@ -49,19 +49,32 @@ pub(super) fn add(entries: &mut Vec<Entry>, model: &Model) {
         ];
         entries.splice(0..0, answers);
     }
-    // A plan answered in Plan mode, found by its words (the suggestions offer it first).
-    if model
-        .current
-        .as_deref()
-        .is_some_and(|id| model.plan_offered(id))
-    {
+    // A plan answered in Plan mode, found by its words (the suggestions offer it first), then
+    // in each other mode its agent works in.
+    if let Some(id) = model.current.as_deref().filter(|id| model.plan_offered(id)) {
         // Allocated: the entry owns its label.
         let label = alpaa_engine::plus::plan_run().to_string();
         entries.insert(0, run(IconName::Play, label, None, RunPlan));
+        let runs_in = model.plan_runs_in(id);
+        let others = model
+            .modes_offered(id)
+            .into_iter()
+            .filter(|m| *m != Mode::Plan && *m != runs_in);
+        for (k, m) in others.enumerate() {
+            // Allocated: the entry owns its label, a few per palette.
+            let label = alpaa_engine::plus::plan_run_in().replace("{mode}", s::mode_label(m));
+            entries.insert(
+                k + 1,
+                entry(IconName::Play, label, None, Does::RunPlanIn(m)),
+            );
+        }
     }
     decisions(entries, model);
     smart(entries, model);
     review(entries, model);
+    web(entries, model);
+    cutover(entries, model);
+    unfinished(entries, model);
     let Some(id) = model.current.as_deref().filter(|id| model.modes_apply(id)) else {
         return;
     };
@@ -230,6 +243,79 @@ fn review(entries: &mut Vec<Entry>, model: &Model) {
             ReviewAsSettings,
         ));
     }
+}
+
+/// The provider's own web search for the conversation shown, where its connector runs one:
+/// turned the other way.
+fn web(entries: &mut Vec<Entry>, model: &Model) {
+    let Some(on) = model.current.as_deref().and_then(|id| model.web_of(id)) else {
+        return;
+    };
+    use alpaa_engine::web_search::said;
+    let flip = match on {
+        true => said::web_turn_off_here(),
+        false => said::web_turn_on_here(),
+    };
+    // Allocated: the entry owns its label, as the palette lists them.
+    entries.push(run(IconName::Search, flip.to_string(), None, WebSearchFlip));
+}
+
+/// What is left to do in the folders of the conversation shown, while there is: its TEMP markers,
+/// opened in the git panel.
+fn unfinished(entries: &mut Vec<Entry>, model: &Model) {
+    use alpaa_engine::unfinished::said;
+    let n = model.unfinished_count(model.current.as_deref());
+    if n == 0 {
+        return;
+    }
+    entries.push(run(
+        // Work that waits for something else: a clock, never a box already ticked.
+        IconName::Clock,
+        said::fill(said::title_count(), n, ""),
+        None,
+        crate::actions::ShowUnfinished,
+    ));
+}
+
+/// What is in production for the conversation shown: its project turned the other way, and its
+/// feature, which counts only in a project in production.
+fn cutover(entries: &mut Vec<Entry>, model: &Model) {
+    use alpaa_engine::cutover::said;
+    use alpaa_engine::skills::Cutover;
+    let Some(id) = model.current.as_deref() else {
+        return;
+    };
+    // Without folders there is no project, and nothing to say of it (`cutover::of`). The first
+    // project's own word is what the entry turns (`Model::flip_project_dev`).
+    let p = model.production_of(Some(id));
+    let Some((_, dev)) = p.projects.first() else {
+        return;
+    };
+    let words = match dev {
+        true => said::mark_prod(),
+        false => said::mark_dev(),
+    };
+    // Allocated: each entry owns its label, as the palette lists them.
+    entries.push(run(
+        IconName::Settings,
+        words.to_string(),
+        None,
+        ProjectDevFlip,
+    ));
+    // A mark that comes from the conversation that launched it is not this one's to turn.
+    let words = match p.cut {
+        Cutover::Project => return,
+        _ if p.inherited => return,
+        Cutover::Feature => said::mark_as_project(),
+        Cutover::None => said::unreleased(),
+    };
+    // Allocated: each entry owns its label, as the palette lists them.
+    entries.push(run(
+        IconName::Settings,
+        words.to_string(),
+        None,
+        UnreleasedFlip,
+    ));
 }
 
 /// "Agent mode: Supervised".

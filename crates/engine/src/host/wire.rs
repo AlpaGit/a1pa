@@ -117,6 +117,9 @@ pub(crate) enum Out {
     /// The host lets the folder go for a window that starts: wait for that one, do not take
     /// the folder meanwhile.
     HandingOver,
+    /// The user quit the host on purpose (Quit): a command that waits stops there and says so,
+    /// rather than starting a host of its own (a terminal still takes the folder).
+    QuitByUser,
     /// What streams at the welcome has all come (`Mirror::catch_up`): a turn the client saw at
     /// work before and that is not at work now ended while the link was down.
     CaughtUp,

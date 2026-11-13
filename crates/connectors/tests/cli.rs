@@ -10,14 +10,15 @@ mod pi;
 mod work;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use alpaa_connectors::{AccountStatus, ClaudeCodeCli, CliConfig};
 use alpaa_core::{
-    Ask, Block, BoxFuture, End, Event, Kind, Pick, Provider, Say, Stop, ToolHost, ToolSpec,
+    Ask, Block, BoxFuture, End, Event, Kind, Pick, Provider, Say, Stop, Subagent, ToolHost,
+    ToolSpec,
 };
-use fake_cli::{GRANDCHILD, LOGIN_WORDS, ROLE, SYSTEM};
+use fake_cli::{LOGIN_WORDS, ROLE, SYSTEM};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio_util::sync::CancellationToken;
@@ -45,7 +46,7 @@ fn main() {
         .enable_all()
         .build()
         .expect("a runtime");
-    let chat: [Test; 22] = [
+    let chat: [Test; 23] = [
         ("claude: a turn with a tool call", || {
             Box::pin(claude_tools())
         }),
@@ -120,6 +121,10 @@ fn main() {
             || Box::pin(codex_chat::codex_beside_the_protocol()),
         ),
         (
+            "codex: an image made by its own tool, Codex's copy removed",
+            || Box::pin(codex_chat::codex_image()),
+        ),
+        (
             "claude: the plan windows are read at rest, with nothing of the user's",
             || Box::pin(claude_windows()),
         ),
@@ -189,19 +194,8 @@ fn main() {
         report(name, outcome.ok(), &mut failed);
     }
     let secs = started.elapsed().as_secs_f64();
-    // This run's folders, once: their names carry its process id.
-    let ours = format!("-{}-", std::process::id());
-    for dir in std::fs::read_dir(std::env::temp_dir())
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let name = dir.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with("a1pa-test-") && name.contains(&ours) {
-            let _ = std::fs::remove_dir_all(dir.path());
-        }
-    }
+    // This run's folders, once: named for its process (`tempfile::named`).
+    tempfile::leave();
     if failed.is_empty() {
         println!(
             "\ntest result: ok. {} passed; 0 failed; finished in {secs:.2}s",
@@ -234,6 +228,65 @@ fn report(name: &'static str, took: Option<Duration>, failed: &mut Vec<&'static 
     }
 }
 
+/// When a test stopped its call, and whether its CLI ran by then: the call's end is timed from
+/// there, the time its CLI took to start (long on a machine under load) no part of it. Cloned:
+/// shared with the task that stops.
+#[derive(Clone, Default)]
+pub struct Stopped(Arc<OnceLock<(Instant, bool)>>);
+
+impl Stopped {
+    /// Stops the call now, its CLI running, the moment kept.
+    pub fn now(&self, stop: &CancellationToken) {
+        self.at(stop, true);
+    }
+
+    fn at(&self, stop: &CancellationToken, ran: bool) {
+        let _ = self.0.set((Instant::now(), ran));
+        stop.cancel();
+    }
+
+    /// Stops the call once `running` exists, the file the fake CLI writes once it runs (20 s at
+    /// most: a machine under load): a stop before it would test no stop of a running CLI.
+    pub fn once_running(&self, stop: CancellationToken, running: PathBuf) {
+        // Cloned: the task outlives this borrow.
+        let stopped = self.clone();
+        tokio::spawn(async move {
+            let start = Instant::now();
+            while !running.exists() && start.elapsed() < Duration::from_secs(20) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            stopped.at(&stop, running.exists());
+        });
+    }
+
+    /// How long the call took to end once stopped (10 s at most: a machine under load); what
+    /// went wrong, else.
+    pub fn at_once(&self) -> Result<(), String> {
+        match self.0.get() {
+            None => Err("never stopped".into()),
+            Some((_, false)) => Err("stopped before its CLI ran".into()),
+            Some((at, _)) if at.elapsed() >= Duration::from_secs(10) => {
+                Err(format!("ended {:?} after its stop", at.elapsed()))
+            }
+            Some(_) => Ok(()),
+        }
+    }
+}
+
+/// Waits until the scratch folders of `kind` are gone: one a CLI's process still holds a moment
+/// after it ends is removed in the background, tried again for 5 s (waited for 20 s at most: a
+/// machine under load).
+async fn scratch_gone(kind: &str) -> bool {
+    let start = Instant::now();
+    while !scratch_dirs(kind).is_empty() {
+        if start.elapsed() > Duration::from_secs(20) {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
+
 // The tests
 // ---------
 
@@ -253,11 +306,33 @@ impl ToolHost for Tools {
     }
 }
 
+/// A tool host that keeps the subagents a call tells (`ToolHost::subagent`).
+#[derive(Default)]
+struct Told(std::sync::Mutex<Vec<Subagent>>);
+
+impl ToolHost for Told {
+    fn specs(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    fn call(&self, _name: String, _input: Value) -> BoxFuture<'static, Say> {
+        Box::pin(async { Say::text("unused: the CLI runs the tools") })
+    }
+
+    fn mcp_url(&self) -> Option<String> {
+        Some("http://127.0.0.1:1/mcp".into())
+    }
+
+    fn subagent(&self, told: Subagent) {
+        self.0.lock().expect("the subagents told").push(told);
+    }
+}
+
 /// An account of its own for each call of this (the tests run at once).
 fn config(kind: &str) -> CliConfig {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("a1pa-test-{kind}-{}-{n}", std::process::id()));
+    let dir = tempfile::named(&format!("{kind}-{n}")).expect("an account's name");
     CliConfig {
         bin: Some(std::env::current_exe().expect("the test binary")),
         args: Vec::new(),
@@ -348,10 +423,7 @@ async fn claude_tools() {
             .iter()
             .any(|e| matches!(e, Event::Usage(u) if u.cache_read == 100 && u.output == 3))
     );
-    assert!(
-        scratch_dirs("claude").is_empty(),
-        "the scratch dir is removed"
-    );
+    assert!(scratch_gone("claude").await, "the scratch dir is removed");
 }
 
 async fn claude_queued() {
@@ -368,12 +440,28 @@ async fn claude_queued() {
 
 async fn claude_limit() {
     let p = ClaudeCodeCli::new(config("claude"));
-    let (end, events) = call(&p, ask("haiku", "limit", false), |_, _| {}).await;
+    let told = Arc::new(Told::default());
+    let mut asked = ask("haiku", "limit", true);
+    asked.tools = Some(Arc::clone(&told) as Arc<dyn ToolHost>);
+    let (end, events) = call(&p, asked, |_, _| {}).await;
     assert_eq!(end.stop, Some(Stop::Limit), "{end:?}");
     assert!(
         events
             .iter()
             .any(|e| matches!(e, Event::Window { name, .. } if name == "five_hour"))
+    );
+    // The subagent the limit cut ends unfinished: the turn after it names it.
+    let told = told.0.lock().expect("the subagents told");
+    assert!(
+        matches!(told.first(), Some(Subagent::Started { call, what, .. }) if call == "toolu_cut" && what == "Rewrite the parser"),
+        "{told:?}"
+    );
+    assert_eq!(
+        told.last(),
+        Some(&Subagent::Ended {
+            call: "toolu_cut".into(),
+            ok: false
+        })
     );
 }
 
@@ -385,17 +473,18 @@ async fn claude_malformed() {
 }
 
 async fn claude_stop() {
-    let p = ClaudeCodeCli::new(config("claude"));
-    let started = std::time::Instant::now();
-    let (end, _) = call(&p, ask("haiku", "hang", false), |_, stop| {
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            stop.cancel();
-        });
+    let cfg = config("claude-stop");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let stopped = Stopped::default();
+    let stopping = stopped.clone();
+    let running = cfg.config_dir.join("running");
+    let (end, _) = call(&p, ask("haiku", "hang", false), move |_, stop| {
+        stopping.once_running(stop, running)
     })
     .await;
     assert_eq!(end.stop, Some(Stop::Lost));
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(stopped.at_once(), Ok(()));
     // Its scratch folder goes even while the killed CLI holds it: the crate's own test.
 }
 
@@ -433,16 +522,25 @@ async fn claude_login_words() {
     assert!(!end.text.contains("/login"), "{}", end.text);
 }
 
+/// The child holds the error output until it is released here, after the call: a call that
+/// waited on it would never end (`call` bounds it), whatever the machine's load. That the wait is
+/// short is not timed: a bound counting the CLI's start failed on a machine under load.
 async fn claude_grandchild() {
-    let p = ClaudeCodeCli::new(config("claude"));
-    let started = std::time::Instant::now();
+    let cfg = config("claude-grandchild");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let p = ClaudeCodeCli::new(cfg.clone());
     let (end, _) = call(&p, ask("haiku", "grandchild", false), |_, _| {}).await;
     assert!(end.ok, "{end:?}");
-    assert!(
-        started.elapsed() < GRANDCHILD - Duration::from_secs(4),
-        "the call waited on the child: {:?}",
-        started.elapsed()
-    );
+    // The child really held on: it said so in its folder (20 s at most: a machine under load).
+    let start = Instant::now();
+    while !cfg.config_dir.join("holding").exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the child never held on"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    std::fs::write(cfg.config_dir.join("release"), "").expect("the child released");
 }
 
 async fn claude_deaf() {
@@ -454,16 +552,15 @@ async fn claude_deaf() {
     let view = "a view line
 "
     .repeat(200_000);
-    let started = std::time::Instant::now();
-    let (end, _) = call(&p, ask("haiku", &view, false), |_, stop| {
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            stop.cancel();
-        });
+    let stopped = Stopped::default();
+    let stopping = stopped.clone();
+    let running = cfg.config_dir.join("running");
+    let (end, _) = call(&p, ask("haiku", &view, false), move |_, stop| {
+        stopping.once_running(stop, running)
     })
     .await;
     assert_eq!(end.stop, Some(Stop::Lost), "{end:?}");
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(stopped.at_once(), Ok(()));
     let _ = std::fs::remove_dir_all(&cfg.config_dir);
 }
 

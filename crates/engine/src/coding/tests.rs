@@ -6,7 +6,7 @@ use super::state;
 
 #[test]
 fn the_turns_state_tells_folders_and_mode_only_when_working() {
-    let chat = state(None);
+    let chat = state(None, false);
     assert!(
         chat.starts_with("Now: ") && chat.ends_with("\n\n"),
         "{chat:?}"
@@ -21,7 +21,7 @@ fn the_turns_state_tells_folders_and_mode_only_when_working() {
         Mode::Supervised,
     )
     .unwrap();
-    let coding = state(Some(&work));
+    let coding = state(Some(&work), false);
     assert!(
         coding.contains("Folders: D:/proj, D:/lib (the first is the working directory)\n"),
         "{coding:?}"

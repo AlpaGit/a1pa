@@ -175,6 +175,7 @@ fn more_states(engine: &Engine, p: &str, waits: &str) {
             what: "sqlx migrate run --source migrations".into(),
             why: None,
             input: serde_json::Value::Null,
+            covers: Default::default(),
         },
     });
 }

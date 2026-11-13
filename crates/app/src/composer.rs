@@ -17,12 +17,14 @@
 //!   with `pick_list`, `pick_rows` and `smart`; `speed`, the speed; `step`, the next model.
 //! - `primary`: the one main button, in its one place.
 //! - `queue`: the messages waiting for the turn to end, above the field.
+//! - `render`: the composer drawn, top to bottom, with the keys it takes.
 //! - `stash`: drafts put aside (Cmd/Ctrl+S), taken back from the field or the palette.
 //! - `status`: the line reserved under the composer; `send`, Enter and Cmd/Ctrl+Enter.
 
 mod adds;
 mod also;
 mod clipboard;
+mod command;
 mod dictate;
 mod draft;
 mod edit;
@@ -32,6 +34,8 @@ mod files;
 mod floats;
 mod folds;
 mod goal;
+mod goto;
+mod held;
 mod jobs;
 mod lineage;
 mod mention;
@@ -47,7 +51,9 @@ mod primary;
 mod profile;
 mod queue;
 mod quote;
+mod recall;
 mod recent;
+mod render;
 mod room;
 mod rotation;
 mod send;
@@ -65,6 +71,7 @@ pub use dictate::DICTATE_KEYS;
 pub use draft::{drafted, flush_drafts};
 pub use edit::LeftEdit;
 pub use effort::EFFORT_KEYS;
+pub use goto::{GOTO_COPY_KEYS, GOTO_EDIT_KEYS};
 pub use mode::MODE_KEYS;
 pub use panel::MODEL_KEYS;
 pub use quote::quoted;
@@ -76,14 +83,12 @@ pub use step::{STEP_BACK_MODEL_KEYS, STEP_MODEL_KEYS, STEP_MODEL_KEYS_AZERTY};
 use std::collections::HashMap;
 use std::time::Instant;
 
-use alpaa_ui::{ActiveTheme, Button, TextArea, TextAreaEvent, radius, size, space};
+use alpaa_ui::{TextArea, TextAreaEvent};
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollHandle, Subscription, Task,
+    Window,
 };
 
-use crate::actions::{EditLastMessage, EditQueued, SendNow, SendQueuedNow, StashDraft};
 use crate::hooks::{BranchHook, Hook};
 use crate::model::{Change, Model};
 use crate::strings as s;
@@ -130,6 +135,10 @@ pub struct Composer {
     _held_until_pause: Option<Task<()>>,
     /// The list of the drafts put aside, while it is open.
     stash_menu: Option<stash::StashMenu>,
+    /// The history of the messages sent and the texts cleared, while it is open (`recall`).
+    recall: Option<recall::RecallMenu>,
+    /// The list of the conversation's messages to go to, while it is open (`goto`).
+    goto: Option<goto::GotoMenu>,
     /// The background work's lines: the one shown open, its output (`jobs`).
     jobs: jobs::JobsView,
     /// A connector head's menu in the model list, while it is open (`rotation`).
@@ -149,6 +158,8 @@ pub struct Composer {
     /// The other models the next message goes to (`also`).
     also: also::Also,
     pub on_branch: BranchHook,
+    /// Tells the window a message was gone to, for its thread to mark the words found.
+    pub on_goto: goto::GotoHook,
     pub on_settings: Hook,
     /// Tells the workspace what the stash did, for its notice.
     pub on_stash: stash::StashHook,
@@ -285,6 +296,8 @@ impl Composer {
             held_back: None,
             _held_until_pause: None,
             stash_menu: None,
+            recall: None,
+            goto: None,
             jobs: Default::default(),
             rotation_menu: None,
             room_menu: None,
@@ -295,6 +308,7 @@ impl Composer {
             recent_models: Default::default(),
             also: Default::default(),
             on_branch: None,
+            on_goto: None,
             on_settings: None,
             on_stash: None,
             on_hidden: None,
@@ -378,9 +392,11 @@ impl Composer {
     }
 
     fn on_input(&mut self, ev: &TextAreaEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // The user writes: the drafts' list goes, and Enter is theirs again.
+        // The user writes: the drafts' list goes, and Enter is theirs again; a field they emptied
+        // gives what it held to the history.
         if matches!(ev, TextAreaEvent::Changed) {
             self.close_stash(cx);
+            self.kept_if_cleared(cx);
             self.slash_typed(cx);
             self.mention_typed(cx);
             self.forget_unfolded(cx);
@@ -388,24 +404,11 @@ impl Composer {
         match ev {
             TextAreaEvent::Submit => self.send(window, cx),
             TextAreaEvent::Cancel => self.cancel(cx),
-            TextAreaEvent::EditLast
-                if !self
-                    .model
-                    .read(cx)
-                    .queue_of(self.draft_of.as_deref())
-                    .is_empty() =>
-            {
-                let last = self
-                    .model
-                    .read(cx)
-                    .queue_of(self.draft_of.as_deref())
-                    .last()
-                    .map(|q| q.id);
-                if let Some(q) = last {
-                    self.unqueue(q, window, cx);
-                }
-            }
-            TextAreaEvent::EditLast => self.edit_last(window, cx),
+            // The last message queued comes back first, else the last one sent is edited.
+            TextAreaEvent::EditLast => match self.last_queued(cx) {
+                Some(q) => self.unqueue(q, window, cx),
+                None => self.edit_last(window, cx),
+            },
             // An edit in progress is not a draft: the draft is what waits aside.
             TextAreaEvent::Changed if self.editing.is_none() => self.save_draft(cx),
             TextAreaEvent::Changed => self.save_edit(cx),
@@ -425,208 +428,5 @@ impl Composer {
 impl Focusable for Composer {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.input.read(cx).focus_handle(cx)
-    }
-}
-
-impl Render for Composer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The `/` commands' list, while a command's word is typed in the focused field: drawn
-        // above the card, and the field's keys drive it.
-        self.slash.focused = self.focus_handle(cx).is_focused(window);
-        let slash_list = self.render_slash(cx);
-        // Or the `@` list, while the caret types after one: the same keys drive it.
-        let mention_list = match &slash_list {
-            Some(_) => None,
-            None => self.render_mention(cx),
-        };
-        let listing = slash_list.is_some() || mention_list.is_some();
-        let theme = cx.theme().clone();
-        let model = self.model.read(cx);
-        let running = model
-            .thread_of(self.draft_of.as_deref())
-            .is_some_and(|t| t.running());
-        // A turn being written (settling its memory first, or its call retrying on its own):
-        // what is sent waits in the queue. Unless a card waits on the user: a message answers it,
-        // and goes now (docs/CONNECTORS.md §6.3).
-        let writing = model.thread_of(self.draft_of.as_deref()).is_some_and(|t| {
-            matches!(
-                t.turn,
-                Some(
-                    alpaa_engine::TurnState::Running
-                        | alpaa_engine::TurnState::Settling
-                        | alpaa_engine::TurnState::Waiting { in_call: true, .. }
-                )
-            ) && !t.asks.take_message()
-        });
-        let has_connector = !model.connectors.is_empty();
-        let empty = self.input.read(cx).is_empty() && !self.has_files(cx);
-        let inverted = self.inverted;
-        let label = self.picker_label(cx);
-        let menu_open = self.panel.is_some() || self.picker_open;
-        // The signature's stroke along its top, always (AGENTS.md §4, the user's choice); never
-        // right under a failure the conversation shows, where a red would read as the error's.
-        // With panes side by side, on the active one's only: it says where one types.
-        let failing = model
-            .thread_of(self.draft_of.as_deref())
-            .is_some_and(|t| t.failure.is_some());
-        let active = model.panes.len() < 2 || model.panes.active_key() == self.pane;
-        let edge = (!failing && active)
-            .then(|| alpaa_ui::signature_edge("composer-edge", radius::LG, &theme))
-            .flatten();
-        // A room: its members above, and no model, mode, folder nor goal (no turn runs there).
-        let room = self.in_room(cx);
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .px(space::S6)
-            .pb(space::S4)
-            // One context, both names while the picker is open: a second `key_context` would
-            // replace the first, and Cmd/Ctrl+Enter would no longer send now.
-            .key_context(if self.stash_menu.is_some() {
-                "Composer Picking Stashing"
-            } else if self.picker_open {
-                "Composer Picking"
-            } else if listing {
-                "Composer Slashing"
-            } else {
-                "Composer"
-            })
-            .on_action(cx.listener(|this, _: &SendNow, window, cx| this.send_now(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &EditLastMessage, window, cx| this.edit_last(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &EditQueued, window, cx| {
-                let first = this
-                    .model
-                    .read(cx)
-                    .queue_of(this.draft_of.as_deref())
-                    .first()
-                    .map(|q| q.id);
-                if let Some(q) = first {
-                    this.unqueue(q, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &SendQueuedNow, _, cx| {
-                let first = this
-                    .model
-                    .read(cx)
-                    .queue_of(this.draft_of.as_deref())
-                    .first()
-                    .map(|q| q.id);
-                if let Some(q) = first {
-                    this.send_queued(q, cx);
-                }
-            }))
-            // Instead of the field's own paste: an image or files on the clipboard are joined,
-            // words go into the field (`paste`). Only the field's: the model list's filter, in
-            // the card too, takes its own.
-            .capture_action(cx.listener(
-                |this, _: &alpaa_ui::text_area::keymap::Paste, window, cx| {
-                    if !this.input.read(cx).focus_handle(cx).is_focused(window) {
-                        return;
-                    }
-                    this.paste(window, cx);
-                    cx.stop_propagation();
-                },
-            ))
-            // And its plain paste: the clipboard read beside the UI thread, words only (`folds`).
-            .capture_action(cx.listener(
-                |this, _: &alpaa_ui::text_area::keymap::PastePlain, window, cx| {
-                    if !this.input.read(cx).focus_handle(cx).is_focused(window) {
-                        return;
-                    }
-                    this.paste_plain(window, cx);
-                    cx.stop_propagation();
-                },
-            ))
-            .on_action(cx.listener(|this, _: &StashDraft, window, cx| this.stash_key(window, cx)))
-            .when(self.stash_menu.is_some(), |d| self.stash_keys(d, cx))
-            .when(slash_list.is_some(), |d| self.slash_keys(d, cx))
-            .when(mention_list.is_some(), |d| self.mention_keys(d, cx))
-            // The conversation that started this one, then its goal, above what waits to go.
-            .children(self.render_room(cx))
-            .children(self.room_menu.as_ref().map(|m| m.render()))
-            .when(!room, |d| {
-                d.children(self.render_lineage(cx))
-                    .children(self.render_track(cx))
-                    .children(self.render_goal(window, cx))
-                    .children(self.render_plan(cx))
-                    .children(self.render_wakes(cx))
-                    .children(self.render_jobs(cx))
-            })
-            .children(self.render_queue(cx))
-            // While the list is open, its filter's arrows and Enter drive it.
-            .when(self.picker_open, |d| self.picker_keys(d, cx))
-            // The folder the conversation works in, just above the field.
-            .when(!room, |d| d.children(self.render_folder_chip(window, cx)))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(size::READING_WIDTH)
-                    .flex()
-                    .flex_col()
-                    .gap(space::S2)
-                    .px(space::S4)
-                    .pt(space::S3)
-                    .pb(space::S2)
-                    .rounded(radius::LG)
-                    .bg(theme.bg_surface)
-                    .relative()
-                    // Files dragged over it: it lights up where they land.
-                    .drag_over::<gpui::ExternalPaths>(|style, _, _, cx| {
-                        style.bg(cx.theme().bg_active)
-                    })
-                    .children(edge)
-                    .child(self.card_probe())
-                    .children(self.card_floats(slash_list.or(mention_list), window, cx))
-                    .children(self.render_files(window, cx))
-                    .child(self.input.clone())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .min_w_0()
-                                    .gap(space::S1)
-                                    .children((!room).then(|| self.render_plus_button(cx)))
-                                    .children((!room).then(|| {
-                                        Button::new("model-picker", label.name)
-                                            .ghost()
-                                            .small()
-                                            .detail(label.detail)
-                                            .trail(label.speed)
-                                            .menu(menu_open)
-                                            // Open, the panel says it all: the tooltip would
-                                            // cover it.
-                                            .when(!menu_open, |b| {
-                                                b.tooltip(label.words).shortcut(MODEL_KEYS)
-                                            })
-                                            // Its keys end where it ends: clear of the `+`'s.
-                                            .hint_end(true)
-                                            .disabled(!has_connector)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_picker(window, cx)
-                                            }))
-                                    }))
-                                    .children(self.render_mode_button(cx).filter(|_| !room)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::S1)
-                                    .child(self.render_mic(cx))
-                                    .child(self.main_button(running, writing, empty, inverted, cx)),
-                            ),
-                    ),
-            )
-            // A line reserved under the composer: what shows there never moves anything.
-            .child(self.status_line(empty, window, cx))
     }
 }

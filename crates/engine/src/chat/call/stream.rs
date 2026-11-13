@@ -32,6 +32,8 @@ pub(super) struct Seen {
     /// The speed its provider said it ran at (None: not told), and why when slower than asked:
     /// it prices the usage that follows, and is said again only when it changes.
     pub(super) ran: Option<(Option<String>, Option<String>)>,
+    /// The agent's own list as it told it last: told again only when it changes.
+    todos: Option<Vec<alpaa_core::Todo>>,
 }
 
 impl Seen {
@@ -73,12 +75,15 @@ pub(super) fn on_event(
         Event::Entry { kind, text } => {
             running_again(inner, &id, retrying);
             seen.logged = true;
-            let text = if kind == Kind::Echo {
-                clip_output(&text)
-            } else {
-                text
-            };
-            log_entries(inner, chat, vec![NewMsg::new(kind, text)]);
+            let mut msg = NewMsg::new(kind, text);
+            if kind == Kind::Echo {
+                // The journal keeps no path of this machine's: a kept file as a message names it;
+                // an image a1pa made, in the record's images too (docs/MEMORY.md §7.14).
+                let named = inner.files.shrink(&msg.text);
+                msg.images = crate::image_gen::made_ids(&named);
+                msg.text = clip_output(&named);
+            }
+            log_entries(inner, chat, vec![msg]);
         }
         Event::Usage(u) => {
             seen.context = u.prefix();
@@ -122,6 +127,27 @@ pub(super) fn on_event(
             if inner.told_window(pick, &name, used, resets_in, &mut seen.told) {
                 inner.save_usage();
                 inner.emit_connectors();
+            }
+        }
+        // The agent's own list, as it stands: to the interfaces, its words as they show words,
+        // once per change (an agent tells the same plan again and again).
+        Event::Todos(todos) => {
+            // Compared as the agent said it: a plan told again as it was costs nothing more.
+            if seen.todos.as_ref() != Some(&todos) {
+                chat.todos_told
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                // Allocated: the words as the interfaces show words, once per change; the call
+                // keeps the list as the agent said it.
+                let shown = todos
+                    .iter()
+                    .map(|t| alpaa_core::Todo {
+                        text: crate::words::plain(&t.text),
+                        state: t.state,
+                        doing: t.doing.as_deref().map(crate::words::plain),
+                    })
+                    .collect();
+                seen.todos = Some(todos);
+                inner.emit(EngineEvent::Todos { id, todos: shown });
             }
         }
         Event::Retry { why, wait_ms } => {

@@ -38,18 +38,23 @@ impl Inner {
     /// messages being logged) sends the queue only once it has ended, through that lock. So a
     /// message is either queued before that and goes with the queue, or finds the conversation
     /// at rest and goes here; it never stays queued with nothing coming to send it.
-    /// `also`: the other models it goes to, each on a branch (`fan`).
+    /// `also`: the other models it goes to, each on a branch (`fan`). `cards`: the cards waiting
+    /// that the interface saw take the user's words as their answer (empty: it answers none, as
+    /// a message a1pa sends for a gesture, the answers to the agent's questions, one sent again).
     pub(crate) fn send_or_queue(
         self: &Arc<Self>,
         id: &str,
         out: Out,
         from: Option<(u64, u64)>,
         also: Vec<Pick>,
+        cards: Vec<String>,
     ) {
         let elsewhere = self.shared.is_elsewhere(id);
-        // A card that waits on the user takes the message as its answer (docs/CONNECTORS.md
-        // §6.3): it goes to the running call now, never behind the card in the queue.
-        if !elsewhere && self.approvals.take_message(id) {
+        // A card that waits on the user, one of those the interface saw take the message, takes
+        // it as its answer (docs/CONNECTORS.md §6.3): it goes to the running call now, never
+        // behind the card in the queue.
+        if !cards.is_empty() && !elsewhere && self.approvals.take_message(id, &cards) {
+            self.approvals.mark(id, cards);
             self.post_also(id, out, from, also);
             return;
         }
@@ -217,7 +222,11 @@ impl Inner {
             taken
         };
         self.emit_conversations();
-        taken
+        // A text that starts with `!` went as a message: it comes back escaped (`bang`).
+        taken.map(|out| Out {
+            text: crate::bang::back_to_field(out.text),
+            files: out.files,
+        })
     }
 
     /// A stop gives the queue back to the draft, like everything no model got.

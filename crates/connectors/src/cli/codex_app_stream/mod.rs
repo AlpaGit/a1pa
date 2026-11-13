@@ -93,6 +93,14 @@ impl AppStream {
             "item/reasoning/summaryPartAdded" if p["summaryIndex"].as_u64() > Some(0) => {
                 self.live.thought("\n\n");
             }
+            // Its plan, as it now stands, for the card (this turn's, not another thread's).
+            "turn/plan/updated"
+                if turn.is_none_or(|t| p["turnId"].as_str().is_none_or(|id| id == t)) =>
+            {
+                if let Some(todos) = alpaa_core::todos::from_codex_plan(p) {
+                    self.live.send(Event::Todos(todos));
+                }
+            }
             "item/started" => self.started(&p["item"]),
             "item/completed" => self.completed(&p["item"]),
             "thread/tokenUsage/updated" => self.usage(p),
@@ -168,6 +176,8 @@ impl AppStream {
             cache_read: read,
             cache_write: write,
             output: get("outputTokens"),
+            web_searches: 0,
+            cache_write_long: 0,
         }));
     }
 
@@ -273,6 +283,18 @@ fn call(item: &Value) -> Option<String> {
     let input = match ty {
         "agentMessage" | "reasoning" | "userMessage" | "hookPrompt" | "plan"
         | "contextCompaction" | "enteredReviewMode" | "exitedReviewMode" => return None,
+        // A sub-agent of Codex's own (`codex_app::agents`): its start is a step of the turn,
+        // by its name; its end and the waits on it are Codex's bookkeeping, nothing to log.
+        "subAgentActivity" if item["kind"] == "started" => {
+            json!({"agent": item["agentPath"]})
+        }
+        "subAgentActivity" => return None,
+        "collabAgentToolCall" if item["tool"] == "wait" => return None,
+        "collabAgentToolCall" => json!({
+            "tool": item["tool"],
+            "prompt": item["prompt"],
+            "agents": item["receiverThreadIds"],
+        }),
         "commandExecution" => json!({"command": item["command"], "cwd": item["cwd"]}),
         "fileChange" => json!({"changes": item["changes"]}),
         "mcpToolCall" => {

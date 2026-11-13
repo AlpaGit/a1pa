@@ -1,19 +1,20 @@
 //! What a conversation's row says of its state, at its end, the same states as the terminal's
-//! and the phone's: waiting on the user (an approval, a question, a goal blocked; its icon, in
-//! the warning's color: it comes first); at work (the waiting line's asterisk, small, turning a step at a time
-//! while a window is shown, still under reduced motion); a turn that failed, or finished, while
-//! the user looked elsewhere (an icon of the set, quiet, never red), until the conversation opens
-//! (a click on its row). A folded project says the most important of its conversations'.
-//! Never a dot (AGENTS.md §4).
+//! and the phone's: waiting on the user (an approval, a question, a goal blocked, a failure to
+//! act on; a warning triangle, in the warning's color: it comes first, the only state in
+//! color); at work (the waiting line's asterisk, small, turning a step at a time while a window
+//! is shown, still under reduced motion); a turn that failed, or finished, while the user looked
+//! elsewhere (an icon of the set, quiet, never red), until the conversation opens (a click on
+//! its row). A folded project says the most pressing of what it holds, small, on its icon's
+//! corner. Never a dot (AGENTS.md §4).
 
-use alpaa_ui::{ActiveTheme, Icon, IconName, IconSize, Tooltip, motion};
+use alpaa_engine::sections::Urgent;
+use alpaa_ui::{ActiveTheme, Icon, IconName, IconSize, Tooltip, motion, radius, size, space};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div,
 };
 
 use super::Workspace;
-use super::sidebar::SideRow;
 use crate::model::Unseen;
 use crate::strings as s;
 
@@ -31,7 +32,7 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let theme = cx.theme();
         let (mark, label) = if let Some(label) = waits {
-            let icon = Icon::new(IconName::AlertCircle)
+            let icon = Icon::new(IconName::TriangleAlert)
                 .size(IconSize::Sm)
                 .color(theme.warning);
             (icon.into_any_element(), label)
@@ -60,23 +61,34 @@ impl Workspace {
         )
     }
 
-    /// The mark of the folded project at row `ix`: the most important of the conversations it
-    /// holds (`SideRow::Project::held`; its waiting ones say so in words, before this), a
-    /// failure before a turn at work.
-    pub(super) fn project_mark(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(SideRow::Project { key, held, .. }) = self.side_rows.get(ix) else {
-            return None;
+    /// The badge on a folded project's icon: the most pressing of what it holds, as the rows
+    /// say it (a warning triangle in its color, an asterisk at rest, a quiet triangle or check),
+    /// on the list's own background so it reads over the icon; its words in a tooltip.
+    pub(super) fn urgent_badge(
+        &self,
+        row: &str,
+        urgent: Urgent,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (icon, color) = match urgent {
+            Urgent::Waiting => (IconName::TriangleAlert, theme.warning),
+            Urgent::Failed => (IconName::TriangleAlert, theme.text_muted),
+            Urgent::Working => (IconName::Asterisk, theme.text_muted),
+            Urgent::Unseen => (IconName::Check, theme.text_muted),
         };
-        // Allocated: the row's key for the mark's id, once per folded project drawn.
-        let row = format!("project:{}", key.display());
-        let model = self.model.read(cx);
-        let unseen = model.seen.worst(held.iter()).map(|(_, u)| u);
-        // A failure first: one that needs the user never hides behind a turn at work.
-        let busy = unseen != Some(Unseen::Failed)
-            && held
-                .iter()
-                .any(|id| model.threads.get(id).is_some_and(|t| t.at_work()));
-        self.row_mark(&row, None, busy, unseen, cx)
+        div()
+            // A stable id per project, for its tooltip (a few bytes per folded project drawn).
+            .id(SharedString::from(format!("badge-{row}")))
+            .absolute()
+            .right(-space::S1)
+            .bottom(-space::S1)
+            .p(size::RING_GAP)
+            .rounded(radius::FULL)
+            .bg(theme.bg_sidebar)
+            .child(Icon::new(icon).size(IconSize::Xs).color(color))
+            .tooltip(Tooltip::text(s::urgent_label(urgent)))
+            .into_any_element()
     }
 
     /// While a conversation is at work, the list's mark moves on a step at a time: a frame a few
@@ -140,6 +152,7 @@ impl Workspace {
             days: config.put_away_days(),
             now: chrono::Utc::now().timestamp_millis(),
             open: &self.side_open,
+            more: &self.side_more,
         };
         // The list's conversations in order, every section open, borrowed from its families.
         let ids: Vec<&str> = unfolded(&placed, &model.projects, &layout)

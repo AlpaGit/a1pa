@@ -36,9 +36,8 @@ impl GitPanel {
     pub(super) fn change_file(&self, k: usize, cx: &gpui::App) -> Option<(PathBuf, ChangeKind)> {
         match self.model.read(cx).repo().and_then(|r| r.probe.as_ref()) {
             Some(Probe::Repo(status)) => status.changes.get(k).map(|c| {
-                // Owned: the items act on it after the list has moved on (a folder's path ends
-                // in "/").
-                (status.root.join(c.path.trim_end_matches('/')), c.kind)
+                // Owned: the items act on it after the list has moved on.
+                (system_path(&status.root, &c.path), c.kind)
             }),
             _ => None,
         }
@@ -85,6 +84,52 @@ impl GitPanel {
                     .into()
             })
             .collect();
+        // The file in each editor installed, at the first line it changes (its project's editor
+        // first); nothing to open for a deleted one.
+        let mut entries = entries;
+        if kind != ChangeKind::Deleted {
+            let model = self.model.read(cx);
+            let root = match model.repo().and_then(|r| r.probe.as_ref()) {
+                // Owned: the items' handlers act on it later.
+                Some(Probe::Repo(status)) => Some(status.root.clone()),
+                _ => None,
+            };
+            // The project that keeps the choice, past the model's borrow.
+            let key = model.project_key();
+            for (k, editor) in model
+                .editors_for(key.as_deref(), true)
+                .into_iter()
+                .enumerate()
+            {
+                // Owned by the item's handler: the file, its repository, the project and a
+                // handle back to the model.
+                let (full, root, key, m) = (
+                    full.clone(),
+                    root.clone(),
+                    key.clone(),
+                    self.model.downgrade(),
+                );
+                entries.insert(
+                    1 + k,
+                    MenuItem::new(s::open_in().replace("{name}", editor.name))
+                        .icon(IconName::ExternalLink)
+                        .on_select(move |_, cx| {
+                            m.update(cx, |m, cx| {
+                                // Cloned: the opening owns them; the menu may be opened again.
+                                m.open_in_editor(
+                                    editor,
+                                    full.clone(),
+                                    root.clone(),
+                                    key.clone(),
+                                    cx,
+                                )
+                            })
+                            .ok();
+                        })
+                        .into(),
+                );
+            }
+        }
         self.file_menu = Some(PointerMenu::open(
             entries,
             at,
@@ -98,6 +143,23 @@ impl GitPanel {
             },
         ));
         cx.notify();
+    }
+}
+
+/// `rel` (git's, with `/`; a folder's ends with one) from `root`, whole in the system's
+/// separators: the shell of Windows does not read `/` in a path it shows, and git writes its
+/// root with `/` too. Built once per use.
+pub(super) fn system_path(root: &std::path::Path, rel: &str) -> PathBuf {
+    let rel = rel.trim_end_matches('/');
+    // Owned: the path shown, once per use (`root` alone when `rel` is empty).
+    let joined = match rel.is_empty() {
+        true => root.to_path_buf(),
+        false => root.join(rel),
+    };
+    match cfg!(windows) {
+        // Owned: the path written again with `\`.
+        true => PathBuf::from(joined.to_string_lossy().replace('/', "\\")),
+        false => joined,
     }
 }
 

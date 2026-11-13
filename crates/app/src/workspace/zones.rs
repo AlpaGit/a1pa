@@ -61,7 +61,8 @@ impl Workspace {
     fn zones_shown(&self, window: &Window, cx: &gpui::App) -> Vec<Zone> {
         // Allocated: a handful of zones, at each F6.
         let mut shown = Vec::with_capacity(4 + 2 * self.panes.len());
-        if self.sidebar_shown(window) {
+        // The settings take the list's place.
+        if self.sidebar_shown(window) && self.page != super::Page::Settings {
             shown.push(Zone::List);
         }
         if self.page == super::Page::Thread {
@@ -72,7 +73,7 @@ impl Workspace {
                 }
             }
         } else {
-            if self.page == super::Page::Settings {
+            if self.page == super::Page::Settings && self.settings.read(cx).index_drawn(window) {
                 shown.push(Zone::Index);
             }
             shown.push(Zone::Page);

@@ -20,6 +20,27 @@ fn meta(id: &str, updated: i64, parent: Option<(&str, u64)>) -> Meta {
     m
 }
 
+/// The refusals logged after a message that answered the calls' cards stay with those calls:
+/// one line of steps before the message, none of results alone after it.
+#[test]
+fn results_after_a_message_sent_during_the_call_stay_with_their_calls() {
+    let refused = format!("error: {}", alpaa_core::ANSWERED);
+    let roots: BTreeMap<u64, Root> = [
+        root(0, Kind::Tool, r#"Bash {"command":"git tag v1"}"#, false),
+        root(1, Kind::User, "no tag", false),
+        root(2, Kind::Echo, &refused, false),
+        root(3, Kind::Agent, "Fine.", false),
+    ]
+    .into_iter()
+    .map(|r| (r.i, r))
+    .collect();
+    let got = items(&roots);
+    assert!(
+        matches!(&got[..], [Item::Steps { first: 0, last: 2, seen: 2, activity, .. }, Item::User { first: 1, .. }, Item::Agent { first: 3, .. }] if activity.running() == 0),
+        "{got:?}"
+    );
+}
+
 #[test]
 fn pages_join_and_steps_fold() {
     let roots: BTreeMap<u64, Root> = [
@@ -48,7 +69,7 @@ fn pages_join_and_steps_fold() {
                 last: 5,
                 seen: 4,
                 activity: {
-                    let mut a = Activity::default();
+                    let mut a = Box::<Activity>::default();
                     for call in ["zoom {}", "date {}"] {
                         a.call(call);
                         a.result("ok");
@@ -142,6 +163,7 @@ fn the_list_takes_the_sections() {
                     open,
                 } => format!("{section:?} {count} {open}"),
                 Listed::Project { name, count, .. } => format!("project {name} {count}"),
+                Listed::More { hidden, .. } => format!("more {hidden}"),
             })
             .collect()
     };
@@ -165,6 +187,7 @@ fn the_list_takes_the_sections() {
             days,
             now,
             open,
+            more: &Default::default(),
         };
         listed(fams, &placed, &layout)
     };

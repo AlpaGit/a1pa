@@ -12,26 +12,37 @@ use alpaa_memory::NewMsg;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::{ConnectorConfig, ConnectorKind, Paths};
+use crate::config::{ConnectorConfig, ConnectorKind};
 use crate::{Engine, Factory};
 
 mod bubbles;
+mod commands;
 mod cut;
+mod cutover;
 mod forge;
 mod formulas;
 mod found;
+mod heavy;
+mod images;
 mod jobs;
 mod keys;
 pub mod machine;
+mod procs;
 mod profiles;
 mod providers;
 mod questions;
 mod reviewed;
 mod rooms;
+mod rules;
+mod shell;
+mod sidebar;
 mod speeds;
 mod steps;
+mod subagents;
 mod subchats;
+mod todos;
 mod usage;
+mod web;
 mod worked;
 mod worklists;
 
@@ -74,6 +85,8 @@ fn demo_asks(mode: Mode) -> Vec<(Approval, &'static str)> {
         what: "cargo test --workspace".into(),
         why: Some("Runs the test suite to check the fix.".into()),
         input: serde_json::json!({ "command": "cargo test --workspace" }),
+        // What Claude Code suggests for a command: its own pattern, as the card says it.
+        covers: alpaa_core::Covers::Patterns(vec!["cargo test:*".into()]),
     };
     let edit = Approval {
         id: "demo-edit".into(),
@@ -89,6 +102,7 @@ fn demo_asks(mode: Mode) -> Vec<(Approval, &'static str)> {
             .into(),
         why: None,
         input: serde_json::json!({ "file_path": "crates/sync/src/worker.rs" }),
+        covers: alpaa_core::Covers::Need,
     };
     match mode {
         Mode::Supervised => vec![
@@ -173,11 +187,14 @@ impl Provider for DemoProvider {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        _inbox: UnboundedReceiver<Say>,
+        inbox: UnboundedReceiver<Say>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         let pace = self.pace;
         Box::pin(async move {
+            // Held for the whole call, as a connector does: a message the user sends meanwhile
+            // reaches this call (and answers its cards, docs/CONNECTORS.md §6.3).
+            let mut inbox = inbox;
             // All the request holds, as a provider counts it (four bytes a token below): its
             // system prompt, its blocks and its tools' definitions.
             let tools = ask
@@ -299,6 +316,9 @@ impl Provider for DemoProvider {
             {
                 return End::failed(alpaa_core::Stop::Lost, "Stopped.");
             }
+            // What the user sent while its cards waited: taken, as a connector takes it between
+            // two tool calls (the demo's reply is the same).
+            while inbox.try_recv().is_ok() {}
             // A first word that takes its time, for the captures of the waiting line only
             // (`A1PA_DEMO_FIRST_WORD_MS`): a scenario answers at once otherwise.
             let first_word = std::env::var("A1PA_DEMO_FIRST_WORD_MS")
@@ -356,7 +376,12 @@ impl Provider for DemoProvider {
                 output: written.len() as u64 / 4,
                 ..Default::default()
             }));
-            End::ok(written)
+            // What came while the reply was written was not read: given back for the next call,
+            // as a connector gives back what it could not take.
+            let mut end = End::ok(written);
+            end.left
+                .extend(std::iter::from_fn(|| inbox.try_recv().ok()));
+            end
         })
     }
 }
@@ -449,12 +474,30 @@ async fn pause(pace: Duration) {
 
 /// Builds demo connectors; others are left to `next`.
 pub fn factory(pace: Duration, next: Option<Factory>) -> Factory {
-    Arc::new(move |c: &ConnectorConfig, paths: &Paths| {
+    Arc::new(move |c: &ConnectorConfig, paths: &crate::Build| {
         if c.kind == ConnectorKind::Demo {
             return Some(Arc::new(DemoProvider { pace }) as Arc<dyn Provider>);
         }
         next.as_ref().and_then(|f| f(c, paths))
     })
+}
+
+/// A scenario's project's scripts, whatever its folder holds: tests, a lint and a dev server, for
+/// the captures (`scripts`).
+pub(crate) fn scripts() -> Vec<crate::scripts::Script> {
+    let script = |name: &str, run: &str, service: bool| crate::scripts::Script {
+        // Owned: each script keeps its words.
+        name: name.into(),
+        run: run.into(),
+        service,
+        health: None,
+    };
+    // Allocated: three scripts, once per look.
+    vec![
+        script("lint", "cargo clippy --workspace", false),
+        script("test", "cargo test --workspace", false),
+        script("web", "npm run dev -- --port $A1PA_PORT", true),
+    ]
 }
 
 /// The demo connector's config.
@@ -504,11 +547,38 @@ fn used(engine: &Engine, id: &str) {
                 cache_read: read,
                 cache_write: write,
                 output,
+                web_searches: 0,
+                cache_write_long: 0,
             },
             micros,
         });
     }
 }
+
+/// The MCP servers of `A1PA_DEMO_MCP`, as a1pa's settings write them.
+const DEMO_MCP: &str = r#"
+[docs]
+command = "npx"
+args = ["-y", "@acme/docs-mcp"]
+
+[github]
+url = "https://api.githubcopilot.com/mcp/"
+
+[sentry]
+command = "sentry-mcp"
+off = true
+"#;
+
+/// Claude Code's settings of `A1PA_DEMO_MCP`, in the pretended home.
+const DEMO_MCP_CLAUDE: &str =
+    r#"{"mcpServers": {"linear": {"type": "http", "url": "https://mcp.linear.app/mcp"}}}"#;
+
+/// Codex's settings of `A1PA_DEMO_MCP`, in the pretended home: a server it has off.
+const DEMO_MCP_CODEX: &str = r#"
+[mcp_servers.figma]
+command = "figma-mcp"
+enabled = false
+"#;
 
 /// Fills an empty data folder with a scenario: `first-launch` (nothing, no connector), `empty`,
 /// `accounts` (two accounts beside the demo connector), `providers` (a provider set up in
@@ -521,6 +591,18 @@ fn used(engine: &Engine, id: &str) {
 pub fn seed(engine: &Engine, scenario: &str) {
     // Whatever the scenario, the machine is the one it pretends: no CLI of the user's starts.
     engine.pretend(machine::Machine::from_env());
+    // Nor are the user's own sessions read for the folders worked in: a capture shows these.
+    // Allocated: two paths, once per scenario.
+    let worked: Vec<std::path::PathBuf> = if cfg!(windows) {
+        vec![r"D:\work\shop".into(), r"D:\work\scraper".into()]
+    } else {
+        vec![
+            "/home/demo/work/shop".into(),
+            "/home/demo/work/scraper".into(),
+        ]
+    };
+    engine.inner.worked.lock().fix(worked);
+    engine.inner.emit_worked();
     // A phone waiting for the user's answer, for the captures of its card only
     // (`A1PA_DEMO_PHONE_ASKING`: the name it gives).
     if let Ok(name) = std::env::var("A1PA_DEMO_PHONE_ASKING") {
@@ -533,6 +615,23 @@ pub fn seed(engine: &Engine, scenario: &str) {
         .and_then(|n| n.parse::<u8>().ok())
     {
         crate::phone::pretend_paired(&engine.inner, n);
+    }
+    // The user's MCP servers, for the captures of their list only (`A1PA_DEMO_MCP`): one of
+    // a1pa's own that starts a program, one reached at an address, one turned off.
+    if std::env::var_os("A1PA_DEMO_MCP").is_some() {
+        engine.set_config(|c| {
+            c.mcp = DEMO_MCP.parse().unwrap_or_default();
+        });
+        // And one of Claude Code's and one Codex has off, in the pretended home's settings.
+        let home = engine.inner.mcp_places();
+        let wrote = home.home.zip(home.codex).map(|(home, codex)| {
+            std::fs::create_dir_all(&codex)?;
+            std::fs::write(home.join(".claude.json"), DEMO_MCP_CLAUDE)?;
+            std::fs::write(codex.join("config.toml"), DEMO_MCP_CODEX)
+        });
+        if let Some(Err(e)) = wrote {
+            tracing::warn!("the demo's MCP settings: {e}");
+        }
     }
     // A first launch: no connector at all, as the app opens on a new machine.
     if !engine.conversations().is_empty() || scenario == "first-launch" {
@@ -559,7 +658,7 @@ pub fn seed(engine: &Engine, scenario: &str) {
     match scenario {
         "chat" | "review" | "streaming" | "long" | "refused" | "limit" | "inactive" | "smart"
         | "panes2" | "panes3" | "panes3top" | "panes4" | "dictation" | "dictation-here"
-        | "decisions" | "decisions-auto" | "used" => {
+        | "decisions" | "decisions-auto" | "used" | "processes" => {
             if scenario == "inactive" {
                 let day = 86_400_000;
                 for (title, days) in [
@@ -636,6 +735,10 @@ pub fn seed(engine: &Engine, scenario: &str) {
             engine.seed(&meta.id, msgs);
             // What the conversation took since it began, for the inspector's head (`used`): an
             // API key's turns, mostly read from the cache, and its summaries.
+            // The agents' processes, pretended (`processes`).
+            if scenario == "processes" {
+                procs::seed(engine);
+            }
             if scenario == "used" {
                 used(engine, &meta.id);
             }
@@ -712,16 +815,29 @@ pub fn seed(engine: &Engine, scenario: &str) {
         "key-models" => keys::key_models(engine),
         "profiles" => profiles::profiles(engine),
         "steps" => steps::steps(engine),
+        "web-search" => web::web_search(engine),
+        "image-made" => images::image_made(engine),
+        "image-makers" => images::image_makers(engine),
+        "heavy" => heavy::heavy(engine),
+        "tool-rules" => rules::tool_rules(engine),
+        "shell-kept" => shell::shell_kept(engine),
         "jobs" => jobs::jobs(engine),
+        "todos" => todos::todos(engine, false),
+        "cutover" => cutover::cutover(engine, false),
+        "cutover-feature" => cutover::cutover(engine, true),
+        "todos-writing" => todos::todos(engine, true),
         "reviewed" => reviewed::reviewed(engine, false),
         "reviewing" => reviewed::reviewed(engine, true),
         "subchats" => subchats::subchats(engine, false, false),
         "subchat" => subchats::subchats(engine, true, false),
         "track" => subchats::subchats(engine, false, true),
+        "subagents" => subagents::subagents(engine, "Claude Code"),
+        "subagents-codex" => subagents::subagents(engine, "Codex"),
         "worklists" => worklists::worklists(engine),
         "rooms" => rooms::rooms(engine, false),
         "room-member" => rooms::rooms(engine, true),
         "found" => found::found(engine),
+        "commands" => commands::commands(engine),
         "formulas" => formulas::formulas(engine),
         "code" => formulas::code(engine),
         "bubbles" => bubbles::bubbles(engine),
@@ -741,6 +857,47 @@ pub fn seed(engine: &Engine, scenario: &str) {
                 _ => crate::FailureKind::Unknown,
             };
             cut::failed(engine, kind);
+        }
+        // One conversation with nothing said yet: the folder a capture gives it can be worked
+        // in through a copy (`copies`).
+        "copy" => {
+            engine.create();
+        }
+        // The list with some twenty conversations in their states (`sidebar`).
+        "sidebar" => sidebar::sidebar(engine),
+        // The same, with a long project ("Show more"), two conversations in one working copy and
+        // a pull request (`sidebar::long`).
+        "sidebar-long" => sidebar::long(engine),
+        // A conversation in the copy of a pull request from a fork, its setup held for the
+        // user's word: the line over the composer with Prepare.
+        "copy-held" => {
+            let meta = engine.create();
+            engine.rename(&meta.id, "Revue de la PR 7".into());
+            let root = std::path::PathBuf::from(if cfg!(windows) {
+                r"C:\a1pa-demo"
+            } else {
+                "/a1pa-demo"
+            });
+            let path = root
+                .join("copies")
+                .join("boutique-1a2b3c4d")
+                .join("calm-heron");
+            engine.inner.convs.lock().update(&meta.id, |m| {
+                // Owned: the meta keeps them.
+                m.folders = vec![path.clone()];
+                m.copy = Some(crate::copies::WorkCopy {
+                    repo: root.join("boutique"),
+                    path: path.clone(),
+                    branch: "pr-7".into(),
+                    base: "pr-7".into(),
+                    named: true,
+                    given: true,
+                    pr: Some(7),
+                    held: true,
+                    ..Default::default()
+                });
+            });
+            engine.inner.emit_conversations();
         }
         _ => {}
     }

@@ -53,6 +53,15 @@ pub async fn act_live(folder: &Path, op: &Op, live: Live<'_>) -> Result<(), GitE
             git(root, &[what, "--abort"], LOCAL).await.map(drop)
         }
         Op::Restore(snap) => crate::snapshot::restore(&repo, snap).await,
+        Op::Unsync(done) => crate::unsync::undo(root, done, live).await,
+        Op::PushOver(expect) => crate::unsync::push_over(root, expect, live).await,
+        Op::Uncommit(oid) => crate::uncommit::uncommit(&repo, oid).await,
+        Op::Recommit(oid) => crate::uncommit::recommit(&repo, oid).await,
+        Op::SetAside { path, stamp } => crate::aside::set_aside(&repo, path, *stamp).await,
+        Op::BringBack { path, stamp } => crate::aside::bring_back(&repo, path, *stamp).await,
+        // Only a copy integrates, into the branch it was made from (the engine, which knows
+        // it): nothing is merged elsewhere.
+        Op::Integrate => Err(GitError::NotACopy),
     }
 }
 
@@ -62,15 +71,19 @@ async fn fetch(root: &Path, asked: bool) -> Result<(), GitError> {
     if git(root, &["remote"], LOCAL).await?.trim().is_empty() {
         return Ok(());
     }
-    let own_ssh = !asked
-        && (std::env::var_os("GIT_SSH_COMMAND").is_some()
-            || std::env::var_os("GIT_SSH").is_some()
-            || git(root, &["config", "--get", "core.sshCommand"], LOCAL)
-                .await
-                .is_ok());
+    let own_ssh = !asked && own_ssh(root).await;
     run(root, &fetch_args(None), NETWORK, fetch_mode(asked, own_ssh))
         .await
         .map(drop)
+}
+
+/// Whether the user has an SSH command of their own (then a quiet fetch leaves it as it is).
+pub(crate) async fn own_ssh(root: &Path) -> bool {
+    std::env::var_os("GIT_SSH_COMMAND").is_some()
+        || std::env::var_os("GIT_SSH").is_some()
+        || git(root, &["config", "--get", "core.sshCommand"], LOCAL)
+            .await
+            .is_ok()
 }
 
 /// A fetch never runs `gc --auto` behind it: a gc that fails or is killed halfway leaves
@@ -289,7 +302,7 @@ async fn commit(repo: &Repo, message: &str, live: Live<'_>) -> Result<(), GitErr
 }
 
 /// The remote to push to: `origin` when there is one, else the first.
-async fn first_remote(root: &Path) -> Result<String, GitError> {
+pub(crate) async fn first_remote(root: &Path) -> Result<String, GitError> {
     let out = git(root, &["remote"], LOCAL).await?;
     let remotes: Vec<&str> = out
         .lines()

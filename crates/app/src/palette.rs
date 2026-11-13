@@ -4,6 +4,8 @@
 
 mod agent;
 mod entries;
+mod event;
+mod images;
 mod models;
 mod rooms;
 mod rows;
@@ -12,39 +14,24 @@ mod suggested;
 
 use std::time::Duration;
 
-use alpaa_engine::lang::LanguageChoice;
 use alpaa_engine::search::{Hit, fold};
 use alpaa_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledExt, TextArea, TextAreaEvent, TextSize, ThemeMode,
-    radius, size, space,
+    ActiveTheme, Icon, IconName, IconSize, StyledExt, TextArea, TextAreaEvent, TextSize, radius,
+    size, space,
 };
 use gpui::{
-    Action, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels,
-    Render, Styled, Subscription, Task, Window, div, list, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Render, Styled,
+    Subscription, Task, Window, div, list, prelude::FluentBuilder,
 };
 
 use crate::actions::*;
 use crate::model::Model;
 use crate::strings as s;
 use entries::{Does, Entry};
-pub use entries::{TaskDoes, WorklistDo};
+pub use entries::{ScriptDoes, TaskDoes, WorklistDo};
+pub use event::PaletteEvent;
 use rows::Row;
-
-/// What each action of the palette is called there, in the interface's language: the keys file
-/// says what an action does beside its name (`user_keys::edit`).
-pub(crate) fn action_labels(
-    model: &Entity<Model>,
-    cx: &App,
-) -> Vec<(&'static str, gpui::SharedString)> {
-    entries::entries(model, false, (false, false), false, cx)
-        .into_iter()
-        .filter_map(|e| match e.does {
-            Does::Run(action) => Some((action.name(), e.label)),
-            _ => None,
-        })
-        .collect()
-}
 
 /// Messages shown at most.
 const HITS: usize = 30;
@@ -52,76 +39,6 @@ const HITS: usize = 30;
 const PAUSE: Duration = Duration::from_millis(100);
 /// While the index catches up, the messages are searched again this often.
 const AGAIN: Duration = Duration::from_secs(1);
-
-pub enum PaletteEvent {
-    Dismiss,
-    Open(String),
-    /// A conversation opened beside those shown (the panes side by side).
-    OpenBeside(String),
-    /// A conversation opened on the agent's question waiting there, its card focused.
-    Decide(String),
-    Theme(ThemeMode),
-    /// The text size, in percent.
-    TextScale(u32),
-    Language(LanguageChoice),
-    /// The signature color.
-    Signature(alpaa_engine::palette::Signature),
-    /// A setting's value, set at once.
-    Change(alpaa_engine::setting_list::Change),
-    /// The settings, opened on a setting's section.
-    Reveal(alpaa_engine::setting_list::Setting),
-    /// "Import conversations": the dialog that picks them one by one.
-    Import,
-    /// The settings, a server being added from a preset (None: from nothing).
-    Server(Option<&'static alpaa_engine::servers::Preset>),
-    /// The settings, a coding agent added from a preset.
-    Agent(&'static alpaa_engine::agents::Preset),
-    /// The ACP registry's agents, read and listed in the settings.
-    Registry,
-    /// A connector's program as a1pa sees it, in its row of the settings (by its id).
-    Diagnose(String),
-    /// Another model for the conversation shown, picked as the picker would.
-    Pick(alpaa_core::Pick),
-    /// "Optimize the instructions" on an agent (None: the one offered first), or the files of
-    /// the work shown put back.
-    Optimize(Option<alpaa_core::Pick>),
-    OptimizeUndo,
-    /// A speed for the model shown (None: normal).
-    Speed(Option<String>),
-    /// A profile of the shown conversation's agent, by its id.
-    Profile(String),
-    /// A preset applied to the conversation shown, by its name; the conversation's choice saved
-    /// as one.
-    Preset(String),
-    SavePreset,
-    /// A wake-up of the conversation shown to stop, by its name.
-    StopWake(String),
-    /// A background job of the conversation shown: its output to show, it (or all) to stop.
-    JobOutput(String),
-    StopJobs(Option<String>),
-    /// A scheduled task made, run, paused or resumed, removed.
-    Task(TaskDoes),
-    /// One of a1pa's `/` commands, with the words typed after its name.
-    Slash(alpaa_engine::slash::Cmd, String),
-    /// The switch's rotation changed, or a project tied to a connector.
-    Rotation(alpaa_engine::rotation::Gesture),
-    /// "Always" on an answered question of the conversation shown.
-    Always(u32, usize),
-    /// A gesture on the rooms.
-    Room(alpaa_engine::rooms::gesture::Gesture),
-    /// A work list shown in its panel, or a new one (None).
-    Worklist(Option<String>),
-    /// A gesture on a work list: run, pause, export, import.
-    WorklistDo(WorklistDo),
-    /// An action, run as its shortcut would once the palette is gone.
-    Run(Box<dyn Action>),
-    /// A message found: its conversation opens on it, the words looked for shown there.
-    Found {
-        id: String,
-        index: u64,
-        words: String,
-    },
-}
 
 impl Palette {
     /// Row `k` is one of the entries offered first (under their title).
@@ -416,47 +333,8 @@ impl Palette {
         match self.rows.get(k) {
             Some(&Row::Entry(i)) => {
                 let Some(e) = self.entries.get(i) else { return };
-                cx.emit(match &e.does {
-                    Does::Run(a) => PaletteEvent::Run(a.boxed_clone()),
-                    Does::Theme(mode) => PaletteEvent::Theme(*mode),
-                    Does::TextScale(p) => PaletteEvent::TextScale(*p),
-                    Does::Language(choice) => PaletteEvent::Language(*choice),
-                    Does::Signature(choice) => PaletteEvent::Signature(choice.clone()),
-                    Does::Open(id) => PaletteEvent::Open(id.clone()),
-                    Does::OpenBeside(id) => PaletteEvent::OpenBeside(id.clone()),
-                    Does::Decide(id) => PaletteEvent::Decide(id.clone()),
-                    Does::Import => PaletteEvent::Import,
-                    Does::Change(change) => PaletteEvent::Change(*change),
-                    Does::Reveal(setting) => PaletteEvent::Reveal(*setting),
-                    Does::Server(preset) => PaletteEvent::Server(*preset),
-                    Does::Agent(preset) => PaletteEvent::Agent(preset),
-                    Does::Registry => PaletteEvent::Registry,
-                    // Owned: the event carries the connector it names.
-                    Does::Diagnose(id) => PaletteEvent::Diagnose(id.clone()),
-                    Does::Pick(pick) => PaletteEvent::Pick(pick.clone()),
-                    Does::Optimize(pick) => PaletteEvent::Optimize(pick.clone()),
-                    Does::OptimizeUndo => PaletteEvent::OptimizeUndo,
-                    Does::Speed(speed) => PaletteEvent::Speed(speed.clone()),
-                    Does::Profile(id) => PaletteEvent::Profile(id.clone()),
-                    Does::Preset(name) => PaletteEvent::Preset(name.clone()),
-                    Does::SavePreset => PaletteEvent::SavePreset,
-                    Does::StopWake(name) => PaletteEvent::StopWake(name.clone()),
-                    // Copied: the event carries the job past the palette.
-                    Does::JobOutput(job) => PaletteEvent::JobOutput(job.clone()),
-                    Does::StopJobs(job) => PaletteEvent::StopJobs(job.clone()),
-                    Does::Task(does) => PaletteEvent::Task(does.clone()),
-                    Does::Rotation(g) => PaletteEvent::Rotation(g.clone()),
-                    Does::Room(does) => PaletteEvent::Room(does.clone()),
-                    Does::Worklist(id) => PaletteEvent::Worklist(id.clone()),
-                    Does::WorklistDo(does) => PaletteEvent::WorklistDo(does.clone()),
-                    Does::Always(n, k) => PaletteEvent::Always(*n, *k),
-                    Does::Slash(cmd) => {
-                        let text = self.input.read(cx).text();
-                        let words = alpaa_engine::slash::in_palette(text).map_or("", |(_, w)| w);
-                        // Owned: the event carries the words past the palette.
-                        PaletteEvent::Slash(*cmd, words.to_string())
-                    }
-                });
+                let event = event::of(&e.does, self.input.read(cx).text());
+                cx.emit(event);
             }
             Some(&Row::Hit(h)) => {
                 let Some(hit) = self.hits.get(h) else { return };

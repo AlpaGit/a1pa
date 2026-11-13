@@ -73,6 +73,7 @@ impl<P: Port> App<P> {
             section: &|_| Some(true),
             project: &|_| true,
             pinned: &pinned,
+            more: &|_| true,
         };
         let rows = alpaa_engine::sections::rows(
             &placed,

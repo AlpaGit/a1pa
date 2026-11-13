@@ -40,6 +40,10 @@ tokio-util = "0.7"
 tracing = "0.1"
 
 [dev-dependencies]
+# The tests' folders, named for their process and swept once it ends (AGENTS.md §9): the
+# accounts and folders the tests name (`tempfile::named`), a crate of the tests alone
+# (crates/testdir), never of the connectors.
+tempfile = { package = "testdir", path = "../testdir" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "test-util"] }
 
 # Drives the CLI connectors against a fake CLI: the test binary runs itself in that role, so it

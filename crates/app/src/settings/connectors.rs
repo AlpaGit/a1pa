@@ -8,9 +8,7 @@ use alpaa_engine::config::ConnectorKind;
 use alpaa_engine::providers::{self, Action, ProviderId, provider_of, said};
 use alpaa_ui::{ActiveTheme, StyledExt, TextSize, space};
 
-use gpui::{
-    Context, Div, IntoElement, ParentElement, Styled, Window, canvas, div, prelude::FluentBuilder,
-};
+use gpui::{Context, Div, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder};
 
 use super::{ROW_FRAMES, Settings, servers};
 use crate::providers::{OnAction, OnToggle, RowParts, draw_row};
@@ -159,9 +157,11 @@ impl Settings {
         self.start_server(preset, window, cx);
     }
 
-    /// The row just opened is brought into view over the next frames, once measured.
+    /// The row just opened is brought into view over the next frames, once measured (in place
+    /// of a setting the palette brought).
     pub(super) fn reveal_row(&mut self) {
         self.open_bounds.set(None);
+        self.reveal_target = None;
         self.revealing_row = ROW_FRAMES;
     }
 
@@ -177,8 +177,14 @@ impl Settings {
         }
     }
 
-    /// The connectors section, as the page lays it out.
-    pub(super) fn render_connectors(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// The connectors section, as the page lays it out: the providers set up, as cards (none
+    /// while nothing is), then the others, quiet, under their groups' titles (the automatic
+    /// switch goes between the two).
+    pub(super) fn render_connectors(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Option<Div>, Div) {
         // Copied out of the model: the rows' details borrow the page's context below (the views
         // of a handful of connectors, once per frame).
         let views = self.model.read(cx).connectors.clone();
@@ -232,15 +238,8 @@ impl Settings {
                 cx,
             );
             // The open row measured as it is drawn, for the page to bring it into view.
-            let drawn = if open {
-                let cell = Rc::clone(&self.open_bounds);
-                drawn.relative().child(
-                    canvas(move |b, _, _| cell.set(Some(b)), |_, _, _, _| {})
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                )
+            let drawn = if open && self.reveal_target.is_none() {
+                super::rows::measured(drawn, &self.open_bounds)
             } else {
                 drawn
             };
@@ -261,9 +260,7 @@ impl Settings {
             }
             quiet = quiet.child(drawn);
         }
-        Self::untitled()
-            .when(any_set_up, |d| d.child(cards))
-            .child(quiet)
+        (any_set_up.then_some(cards), quiet)
     }
 
     /// A title over the providers not set up (`first`: the one over all of them), or over one of
@@ -271,7 +268,8 @@ impl Settings {
     fn group_title(title: &'static str, first: bool, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         div()
-            .pt(if first { space::S6 } else { space::S3 })
+            // The first opens its own group of the page, already apart from the one above.
+            .when(!first, |d| d.pt(space::S3))
             .px(space::S4)
             .text_scale(if first { TextSize::Sm } else { TextSize::Xs })
             .text_color(if first {

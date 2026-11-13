@@ -1,6 +1,6 @@
 //! How freely a conversation's coding agent acts (docs/CONNECTORS.md §6): the modes its agent
 //! offers, the one it works in, and the one Plan goes back to when the "+" menu turns it off
-//! (`alpaa_engine::plus::BeforePlan`).
+//! (`alpaa_engine::plus::plan::back`).
 
 use alpaa_core::Mode;
 use gpui::Context;
@@ -43,10 +43,10 @@ impl Model {
         let Some(id) = self.current.clone() else {
             return;
         };
-        let was = self.meta(&id).and_then(|m| m.mode);
-        self.before_plan.note(&id, was, mode);
-        // The list's copy follows at once: the picker shows it before the engine tells it.
+        // The list's copy follows at once, Plan's record with it: the picker shows it before the
+        // engine tells it.
         if let Some(m) = self.list.iter_mut().find(|m| m.id == id) {
+            m.plan = alpaa_engine::plus::plan::on_mode(m.plan, m.mode, mode);
             m.mode = mode;
         }
         self.engine.set_mode(&id, mode);
@@ -54,13 +54,19 @@ impl Model {
         cx.notify();
     }
 
-    /// The "+" menu's Plan: on, or off to the mode the conversation had before it.
+    /// The "+" menu's Plan: on, or off to the mode the conversation had before it (supervised
+    /// when it had none and the settings' mode is Plan: following them would stay in Plan).
     pub fn toggle_plan(&mut self, cx: &mut Context<Model>) {
         let Some(id) = self.current.as_deref() else {
             return;
         };
+        let settings = self.engine.config().default_mode;
         let mode = match self.mode_of(id).0 {
-            Mode::Plan => self.before_plan.back(id),
+            Mode::Plan => alpaa_engine::plus::plan::run_mode(
+                None,
+                self.meta(id).and_then(alpaa_engine::plus::plan::back),
+                settings,
+            ),
             _ => Some(Mode::Plan),
         };
         self.set_mode(mode, cx);
@@ -75,10 +81,19 @@ impl Model {
         }
     }
 
-    /// Carries out the plan of the conversation shown: the engine sets the mode before Plan and
-    /// sends the message, the user's; the draft stays as it is. The turn it opens shows as one
-    /// sent from here.
-    pub fn run_plan(&mut self, cx: &mut Context<Model>) {
+    /// The mode the plan of conversation `id` runs in when none is asked: the mode before Plan,
+    /// supervised when Plan is the settings'.
+    pub fn plan_runs_in(&self, id: &str) -> Mode {
+        let settings = self.engine.config().default_mode;
+        self.meta(id).map_or(Mode::Supervised, |m| {
+            alpaa_engine::plus::plan::runs_in(m, settings)
+        })
+    }
+
+    /// Carries out the plan of the conversation shown, in `mode` when one is asked (else the one
+    /// it runs in): the engine sets the mode and sends the message, the user's; the draft stays
+    /// as it is. The turn it opens shows as one sent from here.
+    pub fn run_plan(&mut self, mode: Option<Mode>, cx: &mut Context<Model>) {
         // Owned: the conversation outlives the borrow of `self`.
         let Some(id) = self.current.clone().filter(|id| self.plan_offered(id)) else {
             return;
@@ -91,7 +106,8 @@ impl Model {
         self.sent.insert(id.clone(), std::time::Instant::now());
         self.sent_here.insert(id.clone());
         self.seen.clear(&id);
-        self.engine.run_plan(&id);
+        self.engine
+            .run_plan(&id, alpaa_engine::plus::plan_run_message(), mode);
         cx.emit(Change::List);
         cx.notify();
     }

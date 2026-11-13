@@ -15,7 +15,7 @@ mod table;
 use crate::theme;
 use crate::wrap::{self, width};
 use links::Part;
-pub use links::{Links, SEP, plain_linked};
+pub use links::{Links, SEP, file_url, labeled_link, plain_linked};
 
 /// A reply's lines at `width` cells.
 pub fn render(text: &str, width: usize) -> Vec<Line<'static>> {

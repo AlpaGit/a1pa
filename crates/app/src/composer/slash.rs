@@ -5,11 +5,11 @@
 //! template goes as the user's message, expanded, on the model it asks for; a command of the
 //! conversation's CLI goes to it as typed (`Engine::command_next`); anything else goes as typed.
 
-use alpaa_engine::slash::{self, Cmd, Offered, Template, Typed};
+use alpaa_engine::slash::{self, Cmd, Offered, Typed};
 use alpaa_ui::{ActiveTheme, OneLine, Popover, StyledExt, TextSize, radius, size, space};
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder,
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::Composer;
@@ -29,16 +29,13 @@ pub(super) struct SlashState {
     sel: usize,
     /// The field's words when Escape put the list away: it stays away while they do.
     hidden: Option<String>,
-    /// The user's templates, read beside the UI thread when the list opens.
-    templates: Vec<Template>,
     /// The field held a command's first word at the last change: the list was open.
     open: bool,
     /// The field has the focus (as of the last frame): the list shows, and takes Escape, only
     /// then.
     pub(super) focused: bool,
-    /// The conversation the templates were read for.
+    /// The conversation the templates were last asked for (`Model::read_templates`).
     read_for: Option<String>,
-    _read: Option<Task<()>>,
 }
 
 impl Composer {
@@ -52,20 +49,16 @@ impl Composer {
         if self.slash.hidden.as_deref() == Some(field) {
             return None;
         }
-        slash::offered(field, &self.slash.templates, self.slash_cli(cx)).filter(|l| !l.is_empty())
+        let templates = self.model.read(cx).templates_of(self.templates_key());
+        slash::offered(field, templates, self.slash_cli(cx)).filter(|l| !l.is_empty())
     }
 
-    /// The commands of the shown conversation's CLI, as the list offers them.
+    /// The commands of the shown conversation's CLI, as the list offers them (`Model::slash_cli`).
     fn slash_cli<'a>(&self, cx: &'a App) -> slash::Cli<'a> {
-        let m = self.model.read(cx);
-        let Some(id) = self.draft_of.as_deref() else {
-            return slash::Cli::NONE;
-        };
-        let pick = self.current_pick(cx);
-        let view = pick.and_then(|p| m.connectors.iter().find(|c| c.config.id == p.connector));
-        // The folders it works in: its CLI announces the user's and the folders' commands there.
-        let folders = m.meta(id).map_or(&[][..], |meta| meta.folders.as_slice());
-        slash::Cli::of(view, m.smart_of(id).0, folders)
+        match self.draft_of.as_deref() {
+            Some(id) => self.model.read(cx).slash_cli(id),
+            None => slash::Cli::NONE,
+        }
     }
 
     /// The field typed: the list starts at its top; opened now (typed or pasted), the templates
@@ -84,24 +77,15 @@ impl Composer {
         self.slash.hidden = None;
         // Copied: the conversation the read is for.
         self.slash.read_for = self.draft_of.clone();
-        let m = self.model.read(cx);
-        // Copied: the read runs on another thread, the folders and the config's place with it.
-        let folders = self
-            .draft_of
-            .as_deref()
-            .and_then(|id| m.meta(id))
-            .map(|meta| meta.folders.clone())
-            .unwrap_or_default();
-        let config = m.engine.paths().config.clone();
-        let read = cx.background_spawn(async move { slash::templates::of(&config, &folders) });
-        self.slash._read = Some(cx.spawn(async move |this, cx| {
-            let templates = read.await;
-            this.update(cx, |this, cx| {
-                this.slash.templates = templates;
-                cx.notify();
-            })
-            .ok();
-        }));
+        // Owned: the key outlives the borrow of the field.
+        let key = self.templates_key().to_string();
+        self.model
+            .update(cx, |m, cx| m.read_templates(&key, true, cx));
+    }
+
+    /// The conversation whose templates the field reads ("" on the empty screen).
+    pub(super) fn templates_key(&self) -> &str {
+        self.draft_of.as_deref().unwrap_or("")
     }
 
     /// Escape while the list shows: it goes away while the field keeps its words. True: it did.
@@ -181,7 +165,8 @@ impl Composer {
         if self.editing.is_some() {
             return Some(text);
         }
-        let (cmd, words) = match slash::typed(&text, &self.slash.templates) {
+        let templates = self.model.read(cx).templates_of(self.templates_key());
+        let (cmd, words) = match slash::typed(&text, templates) {
             Typed::Run(cmd, words) => (cmd, words.to_string()),
             Typed::Template { text, model } => {
                 if let Some(model) = model {

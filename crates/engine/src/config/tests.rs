@@ -25,6 +25,8 @@ fn round_trips_through_toml() {
         resume_turns: Some(false),
         review: Some(false),
         notifications: Some(false),
+        long_cache: Some(true),
+        tidy_copies: Some(true),
         auto_answers: Some(true),
         handoff: Some(20_000),
         rules: "I am Alpa.".into(),
@@ -57,7 +59,7 @@ fn round_trips_through_toml() {
         hidden_entries: vec!["phone".into()],
         text_scale: Some(110),
         put_away_days: Some(3),
-        list_grouping: Some(crate::sections::Grouping::Flat),
+        list_grouping: Some(crate::sections::Grouping::Status),
         thread_view: Some(crate::fold::ThreadView::Turns),
         commit_model: Some(Pick {
             connector: "a".into(),
@@ -77,6 +79,7 @@ fn round_trips_through_toml() {
             effort: None,
             speed: None,
         }),
+        image_order: vec!["a".into()],
         skills: BTreeMap::from([(
             "rust".to_string(),
             crate::skills::Setting::Known(crate::skills::Mode::Off),
@@ -102,6 +105,16 @@ fn round_trips_through_toml() {
             speed: Some("fast".into()),
             mode: Some(alpaa_core::Mode::Plan),
             when: "a diff".into(),
+            more: toml::Table::new(),
+        }],
+        agents: vec![crate::ready::Changed {
+            name: "reviewer".into(),
+            connector: Some("c".into()),
+            model: Some("m".into()),
+            effort: Some("high".into()),
+            mode: Some(alpaa_core::Mode::Plan),
+            when: Some("a diff".into()),
+            hidden: true,
             more: toml::Table::new(),
         }],
         mcp: "[docs]\ncommand = \"npx\"\nargs = [\"-y\", \"docs-mcp\"]\n[web]\noff = true\n"
@@ -151,6 +164,41 @@ name = "?"
     let none = dir.path().join("none.toml");
     assert_eq!(Config::load(&none), Config::default());
     assert!(!dir.path().join("none.toml.bad").exists());
+}
+
+/// A file whose whole does not read keeps a preset's and an agent's line at a mode a newer
+/// version wrote, as the whole file would, with the rest of the line.
+#[test]
+fn a_salvaged_config_keeps_the_lines_at_a_newer_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let text = r#"theme = 42
+
+[[preset]]
+name = "Later"
+connector = "a"
+model = "m"
+mode = "review"
+
+[[agent]]
+name = "explorer"
+mode = "review"
+effort = "low"
+"#;
+    fs::write(&path, text).unwrap();
+    let c = Config::load(&path);
+    assert!(
+        dir.path().join("config.toml.bad").exists(),
+        "it was salvaged"
+    );
+    assert_eq!(c.presets.len(), 1);
+    assert_eq!(c.presets[0].mode, None);
+    assert_eq!(c.presets[0].more["mode"].as_str(), Some("review"));
+    assert_eq!(c.agents.len(), 1);
+    assert_eq!(c.agents[0].effort.as_deref(), Some("low"));
+    assert_eq!(c.agents[0].more["mode"].as_str(), Some("review"));
+    let written = String::from_utf8(c.to_bytes().unwrap()).unwrap();
+    assert_eq!(written.matches("mode = \"review\"").count(), 2, "{written}");
 }
 
 /// A file written by a newer version: what this one does not know survives a rewrite, in

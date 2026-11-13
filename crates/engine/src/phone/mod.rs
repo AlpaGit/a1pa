@@ -99,11 +99,12 @@ struct State {
 }
 
 /// A phone waiting for the user's answer (`Book::pending`): its name once it said it, and what
-/// tells its bridge the answer (dropped: refused).
+/// tells its bridge the answer (`Some(true)`: let in; `Some(false)`: refused, which the bridge
+/// tells the phone itself; dropped unanswered: a newer link of the same phone took the wait).
 struct Asking {
     phone: PublicKey,
     name: Option<String>,
-    answer: tokio::sync::watch::Sender<bool>,
+    answer: tokio::sync::watch::Sender<Option<bool>>,
 }
 
 /// How long a phone waits for the user's answer before it is refused, as if the code had run
@@ -243,10 +244,11 @@ fn welcome(inner: &Arc<Inner>, accepted: Accepted, way: Way) {
         let mut st = inner.phones.st.lock();
         if !inner.phones.book.knows(&phone) {
             drop(st);
-            let closer = channel.closer();
+            // The channel goes with the task: dropped here, it would end as a normal close before
+            // the refusal is in its queue.
             inner
                 .rt
-                .spawn(async move { closer.close(CloseReason::Refused).await });
+                .spawn(async move { channel.close(CloseReason::Refused).await });
             return;
         }
         // A copy for the bridge task, which outlives the lock (a port and a token).
@@ -267,7 +269,7 @@ fn welcome(inner: &Arc<Inner>, accepted: Accepted, way: Way) {
         });
         // Spent the code: it waits for the user's answer, the phone that waited before refused.
         let gate = (inner.phones.book.pending() == Some(phone)).then(|| {
-            let (answer, heard) = tokio::sync::watch::channel(false);
+            let (answer, heard) = tokio::sync::watch::channel(None);
             let before = st.asking.replace(Asking {
                 phone,
                 name: None,
@@ -278,31 +280,25 @@ fn welcome(inner: &Arc<Inner>, accepted: Accepted, way: Way) {
         let routes = told(inner, &st);
         (id, stale, door, routes, gate)
     };
-    let (gate, gone) = match gate {
-        Some((before, heard)) => {
-            // Another phone that waited gives way: its link is told it was refused.
-            let gone = before.filter(|b| b.phone != phone).map(|b| b.phone);
-            let weak = Arc::downgrade(inner);
-            inner.rt.spawn(async move {
-                tokio::time::sleep(ASK_WAIT).await;
-                if let Some(inner) = weak.upgrade() {
-                    answer(&inner, &phone, false);
-                }
-            });
-            (
-                Some(bridge::Gate {
-                    inner: Arc::downgrade(inner),
-                    phone,
-                    heard,
-                }),
-                gone,
-            )
+    let gate = gate.map(|(before, heard)| {
+        // Another phone that waited gives way: its bridge tells it it was refused. An older link
+        // of this same phone just goes, with the stale links.
+        if let Some(before) = before.filter(|b| b.phone != phone) {
+            let _ = before.answer.send(Some(false));
         }
-        None => (None, None),
-    };
-    if let Some(gone) = gone {
-        refuse_links(inner, &gone);
-    }
+        let weak = Arc::downgrade(inner);
+        inner.rt.spawn(async move {
+            tokio::time::sleep(ASK_WAIT).await;
+            if let Some(inner) = weak.upgrade() {
+                answer(&inner, &phone, false);
+            }
+        });
+        bridge::Gate {
+            inner: Arc::downgrade(inner),
+            phone,
+            heard,
+        }
+    });
     close_links(inner, stale, CloseReason::Normal);
     emit(inner);
     let weak = Arc::downgrade(inner);
@@ -375,6 +371,8 @@ fn told(inner: &Inner, st: &State) -> Routes {
                         })
                         .collect(),
                     effort: o.default_effort(id).map(str::to_string),
+                    // Owned: the line travels to the phone (one short word).
+                    recall: o.recalls_from(id).map(str::to_string),
                 })
                 .collect();
             (c.id.clone(), list)
@@ -397,13 +395,14 @@ fn told(inner: &Inner, st: &State) -> Routes {
 /// code shown, spent, is followed by a new one while it is shown.
 pub(super) fn answer(inner: &Arc<Inner>, phone: &PublicKey, accept: bool) {
     let ph = &inner.phones;
-    let asking = {
+    let (asking, accepted) = {
         let mut st = ph.st.lock();
-        if st.asking.as_ref().is_none_or(|a| a.phone != *phone) {
+        let Some(asking) = st.asking.take_if(|a| a.phone == *phone) else {
             return;
-        }
-        let asking = st.asking.take();
-        if accept && ph.book.accept(phone) {
+        };
+        // The book has the last word: a wait it let run out is a refusal, click or not.
+        let accepted = accept && ph.book.accept(phone);
+        if accepted {
             if st.pairing {
                 st.paired_now = Some(*phone);
             }
@@ -414,15 +413,11 @@ pub(super) fn answer(inner: &Arc<Inner>, phone: &PublicKey, accept: bool) {
             ph.book.issue();
             st.code_on_relay = None;
         }
-        asking
+        (asking, accepted)
     };
-    match asking {
-        Some(a) if accept => {
-            let _ = a.answer.send(true);
-        }
-        // Dropped unanswered: the bridge lets the phone go, told it was refused here.
-        _ => refuse_links(inner, phone),
-    }
+    // Its bridge lets it in, or tells it it was refused and only then lets the channel go: one
+    // task does both, so the refusal is what the phone hears last, however busy the machine.
+    let _ = asking.answer.send(Some(accepted));
     let task = Arc::clone(inner);
     inner.rt.spawn(async move {
         // Written off the runtime's workers, then the routes follow (a first phone keeps the
@@ -437,7 +432,7 @@ pub(super) fn answer(inner: &Arc<Inner>, phone: &PublicKey, accept: bool) {
 /// A phone waiting for the user's answer that never connected, for a demo's captures only
 /// (`demo::seed`): its card shows; answered, it goes.
 pub(crate) fn pretend_asking(inner: &Inner, name: String) {
-    let (answer, _) = tokio::sync::watch::channel(false);
+    let (answer, _) = tokio::sync::watch::channel(None);
     inner.phones.st.lock().asking = Some(Asking {
         phone: PublicKey::from_bytes([7; 32]),
         name: Some(name),
@@ -473,20 +468,6 @@ pub(super) fn named(inner: &Inner, phone: &PublicKey, name: String) {
         }
     }
     emit(inner);
-}
-
-/// Closes a phone's links, told inside the channel that it was refused.
-fn refuse_links(inner: &Inner, phone: &PublicKey) {
-    let links = {
-        let mut st = inner.phones.st.lock();
-        // Split in two short lists, once per refusal.
-        let (gone, kept) = std::mem::take(&mut st.links)
-            .into_iter()
-            .partition(|l| l.phone == *phone);
-        st.links = kept;
-        gone
-    };
-    close_links(inner, links, CloseReason::Refused);
 }
 
 fn close_links(inner: &Inner, links: Vec<LinkEntry>, reason: CloseReason) {

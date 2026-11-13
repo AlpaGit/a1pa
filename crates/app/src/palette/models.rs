@@ -212,13 +212,16 @@ fn add_presets(entries: &mut Vec<Entry>, model: &Model) {
         use alpaa_engine::jobs::said;
         for j in &t.jobs {
             let what = alpaa_engine::words::plain(&j.what);
-            // Owned: each entry keeps the job it acts on, and its words.
-            entries.push(entry(
-                IconName::FileText,
-                said::entry_output().replace("{what}", &what),
-                None,
-                Does::JobOutput(j.id.clone()),
-            ));
+            // Owned: each entry keeps the job it acts on, and its words. A subagent's work shows
+            // in its thread, not as an output: only its stop.
+            if j.agent.is_none() {
+                entries.push(entry(
+                    IconName::FileText,
+                    said::entry_output().replace("{what}", &what),
+                    None,
+                    Does::JobOutput(j.id.clone()),
+                ));
+            }
             entries.push(entry(
                 IconName::X,
                 said::entry_stop().replace("{what}", &what),
@@ -232,6 +235,39 @@ fn add_presets(entries: &mut Vec<Entry>, model: &Model) {
                 said::entry_stop_all().to_string(),
                 None,
                 Does::StopJobs(None),
+            ));
+        }
+    }
+    // The project's scripts: each run or stopped, and its output shown (`scripts`).
+    if let Some(Ok(listed)) = model.scripts_shown() {
+        use super::entries::ScriptDoes;
+        use alpaa_engine::scripts::said;
+        for s in &listed.scripts {
+            let running = model.script_run(&s.name).is_some_and(|r| r.state.running());
+            // Owned: each entry keeps the script it acts on, and its words.
+            let (icon, words, does) = match running {
+                true => (
+                    IconName::Stop,
+                    said::stop_named(),
+                    ScriptDoes::Stop(s.name.clone()),
+                ),
+                false => (
+                    IconName::Play,
+                    said::start_named(),
+                    ScriptDoes::Start(s.name.clone()),
+                ),
+            };
+            entries.push(entry(
+                icon,
+                words.replace("{name}", &s.name),
+                None,
+                Does::Script(does),
+            ));
+            entries.push(entry(
+                IconName::FileText,
+                said::output_named().replace("{name}", &s.name),
+                None,
+                Does::Script(ScriptDoes::Output(s.name.clone())),
             ));
         }
     }

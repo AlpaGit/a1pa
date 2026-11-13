@@ -78,6 +78,8 @@ impl Model {
                 self.list_rev += 1;
                 cx.emit(Change::List);
             }
+            EngineEvent::Worked(found) => self.worked(found, cx),
+            EngineEvent::RulesJudged => self.look_instructions(cx),
             EngineEvent::Opened { id, count } => {
                 let t = self.threads.entry(id.clone()).or_default();
                 // Open again once another process let it go: what it wrote meanwhile is at the
@@ -89,6 +91,7 @@ impl Model {
                 if let Some((from, to)) = t.opened(count) {
                     self.engine.load(&id, from, to);
                 }
+                self.read_cli_agents(&id, cx);
                 cx.emit(Change::Thread(id));
             }
             EngineEvent::Unopened { id } => {
@@ -160,6 +163,8 @@ impl Model {
                     t.streaming.clear();
                     t.thinking.clear();
                     t.stream_gen += 1;
+                    // The agent's list is the turn's.
+                    t.todos.clear();
                     // Still named by its first line: a quick model gives it a short title.
                     self.engine.title_after_turn(&id);
                 }
@@ -260,13 +265,23 @@ impl Model {
                     .count
                     .and_then(|n| n.checked_sub(1))
                     .map(|i| (i, t.roots.get(&i).map(|r| r.kind)));
+                let waited = t.asks.waits();
                 t.asks.asked(approval, typing, last);
+                // Once it showed long enough without a keystroke, a message the user sends
+                // answers it: the composer's main button says so then, without a key typed to
+                // redraw it.
+                // Copied: the timer names the conversation it redraws.
+                redraw_when_cards_take(id.clone(), super::asks::MESSAGE_GUARD, cx);
                 // Copied: the event names it, the thread's change too.
                 cx.emit(Change::CallBack {
                     id: id.clone(),
                     moment: alpaa_engine::notify::Moment::Asks,
                 });
                 cx.emit(Change::Thread(id));
+                // Waiting on the user now: the list's sections and counts say it at once.
+                if !waited {
+                    cx.emit(Change::List);
+                }
             }
             EngineEvent::Approved {
                 id,
@@ -274,8 +289,14 @@ impl Model {
                 decision,
             } => {
                 let t = self.threads.entry(id.clone()).or_default();
+                let waited = t.asks.waits();
                 t.asks.resolved(&approval, decision);
+                let waits = t.asks.waits();
                 cx.emit(Change::Thread(id));
+                // Nothing waits on the user any more: the list's counts say it at once.
+                if waited != waits {
+                    cx.emit(Change::List);
+                }
             }
             // Slower than asked: said under the composer; as asked, that line goes.
             EngineEvent::SpeedRan {
@@ -296,6 +317,15 @@ impl Model {
                 self.threads.entry(id.clone()).or_default().jobs = jobs;
                 cx.emit(Change::Thread(id));
             }
+            EngineEvent::CliAgent { id, agent } => self.cli_agent_row(id, agent, cx),
+            EngineEvent::CliAgentEntry { id, call, n, entry } => {
+                self.cli_agent_entry(id, call, n, entry, cx)
+            }
+            EngineEvent::Todos { id, todos } => {
+                self.threads.entry(id.clone()).or_default().todos = todos;
+                // Drawn in the live row: no row to make again.
+                cx.emit(Change::Stream(id));
+            }
             EngineEvent::RanIn { id, mode } => {
                 let t = self.threads.entry(id.clone()).or_default();
                 let after = t.count.and_then(|n| n.checked_sub(1));
@@ -306,9 +336,44 @@ impl Model {
                 let change = self.git_update(folder, update);
                 cx.emit(change);
             }
-            // TEMP: a fresh start's brief, shown in its preview (item 56 of the list of reprises;
-            // waits for: the approved questions the coordinator queued before it).
-            EngineEvent::Brief { .. } => {}
+            EngineEvent::Scripts(runs) => self.scripts_ran(runs, cx),
+            EngineEvent::Unfinished(marks) => self.unfinished_found(marks, cx),
+            EngineEvent::CopyAside { ids, aside } => {
+                // A copy's work nobody asked for (Undo, the start): said under each composer of
+                // the copy, as a setup asked here says its failures.
+                let line = alpaa_engine::copies::said::aside_line(&aside);
+                for id in ids {
+                    // Copied: each conversation's line (a short one, a few conversations).
+                    self.copy_said.insert(id, line.clone());
+                }
+                cx.notify();
+            }
+            EngineEvent::Synced { ids, said } => {
+                // A sync nobody asked for: said under each composer of the repository, as a
+                // copy's work is; a plain push says nothing, and takes the line before away.
+                if said.worth_a_line() {
+                    let line = alpaa_engine::git_sync::said::line(&said);
+                    for id in ids {
+                        // Copied: each conversation's line (a short one, a few conversations).
+                        self.sync_said.insert(id, line.clone());
+                    }
+                } else {
+                    for id in &ids {
+                        self.sync_said.remove(id);
+                    }
+                }
+                cx.notify();
+            }
+            EngineEvent::Brief { id, update } => {
+                // A brief this window never asked for (another front end's) is kept too: its
+                // dialog opened here shows it as it comes. The map keeps its key; the change
+                // names the conversation.
+                self.briefs
+                    .entry(id.clone())
+                    .or_insert_with(|| alpaa_engine::fresh::Brief::asked(None))
+                    .apply(update);
+                cx.emit(Change::Brief(id));
+            }
             EngineEvent::Side { id, update } => {
                 // The map keeps its key; the change names the conversation.
                 self.sides.entry(id.clone()).or_default().apply(update);
@@ -329,4 +394,21 @@ impl Model {
         }
         cx.notify();
     }
+}
+
+/// Conversation `id` redrawn once one of its cards takes the user's message (`Asks::takes_in`),
+/// `after` from now and again while they type: the composer's main button then says it answers.
+fn redraw_when_cards_take(id: String, after: std::time::Duration, cx: &mut Context<Model>) {
+    cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(after).await;
+        let _ = this.update(cx, |m, cx| {
+            let typed_at = m.typed_at;
+            match m.threads.get(&id).and_then(|t| t.asks.takes_in(typed_at)) {
+                // Still typed in the last 1.5 s: looked at again once that is over.
+                Some(left) => redraw_when_cards_take(id, left, cx),
+                None => cx.emit(Change::Thread(id)),
+            }
+        });
+    })
+    .detach();
 }

@@ -67,6 +67,8 @@ fn the_instructions_are_offered_started_and_put_back() {
                     ],
                     kept: false,
                     growing: None,
+                    settled: Vec::new(),
+                    rules: Vec::new(),
                 },
             });
             type_text(&mut a, &action[..8]);
@@ -117,13 +119,19 @@ fn the_instructions_are_offered_started_and_put_back() {
 /// own conversation (its files kept) offers nothing.
 #[test]
 fn a_large_or_growing_file_offers_the_action_in_the_status_line() {
-    for (l, palette, grows) in [
+    for (l, palette, grows, grown) in [
         (
             Lang::Fr,
             "Ctrl+K pour l'optimiser",
             "AGENTS.md grossit vite",
+            "AGENTS.md a regrossi",
         ),
-        (Lang::En, "Ctrl+K to optimize it", "AGENTS.md grows fast"),
+        (
+            Lang::En,
+            "Ctrl+K to optimize it",
+            "AGENTS.md grows fast",
+            "AGENTS.md grew again",
+        ),
     ] {
         in_lang(l, || {
             let mut a = coding(Mode::Full);
@@ -137,6 +145,8 @@ fn a_large_or_growing_file_offers_the_action_in_the_status_line() {
                 agents: vec![agent("claude", "Opus 5.5 Claude perso")],
                 kept: false,
                 growing: None,
+                settled: Vec::new(),
+                rules: Vec::new(),
             };
             a.handle(Msg::Instructions {
                 id: "a".into(),
@@ -154,6 +164,16 @@ fn a_large_or_growing_file_offers_the_action_in_the_status_line() {
             let (lines, _) = draw(&mut a, 80, 24);
             show(&format!("{l:?} 80x24 optimize-growing"), &lines);
             assert!(has(&lines, grows));
+            // Optimized before: offered by its growth since, and said so.
+            found.settled = vec![file(0).path()];
+            a.handle(Msg::Instructions {
+                id: "a".into(),
+                found: found.clone(),
+            });
+            let (lines, _) = draw(&mut a, 120, 40);
+            show(&format!("{l:?} 120x40 optimize-grown"), &lines);
+            assert!(has(&lines, grown), "{lines:#?}");
+            found.settled.clear();
             found.kept = true;
             a.handle(Msg::Instructions {
                 id: "a".into(),

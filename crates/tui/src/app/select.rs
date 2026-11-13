@@ -130,6 +130,10 @@ impl<P: Port> App<P> {
 
     /// The last reply of the conversation shown, as written (its Markdown), to the clipboard.
     pub(super) fn copy_last_reply(&mut self) {
+        // Under a window, the conversation's last reply is past it: copied once the end is back.
+        if self.after_the_end(super::window::AfterEnd::Copy) {
+            return;
+        }
         let last = self.thread().and_then(|t| {
             t.items.iter().rev().find_map(|i| match i {
                 // Copied: the text leaves for the clipboard.

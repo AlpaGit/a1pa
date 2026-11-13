@@ -26,8 +26,13 @@ pub enum Act {
     Search(String),
     /// Looks something up on the web (a query, a page).
     Web(String),
+    /// Has a1pa make an image (its description, `image_gen`).
+    Image(String),
     /// Opens the conversation's memory (`zoom`, `date`).
     Memory,
+    /// Keeps the agent's own task list (Claude Code's `TaskCreate`, `TaskUpdate`, `TodoWrite`):
+    /// its card shows it (`todos`), the steps line says it once.
+    List,
     /// Hands a task to a subagent.
     Agent(String),
     /// Starts another conversation on a task (its title), or writes to one (the words), or
@@ -58,8 +63,16 @@ pub fn act(call: &str) -> Act {
         "Bash" | "PowerShell" | "commandExecution" => Act::Command(field("command")),
         "Grep" | "Glob" => Act::Search(field("pattern")),
         "WebSearch" | "webSearch" => Act::Web(field("query")),
+        // The provider's own: a search names its query, a page it opened its address.
+        "web_search" => Act::Web(
+            Some(field("query"))
+                .filter(|q| !q.is_empty())
+                .unwrap_or_else(|| field("url")),
+        ),
         "WebFetch" => Act::Web(field("url")),
+        crate::image_gen::TOOL => Act::Image(field("prompt")),
         "Task" | "Agent" => Act::Agent(field("description")),
+        "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "TodoWrite" => Act::List,
         // Each file of the patch, as Codex lists them; a patch cut into pages names its files
         // in its head, each a `"path"` before its diff.
         "fileChange" => Act::Change(match &json {
@@ -203,6 +216,11 @@ pub struct Activity {
     pub commands: usize,
     pub searches: usize,
     pub web: usize,
+    /// Images made (`image_gen`), and their ids in the files' store: the chat shows them.
+    pub images: usize,
+    pub made: Vec<crate::image_gen::Image>,
+    /// Images asked for and not made (their result names none: an `error:`).
+    pub unmade: usize,
     pub memory: usize,
     pub agents: usize,
     /// Conversations started, and messages written to others (`subchats`).
@@ -211,8 +229,12 @@ pub struct Activity {
     /// Posts in the conversation's room (`rooms`).
     pub posted: usize,
     pub other: usize,
+    /// Calls that kept the agent's task list.
+    pub lists: usize,
     /// Changes refused or failed (their result an `error:`): they changed no file.
     pub refused: usize,
+    /// Commands the user declined: they never ran.
+    pub not_run: usize,
     /// The calls whose result has not come yet, the oldest first (a CLI may call several at
     /// once, and their results come in that order).
     pending: VecDeque<Act>,
@@ -234,6 +256,13 @@ impl Activity {
             self.refused += 1;
             return;
         }
+        // A command the user declined (by its button, or by a message) never ran.
+        if matches!(done, Act::Command(_))
+            && (crate::changes::declined(text) || crate::changes::answered(text))
+        {
+            self.not_run += 1;
+            return;
+        }
         let note = |set: &mut Vec<String>, path: String| {
             if !set.contains(&path) {
                 set.push(path);
@@ -245,7 +274,17 @@ impl Activity {
             Act::Command(_) => self.commands += 1,
             Act::Search(_) => self.searches += 1,
             Act::Web(_) => self.web += 1,
+            Act::Image(_) => {
+                let made = crate::image_gen::made_in(text);
+                if made.is_empty() {
+                    self.unmade += 1;
+                } else {
+                    self.images += 1;
+                    self.made.extend(made);
+                }
+            }
             Act::Memory => self.memory += 1,
+            Act::List => self.lists += 1,
             Act::Agent(_) => self.agents += 1,
             Act::Chat(Chats::Start, _) => self.started += 1,
             Act::Chat(Chats::Write, _) => self.wrote += 1,
@@ -275,12 +314,16 @@ impl Activity {
             && self.commands
                 + self.searches
                 + self.web
+                + self.images
+                + self.unmade
                 + self.agents
                 + self.started
                 + self.wrote
                 + self.posted
                 + self.other
+                + self.lists
                 + self.refused
+                + self.not_run
                 == 0
     }
 }
@@ -322,6 +365,8 @@ mod tests {
             (r#"Grep {"pattern":"fn main"}"#, true),
             (r#"zoom {"id":3}"#, true),
             (r#"mcp__docs__lookup {"q":"x"}"#, true),
+            (r#"TaskCreate {"subject":"Fix it"}"#, true),
+            (r#"TaskUpdate {"taskId":"1","status":"completed"}"#, true),
             (r#"Bash {"command":"cargo build"}"#, false),
         ]);
         assert_eq!(
@@ -331,6 +376,7 @@ mod tests {
         );
         assert_eq!(a.commands, 2, "the command still running is not done");
         assert_eq!((a.searches, a.memory, a.other), (1, 1, 1));
+        assert_eq!(a.lists, 2, "the task list kept, never another tool");
         assert_eq!(a.running(), 1);
         assert!(!a.only_memory());
     }
@@ -383,6 +429,14 @@ mod tests {
         a.call(r#"Edit {"file_path":"a.rs","old_string":"x","new_string":"y"}"#);
         a.result("error: User declined tool execution.");
         assert_eq!(a.files_changed(), 0);
+        // A command declined by a message never ran: never counted as one that did.
+        a.call(r#"Bash {"command":"git tag v1"}"#);
+        a.result(&format!("error: {}", alpaa_core::ANSWERED));
+        assert_eq!((a.commands, a.not_run), (0, 1));
+        // An image that could not be made is never counted as one made.
+        a.call(r#"generate_image {"prompt":"a logo"}"#);
+        a.result("error: no image model is available right now (k: down).");
+        assert_eq!((a.images, a.unmade, a.made.len()), (0, 1, 0));
         let cut = r#"fileChange {"changes":[{"path":"a.rs","kind":{"type":"update"},"diff":"@@ x"},{"path":"b.rs","kind":{"type":"add"},"diff":"long"#;
         assert_eq!(act(cut), Act::Change(vec!["a.rs".into(), "b.rs".into()]));
     }

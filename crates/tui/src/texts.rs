@@ -7,6 +7,7 @@ use alpaa_engine::lang::{self, Lang};
 mod instance;
 mod lists;
 mod models;
+mod settings;
 /// Dictation's line, the same in every interface.
 pub use alpaa_engine::dictation::said::*;
 /// The editor's selection, the same in every interface.
@@ -16,6 +17,7 @@ pub use alpaa_engine::sections::said::*;
 pub use instance::*;
 pub use lists::*;
 pub use models::*;
+pub use settings::*;
 
 alpaa_engine::texts! {
     untitled { fr: "Nouvelle conversation", en: "New conversation" }
@@ -71,12 +73,83 @@ alpaa_engine::texts! {
     help_attach { fr: "joindre l'image du presse-papiers", en: "attach the clipboard's image" }
     help_editor { fr: "joindre la sélection de l'éditeur", en: "attach the editor's selection" }
     help_detach { fr: "retirer le dernier fichier joint (champ vide)", en: "remove the last attached file (empty field)" }
+    /// The terminal's tab (`tab`): its title, and a notification of the terminal (what happened,
+    /// then the conversation).
+
+    tab_title { fr: "a1pa : {title}", en: "a1pa: {title}" }
+    tab_call { fr: "{said} ({title})", en: "{said} ({title})" }
+    /// The draft written in the user's own editor (Alt+E, `own_editor`): the action, its key's
+    /// line (F1), the line left on the terminal while it is open, a file left open there, and
+    /// why nothing came back.
+    own_editor_action { fr: "Écrire le brouillon dans ton éditeur", en: "Write the draft in your editor" }
+    help_own_editor { fr: "écrire le brouillon dans ton éditeur", en: "write the draft in your editor" }
+    own_editor_waiting { fr: "a1pa attend que ton éditeur se ferme…", en: "a1pa waits for your editor to close…" }
+    own_editor_open {
+        fr: "Le brouillon est ouvert dans ton éditeur : Alt+E reprend son texte une fois enregistré.",
+        en: "The draft is open in your editor: Alt+E takes its text back once saved.",
+    }
+    own_editor_failed_wrote {
+        fr: "Ton éditeur s'est fermé sur un échec : son texte est dans le champ, l'ancien brouillon dans l'historique (Ctrl+R).",
+        en: "Your editor closed on a failure: its text is in the field, the former draft in the history (Ctrl+R).",
+    }
+    own_editor_unwritten {
+        fr: "Le brouillon n'a pas pu être écrit pour ton éditeur : {why}",
+        en: "The draft could not be written for your editor: {why}",
+    }
+    own_editor_unstarted {
+        fr: "Ton éditeur n'a pas démarré ({program}) : {why}. VISUAL ou EDITOR en choisit un autre.",
+        en: "Your editor did not start ({program}): {why}. VISUAL or EDITOR picks another.",
+    }
+    own_editor_failed {
+        fr: "Ton éditeur s'est fermé sur un échec : le brouillon reste tel quel.",
+        en: "Your editor closed on a failure: the draft stays as it was.",
+    }
+    own_editor_unread {
+        fr: "Le texte de ton éditeur n'a pas pu être relu : {why}",
+        en: "Your editor's text could not be read back: {why}",
+    }
+    own_editor_unknown {
+        fr: "Le texte de ton éditeur n'est pas en UTF-8 : il reste dans {path}",
+        en: "Your editor's text is not UTF-8: it stays in {path}",
+    }
     settling { fr: "Mémoire…", en: "Memory…" }
     running { fr: "Réponse en cours", en: "Answering" }
     /// The coding agent waits for an approval.
     waiting_you { fr: "L'agent attend ta réponse", en: "The agent waits for your answer" }
     /// What Escape does while a reply is written (after the key).
     stop { fr: "arrêter", en: "stop" }
+    /// The keys of a fresh start's brief (`fresh`), after each key.
+    key_shift_enter { fr: "Maj+Entrée", en: "Shift+Enter" }
+    fresh_start_key { fr: "commencer", en: "start" }
+    /// The keys of the messages to go to, and of the edit of one (`goto`).
+    goto_go_key { fr: "aller", en: "go" }
+    goto_copy_key { fr: "copier", en: "copy" }
+    goto_edit_key { fr: "modifier", en: "edit" }
+    edit_title { fr: "Modifier le message", en: "Edit the message" }
+    edit_send_key { fr: "envoyer dans une branche", en: "send on a branch" }
+    edit_hint {
+        fr: "L'envoi crée une branche à partir de ce message ; l'original reste tel quel.",
+        en: "Sending makes a branch from this message; the original stays as it is.",
+    }
+    edit_sending { fr: "Envoi dans une branche…", en: "Sending on a branch…" }
+    edit_refused {
+        fr: "Aucune branche n'a été faite : cette conversation n'en prend pas.",
+        en: "No branch was made: this conversation takes none.",
+    }
+    edit_missed {
+        fr: "Aucune branche n'est venue : a1pa change d'hôte. Entrée la redemande.",
+        en: "No branch came: a1pa is changing hosts. Enter asks again.",
+    }
+    new_line { fr: "nouvelle ligne", en: "new line" }
+    fresh_again_key { fr: "réécrire", en: "write again" }
+    mcp_off_key { fr: "couper", en: "turn off" }
+    mcp_on_key { fr: "activer", en: "turn on" }
+    script_run_key { fr: "lancer", en: "run" }
+    script_stop_key { fr: "arrêter", en: "stop" }
+    fresh_not_made { fr: "La nouvelle conversation n'est pas encore venue : Entrée la redemande.", en: "The new conversation has not come yet: Enter asks for it again." }
+    fresh_starting { fr: "Ouverture de la nouvelle conversation…", en: "Opening the new conversation…" }
+    close { fr: "fermer", en: "close" }
+    scroll { fr: "défiler", en: "scroll" }
     retrying {
         fr: "Le service ne répond pas, nouvel essai automatique…",
         en: "The service is not answering, trying again on its own…",
@@ -99,6 +172,9 @@ alpaa_engine::texts! {
     work_kind { fr: "Rapport", en: "Report" }
     switched { fr: "Passé de {from} à {to} : {why}", en: "Moved from {from} to {to}: {why}" }
     jump_to_bottom { fr: "Aller en bas (Ctrl+Fin)", en: "Jump to bottom (Ctrl+End)" }
+    /// Under a window around a far message, the messages that follow it, not loaded.
+    newer_one { fr: "Un message plus récent en dessous", en: "One newer message below" }
+    newer_many { fr: "{n} messages plus récents en dessous", en: "{n} newer messages below" }
     failure_auth { fr: "Ce compte n'est plus connecté.", en: "This account is no longer signed in." }
     failure_limit {
         fr: "Ce compte a atteint sa limite d'usage.",
@@ -161,6 +237,8 @@ alpaa_engine::texts! {
     key_shift_arrows { fr: "Maj+↑↓", en: "Shift+↑↓" }
     key_left_right { fr: "← →", en: "← →" }
     hint_confirm { fr: "valider", en: "confirm" }
+    /// A form of several fields: the key that goes to the next one.
+    hint_next_field { fr: "champ suivant", en: "next field" }
     /// An approval waits while the composer holds text: the key that reaches it.
     hint_answer { fr: "répondre", en: "answer" }
     key_esc { fr: "Échap", en: "Esc" }
@@ -185,6 +263,10 @@ alpaa_engine::texts! {
     action_unfold_steps { fr: "Déplier les étapes", en: "Unfold the steps" }
     action_fold_steps { fr: "Replier les étapes", en: "Fold the steps" }
     help_unfold { fr: "déplier ou replier les étapes des tours", en: "unfold or fold the turns' steps" }
+    help_recall {
+        fr: "reconnecter un compte quand une carte le demande, sinon l'historique des messages",
+        en: "reconnect an account when a card asks, else the history of the messages",
+    }
     action_copy_reply { fr: "Copier la dernière réponse", en: "Copy the last reply" }
     action_open_links { fr: "Ouvrir un lien", en: "Open a link" }
     links_title { fr: "Liens", en: "Links" }
@@ -256,11 +338,31 @@ alpaa_engine::texts! {
         fr: "{n} messages plus anciens ne sont pas écrits ici : le plein écran les montre.",
         en: "{n} earlier messages are not written here: the full screen shows them.",
     }
+    /// `--help`'s head: the terminal itself, before the commands (`command_line::help`).
+    help_screen {
+        fr: "a1pa dans un terminal, et depuis un shell.\n\nUsage : a1pa-tui [--inline | --full-screen] [--continue | --conversation <id>]\n      Ouvre a1pa dans ce terminal : --inline écrit dans son défilement, --continue ouvre la dernière conversation, --conversation celle-ci.",
+        en: "a1pa in a terminal, and from a shell.\n\nUsage: a1pa-tui [--inline | --full-screen] [--continue | --conversation <id>]\n      Opens a1pa in this terminal: --inline writes in its own scrollback, --continue opens the conversation used last, --conversation that one.",
+    }
     usage_line {
-        fr: "Utilisation : a1pa-tui [--inline | --full-screen]",
-        en: "Usage: a1pa-tui [--inline | --full-screen]",
+        fr: "Usage : a1pa-tui [--inline | --full-screen] [--continue | --conversation <id>]
+        a1pa-tui run | send | ls | wait | logs | stop (une commande, sans écran)",
+        en: "Usage: a1pa-tui [--inline | --full-screen] [--continue | --conversation <id>]
+       a1pa-tui run | send | ls | wait | logs | stop (a command, no screen)",
+    }
+    /// Said on quitting: the conversation shown, and the command that opens it again.
+    resume_line { fr: "{title}, reprendre : {command}", en: "{title}, resume: {command}" }
+    /// Under the field, when the launch options named a conversation the list does not hold.
+    no_such_conversation {
+        fr: "Aucune conversation n'a cet identifiant : {id}",
+        en: "No conversation has this id: {id}",
+    }
+    nothing_to_resume { fr: "Aucune conversation à reprendre.", en: "No conversation to resume." }
+    conversation_in_trash {
+        fr: "Cette conversation est dans la corbeille : {id}",
+        en: "This conversation is in the trash: {id}",
     }
     unknown_option { fr: "Option inconnue : {arg}", en: "Unknown option: {arg}" }
+    option_needs_id { fr: "L'option {arg} attend un identifiant", en: "Option {arg} needs an id" }
     /// Smart-Compact (docs/MEMORY.md §9 bis): the conversation shown's own choice, and the
     /// setting, from the palette; the same name in both languages.
     action_smart_off_here {
@@ -398,6 +500,14 @@ fn dollars_in(l: Lang, micros: u64) -> String {
     }
 }
 
+/// The messages past a window around a far message, said in a line. Allocated: the line's words.
+pub fn newer_below(n: u64) -> String {
+    match n {
+        1 => newer_one().to_string(),
+        n => newer_many().replace("{n}", &n.to_string()),
+    }
+}
+
 /// A wait, the way one says it: "3 min", "2 h 10", "4 j 6 h" (minutes rounded up: never
 /// "0 min" for a wait under a minute).
 pub fn duration(ms: i64) -> String {
@@ -482,6 +592,7 @@ mod tests {
             .chain(lists::ALL)
             .chain(models::ALL)
             .chain(instance::ALL)
+            .chain(settings::ALL)
         {
             assert!(!fr.trim().is_empty() && !en.trim().is_empty(), "{name}");
             assert_eq!(holes(fr), holes(en), "{name}: placeholders differ");

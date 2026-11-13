@@ -7,12 +7,15 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use alpaa_engine::activity::Activity;
+use alpaa_engine::activity::unfold::SOURCES_MOST;
 use alpaa_engine::lang::{self, Lang};
 use alpaa_ui::focus::focus_ring;
-use alpaa_ui::{ActiveTheme, Icon, IconName, IconSize, StyledExt, TextSize, radius, size, space};
+use alpaa_ui::{
+    ActiveTheme, Icon, IconName, IconSize, OneLine, StyledExt, TextSize, Theme, radius, size, space,
+};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, StyledImage, div, prelude::FluentBuilder,
 };
 
 use super::ThreadView;
@@ -22,7 +25,16 @@ use crate::strings as s;
 /// The lines of the steps unfolded, by their first message, with the last message, the turn's
 /// state and the language they were read in; inside the view (drawn from `&self`), on its thread
 /// alone.
-pub(super) type Lines = RefCell<HashMap<u64, (u64, bool, Lang, Rc<[SharedString]>)>>;
+pub(super) type Lines = RefCell<HashMap<u64, (u64, bool, Lang, Rc<[Shown]>)>>;
+
+/// One call unfolded, its texts made once for every frame that draws it: its line, the pages a
+/// web search read (title, host, address) and the count of the others.
+pub(super) struct Shown {
+    line: SharedString,
+    sources: Vec<(SharedString, SharedString, SharedString)>,
+    /// The count of the pages past the first few (`SOURCES_MOST`).
+    more: Option<SharedString>,
+}
 
 impl ThreadView {
     /// The folded line of the steps `first..=last`, and their calls when unfolded.
@@ -69,22 +81,37 @@ impl ThreadView {
             .child(div().min_w_0().child(s::activity_line(activity, live)))
             .when(ring, |d| d.child(focus_ring(radius::SM, cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_steps(first, cx)));
+        // The images its calls made show whether the steps are folded or not, as the agent's own.
+        let made = self.render_made(first, &activity.made, cx);
         if !open {
-            return div().flex().w_full().child(line).into_any_element();
+            return div()
+                .flex()
+                .flex_col()
+                .gap(space::S2)
+                .child(div().flex().w_full().child(line))
+                .children(made)
+                .into_any_element();
         }
         div()
             .flex()
             .flex_col()
             .gap(space::S1)
             .child(div().flex().w_full().child(line))
-            .children(self.step_lines(first, last, live, cx).iter().map(|text| {
+            .children(made)
+            .child({
+                let steps = self.step_lines(first, last, live, cx);
                 div()
-                    .pl(space::S6)
-                    .text_scale(TextSize::Sm)
-                    .text_color(theme.text_faint)
-                    // A share of the line read once.
-                    .child(text.clone())
-            }))
+                    .id(("steps-open", first))
+                    .flex()
+                    .flex_col()
+                    .gap(space::S1)
+                    .children(
+                        steps
+                            .iter()
+                            .enumerate()
+                            .map(|(n, step)| self.render_step(first, n, step, &theme, cx)),
+                    )
+            })
             .children(self.render_changes(first, last, cx))
             .into_any_element()
     }
@@ -92,13 +119,7 @@ impl ThreadView {
     /// One line per call of the steps, from their messages (loaded with them): read only while
     /// they are unfolded, again only when a message came or the turn ended (a frame of a reply
     /// being written reads nothing). A call whose result has not come says so.
-    fn step_lines(
-        &self,
-        first: u64,
-        last: u64,
-        live: bool,
-        cx: &Context<Self>,
-    ) -> Rc<[SharedString]> {
+    fn step_lines(&self, first: u64, last: u64, live: bool, cx: &Context<Self>) -> Rc<[Shown]> {
         let now = lang::current();
         if let Some((end, was, read_in, lines)) = self.step_lines.borrow().get(&first)
             && (*end, *was, *read_in) == (last, live, now)
@@ -109,13 +130,25 @@ impl ThreadView {
         let Some(thread) = self.model.read(cx).thread_of(self.id.as_deref()) else {
             return Rc::new([]);
         };
-        let lines: Rc<[SharedString]> = alpaa_engine::activity::unfold::lines(
+        let lines: Rc<[Shown]> = alpaa_engine::activity::unfold::lines(
             thread.roots.range(first..=last).map(|(_, r)| r),
             live,
         )
         .into_iter()
-        // Each line moves in, read once for every frame that draws it.
-        .map(SharedString::from)
+        // Each text moves in, or is made once, for every frame that draws it.
+        .map(|step| Shown {
+            more: step.pages(false).1.map(SharedString::from),
+            sources: step
+                .sources
+                .into_iter()
+                .map(|s| {
+                    let host = SharedString::from(s.host().to_string());
+                    let title = s.title.map_or_else(|| host.clone(), SharedString::from);
+                    (title, host, SharedString::from(s.url))
+                })
+                .collect(),
+            line: SharedString::from(step.line),
+        })
         .collect();
         self.step_lines
             .borrow_mut()
@@ -162,5 +195,145 @@ impl ThreadView {
         }
         self.set_following(false, cx);
         cx.notify();
+    }
+}
+
+impl ThreadView {
+    /// One call unfolded: its quiet line, then the pages its web search read, each a link (its
+    /// title, then its host; a click opens it in the browser, its address in the tooltip), the
+    /// first few, then the count of the others, which a click shows. `first` and `n` (the steps'
+    /// first message and the call's place) name it.
+    fn render_step(
+        &self,
+        first: u64,
+        n: usize,
+        step: &Shown,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let quiet = |d: gpui::Stateful<gpui::Div>| {
+            d.text_scale(TextSize::Sm)
+                .text_color(theme.text_faint)
+                .min_w_0()
+        };
+        let all = self.all_pages.contains(&(first, n));
+        let shown = match all {
+            true => step.sources.len(),
+            false => step.sources.len().min(SOURCES_MOST),
+        };
+        let pages = step.sources[..shown]
+            .iter()
+            .enumerate()
+            .map(|(k, (title, host, url))| {
+                // Shared: the click opens the address after this frame.
+                let open = url.clone();
+                quiet(div().id(("source", k)))
+                    .pl(space::S8)
+                    .min_h(size::HIT_MIN)
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .cursor_pointer()
+                    .hover(|d| d.text_color(theme.text_muted))
+                    // Shared: the tooltip's text, the address once more.
+                    .tooltip(alpaa_ui::Tooltip::text(url.clone()))
+                    // Straight in the row: a line in a block of a row is measured at no width.
+                    // Shared: a share of the title read once.
+                    .child(OneLine::new(title.clone()))
+                    // A title of its own says it, its host smaller beside it; else the host is the
+                    // title. Shared: a share of the host read once.
+                    .when(title != host, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_scale(TextSize::Xs)
+                                .child(host.clone()),
+                        )
+                    })
+                    .on_click(move |_, _, cx| cx.open_url(&open))
+            });
+        // The others counted, until a click shows them all. Shared: a share of the count read once.
+        let more = step.more.clone().filter(|_| !all).map(|more| {
+            quiet(div().id("more-pages"))
+                .pl(space::S8)
+                .min_h(size::HIT_MIN)
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .hover(|d| d.text_color(theme.text_muted))
+                .child(more)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.all_pages.insert((first, n));
+                    cx.notify();
+                }))
+        });
+        div()
+            .id(("step", n))
+            .flex()
+            .flex_col()
+            // A share of the line read once.
+            .child(quiet(div().id("line").pl(space::S6)).child(step.line.clone()))
+            .children(pages)
+            .children(more)
+            .into_any_element()
+    }
+}
+
+impl ThreadView {
+    /// The images the steps starting at `first` made (`image_gen`), by their ids in the files'
+    /// store: a square each, the same size whether decoded yet or not, opened whole on a click;
+    /// None when they made none.
+    fn render_made(
+        &self,
+        first: u64,
+        made: &[alpaa_engine::image_gen::Image],
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if made.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let previewing = self.model.read(cx).previewing();
+        // Shared: each click hands the preview the steps' images to go through.
+        let ids: std::sync::Arc<[String]> = made.iter().map(|m| m.id.clone()).collect();
+        let squares = made.iter().enumerate().map(|(k, image)| {
+            let pic = self.model.update(cx, |m, cx| m.pic(&image.id, cx));
+            // Shared: the click's handler reaches the model and the images.
+            let (model, ids) = (self.model.clone(), std::sync::Arc::clone(&ids));
+            let square = div()
+                // Its step's first message in the high bits, its place in the low 16: never the id
+                // of another step's image, however many a turn makes.
+                .id(("made", (first as usize) << 16 | k))
+                .size(size::PICTURE)
+                .rounded(radius::MD)
+                .overflow_hidden()
+                .bg(theme.bg_surface)
+                .cursor_pointer()
+                .when(!previewing && !alpaa_ui::context_menu_open(), |d| {
+                    d.tooltip(alpaa_ui::Tooltip::text(s::image_open()))
+                })
+                .on_click(move |_, _, cx| {
+                    // Allocated: the preview owns the ids it goes through.
+                    let ids = ids.to_vec();
+                    model.update(cx, |m, cx| m.preview_among(ids, k, cx));
+                });
+            match pic {
+                crate::model::Pic::Ready(pic) => square.child(
+                    gpui::img(std::sync::Arc::clone(&pic))
+                        .size(size::PICTURE)
+                        .rounded(radius::MD)
+                        .object_fit(gpui::ObjectFit::Cover),
+                ),
+                _ => square,
+            }
+        });
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(space::S2)
+                .children(squares)
+                .into_any_element(),
+        )
     }
 }

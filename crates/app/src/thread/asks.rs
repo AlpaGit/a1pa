@@ -66,7 +66,7 @@ impl ThreadView {
     /// The approvals asked after the messages of the item starting at `first`, and the mode
     /// line said there, in the order they came; None: none there.
     pub(super) fn render_asks(&mut self, first: u64, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (asks, mode, keyed) = {
+        let (asks, mode, keyed, instead) = {
             let t = self.model.read(cx).thread_of(self.id.as_deref())?;
             if t.asks.is_empty() {
                 return None;
@@ -85,7 +85,14 @@ impl ThreadView {
                 .first_waiting()
                 .filter(|_| active)
                 .map(|a| a.approval.id.clone());
-            (asks, mode, keyed)
+            // A message declines the cards only while their call runs (one kept for background
+            // work, or posed again after a restart, has none to answer it in), all of them.
+            let instead = match t.asks.waiting() {
+                _ if !t.at_work() => None,
+                1 => Some(alpaa_engine::approval::approval_instead()),
+                _ => Some(alpaa_engine::approval::approval_instead_many()),
+            };
+            (asks, mode, keyed, instead)
         };
         Some(
             div()
@@ -102,7 +109,7 @@ impl ThreadView {
                     Some(decision) => self.render_answered(ask, decision, cx),
                     None => {
                         let keys = keyed.as_deref() == Some(ask.approval.id.as_str());
-                        self.render_card(ask, keys, cx)
+                        self.render_card(ask, keys, instead.filter(|_| keys), cx)
                     }
                 }))
                 .into_any_element(),
@@ -129,7 +136,13 @@ impl ThreadView {
 
     /// An approval waiting: what the agent wants, why, and the three answers. `keyed`: the keys
     /// answer this one (the first waiting).
-    fn render_card(&self, ask: &Ask, keyed: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_card(
+        &self,
+        ask: &Ask,
+        keyed: bool,
+        instead: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let a = &ask.approval;
         let (what, lines) = shown_what(&a.what, ask.open);
@@ -255,6 +268,24 @@ impl ThreadView {
                         .child(s::clean(why)),
                 )
             })
+            // What its turn's leave would cover, before it is taken, when a1pa knows it.
+            .when_some(alpaa_engine::approval::covers(a), |d, covers| {
+                d.child(
+                    div()
+                        .text_scale(TextSize::Sm)
+                        .text_color(theme.text_faint)
+                        .child(SharedString::from(covers)),
+                )
+            })
+            // The card the keys answer: a message written now answers it too, declined.
+            .when_some(instead, |d, instead| {
+                d.child(
+                    div()
+                        .text_scale(TextSize::Sm)
+                        .text_color(theme.text_faint)
+                        .child(instead),
+                )
+            })
             // One main action, last, where the composer's own is.
             .child(
                 div()
@@ -324,6 +355,7 @@ mod tests {
                 what: what.into(),
                 why: None,
                 input: Default::default(),
+                covers: Default::default(),
             },
             answer: None,
             takes_enter: false,
@@ -331,6 +363,7 @@ mod tests {
             after: None,
             placed: true,
             came: std::time::Instant::now(),
+            armed: false,
         }
     }
 

@@ -47,6 +47,8 @@ pub struct IconButton {
     /// Its shortcut hint shows below it, ending where it ends: a hint wider than a small button
     /// beside another stays clear of the next one's.
     hint_end: bool,
+    /// Its tooltip shows on hover (not while the menu it opened says it all).
+    tip: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -68,8 +70,16 @@ impl IconButton {
             tab_stop: true,
             hint_beside: false,
             hint_end: false,
+            tip: true,
             on_click: None,
         }
+    }
+
+    /// No tooltip on hover while `open`: the menu it opened names it, and the tooltip would
+    /// cover what is beside it.
+    pub fn menu_open(mut self, open: bool) -> Self {
+        self.tip = !open;
+        self
     }
 
     /// Shown in the tooltip, in GPUI keystroke syntax (`secondary-c`).
@@ -199,8 +209,11 @@ impl RenderOnce for IconButton {
                         this.on_click(move |event, window, cx| handler(event, window, cx))
                     })
             })
-            // Disabled too: an icon is never left without its name (AGENTS.md §4).
-            .tooltip(Tooltip::builder(self.label.clone(), self.shortcut.clone()))
+            // Disabled too: an icon is never left without its name (AGENTS.md §4), but for the
+            // menu it opened, which names it.
+            .when(self.tip, |this| {
+                this.tooltip(Tooltip::builder(self.label.clone(), self.shortcut.clone()))
+            })
             .when(self.disabled, |this| this.opacity(opacity::DISABLED))
             .when_some(
                 self.reveal_group

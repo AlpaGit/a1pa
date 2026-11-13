@@ -26,7 +26,7 @@ use crate::drafts::{LOCAL, Writer};
 use crate::files::Bytes;
 use crate::projects::ProjectState;
 use crate::search::Found;
-use crate::{ConnectorView, Engine};
+use crate::{ConnectorView, Engine, Going};
 
 macro_rules! commands {
     ($($(#[doc = $doc:literal])* fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)? $(, $own:ident)?;)*) => {
@@ -78,6 +78,9 @@ commands! {
     /// The front end had the draft as `base` with an engine before this one.
     fn seen(id: String, base: String), own;
     fn send(id: String, text: String, files: Vec<Attachment>);
+    /// The user's words as the answer of the approvals' cards named, those the front end saw
+    /// take a message (`Going::Answer`); a plain `send` answers none.
+    fn send_answer(id: String, text: String, files: Vec<Attachment>, cards: Vec<String>);
     fn send_now(id: String, text: String, files: Vec<Attachment>);
     fn send_queued(id: String, q: u64);
     /// None: it had already left (sent, or taken back).
@@ -105,8 +108,32 @@ commands! {
     fn stop_jobs(id: String, job: Option<String>);
     /// The end of a background job's output, as its CLI keeps it (`Engine::job_output`).
     fn job_output(id: String, job: String) -> Option<String>;
+    /// What conversation `id`'s project declares, with each script's last run (`scripts`).
+    fn scripts(id: String) -> Result<crate::scripts::Listed, crate::scripts::Unoffered>;
+    /// Starts or stops one of its scripts; the end of its last output.
+    fn start_script(id: String, name: String) -> Result<crate::scripts::Run, crate::scripts::Unoffered>;
+    fn stop_script(id: String, name: String);
+    fn script_output(id: String, name: String, seen: u64) -> Option<crate::scripts::Output>;
+    /// The command line (`command_line`): a child of conversation `parent` started by a `run`
+    /// its agent typed; its words to another conversation (`send`); a person's message, answered
+    /// once it is queued or on its way with the count before it (None: no such conversation); a
+    /// stop, an agent's as
+    /// `stop_chat`, a person's as the user's; a conversation's count, whether it rests, and the
+    /// reply of its last turn from `after` on; its last `n` messages.
+    fn cli_child(parent: String, text: String, folders: Vec<PathBuf>, pick: Option<Pick>, preset: Option<String>) -> Result<crate::command_line::Started, String>;
+    fn cli_mail(from: String, to: String, text: String) -> Result<String, String>;
+    fn cli_send(id: String, text: String) -> Option<u64>;
+    fn cli_stop(id: String, from: Option<String>) -> Result<String, String>;
+    fn cli_reply(id: String, after: Option<u64>) -> Option<crate::command_line::Reply>;
+    fn cli_tail(id: String, n: u64) -> Option<Vec<crate::command_line::Logged>>;
     /// What a conversation took since it began (`Engine::used`).
     fn used(id: String) -> Option<crate::tally::Used>;
+    /// A conversation's CLI's own subagents (`cli_agents`): their rows for its track, and one's
+    /// thread, read only.
+    fn cli_agents(id: String) -> Vec<crate::cli_agents::CliAgent>;
+    fn cli_agent(id: String, call: String) -> Option<crate::cli_agents::Thread>;
+    /// A project's icon, for the phone's list (`project_icon`).
+    fn project_icon(key: PathBuf) -> Option<crate::project_icon::Sent>;
     fn resume(id: String);
     fn rename(id: String, title: String);
     fn set_draft(id: String, draft: String);
@@ -127,6 +154,18 @@ commands! {
     fn edit_preset(name: String, new_name: String, when: String);
     fn remove_preset(name: String) -> Option<(usize, crate::presets::Preset)>;
     fn put_preset(at: usize, preset: crate::presets::Preset);
+    /// What the user changed of a ready-made agent (`ready`), what it was given back for an
+    /// undo.
+    fn set_ready_agent(changed: crate::ready::Changed) -> Option<crate::ready::Changed>;
+    /// What each ready-made agent runs on now for a new conversation, for a front end that
+    /// cannot resolve it (the phone's page).
+    fn ready_now() -> Vec<crate::ready::Now>;
+    /// Conversation `id` as a ready-made agent starts one, for the user's run of the command
+    /// line, on the model named on the line if any.
+    fn apply_agent(id: String, name: String, pick: Option<Pick>);
+    /// Conversation `id` as the user's run of the command line makes it: the preset and the
+    /// model named on the line, on that conversation alone.
+    fn cli_pick(id: String, preset: Option<String>, pick: Option<Pick>);
     /// A conversation's wake-ups (`wake`): one the user sets (`/wake`), one stopped from its
     /// line, and one put back (an undo).
     fn set_wake(id: String, words: String);
@@ -199,6 +238,9 @@ commands! {
     fn set_settled(id: String, settled: bool);
     /// What the user says of a project of the list (`projects`).
     fn set_project(key: PathBuf, state: ProjectState);
+    /// The project of a folder (or a project itself) in development, or in production
+    /// (`cutover`), the rest of what was said of it kept as the engine has it.
+    fn set_project_dev(key: PathBuf, dev: bool);
     /// A side chat (`side`): told as kept, a question asked, stopped, brought back, cleared.
     fn side_chat(id: String);
     fn side_ask(id: String, question: String);
@@ -210,10 +252,34 @@ commands! {
     fn fresh_brief(id: String);
     fn fresh_stop(id: String);
     fn fresh_start(id: String, brief: String) -> Option<Meta>;
-    /// Carries out the plan a turn in Plan answered (`plus::plan`); false: none waited.
-    fn run_plan(id: String);
+    /// Carries out the plan a turn in Plan answered (`plus::plan`), in the words of the
+    /// interface that asks, in the mode it asks (None: the one the plan runs in); nothing when
+    /// none waits.
+    fn run_plan(id: String, words: String, mode: Option<Mode>);
     fn branch(id: String, at: u64, text: Option<String>) -> Option<Meta>;
     fn search(query: String, limit: usize) -> Found;
+    /// The messages the user sent and the texts cleared from a field, holding the words typed,
+    /// the newest first (`history`).
+    fn recall(query: String, limit: usize) -> crate::history::Recall;
+    /// A text the user cleared from a field, kept for the history (`history`).
+    fn keep_cleared(text: String);
+    /// The messages the user sent in conversation `id` (its branch's past included), holding the
+    /// words typed, the newest first (`goto`).
+    fn sent_in(id: String, query: String, limit: usize) -> crate::goto::Sents;
+    /// The text, as logged, of one of them (to copy it or edit it).
+    fn sent_text(id: String, first: u64) -> Option<String>;
+    /// The files of conversation `id`'s folders that the words typed after an `@` find, `most`
+    /// at most, and whether a coding agent reads them itself (`plus::files`).
+    fn files_in(id: String, query: String, most: usize) -> crate::plus::files::Offered;
+    /// A file picked under the `@` (`plus::files`): noted, and when `join`, kept as it joins a
+    /// draft (its `lines` when a range names them), answered as the draft lists it.
+    fn file_picked(id: String, path: String, lines: Option<(u32, u32)>, join: bool) -> Option<Attachment>;
+    /// What the machine runs for the conversations (`machine`), for the user only; a
+    /// conversation's processes ended, as a Stop does.
+    fn machine() -> crate::machine::Machine;
+    fn end_processes(id: String);
+    /// A conversation exported (`export`), as Markdown or JSON, its tool steps on request.
+    fn export(id: String, format: crate::export::Format, steps: bool) -> Option<String>;
     /// A conversation's messages word for word, a page at a time, for an agent outside a1pa
     /// (`outside`): from message `from`, else its latest. None: no such conversation.
     fn read_conversation(id: String, from: Option<u64>) -> Option<crate::outside::Read>, own;
@@ -254,12 +320,30 @@ commands! {
     fn instructions(id: String) -> crate::optimize::Instructions;
     fn optimize(id: String, pick: Option<Pick>) -> Result<String, crate::optimize::Refused>;
     fn optimize_undo(id: String) -> Result<crate::optimize::Undone, crate::optimize::Refused>;
+    /// Rules a project keeps in one tool only added to their folders' shared files
+    /// (`tool_rules`), and taken back (an undo).
+    fn add_tool_rules(rules: Vec<crate::tool_rules::ToolRule>) -> Result<Vec<crate::tool_rules::add::Added>, String>;
+    fn tool_rules_undo(added: Vec<crate::tool_rules::add::Added>) -> crate::optimize::Undone;
+    /// Conversation `id` works in a git working copy of its repository (`copies`), made as
+    /// `from` says.
+    fn work_in_copy(id: String, from: crate::copies::CopyFrom) -> Result<crate::copies::Made, crate::copies::CopyFailed>;
+    /// The setup conversation `id`'s copy held for the user's word runs now (`copies`).
+    fn prepare_copy(id: String) -> Result<Vec<crate::copies::StepFailed>, crate::copies::CopyFailed>;
     /// Updates a connector's CLI, at a version a1pa cannot work with, by its manager.
     fn update_cli(connector: String);
     /// Fetches an agent's program, which a1pa can (Antigravity's, one from the registry).
     fn install_agent(connector: String);
     /// The account CLIs on the machine, for each kind no connector has yet.
     fn found_clis() -> Vec<crate::detect::Cli>;
+    /// The folders a CLI last worked in, read again (once a minute at most) and told to every
+    /// front end (`EngineEvent::Worked`).
+    fn look_for_worked();
+    /// The folders of conversation `id` looked at again for their TEMP markers (`unfinished`),
+    /// unless lately; what changed is told to every front end (`EngineEvent::Unfinished`).
+    fn look_unfinished(id: String);
+    /// A file opened at a line in the editor its project goes by, else with the system's app (a
+    /// TEMP marker the user goes to); the editor's name and words when it did not start.
+    fn open_at(target: PathBuf, line: u32, key: Option<PathBuf>) -> Option<(String, String)>;
     /// Issue or pull request `number` of `folder`'s forge, as a file joins a message: its name
     /// and its text (`forge`).
     fn forge_item(folder: PathBuf, number: u64) -> Result<(String, String), crate::forge::ForgeError>;
@@ -278,13 +362,26 @@ commands! {
     fn apply_setting(change: crate::setting_list::Change);
     /// The automatic switch changed (its strategy, lines, rotation, order).
     fn switch_change(change: crate::setting_list::SwitchChange);
+    /// The order the connectors that make images are asked in; empty: automatic.
+    fn set_image_order(order: Vec<String>);
+    /// The model that writes commit messages, chosen in a terminal; None: automatic.
+    fn set_commit_model(pick: Option<alpaa_core::Pick>);
     /// Every skill and its state in conversation `id` (empty: none), and whether its agent gets
     /// them, read on the host.
     fn skills_in(id: String) -> crate::skills::Skills;
     /// How the user wants a skill.
     fn set_skill(name: String, mode: crate::skills::Mode);
+    /// The user's MCP servers as conversation `id` finds them (none: without its folders), each
+    /// with its state, read on the host without starting any; one turned off or on again in
+    /// a1pa's settings.
+    fn mcp_servers(id: Option<String>) -> crate::user_mcp::McpList;
+    fn set_mcp_off(id: Option<String>, name: String, off: bool);
     /// A conversation's adversarial review; None: as the settings say.
     fn set_review(id: String, on: Option<bool>);
+    /// A conversation's web search by its provider's own tool; None: as it began.
+    fn set_web(id: String, on: Option<bool>);
+    /// A conversation's feature not yet in production (`cutover`); false: as its project.
+    fn set_unreleased(id: String, on: bool);
     /// The list of what the import knows of (`import::listing`): looked at again, then asked for
     /// as it is read; a file the user adds to it; the conversations picked in it, imported.
     fn import_list();
@@ -308,13 +405,21 @@ impl Command {
                 | Command::load { .. }
                 | Command::seen { .. }
                 | Command::search { .. }
+                | Command::recall { .. }
+                | Command::sent_in { .. }
+                | Command::sent_text { .. }
+                | Command::files_in { .. }
+                | Command::machine {}
+                | Command::export { .. }
                 | Command::read_conversation { .. }
                 | Command::file { .. }
                 | Command::found_clis {}
+                | Command::ready_now {}
                 | Command::forge_item { .. }
                 | Command::check_accounts {}
                 | Command::read_usage {}
                 | Command::skills_in { .. }
+                | Command::mcp_servers { .. }
                 | Command::analytics { .. }
                 | Command::instructions { .. }
                 | Command::worklist_export { .. }
@@ -328,22 +433,56 @@ impl Command {
                 | Command::import_listing {}
                 | Command::import_list_file { .. }
                 | Command::program_seen { .. }
+                | Command::project_icon { .. }
+                | Command::scripts { .. }
+                | Command::script_output { .. }
+                | Command::job_output { .. }
+                | Command::cli_reply { .. }
+                | Command::cli_tail { .. }
+                | Command::cli_agents { .. }
+                | Command::cli_agent { .. }
+                | Command::look_unfinished { .. }
         )
     }
 
     /// Whether it waits on something slow beside the engine's own work (a program's answer, the
     /// CLIs looked for on the machine, the ACP registry over the network, the year's tally read
-    /// from the disk, another conversation's memory opened): it runs beside the client's line, so
-    /// what the client sends after it (a Stop) never waits behind it.
+    /// from the disk, another conversation's memory opened, the history or an export read from
+    /// the journals, a folder's files listed or one read for the `@`, a project's folder searched
+    /// for its icon, its scripts read or started, an output read again each second, the command
+    /// line's reads): it runs beside the client's line, so what the client sends after it (a
+    /// Stop) never waits behind it.
     pub(crate) fn aside(&self) -> bool {
         matches!(
             self,
             Command::program_seen { .. }
+                | Command::recall { .. }
+                | Command::sent_in { .. }
+                | Command::sent_text { .. }
+                | Command::files_in { .. }
+                | Command::file_picked { .. }
+                | Command::machine {}
+                | Command::export { .. }
+                | Command::mcp_servers { .. }
+                | Command::set_mcp_off { .. }
                 | Command::context { .. }
                 | Command::found_clis {}
                 | Command::forge_item { .. }
                 | Command::analytics { .. }
                 | Command::registry {}
+                | Command::work_in_copy { .. }
+                | Command::prepare_copy { .. }
+                | Command::project_icon { .. }
+                | Command::scripts { .. }
+                | Command::start_script { .. }
+                | Command::script_output { .. }
+                | Command::job_output { .. }
+                | Command::cli_child { .. }
+                | Command::cli_reply { .. }
+                | Command::cli_tail { .. }
+                | Command::cli_agents { .. }
+                | Command::cli_agent { .. }
+                | Command::open_at { .. }
         )
     }
 
@@ -357,10 +496,12 @@ impl Command {
                 | Command::create_in { .. }
                 | Command::seen { .. }
                 | Command::send { .. }
+                | Command::send_answer { .. }
                 | Command::send_now { .. }
                 | Command::send_outside { .. }
                 | Command::rename { .. }
                 | Command::set_draft { .. }
+                | Command::keep_cleared { .. }
                 | Command::attach { .. }
                 | Command::set_pick { .. }
                 | Command::set_mode { .. }
@@ -386,6 +527,8 @@ impl Command {
                 | Command::set_compact { .. }
                 | Command::set_smart_compact { .. }
                 | Command::set_review { .. }
+                | Command::set_web { .. }
+                | Command::set_unreleased { .. }
                 | Command::answer_question { .. }
                 | Command::accept_questions { .. }
                 | Command::change_question { .. }
@@ -393,6 +536,7 @@ impl Command {
                 | Command::set_snoozed { .. }
                 | Command::set_settled { .. }
                 | Command::set_project { .. }
+                | Command::set_project_dev { .. }
                 | Command::trash { .. }
                 | Command::restore { .. }
                 | Command::detach { .. }
@@ -413,7 +557,10 @@ impl Command {
                 | Command::add_account { .. }
                 | Command::apply_setting { .. }
                 | Command::switch_change { .. }
+                | Command::set_image_order { .. }
+                | Command::set_commit_model { .. }
                 | Command::set_skill { .. }
+                | Command::set_mcp_off { .. }
                 | Command::import_chosen { .. }
         )
     }
@@ -423,7 +570,9 @@ impl Command {
     pub(crate) fn draft_after(&self) -> Option<(&str, &str)> {
         match self {
             Command::set_draft { id, draft } => Some((id, draft)),
-            Command::send { id, .. } | Command::send_now { id, .. } => Some((id, "")),
+            Command::send { id, .. }
+            | Command::send_answer { id, .. }
+            | Command::send_now { id, .. } => Some((id, "")),
             _ => None,
         }
     }
@@ -492,8 +641,21 @@ impl At<'_> {
     fn send(&self, id: &str, text: String, files: Vec<Attachment>) {
         let out = Out { text, files };
         match self.from {
-            Some(from) => self.engine.send_again_as(self.writer, id, out, from, false),
-            None => self.engine.send_as(self.writer, id, out, None),
+            Some(from) => self
+                .engine
+                .send_again_as(self.writer, id, out, from, Going::Send),
+            None => self.engine.send_as(self.writer, id, out, None, Vec::new()),
+        }
+    }
+
+    fn send_answer(&self, id: &str, text: String, files: Vec<Attachment>, cards: Vec<String>) {
+        let out = Out { text, files };
+        match self.from {
+            Some(from) => {
+                self.engine
+                    .send_again_as(self.writer, id, out, from, Going::Answer(cards))
+            }
+            None => self.engine.send_as(self.writer, id, out, None, cards),
         }
     }
 
@@ -519,13 +681,24 @@ impl At<'_> {
         }
         self.engine
             .inner
-            .send_or_queue(id, Out::text(text), self.from, Vec::new());
+            .send_or_queue(id, Out::text(text), self.from, Vec::new(), Vec::new());
+    }
+
+    /// As a message from outside a1pa, but answered once it is queued or on its way, with how
+    /// many messages the conversation held then (where its reply starts): what the command line
+    /// asks next (whether the conversation rests) sees it there. None: no such conversation.
+    fn cli_send(&self, id: &str, text: String) -> Option<u64> {
+        let count = block_on(self.engine.cli_count(id))?;
+        self.send_outside(id, text);
+        Some(count)
     }
 
     fn send_now(&self, id: &str, text: String, files: Vec<Attachment>) {
         let out = Out { text, files };
         match self.from {
-            Some(from) => self.engine.send_again_as(self.writer, id, out, from, true),
+            Some(from) => self
+                .engine
+                .send_again_as(self.writer, id, out, from, Going::Now),
             None => self.engine.send_now_as(self.writer, id, out, None),
         }
     }
@@ -576,6 +749,26 @@ impl At<'_> {
         }
         let edit = text.map(crate::Edited::Words);
         self.engine.branch_as(self.writer, id, at, edit)
+    }
+
+    /// Sent again, a fresh start from `id` made since it was first sent is the one it made on the
+    /// host that went: that one, not another (each call takes effect once).
+    fn fresh_start(&self, id: &str, brief: String) -> Option<Meta> {
+        if let Some(since) = self.again {
+            // The metas copied out of the list's lock, for a call sent again only (rare).
+            let made = self
+                .engine
+                .inner
+                .convs
+                .lock()
+                .list()
+                .into_iter()
+                .find(|m| m.created >= since && m.carries_on.as_deref() == Some(id));
+            if made.is_some() {
+                return made;
+            }
+        }
+        self.engine.fresh_start(id, brief)
     }
 
     /// Sent again, a question the side chat already answered since it was first sent is not
@@ -718,6 +911,57 @@ impl At<'_> {
     }
 
     /// Waits for it here, as a search.
+    fn recall(&self, query: &str, limit: usize) -> crate::history::Recall {
+        block_on(self.engine.recall(query, limit))
+    }
+
+    /// Waits for it here, as a search.
+    fn sent_in(&self, id: &str, query: &str, limit: usize) -> crate::goto::Sents {
+        block_on(self.engine.sent_in(id, query, limit))
+    }
+
+    /// Waits for it here, as a search.
+    fn sent_text(&self, id: &str, first: u64) -> Option<String> {
+        block_on(self.engine.sent_text(id, first))
+    }
+
+    /// Waits for it here, as a search.
+    fn machine(&self) -> crate::machine::Machine {
+        block_on(self.engine.machine())
+    }
+
+    /// Waits for it here, as a search.
+    fn files_in(&self, id: &str, query: &str, most: usize) -> crate::plus::files::Offered {
+        block_on(self.engine.files_in(id, query, most))
+    }
+
+    /// Read here, as a search, then kept as a pasted file is: by its text, or by its path for a
+    /// file that is not text (the host reads it itself).
+    fn file_picked(
+        &self,
+        id: &str,
+        path: &str,
+        lines: Option<(u32, u32)>,
+        join: bool,
+    ) -> Option<Attachment> {
+        crate::plus::files::note_named(path);
+        if !join {
+            return None;
+        }
+        let clip = block_on(self.engine.file_clip(id, path, lines))?;
+        let put = |name, bytes: &[u8]| self.engine.put_file(name, bytes);
+        let put_path = |at| self.engine.put_path(at);
+        // Allocated: a list of one, as a paste's clips are kept.
+        let (kept, _) = crate::clip::keep(vec![clip], &put, &put_path, &|_| None);
+        kept.into_iter().next()
+    }
+
+    /// Waits for it here, as a search.
+    fn export(&self, id: &str, format: crate::export::Format, steps: bool) -> Option<String> {
+        block_on(self.engine.export(id, format, steps))
+    }
+
+    /// Waits for it here, as a search.
     fn read_conversation(&self, id: &str, from: Option<u64>) -> Option<crate::outside::Read> {
         block_on(self.engine.read_conversation(id, from))
     }
@@ -740,8 +984,60 @@ impl At<'_> {
     fn job_output(&self, id: &str, job: &str) -> Option<String> {
         block_on(self.engine.job_output(id, job))
     }
+
+    /// Waits for them here: a small file read, its repository found.
+    fn scripts(&self, id: &str) -> Result<crate::scripts::Listed, crate::scripts::Unoffered> {
+        block_on(self.engine.scripts(id))
+    }
+
+    /// Waits for the start here (the process started, not its end). Sent again, a script at
+    /// work is the answer: none starts twice.
+    fn start_script(
+        &self,
+        id: &str,
+        name: &str,
+    ) -> Result<crate::scripts::Run, crate::scripts::Unoffered> {
+        block_on(self.engine.start_script(id, name))
+    }
+
+    /// Waits for the child here (made at once, its first turn after). Sent again to a new host,
+    /// the child made since it was first sent is the answer: none is made twice.
+    fn cli_child(
+        &self,
+        parent: &str,
+        text: &str,
+        folders: Vec<PathBuf>,
+        pick: Option<Pick>,
+        preset: Option<String>,
+    ) -> Result<crate::command_line::Started, String> {
+        // Sent again (its first host left before it answered): the child made since then.
+        if let Some(since) = self.again
+            && let Some(made) = self.engine.cli_child_again(parent, text, since)
+        {
+            return Ok(made);
+        }
+        block_on(self.engine.cli_child(parent, text, folders, pick, preset))
+    }
+    fn cli_reply(&self, id: &str, after: Option<u64>) -> Option<crate::command_line::Reply> {
+        block_on(self.engine.cli_reply(id, after))
+    }
+    fn cli_tail(&self, id: &str, n: u64) -> Option<Vec<crate::command_line::Logged>> {
+        block_on(self.engine.cli_tail(id, n))
+    }
     fn used(&self, id: &str) -> Option<crate::tally::Used> {
         block_on(self.engine.used(id))
+    }
+    /// Waits for them here: the heads of a few small files.
+    fn cli_agents(&self, id: &str) -> Vec<crate::cli_agents::CliAgent> {
+        block_on(self.engine.cli_agents(id))
+    }
+    /// Waits for it here: a small file read whole.
+    fn cli_agent(&self, id: &str, call: &str) -> Option<crate::cli_agents::Thread> {
+        block_on(self.engine.cli_agent(id, call))
+    }
+
+    fn project_icon(&self, key: PathBuf) -> Option<crate::project_icon::Sent> {
+        block_on(self.engine.project_icon(&key)).map(|i| i.sent())
     }
 
     /// Waits for it here, as a search (the forge's CLI goes to the network).
@@ -756,6 +1052,16 @@ impl At<'_> {
     /// Waits for it here, as a search.
     fn program_seen(&self, id: &str) -> Option<crate::providers::seen::Seen> {
         block_on(self.engine.program_seen(id))
+    }
+
+    /// Waits for it here, as a search (an editor's launcher is watched a moment).
+    fn open_at(
+        &self,
+        target: PathBuf,
+        line: u32,
+        key: Option<PathBuf>,
+    ) -> Option<(String, String)> {
+        block_on(self.engine.open_at(target, line, key))
     }
 
     /// Waits for it here, as a search.
@@ -789,6 +1095,45 @@ impl At<'_> {
     /// Waits for it here, as a search.
     fn instructions(&self, id: &str) -> crate::optimize::Instructions {
         block_on(self.engine.instructions(id))
+    }
+
+    /// Waits for it here, as a search. Sent again, nothing goes in twice: a rule the file holds
+    /// word for word is left out.
+    fn add_tool_rules(
+        &self,
+        rules: &[crate::tool_rules::ToolRule],
+    ) -> Result<Vec<crate::tool_rules::add::Added>, String> {
+        // Copied: the write runs on the engine's blocking pool, past this borrow.
+        block_on(self.engine.add_tool_rules(rules.to_vec()))
+    }
+
+    /// Waits for it here, as a search. Sent again, nothing changes: a second Undo would find the
+    /// files as they were, and count them changed.
+    fn tool_rules_undo(&self, added: &[crate::tool_rules::add::Added]) -> crate::optimize::Undone {
+        if self.again.is_some() {
+            return crate::optimize::Undone::default();
+        }
+        // Copied: as above.
+        block_on(self.engine.tool_rules_undo(added.to_vec()))
+    }
+
+    /// Waits for it here (a fetch first, then git), beside the client's line. Sent again, it
+    /// makes nothing more: the copy the conversation works in is the answer.
+    fn work_in_copy(
+        &self,
+        id: &str,
+        from: crate::copies::CopyFrom,
+    ) -> Result<crate::copies::Made, crate::copies::CopyFailed> {
+        block_on(self.engine.work_in_copy(id, from))
+    }
+
+    /// Waits for it here (the setup's commands), beside the client's line. Sent again, it runs
+    /// nothing more: the copy holds nothing then.
+    fn prepare_copy(
+        &self,
+        id: &str,
+    ) -> Result<Vec<crate::copies::StepFailed>, crate::copies::CopyFailed> {
+        block_on(self.engine.prepare_copy(id))
     }
 
     /// Waits for it here, as a search. Sent again, nothing starts: the host that went may have

@@ -32,8 +32,18 @@ fn set_usage(usage: &mut Usage, u: &Value) {
     let get = |k: &str| u.get(k).and_then(Value::as_u64);
     usage.input = get("input_tokens").unwrap_or(usage.input);
     usage.cache_write = get("cache_creation_input_tokens").unwrap_or(usage.cache_write);
+    // The part of it written for an hour (`cache_creation`, a part of the total:
+    // platform.claude.com, prompt caching, read 2026-11-12), which costs more.
+    if let Some(hour) = u["cache_creation"]["ephemeral_1h_input_tokens"].as_u64() {
+        usage.cache_write_long = hour;
+    }
     usage.cache_read = get("cache_read_input_tokens").unwrap_or(usage.cache_read);
     usage.output = get("output_tokens").unwrap_or(usage.output);
+    // The searches its own web search ran, each billed, a failed one not (platform.claude.com,
+    // pricing and web search tool, read 2026-11-12).
+    usage.web_searches = u["server_tool_use"]["web_search_requests"]
+        .as_u64()
+        .unwrap_or(usage.web_searches);
 }
 
 /// The speed a response ran at, as its usage says (platform.claude.com, fast mode, read
@@ -69,20 +79,33 @@ pub(crate) fn live(ev: &Value, live: &mut Live, name: impl Fn(&str) -> String) {
     }
 }
 
-/// The text of a server tool's result.
+/// The text of a server tool's result: a search's pages one a line, each its address then its
+/// title (a page whose title starts with "error:" never reads as a failed search, and a line
+/// break in a title never splits its page).
 fn result(c: &Value) -> String {
     if let Some(list) = c.as_array() {
-        return list
-            .iter()
-            .map(|r| {
-                format!(
-                    "{} {}",
-                    r["title"].as_str().unwrap_or_default(),
-                    r["url"].as_str().unwrap_or_default()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        // Allocated: the result's text, written once for the pages it lists.
+        let mut text = String::new();
+        for r in list {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(r["url"].as_str().unwrap_or_default());
+            let title = r["title"].as_str().unwrap_or_default();
+            if !title.trim().is_empty() {
+                text.push(' ');
+                text.extend(
+                    title
+                        .chars()
+                        .map(|ch| if ch.is_control() { ' ' } else { ch }),
+                );
+            }
+        }
+        return text;
+    }
+    // A search that failed (`web_search_tool_result_error`): its code, read as a failed call.
+    if c["type"].as_str().is_some_and(|t| t.ends_with("_error")) {
+        return format!("error: {}", c["error_code"].as_str().unwrap_or("unknown"));
     }
     if c["type"]
         .as_str()
@@ -121,6 +144,16 @@ pub(crate) fn entries(out: &[Value]) -> Vec<(Kind, String)> {
             continue;
         }
         joined = false;
+        // A call of a tool the API runs itself (its web search): logged as a tool call, as
+        // the step's own uses are, its result right after it.
+        if ty == "server_tool_use" {
+            // Allocated: the call's line, once per entry logged.
+            entries.push((
+                Kind::Tool,
+                format!("{} {}", b["name"].as_str().unwrap_or_default(), b["input"]),
+            ));
+            continue;
+        }
         if ty.ends_with("_tool_result") {
             let text = result(&b["content"]);
             entries.push((

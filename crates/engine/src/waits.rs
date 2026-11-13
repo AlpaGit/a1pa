@@ -34,9 +34,16 @@ pub(crate) struct Left {
     pub asked: Vec<Approval>,
 }
 
+/// Lock order: `map`, then `earlier`.
 pub(crate) struct Waits {
     path: PathBuf,
+    /// What this engine is in the middle of.
     map: Mutex<BTreeMap<String, Left>>,
+    /// What an earlier engine left (the file read at start), each conversation's taken once as it
+    /// opens. Kept apart from `map`: what this engine writes for a conversation before its opening
+    /// takes them (a message on its way logged and its turn started meanwhile, on another thread)
+    /// is never taken for an earlier engine's, which asked that message twice.
+    earlier: Mutex<BTreeMap<String, Left>>,
     /// How many of each conversation's messages on their way (`Meta::sending`, the first ones)
     /// an earlier run left: those its journal may hold already, settled once it opens.
     sending: Mutex<HashMap<String, usize>>,
@@ -47,7 +54,7 @@ impl Waits {
     pub(crate) fn load(data: &Path) -> Waits {
         let path = data.join("waits.json");
         // Absent: nothing waits. Unreadable (a torn write): said, and nothing is resumed.
-        let map = match std::fs::read(&path) {
+        let earlier = match std::fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
                 tracing::error!("{}: {e}", path.display());
                 BTreeMap::new()
@@ -56,7 +63,8 @@ impl Waits {
         };
         Waits {
             path,
-            map: Mutex::new(map),
+            map: Mutex::new(BTreeMap::new()),
+            earlier: Mutex::new(earlier),
             sending: Mutex::new(HashMap::new()),
         }
     }
@@ -72,29 +80,30 @@ impl Waits {
         self.sending.lock().remove(id).unwrap_or(0)
     }
 
-    /// The conversations that left something.
+    /// The conversations an earlier engine left something for.
     pub(crate) fn ids(&self) -> Vec<String> {
         // Allocated: the ids outlive the lock, each one opened on its own task.
-        self.map.lock().keys().cloned().collect()
+        self.earlier.lock().keys().cloned().collect()
     }
 
-    /// What `id` left, taken: its engine goes on with it from now on. Nothing once that engine
-    /// lets the folder go (`leaving`, checked under the same lock `keep` takes): it stays for
-    /// the next one.
+    /// What an earlier engine left for `id`, taken: this engine goes on with it from now on.
+    /// Nothing once this engine lets the folder go (`leaving`, checked under the same lock `keep`
+    /// takes): it stays for the next one.
     pub(crate) fn take(
         &self,
         id: &str,
         saver: &Arc<Saver>,
         leaving: impl FnOnce() -> bool,
     ) -> Left {
-        let mut map = self.map.lock();
+        let map = self.map.lock();
+        let mut earlier = self.earlier.lock();
         if leaving() {
             return Left::default();
         }
-        let Some(taken) = map.remove(id) else {
+        let Some(taken) = earlier.remove(id) else {
             return Left::default();
         };
-        self.write(&map, saver);
+        self.write(&map, &earlier, saver);
         taken
     }
 
@@ -116,7 +125,7 @@ impl Waits {
                 );
             }
         }
-        self.write(&map, saver);
+        self.write(&map, &self.earlier.lock(), saver);
     }
 
     /// The call under way of `id` waits on the user for `approval`: a crash from now on leaves
@@ -135,8 +144,10 @@ impl Waits {
             what: approval.what.clone(),
             why: approval.why.clone(),
             input: serde_json::Value::Null,
+            // Copied: the card's own words, short, said again when it is posed again.
+            covers: approval.covers.clone(),
         });
-        self.write(&map, saver);
+        self.write(&map, &self.earlier.lock(), saver);
     }
 
     /// Approval `approval` of `id` waits no more (answered, taken back, its call over).
@@ -148,7 +159,7 @@ impl Waits {
         let before = left.asked.len();
         left.asked.retain(|a| a.id != approval);
         if left.asked.len() != before {
-            self.write(&map, saver);
+            self.write(&map, &self.earlier.lock(), saver);
         }
     }
 
@@ -175,7 +186,7 @@ impl Waits {
             };
             map.insert(id.to_string(), now);
         }
-        self.write(&map, saver);
+        self.write(&map, &self.earlier.lock(), saver);
     }
 
     /// The messages still waiting in each conversation, as the engine lets the folder go; a
@@ -191,18 +202,75 @@ impl Waits {
             changed = true;
         }
         if changed {
-            self.write(&map, saver);
+            self.write(&map, &self.earlier.lock(), saver);
         }
     }
 
-    fn write(&self, map: &BTreeMap<String, Left>, saver: &Arc<Saver>) {
-        if map.is_empty() {
-            saver.remove(self.path.clone());
-            return;
-        }
-        match serde_json::to_vec(map) {
+    /// The file holds this engine's and what an earlier engine left that no opening took yet:
+    /// a crash leaves the next engine both.
+    fn write(
+        &self,
+        map: &BTreeMap<String, Left>,
+        earlier: &BTreeMap<String, Left>,
+        saver: &Arc<Saver>,
+    ) {
+        let bytes = match (map.is_empty(), earlier.is_empty()) {
+            (true, true) => {
+                saver.remove(self.path.clone());
+                return;
+            }
+            (false, true) => serde_json::to_vec(map),
+            (true, false) => serde_json::to_vec(earlier),
+            (false, false) => {
+                // Allocated: both by reference, while conversations an earlier engine left are not
+                // opened yet; one in both (written by this engine as it opens) joined.
+                let mut all: BTreeMap<&str, Entry> = earlier
+                    .iter()
+                    .map(|(id, left)| (id.as_str(), Entry::One(left)))
+                    .collect();
+                for (id, now) in map {
+                    let entry = match all.remove(id.as_str()) {
+                        Some(Entry::One(was)) => Entry::Both(was.joined(now)),
+                        _ => Entry::One(now),
+                    };
+                    all.insert(id, entry);
+                }
+                serde_json::to_vec(&all)
+            }
+        };
+        match bytes {
             Ok(bytes) => saver.put(self.path.clone(), bytes),
             Err(e) => tracing::error!("waits: {e}"),
+        }
+    }
+}
+
+/// One conversation's entry in the file.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Entry<'a> {
+    One(&'a Left),
+    /// What an earlier engine left and what this engine writes, for one conversation.
+    Both(Left),
+}
+
+impl Left {
+    /// What an earlier engine left (`self`), then what this engine writes for the same
+    /// conversation (`now`).
+    fn joined(&self, now: &Left) -> Left {
+        // Allocated: a few ranges and approvals, for the write that holds both.
+        let mut wait = self.wait.clone();
+        wait.extend(now.wait.iter().filter(|r| !self.wait.contains(r)));
+        let mut asked = self.asked.clone();
+        let new = now
+            .asked
+            .iter()
+            .filter(|a| self.asked.iter().all(|b| b.id != a.id));
+        asked.extend(new.cloned());
+        Left {
+            wait,
+            cut: self.cut || now.cut,
+            asked,
         }
     }
 }
@@ -236,5 +304,40 @@ impl Drop for Asked {
                 .waits
                 .asked_gone(&self.id, &self.approval, &inner.saver);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(dir: &Path) -> BTreeMap<String, Left> {
+        std::fs::read(dir.join("waits.json"))
+            .map(|b| serde_json::from_slice(&b).unwrap())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn an_opening_takes_only_what_an_earlier_engine_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let saver = Saver::inline();
+        // An earlier engine left a message waiting in "a", nothing in "b".
+        std::fs::write(dir.path().join("waits.json"), br#"{"a":{"wait":[[0,1]]}}"#).unwrap();
+        let waits = Waits::load(dir.path());
+        // This engine's turns write theirs before the openings take what was left: a message on
+        // its way, logged and its turn started on another thread.
+        waits.waiting("a", &[(2, 3)], &saver);
+        waits.waiting("b", &[(2, 3)], &saver);
+        waits.fly("b", &saver);
+        let both = file(dir.path());
+        assert_eq!(both["a"].wait, [(0, 1), (2, 3)]);
+        assert!(both["b"].cut);
+        // Each opening takes what the earlier engine left, never this engine's own.
+        assert_eq!(waits.take("a", &saver, || false).wait, [(0, 1)]);
+        assert_eq!(waits.take("b", &saver, || false), Left::default());
+        assert!(waits.ids().is_empty());
+        let left = file(dir.path());
+        assert_eq!(left["a"].wait, [(2, 3)]);
+        assert!(left["b"].cut && left["b"].wait == [(2, 3)]);
     }
 }

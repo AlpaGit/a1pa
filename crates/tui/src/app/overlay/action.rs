@@ -38,8 +38,10 @@ pub enum Action {
     /// The terminal in its own scrollback, or on a screen of its own (`inline`).
     Inline,
     FullScreen,
-    /// Carries out the plan a turn in Plan mode answered.
+    /// Carries out the plan a turn in Plan mode answered, in the mode it runs in, or in another
+    /// the agent works in.
     RunPlan,
+    RunPlanIn(alpaa_core::Mode),
     /// The signature color, chosen among the presets and none.
     Signature,
     /// A server of the user's own, from a preset or from nothing (docs/CONNECTORS.md §1.3).
@@ -56,10 +58,25 @@ pub enum Action {
     SmartAsSettings,
     SmartOffEverywhere,
     SmartOnEverywhere,
+    /// The API keys' cache kept an hour, in the settings (`Config::long_cache`).
+    LongCacheOn,
+    LongCacheOff,
     /// The adversarial review for the conversation shown (where its agent gets a1pa's skills):
     /// off, on, or as the settings say; and in the settings.
     ReviewOffHere,
     ReviewOnHere,
+    /// The provider's own web search for the conversation shown (`alpaa_engine::web_search`).
+    WebOffHere,
+    WebOnHere,
+    /// What is in production for the conversation shown (`alpaa_engine::cutover`).
+    ProjectDev,
+    ProjectProd,
+    /// The sync after each commit, on or off in the project of the conversation shown
+    /// (`alpaa_engine::git_sync`).
+    SyncOn,
+    SyncOff,
+    Unreleased,
+    AsProject,
     ReviewAsSettings,
     ReviewOffEverywhere,
     ReviewOnEverywhere,
@@ -88,12 +105,29 @@ pub enum Action {
     CopyReply,
     /// The thread's links on screen, opened from the keyboard (`link_list`).
     OpenLinks,
+    /// What is left to do in the folders of the conversation shown: their TEMP markers, in a
+    /// dialog (`unfinished`).
+    Unfinished,
+    /// The agents' processes, by conversation, in a dialog (`machine`); the conversation shown's
+    /// stopped.
+    Machine,
+    EndProcesses,
     /// A side question beside the conversation shown, in its dialog.
     SideChat,
+    /// A new conversation that carries on from the one shown, opened by a brief of its key
+    /// points (`fresh`); the conversation it carries on from, and the one that carries it on.
+    StartFresh,
+    OpenFreshFrom,
+    OpenFreshNext,
     /// The conversation's instructions optimized on the agent offered first, or the files of
     /// the work shown put back (`alpaa_engine::optimize`).
     Optimize,
     OptimizeUndo,
+    /// The conversation shown works in a git working copy of its repository
+    /// (`alpaa_engine::copies`).
+    WorkInCopy,
+    /// The setup a pull request from a fork held runs (`alpaa_engine::copies`).
+    PrepareCopy,
     /// The conversation's goal (`alpaa_engine::goal`): set one (the field takes `/goal `), see it
     /// in its dialog, pause, resume or clear it.
     SetGoal,
@@ -104,18 +138,29 @@ pub enum Action {
     AcceptDecisions,
     AutoAnswersOn,
     AutoAnswersOff,
+    /// Working copies tidied once merged, turned on or off (`Config::tidy_copies`).
+    TidyCopiesOn,
+    TidyCopiesOff,
     PauseGoal,
     ResumeGoal,
     ClearGoal,
     /// What is selected in the editor open beside a1pa, joined to the draft
     /// (`alpaa_engine::editor`).
     AttachEditor,
+    /// The draft written in the user's own editor (`own_editor`).
+    Outside,
     /// Dictation, with the machine's microphone (`dictation`).
     Dictate,
     /// Another conversation's context joined to the draft, the folders the conversation works
     /// in, and Plan mode (`alpaa_engine::plus`).
     AttachContext,
     Folders,
+    /// The history: a message sent, or a text cleared, back into the composer (`recall`).
+    Recall,
+    /// The messages sent in the conversation shown, to go to one (`goto`).
+    Goto,
+    /// The conversation shown, exported (`export`).
+    Export,
     Plan,
     FoldSteps,
     /// The account of a CLI found on the machine, while no connector is set up: signed in, it
@@ -134,6 +179,10 @@ pub enum Action {
     Switch,
     /// The skills, in their dialog.
     Skills,
+    /// The user's MCP servers, in their dialog.
+    McpServers,
+    /// The project's scripts and services, in their dialog.
+    Scripts,
     /// "Connect a phone": the pairing's QR code, in its dialog.
     Phone,
     /// "Import conversations": the conversations picked one by one, in their dialog.
@@ -153,6 +202,13 @@ pub enum Action {
     Tasks,
     /// The work lists' dialog (`worklists`).
     Worklists,
+    /// The presets' dialog (`presets`).
+    Presets,
+    /// The settings, a section at a time (`settings`).
+    Settings,
+    /// The ready-made agents' dialog (`ready`): the four listed, or one open.
+    ReadyAgents,
+    ReadyAgent(alpaa_engine::ready::Agent),
     Quit,
 }
 
@@ -167,10 +223,18 @@ impl Action {
                     .into(),
                 None => self.label().into(),
             },
+            // Built for the row the palette shows, the mode's name in it.
+            Action::RunPlanIn(mode) => alpaa_engine::plus::plan_run_in()
+                .replace("{mode}", super::mode_label(mode))
+                .into(),
             // Built for the row the palette shows, the CLI's name in it.
             Action::UseAccount(kind) | Action::SignIn(kind) => {
                 self.label().replace("{cli}", texts::cli_name(kind)).into()
             }
+            // Built for the row the palette shows, the agent's name in it.
+            Action::ReadyAgent(agent) => alpaa_engine::ready::said::palette_entry()
+                .replace("{name}", alpaa_engine::ready::said::name(agent))
+                .into(),
             _ => self.label().into(),
         }
     }
@@ -194,7 +258,7 @@ impl Action {
             Action::TerminalColors => texts::action_terminal_colors(),
             Action::OwnColors => texts::action_own_colors(),
             Action::Inline => texts::action_inline(),
-            Action::RunPlan => alpaa_engine::plus::plan_run(),
+            Action::RunPlan | Action::RunPlanIn(_) => alpaa_engine::plus::plan_run(),
             Action::FullScreen => texts::action_full_screen(),
             Action::Signature => signature::names::title(),
             Action::AddServer => texts::action_add_server(),
@@ -204,8 +268,18 @@ impl Action {
             Action::SmartAsSettings => texts::action_smart_as_settings(),
             Action::SmartOffEverywhere => texts::action_smart_off_everywhere(),
             Action::SmartOnEverywhere => texts::action_smart_on_everywhere(),
+            Action::LongCacheOn => alpaa_engine::setting_list::said::long_cache_on(),
+            Action::LongCacheOff => alpaa_engine::setting_list::said::long_cache_off(),
+            Action::ProjectDev => alpaa_engine::cutover::said::mark_dev(),
+            Action::ProjectProd => alpaa_engine::cutover::said::mark_prod(),
+            Action::SyncOn => alpaa_engine::git_sync::said::setting(),
+            Action::SyncOff => alpaa_engine::git_sync::said::stop_syncing(),
+            Action::Unreleased => alpaa_engine::cutover::said::unreleased(),
+            Action::AsProject => alpaa_engine::cutover::said::mark_as_project(),
             Action::ReviewOffHere => alpaa_engine::skills::said::review_turn_off_here(),
             Action::ReviewOnHere => alpaa_engine::skills::said::review_turn_on_here(),
+            Action::WebOffHere => alpaa_engine::web_search::said::web_turn_off_here(),
+            Action::WebOnHere => alpaa_engine::web_search::said::web_turn_on_here(),
             Action::ReviewAsSettings => alpaa_engine::skills::said::review_follow(),
             Action::ReviewOffEverywhere => alpaa_engine::skills::said::review_turn_off_settings(),
             Action::ReviewOnEverywhere => alpaa_engine::skills::said::review_turn_on_settings(),
@@ -224,22 +298,36 @@ impl Action {
             Action::UnfoldSteps => texts::action_unfold_steps(),
             Action::CopyReply => texts::action_copy_reply(),
             Action::OpenLinks => texts::action_open_links(),
+            Action::Unfinished => alpaa_engine::unfinished::said::title(),
+            Action::Machine => alpaa_engine::machine::said::title(),
+            Action::EndProcesses => alpaa_engine::machine::said::end_shown(),
             Action::SideChat => alpaa_engine::side::said::side_title(),
+            Action::StartFresh => alpaa_engine::fresh::said::fresh_action(),
+            Action::OpenFreshFrom => alpaa_engine::fresh::said::fresh_open_from(),
+            Action::OpenFreshNext => alpaa_engine::fresh::said::fresh_open_next(),
             Action::Optimize => alpaa_engine::optimize::said::optimize(),
             Action::OptimizeUndo => alpaa_engine::optimize::said::optimize_undo(),
+            Action::WorkInCopy => alpaa_engine::copies::said::work_in_copy(),
+            Action::PrepareCopy => alpaa_engine::copies::said::prepare(),
             Action::SetGoal => alpaa_engine::goal::said::goal_set(),
             Action::ShowGoal => alpaa_engine::goal::said::goal_show(),
             Action::Decisions => alpaa_engine::questions::said::decisions_answer_entry(),
             Action::AcceptDecisions => alpaa_engine::questions::said::decisions_accept_entry(),
             Action::AutoAnswersOn => alpaa_engine::questions::said::decisions_auto_on(),
             Action::AutoAnswersOff => alpaa_engine::questions::said::decisions_auto_off(),
+            Action::TidyCopiesOn => alpaa_engine::copies::said::tidy_on(),
+            Action::TidyCopiesOff => alpaa_engine::copies::said::tidy_off(),
             Action::PauseGoal => alpaa_engine::goal::said::goal_pause_it(),
             Action::ResumeGoal => alpaa_engine::goal::said::goal_resume_it(),
             Action::ClearGoal => alpaa_engine::goal::said::goal_clear_it(),
             Action::AttachEditor => texts::attach_editor(),
+            Action::Outside => texts::own_editor_action(),
             Action::Dictate => texts::dictate(),
             Action::AttachContext => alpaa_engine::plus::plus_context(),
             Action::Folders => alpaa_engine::plus::plus_folder(),
+            Action::Recall => alpaa_engine::history::said::recall_action(),
+            Action::Goto => alpaa_engine::goto::said::goto_action(),
+            Action::Export => alpaa_engine::export::said::export_action(),
             Action::Plan => alpaa_engine::plus::plus_plan(),
             Action::FoldSteps => texts::action_fold_steps(),
             Action::UseAccount(_) => texts::action_use_account(),
@@ -250,6 +338,8 @@ impl Action {
             Action::Providers => texts::action_providers(),
             Action::Switch => alpaa_engine::rotation::said::auto_switch(),
             Action::Skills => alpaa_engine::skills::said::title(),
+            Action::McpServers => alpaa_engine::user_mcp::said::mcp_title(),
+            Action::Scripts => alpaa_engine::scripts::said::title(),
             Action::Spread => alpaa_engine::context::said::title(),
             Action::Analytics => alpaa_engine::tally::said::title(),
             Action::Usage => alpaa_engine::usage::said::title(),
@@ -264,6 +354,9 @@ impl Action {
             Action::Track => alpaa_engine::subchats::track::track_title(),
             Action::Tasks => alpaa_engine::schedules::said::schedules_title(),
             Action::Worklists => alpaa_engine::worklists::said::title(),
+            Action::Presets => alpaa_engine::presets::presets_title(),
+            Action::Settings => alpaa_engine::setting_list::words::settings(),
+            Action::ReadyAgents | Action::ReadyAgent(_) => alpaa_engine::ready::said::ready_title(),
             Action::Quit => texts::action_quit(),
         }
     }
@@ -289,22 +382,31 @@ impl Action {
             Action::UnfoldSteps | Action::FoldSteps => "Ctrl+O",
             Action::CopyReply => "Alt+C",
             Action::AttachEditor => "Ctrl+E",
+            Action::Outside => "Alt+E",
             Action::Dictate => "Alt+D",
             Action::Folders => "Ctrl+D",
+            Action::Recall => "Ctrl+R",
+            Action::Goto => "Ctrl+G",
             // No key of their own: the palette reaches them.
             Action::TerminalColors
             | Action::OwnColors
             | Action::Inline
             | Action::FullScreen
             | Action::RunPlan
+            | Action::RunPlanIn(_)
             | Action::Signature
             | Action::AddServer
             | Action::AddAgent(_)
             | Action::Providers
             | Action::Switch
             | Action::Skills
+            | Action::McpServers
+            | Action::Scripts
             | Action::Spread
             | Action::OpenLinks
+            | Action::Unfinished
+            | Action::Machine
+            | Action::EndProcesses
             | Action::Analytics
             | Action::Usage
             | Action::UseReset
@@ -315,8 +417,18 @@ impl Action {
             | Action::SmartAsSettings
             | Action::SmartOffEverywhere
             | Action::SmartOnEverywhere
+            | Action::LongCacheOn
+            | Action::LongCacheOff
             | Action::ReviewOffHere
             | Action::ReviewOnHere
+            | Action::WebOffHere
+            | Action::WebOnHere
+            | Action::ProjectDev
+            | Action::ProjectProd
+            | Action::SyncOn
+            | Action::SyncOff
+            | Action::Unreleased
+            | Action::AsProject
             | Action::ReviewAsSettings
             | Action::ReviewOffEverywhere
             | Action::ReviewOnEverywhere
@@ -345,19 +457,31 @@ impl Action {
             | Action::AcceptDecisions
             | Action::AutoAnswersOn
             | Action::AutoAnswersOff
+            | Action::TidyCopiesOn
+            | Action::TidyCopiesOff
             | Action::PauseGoal
             | Action::ResumeGoal
             | Action::ClearGoal
             | Action::SideChat
+            | Action::StartFresh
+            | Action::OpenFreshFrom
+            | Action::OpenFreshNext
             | Action::Optimize
             | Action::OptimizeUndo
+            | Action::WorkInCopy
+            | Action::PrepareCopy
             | Action::OpenParent
             | Action::Detach
             | Action::TidyChildren
             | Action::StopChildren
             | Action::Track
             | Action::Tasks
-            | Action::Worklists => "",
+            | Action::Worklists
+            | Action::Presets
+            | Action::Settings
+            | Action::ReadyAgents
+            | Action::ReadyAgent(_)
+            | Action::Export => "",
             Action::Quit => "Ctrl+Q",
         }
     }

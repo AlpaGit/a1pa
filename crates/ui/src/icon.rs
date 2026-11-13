@@ -65,6 +65,7 @@ icons! {
     FolderOpen => "folder-open",
     Gauge => "gauge",
     GitBranch => "git-branch",
+    GitMerge => "git-merge",
     GitPullRequest => "git-pull-request",
     Key => "key",
     Link => "link",
@@ -115,6 +116,8 @@ icons! {
 /// Icon sizes, matched to the type scale.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum IconSize {
+    /// 10 px, a badge on another icon's corner.
+    Xs,
     /// 14 px, next to 12 to 13 px text.
     Sm,
     /// 16 px, next to 14 to 15 px text and in buttons.
@@ -127,6 +130,7 @@ pub enum IconSize {
 impl IconSize {
     pub const fn pixels(self) -> Pixels {
         match self {
+            IconSize::Xs => size::ICON_XS,
             IconSize::Sm => size::ICON_SM,
             IconSize::Md => size::ICON_MD,
             IconSize::Lg => size::ICON_LG,

@@ -54,7 +54,7 @@ fn log(root: &Path, id: &str, msgs: &[(Kind, &str)]) {
         match Store::open(&dir) {
             Ok((store, _, _)) => break store,
             Err(e) => {
-                assert!(start.elapsed() < Duration::from_secs(10), "{e}");
+                assert!(start.elapsed() < Duration::from_secs(20), "{e}");
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
@@ -80,7 +80,7 @@ async fn found(engine: &Engine, query: &str, n: usize) -> Found {
     let start = Instant::now();
     loop {
         let f = engine.search(query, 20).await;
-        if (!f.partial && f.hits.len() == n) || start.elapsed() > Duration::from_secs(10) {
+        if (!f.partial && f.hits.len() == n) || start.elapsed() > Duration::from_secs(20) {
             return f;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -100,7 +100,7 @@ async fn rows(engine: &Engine, word: &str) -> usize {
 async fn caught_up(engine: &Engine) {
     let start = Instant::now();
     while engine.search("zzzzqqq", 1).await.partial {
-        assert!(start.elapsed() < Duration::from_secs(10), "never caught up");
+        assert!(start.elapsed() < Duration::from_secs(20), "never caught up");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -108,7 +108,8 @@ async fn caught_up(engine: &Engine) {
 async fn stop(engine: Engine) {
     engine.shutdown();
     drop(engine);
-    // The indexer lets go of the index (closed on a thread of its own) and the journals.
+    // The index is closed already (a test's closes at once); its indexer and the memories let
+    // go of the journals a moment later.
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
@@ -116,7 +117,7 @@ async fn stop(engine: Engine) {
 fn retry(what: impl Fn() -> std::io::Result<()>) {
     let start = Instant::now();
     while let Err(e) = what() {
-        assert!(start.elapsed() < Duration::from_secs(10), "{e}");
+        assert!(start.elapsed() < Duration::from_secs(20), "{e}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }

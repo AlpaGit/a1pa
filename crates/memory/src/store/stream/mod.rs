@@ -90,9 +90,12 @@ fn open_active(path: &Path) -> io::Result<Active> {
     })
 }
 
+mod back;
 mod open;
 #[cfg(test)]
 mod tests;
+
+pub use back::read_back;
 
 impl Stream {
     /// The logical end: where the next record goes.

@@ -177,17 +177,18 @@ pub async fn stop() {
     let dirs = folders("codex-stop");
     let p = CodexCli::new(cfg.clone());
     let tools = Coding::new(&dirs, Mode::Supervised, None);
-    let started = std::time::Instant::now();
     // The approvals' record, shared with the task that stops the call.
     let asking = Arc::clone(&tools);
+    let stopped = crate::Stopped::default();
+    let stopping = stopped.clone();
     let (end, _) = call(
         &p,
         ask_in("gpt-6.1-sol", "approve-hang", &tools),
-        |_, stop| stop_once_asked(stop, asking),
+        |_, stop| stop_once_asked(stop, asking, stopping),
     )
     .await;
     assert_eq!(end.stop, Some(Stop::Lost), "{end:?}");
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(stopped.at_once(), Ok(()));
     assert_eq!(tools.asked().len(), 1);
     assert!(tools.gone(), "the approval is withdrawn");
     clean(&dirs, &cfg);
@@ -469,5 +470,27 @@ pub async fn question() {
     let asked = tools.questioned();
     assert_eq!(asked[0].questions[0].head, "Database");
     assert!(asked[0].questions[0].choices[1].recommended);
+    clean(&dirs, &cfg);
+}
+
+/// Codex's own sub-agents of a coding turn leave nothing in its lists: once the call is over, its
+/// app server archives then deletes each one's thread, the call's answer not waiting for it.
+pub async fn sub_agents_tidied() {
+    let cfg = config("codex-work-tidy");
+    sign_in(&cfg.config_dir, "chatgpt");
+    let dirs = folders("codex-tidy");
+    let p = CodexCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Full, None);
+    let (end, _) = call(&p, ask_in("gpt-6.1-sol", "sub-agent", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    let want = "thread/archive th-sub\nthread/delete th-sub\n";
+    let tidied = cfg.config_dir.join("tidied.txt");
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while std::fs::read_to_string(&tidied).unwrap_or_default() != want
+        && std::time::Instant::now() < until
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(std::fs::read_to_string(&tidied).unwrap_or_default(), want);
     clean(&dirs, &cfg);
 }

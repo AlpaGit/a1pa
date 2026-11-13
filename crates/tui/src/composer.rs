@@ -12,6 +12,9 @@ pub struct Composer {
     pub cursor: usize,
     /// The column up and down aim for, kept while they repeat.
     goal: Option<usize>,
+    /// The text as it was when the current run of deletions began (none since the last text
+    /// typed or set): what a run that empties the field took away, for the history.
+    run: Option<String>,
 }
 
 impl Composer {
@@ -20,6 +23,24 @@ impl Composer {
             text: text.to_string(),
             cursor: text.len(),
             goal: None,
+            run: None,
+        }
+    }
+
+    /// A deletion begins: the text before it is kept if no run of deletions was going on.
+    fn deleting(&mut self) {
+        if self.run.is_none() && !self.text.is_empty() {
+            // Copied: the text as it was, once per run of deletions (not per key).
+            self.run = Some(self.text.clone());
+        }
+    }
+
+    /// After a deletion: the text the run of deletions took when it emptied the field (the
+    /// history keeps it), else None.
+    pub fn emptied(&mut self) -> Option<String> {
+        match self.is_empty() {
+            true => self.run.take(),
+            false => None,
         }
     }
 
@@ -36,6 +57,7 @@ impl Composer {
     pub fn take(&mut self) -> String {
         self.cursor = 0;
         self.goal = None;
+        self.run = None;
         std::mem::take(&mut self.text)
     }
 
@@ -44,6 +66,7 @@ impl Composer {
         if self.is_empty() {
             *self = Composer::with(text);
         } else {
+            self.run = None;
             self.text = format!("{text}\n\n{}", self.text);
             self.cursor += text.len() + 2;
         }
@@ -52,6 +75,7 @@ impl Composer {
     /// Bytes `range` of the text replaced with `s` (a word the field offered to complete), the
     /// cursor after it.
     pub fn replace_range(&mut self, range: std::ops::Range<usize>, s: &str) {
+        self.run = None;
         let start = range.start;
         self.text.replace_range(range, s);
         self.cursor = start + s.len();
@@ -59,6 +83,7 @@ impl Composer {
     }
 
     pub fn insert(&mut self, s: &str) {
+        self.run = None;
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
         self.text.insert_str(self.cursor, &s);
         self.cursor += s.len();
@@ -66,6 +91,7 @@ impl Composer {
     }
 
     pub fn backspace(&mut self) {
+        self.deleting();
         if let Some(prev) = self.prev(self.cursor) {
             self.text.replace_range(prev..self.cursor, "");
             self.cursor = prev;
@@ -74,6 +100,7 @@ impl Composer {
     }
 
     pub fn delete(&mut self) {
+        self.deleting();
         if let Some(next) = self.next(self.cursor) {
             self.text.replace_range(self.cursor..next, "");
         }
@@ -82,6 +109,7 @@ impl Composer {
 
     /// Deletes the word before the cursor, and the spaces after it.
     pub fn delete_word(&mut self) {
+        self.deleting();
         let start = self.word_start(self.cursor);
         self.text.replace_range(start..self.cursor, "");
         self.cursor = start;
@@ -90,6 +118,7 @@ impl Composer {
 
     /// Deletes from the start of the line to the cursor.
     pub fn delete_to_line_start(&mut self) {
+        self.deleting();
         let start = self.text[..self.cursor].rfind('\n').map_or(0, |k| k + 1);
         let start = if start == self.cursor && start > 0 {
             start - 1
@@ -288,6 +317,23 @@ mod tests {
         let c = Composer::with("abcdefghij");
         assert_eq!(c.rows(4), vec![(0, 4), (4, 8), (8, 10)]);
         assert_eq!(Composer::default().rows(4), vec![(0, 0)]);
+    }
+
+    /// A run of deletions that empties the field gives back the text it began on; typing ends
+    /// the run, and a run that leaves words gives nothing.
+    #[test]
+    fn a_field_emptied_gives_the_text_its_deletions_began_on() {
+        let mut c = Composer::with("a long draft");
+        c.delete_word();
+        assert_eq!(c.emptied(), None, "words left");
+        c.delete_to_line_start();
+        assert_eq!(c.emptied().as_deref(), Some("a long draft"));
+        c.insert("new");
+        c.backspace();
+        c.backspace();
+        c.backspace();
+        assert_eq!(c.emptied().as_deref(), Some("new"));
+        assert_eq!(c.emptied(), None, "once");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 > **Source de vérité** du moteur de mémoire d'a1pa. C'est le cœur du produit.
 > Règle : **exactement ça, ou mieux, jamais moins.** Tout écart à ce document doit être
 > (1) justifié par écrit, (2) prouvé égal ou meilleur par les tests et mesures de la §12,
-> (3) validé par l'utilisateur, puis (4) consigné dans les Décisions d'`AGENTS.md`.
+> (3) validé par l'utilisateur, puis (4) consigné dans [`DECISIONS.md`](DECISIONS.md), dans la section de sa partie.
 >
 > D'après la conception OptChat de Victor Taelin (Higher Order Company) : le gist `optchat.md`
 > et son implémentation de référence, `D:\uniichat` (Apache-2.0).
@@ -118,7 +118,7 @@ Un message importé dont le kind est celui de l'agent ou `tool` est rendu `ai` (
 | `a1pa` | Les réponses de l'agent, a1pa (voir §10). |
 | `tool` | Ses appels d'outils (nom et entrée JSON). |
 | `echo` | Les résultats d'outils. |
-| `work` | Le rapport d'un sous-agent, qui commence par `[Name]`. |
+| `work` | Le rapport d'un sous-agent, qui commence par `[Name]` ; *a1pa* : aussi ce qu'a1pa rapporte de lui-même sous la même forme (`[Shell]` pour une commande de l'utilisateur, §7.13 ; `[Background]`, `[Goal]`, un réveil). |
 | `ai` | Réponses et appels d'outils d'une autre IA, venant d'une conversation importée. |
 | `note` | Mémoires importées d'avant la conversation. |
 
@@ -132,7 +132,7 @@ et dans les résumés : **on ne le change plus jamais.** (À l'import, le kind d
   automatiquement. Une deuxième instance de l'app passe la main à la première, qui met sa fenêtre
   au premier plan : il n'y a jamais d'erreur « conversation verrouillée ». Un seul moteur tourne
   par dossier de données : la fenêtre l'héberge, un terminal en est le client (sans fenêtre, le
-  premier terminal l'héberge), voir `AGENTS.md`.
+  premier terminal l'héberge), voir `INTERFACE.md` §2.
 - **Durabilité par group commit** : chaque écriture part tout de suite dans le cache de l'OS (aucune
   conversation n'attend le disque) ; les flushes s'exécutent un par un et rendent durable tout ce
   qui a été écrit avant leur début. Un crash du processus ne perd rien ; un crash machine perd
@@ -160,7 +160,9 @@ et dans les résumés : **on ne le change plus jamais.** (À l'import, le kind d
   de caractère. Les images vont sur les dernières pages (`PICS` au maximum par page). Une conversation ne
   compte que jusqu'à la dernière page qui n'est pas `more`.
 - **Sortie d'outil** : coupée en streaming à sa tête et à sa queue, `CAP` caractères au total, avec
-  `\n[... N characters cut ...]\n` au milieu. **Aucun autre texte n'est jamais coupé.**
+  `\n[... N characters cut ...]\n` au milieu. **Aucun autre texte n'est jamais coupé.** *a1pa* : la sortie d'une commande
+  que l'utilisateur lance (§7.13) est une sortie d'outil comme une autre, coupée de même ; coupée, elle est gardée
+  entière dans le magasin des fichiers et le message dit où.
 - **Images** : adressées par leur hash, dans un magasin global dédupliqué (STORAGE.md §3.6 ; format JSONL :
   sha256 tronqué à 16 hex, une copie par conversation). Si le plus
   grand côté dépasse `FIT` ou si le fichier dépasse `IMAGE` (et que l'image fait ≤ `PIXELS`), une copie
@@ -450,7 +452,11 @@ compaction : [system, marqué] [vue des compactions, 1 marque] [tâche, non marq
   `TTL` depuis leur dernière lecture et sont évincées en LRU. *a1pa* : l'attente est bornée. Si la
   réponse du leader n'a pas commencé après quelques secondes (leader bloqué ou échoué), l'appel qui
   attendait part quand même : mieux vaut payer une écriture que faire attendre l'utilisateur.
-- **Pas d'entrées d'une heure** (elles coûtent 2× à l'écriture), **pas de pings de maintien.**
+- **Pas d'entrées d'une heure** (elles coûtent 2× à l'écriture), **pas de pings de maintien.** *Écart validé* (le
+  2026-11-12) : le réglage « Cache d'une heure des clés Anthropic » (`long_cache`), coupé par défaut, demande des
+  entrées d'une heure aux clés d'Anthropic (`CONNECTORS.md` §6.20), mesuré au §12.2 ; les douze heures d'OpenAI,
+  mesurées de même, coûtent plus qu'elles ne rendent (les compactions paient plus, même avec de longues pauses) et ne
+  sont pas proposées ; jamais de ping.
 - Le cache rate après une pause plus longue que le TTL, après un lot, et après un changement de modèle ou de compte.
 
 **Mesures de référence à reproduire** (rejeu de 3 000 messages contre un modèle du cache d'Anthropic) :
@@ -509,10 +515,21 @@ un tour (tant que la file n'est pas vide) :
   la taille de cette mention, pas à celle de ses pages au journal (`Memory::whole_sent`) : ses pages passent entières
   ou pas du tout, jamais les premières dans la vue et la fin dans le message. Pour les autres modèles, la taille du
   journal. Le journal, l'arbre, les résumés et la vue n'en changent pas. Validé par l'utilisateur sur les mesures du
-  §12 (Décisions d'`AGENTS.md`, 2026-11-09).
+  §12 (`DECISIONS.md`, 2026-11-09).
 - `HEAD = "Turn: the user's new message:\n\n"` ; les messages sont joints par `"\n\n"`.
 - **Rien ne passe d'un tour à l'autre : la vue est la seule continuité.** On ne prolonge jamais une conversation API.
 - L'état du tour (date, outils ouverts, agents au travail…) va **après la vue**, jamais dans le system prompt.
+  *a1pa* : il dit aussi « This is a turn, not a compaction. », juste après la date (et les dossiers et le mode d'un
+  agent de code), dans chaque tour et chaque question à côté (§8 bis), Smart-Compact actif. Le prompt du §10 dit
+  qu'un appel est un tour ou une compaction ; une question écrite comme une consigne (« first extract all the
+  relevant information, and then reason ») faisait répondre Sonnet 5.5 en compacteur, une ligne de résumé au lieu
+  d'une réponse. Le prompt du §10 reste mot pour mot. Mesures du §12 (le rejeu de 3 000 messages) : tours 98,24 %
+  avant, 98,23 % après (environ 34 octets par tour) ; compactions 96,24 % avant et après ; avec un objectif, tours
+  98,04 % puis 98,03 %, compactions 96,48 %, relectures 87,91 % ; avec des pauses, tours 95,81 % puis 95,80 %,
+  compactions 95,26 %. Sur LongMemEval-S (50 questions, les mêmes vues, le même binaire avec et sans la phrase) :
+  Sonnet 5.5 passe de 37 à 46 bonnes réponses sur 50, et de 28 réponses écrites comme une compaction à aucune ; Opus
+  5.5 fait 49 sur 50 avec elle, sa seule erreur juste aux deux reprises (`D:\a1pa-notes\LONGMEMEVAL.md`). Gardée
+  (`DECISIONS.md`, 2026-11-11).
 - L'attente dure quelques secondes : le temps que le compacteur résume les messages du tour précédent.
   *UX a1pa* : un état discret (« mémoire… ») s'affiche dans le composer. L'utilisateur peut toujours
   écrire et envoyer : ses messages sont mis en file, ou transmis à l'appel en cours entre deux appels d'outils.
@@ -557,6 +574,12 @@ un tour (tant que la file n'est pas vide) :
 - `date(id)` : « The date and time of message id. » (heure locale `YYYY-MM-DD HH:MM:SS`).
 - *a1pa* : un modèle sans appel d'outils reçoit la vue sans pouvoir zoomer. C'est un mode dégradé,
   signalé discrètement dans l'UI.
+- *Écart* (demande explicite du 2026-11-08, validé par l'utilisateur le 2026-11-12) : la recherche web que fait l'API du
+  fournisseur (`docs/CONNECTORS.md` §6.18) s'ajoute aux outils des tours d'une clé pour les conversations commencées
+  depuis (`Meta::prompt` 8), et l'utilisateur la coupe ou l'allume par conversation : une définition fixe de quelques
+  dizaines d'octets, écrite une fois dans le cache par conversation. Ses résultats entrent dans l'appel qui les demande et
+  sont journalisés comme une sortie d'outil. Le rejeu du §12 n'a pas de recherche : 98,23 % des tours et 96,24 % des
+  compactions lus depuis le cache.
 
 ### 7.2 Sous-agents
 
@@ -565,29 +588,50 @@ restent dans son journal (`docs/agent/<Name>.jsonl`), hors de la conversation. S
 dans la conversation sous forme d'un message `work` : `"[Name] …"`. Le maître ne l'attend jamais et ne
 l'interroge jamais en boucle.
 
-*a1pa* (`crates/engine/src/subchats`, Décisions d'`AGENTS.md`, 2026-11-11) : un sous-agent est une **conversation
+*a1pa* (`crates/engine/src/subchats`, `DECISIONS.md`, 2026-11-11) : un sous-agent est une **conversation
 entière**, avec son journal, son arbre et sa vue, au lieu d'un journal à part ; son premier message est sa tâche,
 pas la vue de son parent (il ne la reçoit qu'en `context`, ses points clés, la vue des compactions). Rien ne change
 du modèle logique : chaque conversation reste celle de ce document.
 
-- **Outils** : `start_chat` (un titre, la tâche, et en option le connecteur, le modèle, l'effort, le mode, les
-  dossiers, les points clés du parent ; rend l'identifiant tout de suite), `message_chat` (à n'importe quelle
-  conversation par son identifiant), `list_chats`, `read_chat` (l'état, ce qu'a fait son dernier tour, sa dernière
-  réponse entière), `stop_chat`, `list_models` (les connecteurs, leurs modèles et leurs efforts, puis les
-  préréglages de l'utilisateur avec sa note « quand l'utiliser », dont l'agent recopie les valeurs dans
-  `start_chat`). Offerts dès le premier tour de chaque conversation, fixes :
+- **Outils** : `start_chat` (un titre, la tâche, et en option un agent par son nom, le connecteur, le modèle,
+  l'effort, le mode, les dossiers, les points clés du parent ; rend l'identifiant tout de suite), `message_chat` (à
+  n'importe quelle conversation par son identifiant), `list_chats`, `read_chat` (l'état, ce qu'a fait son dernier
+  tour, sa dernière réponse entière), `stop_chat`, `list_models` (les agents tout faits résolus pour cette
+  conversation, puis les connecteurs, leurs modèles et leurs efforts, puis les préréglages de l'utilisateur avec sa
+  note « quand l'utiliser »). Offerts dès le premier tour de chaque conversation, fixes :
   par le serveur MCP local aux CLI et aux agents ACP, par notre boucle aux API dont le modèle prend des outils.
+- **Agents tout faits** (`ready`) : quatre agents livrés, bons sans réglage, qu'une conversation lance par
+  `start_chat` (`agent`, son nom ou celui d'un préréglage ; la description fixe du paramètre nomme les quatre et
+  dit à quoi chacun sert, `list_models` dit sur quoi chacun tourne ; ce qu'on passe à côté l'emporte, et le mode
+  reste borné par celui du parent). Chacun porte un modèle, un effort, un mode et une note « quand l'utiliser » (en
+  anglais pour les agents), sans prompt ni consigne d'économie ; son modèle est une règle, résolue au lancement
+  parmi les connecteurs qui peuvent prendre un appel, un connecteur déconnecté ou absent étant sauté :
+  l'Explorateur (le léger du connecteur de la conversation, sinon son intermédiaire, sinon celui de la
+  conversation, effort bas, Plan), le Planificateur (le meilleur du connecteur de la conversation, effort haut,
+  Plan), le Relecteur (le meilleur d'un autre fournisseur dont le
+  catalogue dit son meilleur modèle, pas un serveur ni un agent ACP, sinon le meilleur du sien, effort haut, Plan),
+  l'Exécutant (le modèle, l'effort et la vitesse de la conversation, son mode). Un préréglage du nom exact passe avant
+  l'agent du même nom ; un agent dont la règle ne trouve rien part du choix de l'appelant. Un effort
+  que le modèle ne prend pas n'est pas passé. L'utilisateur peut fixer un modèle (pris tant que son connecteur
+  peut prendre un appel et l'offre), changer l'effort, le mode, la note, ou le masquer aux agents ; seul ce qui
+  diffère s'écrit (`[[agent]]`), rien tant qu'aucun n'a changé. Le paramètre `agent` change la description fixe de
+  `start_chat` : il ne va qu'aux conversations commencées depuis le 2026-11-13 (`Meta::prompt` 12,
+  `AGENT_PARAM`) ; une conversation d'avant garde ses outils octet pour octet et lit dans `list_models` les
+  valeurs à recopier. Les skills `second-opinion`, `committee` et `handoff` les nomment (le Relecteur ; le
+  Relecteur et le Planificateur ; l'Exécutant), le relecteur d'a1pa prend le Relecteur quand le « Modèle du
+  relecteur » est sur Automatique, et un chantier sans préréglage prend l'Exécutant et ce relecteur.
 - **Parenté** : l'enfant garde son parent (`Meta::launched_by`) ; ses dossiers et son mode sont ceux du parent
   sauf demande, jamais un mode plus libre que celui du parent (un mode demandé plus libre, ou illisible, devient
   celui du parent), puis ramené par `Mode::within` à ce que son agent permet. Les dossiers décident où il
-  travaille, la parenté à qui il rend compte.
+  travaille, la parenté à qui il rend compte : ses rapports vont à la conversation qui l'a lancée, même quand
+  l'utilisateur lit une branche faite après (décision de l'utilisateur, 2026-11-11).
 - **Rapports**, kind `work`, chacun commençant par `"[Titre] Chat <id> "` : la tâche (« launched this chat for
   the work below. This is a turn, not a compaction… », pour qu'un travail formulé comme un résumé ne soit jamais
   pris pour une compaction ; le prompt du §10 reste mot pour mot, et l'ancienne tête « started you on this task »
   reste lue dans les journaux), un message d'une autre conversation (« writes to you: »), un tour fini avec sa dernière réponse
   entière (« finished its turn. Its last reply: »), un arrêt et sa raison (refus, déconnexion, crédit, programme
   absent, aucun connecteur ; une panne ou une limite d'usage, réessayées seules, ne disent rien), une demande
-  d'accord, un Stop de l'utilisateur ou d'une autre conversation (nommée, et pas dit à celle qui l'a fait). Un
+  d'accord (seul l'utilisateur y répond, sur sa carte : aucun message d'une conversation ne la donne), un Stop de l'utilisateur ou d'une autre conversation (nommée, et pas dit à celle qui l'a fait). Un
   enfant dont l'objectif est en cours rend compte au verdict de son relecteur, pas à chaque tour ; le relecteur
   d'un parent attend les rapports de ses enfants au travail, qui ouvrent un tour, au lieu de le relancer. Une
   conversation qui écrit à une autre reçoit aussi son rapport suivant (`Meta::answer_to`), sauf quand c'est l'un
@@ -606,7 +650,15 @@ du modèle logique : chaque conversation reste celle de ce document.
   changements, les commandes, ce que la réponse affirme). Son rapport, kind `work` : « [Titre] Chat <id> reviewed the
   work of your last turn (modèle, N findings). Fix or contest each finding in this turn: » puis sa réponse ; il ouvre
   un tour, qui n'est pas relu de nouveau (ni aucun tour qu'un rapport d'un relecteur ouvre), sauf une revue sans
-  point, qui attend dans le journal sans ouvrir de tour. Rien ne change du modèle logique ni du prompt du §10.
+  point, qui attend dans le journal sans ouvrir de tour, comme le rapport d'un relecteur arrêté. Pendant qu'un objectif (§7.3) fait ses tours, aucun n'est
+  relu : quand son juge le dit atteint, un seul relecteur lit le travail de tous ses tours. Chaque revue est comptée
+  pour les Analytics (`tally::Reviews`, `STORAGE.md` §8) : lancée, les points de son rapport, et ceux que le tour qui
+  lui répond a traités en modifiant des fichiers (a1pa ne lit jamais les mots de l'agent). Le relecteur tourne sur le « Modèle du relecteur » des
+  réglages (`review_model` ; sur Automatique, l'agent tout fait Relecteur, un autre fournisseur quand l'utilisateur en
+  a un, masqué aux agents ou non ; sinon le modèle de la conversation, à vitesse normale). Une sous-conversation n'a
+  pas cette revue à part, même à la demande de sa parente (aucun paramètre de plus à `start_chat`) : la parente
+  relit ce que l'enfant rapporte, ou lance elle-même un relecteur ; l'exécutant d'un point de chantier a la
+  relecture du point (§7.9) (décision de l'utilisateur, 2026-11-11). Rien ne change du modèle logique ni du prompt du §10.
 - **Écart validé** (2026-11-09, accord de l'utilisateur sur la liste de reprises) : ces outils sont offerts aux
   conversations des API, ce qui change la liste des outils du §7.1. Le rejeu du §12 reste à 98,22 % des tours et
   96,22 % des compactions lus depuis le cache, mais il ne peut pas montrer l'écart : son faux fournisseur compte
@@ -616,7 +668,19 @@ du modèle logique : chaque conversation reste celle de ce document.
 - **Travail en arrière-plan d'un agent de code** (`docs/CONNECTORS.md` §6.15) : ce que le CLI a laissé tourner et
   qui finit après le tour revient par ce même courrier, un rapport `work` en anglais qui ouvre un tour :
   « [Background] A command you left running in the background when your turn ended finished: … », avec le résumé
-  du CLI, la fin de la sortie et le fichier où elle est entière. Aucun outil, rien de plus avant la vue.
+  du CLI, la fin de la sortie et le fichier où elle est entière. Aucun outil, rien de plus avant la vue. Tant qu'un
+  tel travail tourne, l'état du tour, après la vue, le dit au tour suivant, une ligne par travail (« Still running in
+  the background, left by an earlier turn… », `jobs::still_running`), et rien quand aucun ne tourne (décision de
+  l'utilisateur, 2026-11-11). Le rejeu du §12, qui n'a pas de travail en arrière-plan, reste identique : 98,23 % des
+  tours et 96,24 % des compactions lus depuis le cache ; la ligne n'est de toute façon pas lue depuis le cache, comme
+  tout l'état du tour, et ne coûte que ses octets aux tours qui la portent.
+
+*La ligne de commande* (`alpaa_engine::command_line`, `docs/CONNECTORS.md` §6.13) : depuis le shell d'un agent,
+`a1pa-tui run` lance un enfant de sa conversation par le même chemin que `start_chat`, `send` écrit à une autre
+conversation comme `message_chat`, `stop` arrête comme `stop_chat` ; leurs rapports reviennent de même. Par défaut,
+l'agent n'attend pas (la règle ci-dessus). `run --wait` et `wait <id>` le laissent attendre qu'un enfant soit au repos,
+le moteur lisant pour lui : un écart à « ne l'attend jamais », demandé par le point 10 de la liste de reprises, validé
+par l'utilisateur le 2026-11-12 ; attendre sa propre conversation ou l'une de celles qui l'ont lancée est refusé.
 
 ### 7.3 Objectif d'une conversation (*amélioration a1pa*)
 
@@ -732,7 +796,9 @@ change du modèle logique : chaque passage est une conversation de ce document, 
   dans un mode jamais plus libre que celui qu'elle a au moment du passage. Cette conversation à la corbeille, la tâche
   attend son retour (sa ligne le dit).
   Le même nom remplace ; `unschedule_chat` retire. Quand : `10m`, `2h`, `1d`, une ligne cron de cinq champs, ou une
-  heure du jour (« every day at 09:00 », « weekdays at 08:30 », « chaque lundi à 9h »), en heure locale.
+  heure du jour (« every day at 09:00 », « weekdays at 08:30 », « chaque lundi à 9h »), en heure locale de la machine,
+  sans fuseau nommé (pas de `chrono-tz` pour l'instant). Une tâche peut en planifier d'autres, sans plafond : chacune
+  se voit dans la liste et s'arrête d'un geste (choix de l'utilisateur, 2026-11-11).
 - **À l'heure** : un passage par moment dû, jamais deux (`Meta::run` est son reçu), même quand plusieurs heures ont
   été manquées : a1pa fermé, il part une fois à la réouverture, dit en retard. En pause, rien ne part ; reprise, ce qui
   a été manqué n'est pas rattrapé. Un passage peut tourner pendant que le précédent travaille ou attend encore :
@@ -842,7 +908,7 @@ mécanisme. Aucun kind nouveau, aucun changement du prompt du §10.
   boucle se voit dans le salon, et l'utilisateur déconnecte d'un geste.
 - **Écart du §7.1** : trois outils de plus pour les nouvelles conversations d'API (environ 1,2 Ko de définitions
   fixes, écrits dans le cache une fois par conversation). Le rejeu du §12 (une conversation neuve, avec ces outils) :
-  voir les Décisions d'`AGENTS.md` du 2026-11-11 ; comme au §7.5, le faux fournisseur compte les outils dans la clé du
+  voir `DECISIONS.md` au 2026-11-11 ; comme au §7.5, le faux fournisseur compte les outils dans la clé du
   préfixe, pas dans ses octets. Pour une conversation de CLI commencée avant, la liste du serveur MCP grandit une
   fois (un défaut de cache à ce tour), comme pour `ask`.
 
@@ -857,14 +923,27 @@ une couche au-dessus du §7.2, pas un second mécanisme. Aucun kind nouveau, auc
   et ses questions.
 - **Le contremaître est le moteur, pas un agent.** « Lancer » fait de la conversation montrée la coordinatrice (ou en
   ouvre une), puis a1pa ouvre une sous-conversation par point libre (prêt, sans conversation vivante qui le tienne),
-  `parallel` à la fois (2 par défaut), sur le préréglage exécutant de la liste sinon le modèle de la coordinatrice, dans
+  `parallel` à la fois (2 par défaut), sur le préréglage exécutant de la liste sinon l'agent tout fait Exécutant (le
+  modèle de la coordinatrice tant que l'utilisateur ne l'a pas changé), dans
   un mode jamais plus libre que le sien, sa tâche étant le point lui-même (`subchats::prompt::task`). Un point fait est
-  relu par un agent neuf (le relecteur du §7.2, `review_work`), sur le préréglage relecteur de la liste : sans remarque,
+  relu par un agent neuf (le relecteur du §7.2, `review_work`), sur le préréglage relecteur de la liste, sinon celui des
+  réglages (le Relecteur sur Automatique) : sans remarque,
   le point passe vérifié ; avec, son agent les traite dans un tour de plus, puis le point passe vérifié. Seul a1pa
-  marque un point vérifié (et l'utilisateur, d'un geste). Un point fait par un agent qui n'a rien changé passe
+  marque un point vérifié (et l'utilisateur, d'un geste). Un point que son exécutant laisse sans le marquer fait, son
+  tour fini avec sa réponse et rien qui mène à un autre tour (ni échec, ni arrêt, ni demande d'accord, ni question qui
+  attend, ni sous-conversation au travail ou qui attend de redemander, ni message en route, en file ou rapport retenu,
+  ni travail en arrière-plan), part au relecteur quand même, qui le lit même quand le travail n'a rien changé et le
+  juge d'après son « fini quand » : rien d'essentiel ne dépend d'un appel d'outil que l'agent pourrait oublier
+  (décision de l'utilisateur, 2026-11-11). Trouvé inachevé la première fois, il retourne à son agent, et le tour qui
+  traite les remarques finit par une seconde relecture ; ensuite il répond à ses remarques comme un point marqué fait
+  (`worklists::unmarked`, en mémoire). Jamais en Plan. Un point marqué fait par son agent qui n'a rien changé passe
   vérifié sans relecture, comme au §7.2 ; un point qu'aucun relecteur ne peut lire (aucun modèle pour le faire) reste
-  fait, jamais dit vérifié. La relecture de fin de tour du §7.2 ne tourne pas pour la conversation qui
-  tient un point pas encore vérifié : un point, une relecture.
+  fait, jamais dit vérifié, et sa relecture part dès qu'un modèle le peut. Une relecture arrêtée avant sa fin (le Stop
+  de l'utilisateur, son relecteur parti) laisse le point fait, « Relecture arrêtée », sans relecture de lui-même
+  (`Phase::Stopped`, gardé dans le journal de la liste) : l'utilisateur la redemande (« Relire », ou « fait » de
+  nouveau au terminal), le marque vérifié ou le remet au travail. Un point retiré, écarté, rendu, remis à faire ou
+  marqué vérifié pendant sa relecture arrête son relecteur, dont le rapport n'ouvre aucun tour. La relecture de fin de
+  tour du §7.2 ne tourne pas pour la conversation qui tient un point pas encore vérifié : un point, une relecture.
 - **Le rapport d'un point fini ne réveille pas la coordinatrice** : il arrive dans son journal comme au §7.2, sans
   ouvrir de tour ; un échec, une demande d'accord ou un arrêt la réveillent, comme pour tout enfant. En pause, une
   liste ne dépense rien : aucun point ne démarre, aucune relecture non plus. Un point que l'utilisateur retire,
@@ -877,7 +956,11 @@ une couche au-dessus du §7.2, pas un second mécanisme. Aucun kind nouveau, auc
   la liste, seule la dernière est lue) et `ask_user` (une question à l'utilisateur, en carte de décision du §7.7 dans la
   coordinatrice ; la réponse revient au point qui l'a posée, en message de l'utilisateur). Chaque réponse est bornée
   (12 000 octets au plus, 3 000 par texte), les plus anciennes notes laissées de côté et comptées. Un agent change
-  l'état d'un point qu'il tient ; un autre le prend d'abord (`claim_item`), une note n'en demande pas.
+  l'état d'un point qu'il tient ; un autre le prend d'abord (`claim_item`), une note n'en demande pas. Pour les
+  conversations commencées depuis le 2026-11-12 (`Meta::prompt` 10, `SCOPED_TOOLS`), chaque description finit par
+  « Only for a work list the user launched, never for a list of your own steps. » (un modèle avait pris `add_item`
+  pour sa propre liste de tâches), servie ainsi par notre boucle comme par le serveur MCP local ; une conversation
+  commencée avant garde les mots avec lesquels elle a commencé, octet pour octet.
 - **État du tour** : la conversation qui tient un point, ou qui coordonne une liste, lit après la vue un court bloc
   qui le dit (le point, son état, ses outils) : jamais dans le system prompt.
 - **Écart du §7.1** : sept outils de plus pour les nouvelles conversations d'API (environ 4 Ko de définitions fixes,
@@ -888,7 +971,7 @@ une couche au-dessus du §7.2, pas un second mécanisme. Aucun kind nouveau, auc
 - Un redémarrage reprend où la liste en était : les points tenus par une conversation vivante le restent, ceux d'une
   conversation partie à la corbeille redeviennent libres, et la liste reprend si elle était lancée.
 
-### 7.10 Serveurs MCP de l'utilisateur (*écart à valider*)
+### 7.10 Serveurs MCP de l'utilisateur (*écart validé*)
 
 Dans les tours qu'a1pa mène lui-même (une API, un serveur de l'utilisateur), le modèle atteint les serveurs MCP de
 l'utilisateur par deux outils, `mcp_tools` et `mcp_call` (`docs/CONNECTORS.md` §6.16). Les CLI et les agents gardent
@@ -905,7 +988,129 @@ les leurs. Aucun kind nouveau, aucun changement du prompt du §10.
   serveurs eux-mêmes (leurs définitions dans la liste des outils) aurait coûté leur taille à chaque serveur ajouté
   ou retiré, et réécrit tout le cache des tours à chaque fois : le regroupement derrière deux outils fixes l'évite.
   Ce qu'un appel rend est un résultat d'outil comme un autre (`echo`), coupé à `CAP` avant que le modèle le lise.
-  À valider par l'utilisateur.
+  Validé par l'utilisateur (`DECISIONS.md`, 2026-11-11).
+
+### 7.11 Scripts et services du projet (*écart validé*)
+
+Les scripts et les services qu'un projet déclare dans `.a1pa/worktree.toml` (tests, lint, un serveur de dev) se
+lancent depuis le panneau Git, et le modèle les atteint par trois outils, `list_scripts`, `start_script` et
+`stop_script` (`crates/engine/src/scripts`), servis aux CLI et aux agents par le serveur MCP local et par notre boucle
+aux conversations commencées depuis le 2026-11-12 (`Meta::prompt` 7). Un service garde un port propre à sa copie de
+travail (`A1PA_PORT`, `A1PA_URL`). Aucun kind nouveau, aucun changement du prompt du §10 ; rien dans l'état du tour :
+le modèle demande la liste quand il en a besoin. En mode Plan, `start_script` et `stop_script` répondent qu'un script
+se liste sans se lancer ni s'arrêter (le modèle dit lequel il lancerait) : leurs définitions restent les mêmes, seule
+la réponse change.
+
+- **Écart du §7.1** : trois outils de plus, environ 0,7 Ko de définitions fixes, les mêmes pour toutes les
+  conversations, écrits dans le cache une fois par conversation puis lus à chaque requête. Le rejeu du §12 (une
+  conversation neuve, avec ces outils) : 98,23 % des tours et 96,24 % des compactions lus depuis le cache (98,24 % et
+  96,24 % avant) ; comme au §7.10, le faux fournisseur compte les outils dans la clé du préfixe, pas dans ses octets.
+  Validé par l'utilisateur le 2026-11-12, pour les conversations par clé API aussi.
+
+### 7.12 Ce qui reste à faire (*amélioration a1pa*)
+
+Les marques TEMP qu'un agent laisse dans les commentaires des dossiers d'une conversation, là où son travail attend
+autre chose (`crates/engine/src/unfinished`), sont un index dérivé, en mémoire seulement, refait depuis les fichiers
+à volonté : jamais dans le journal, jamais dans la vue.
+
+- **Après la vue**, tant que le skill intégré `unfinished-work` est présent, l'état du tour porte la liste courte :
+  « Open TEMP markers in this chat's folders, left where work waits for something else (N) », puis dix marques au
+  plus (`fichier:ligne: ce qui reste (waits for: …)`, le dossier en tête quand la conversation en a plusieurs, le
+  texte et l'attente coupés chacun à 160 caractères) et « - and N more ». Rien quand il n'y en a pas, ni quand le
+  skill n'est que proposé ou coupé. Comme tout l'état du tour, elle n'est pas lue depuis le cache et ne touche ni le
+  prompt du §10 ni la vue. Smart-Compact coupé, il n'y a pas d'état après la vue : la liste courte n'y part pas,
+  l'outil reste.
+- **La liste entière** passe par l'outil `list_unfinished`, servi aux CLI et aux agents par le serveur MCP local
+  (sa première page regarde les dossiers à l'appel, les suivantes lisent ce qu'elle a trouvé, par pages de 12 Ko) ;
+  la liste courte le nomme quand elle ne dit pas tout. Un outil de plus dans la liste du serveur MCP local : chaque
+  conversation de CLI ou d'agent déjà commencée écrit une fois de plus son préfixe dans le cache après la mise à jour
+  (comme les outils des scripts, §7.11) ; le rejeu du §12 n'a pas de serveur MCP et ne peut pas le montrer. Notre
+  boucle ne l'offre pas : les outils des tours d'API restent ceux du §7.1, la liste courte leur suffit.
+- **Relue** quand une interface montre la conversation ou revient au premier plan (pas deux fois en 10 s), à la fin
+  de chaque tour, quand un dossier rejoint la conversation et au premier tour dans des dossiers jamais regardés, hors
+  du chemin des tours. Chaque regard est numéroté : un regard qui finit après un plus récent est laissé, et un regard
+  demandé pendant qu'un autre tourne repart quand celui-ci finit. Un dossier parti emporte ses marques. La liste
+  qu'un tour lit est celle que le dernier regard fini a trouvée : celle de la fin du tour d'avant, sauf quand la file
+  envoie le message suivant avant qu'il finisse.
+- « Repartir à neuf » (§8 ter) joint la liste courte à la consigne de son résumé, juste après elle.
+
+Mesures du §12 : le rejeu n'a pas de dossier, la liste n'y paraît jamais ; 98,23 % des tours et 96,24 % des
+compactions lus depuis le cache, avant comme après.
+
+### 7.13 Commandes de l'utilisateur (*amélioration a1pa*)
+
+Une ligne que l'utilisateur commence par `!` dans un composer (`!git status`) est une commande, lancée dans le premier
+dossier de la conversation (son dossier personnel quand elle n'en a pas), jamais un message à un modèle
+(`crates/engine/src/bang`). `!!` envoie une ligne qui commence par `!` ; une ligne avec des fichiers joints part comme
+un message ; un salon ne lance rien.
+
+- **Sa fin** est journalisée en message `work` : « [Shell] The user ran a command in <dossier>; it exited with code
+  N. », puis la commande et sa sortie, chacune dans un bloc délimité, la sortie coupée à sa tête et à sa queue (`CAP`
+  caractères, comme une sortie d'outil, §2.5 ; choix de l'utilisateur du 2026-11-12). Coupée, la sortie entière est
+  gardée dans le magasin des fichiers (`<data>/files`, adressée par son contenu comme une pièce jointe : écrite à côté
+  pendant que la commande tourne, dès qu'elle passe `CAP` octets, puis gardée à sa fin), et une ligne après son bloc
+  la nomme (« The whole output is kept at files/<id>.txt. », le chemin sur la machine pour le modèle) : rien n'est
+  perdu, et le journal ne grossit pas. Les trois interfaces le disent sous la sortie (« Sortie entière gardée : … »).
+  La sortie gardée est telle que la commande l'a écrite, séquences d'échappement comprises. Elle a un plafond de 64 Mo
+  par commande (choix de l'utilisateur du 2026-11-12) : au-delà, le fichier garde ses 32 premiers Mo, une ligne qui
+  compte le milieu (« [... N bytes left out ...] »), puis ses 32 derniers Mo, écrits pendant qu'elle tourne (les
+  derniers dans un fichier tournant à côté, jamais en mémoire, recopié à la fin), et la ligne du message le dit
+  (« The output is kept at files/<id>.txt, its first and last 32 MB; N bytes in the middle are left out. ») ; les
+  interfaces disent alors combien de Mo manquent au milieu. Elle passe par le courrier
+  de la conversation (§7.2 : écrite dans la méta avant le journal, jamais perdue ni journalisée deux fois).
+- **Aucun tour** : elle attend entière le message suivant de l'utilisateur, et l'appel en cours la reçoit entre deux
+  appels d'outils. Un Stop de la conversation arrête la commande (« the user stopped it. ») et retire de l'attente ce
+  qu'aucun modèle n'a reçu : la sortie reste au journal, le tour suivant la lit dans sa vue. L'attente vit en mémoire :
+  après un redémarrage, une sortie qui attendait passe elle aussi dans la vue.
+- **Une seule fois** : une commande ne demande jamais de terminal (sous macOS et Linux, une session à elle, sans
+  terminal : `sudo` ou un mot de passe de `ssh` échouent tout de suite dans leurs mots, au lieu d'attendre un Stop) ;
+  celle qu'un client de l'hôte envoie garde le nom de son appel dans la méta pendant qu'elle tourne, puis avec sa fin
+  dans le courrier (`STORAGE.md`) : renvoyé au prochain hôte après un plantage, l'appel ne la relance jamais.
+- Rien ne change du modèle logique, du prompt du §10, des outils ni de l'état du tour : un message `work` de plus,
+  quand l'utilisateur le demande. Mesures du §12 (le rejeu n'a pas de commande) : 98,23 % des tours et 96,24 % des
+  compactions lus depuis le cache, avant comme après.
+
+### 7.14 Images (*écart validé*)
+
+L'agent fait faire une image par l'outil `generate_image` (`crates/engine/src/image_gen.rs`, `CONNECTORS.md` §6.19),
+quel que soit son modèle : a1pa choisit qui la fait, jamais l'agent.
+
+- **Présence** : l'outil n'existe que tant qu'un connecteur de l'utilisateur fait des images (une clé d'OpenAI, un
+  serveur fait du préréglage xAI ou Google Gemini, un compte ChatGPT par Codex, sauf sur un plan Free connu),
+  décidé sur les réglages et ce que dit le compte de son plan, jamais sur l'usage qui reste. Un utilisateur qui a
+  déjà un compte ChatGPT voit donc l'outil arriver une fois, avec la version qui relie Codex ; un connecteur
+  ajouté ou retiré change de même la liste des outils une fois. Servi par le serveur MCP local aux CLI et aux
+  agents, et par notre boucle aux conversations commencées depuis le 2026-11-12 (`Meta::prompt` 9) ; une conversation
+  commencée avant garde ses outils.
+- **Qui la fait** : dans l'ordre du réglage « Modèle d'image » (`CONNECTORS.md` §6.19 ; automatique : le connecteur de
+  la conversation s'il en fait, puis les autres dans l'ordre des connecteurs), sans ceux qui sont à leur limite ; une
+  limite ou une panne passe au suivant. Un refus du fournisseur (ses règles de contenu) revient tel quel à l'agent. L'agent n'entend ni budget ni usage : qu'une image est faite et où elle est, ou pourquoi
+  aucune ne peut l'être (l'heure du retour quand elle est connue).
+- **Le résultat** : l'image est gardée une fois dans le magasin des fichiers (`STORAGE.md`), le résultat de l'outil (un
+  `echo` comme un autre) dit le modèle, le connecteur et le chemin ; un modèle qui lit les images la reçoit aussi. Le
+  modèle lit le chemin de la machine au moment de l'appel ; le journal garde le nom du magasin
+  (`files/<id>.png`, `Store::shrink`), jamais un chemin propre à une machine, et l'id de l'image dans le champ `images`
+  de l'écho (un `zoom(id, 1)` la rend). Les interfaces la montrent sous la ligne des étapes du tour, pliées ou non
+  (`Activity::made`), le terminal la trouvant depuis son dossier de données (`files::on_machine`).
+- **Écart du §7.1** : un outil de plus pour les nouvelles conversations d'API, environ 0,6 Ko de définition fixe, écrit
+  dans le cache une fois par conversation (et de nouveau quand un connecteur qui fait des images arrive ou part). Comme
+  au §7.5, le faux fournisseur du §12 compte les outils dans la clé du préfixe, pas dans ses octets. Validé par
+  l'utilisateur le 2026-11-12.
+- **Ses mots** : pour les conversations commencées depuis le 2026-11-12 (`Meta::prompt` 10, `SCOPED_TOOLS`), la
+  description ne propose plus l'outil pour un logo ou une icône, qu'un SVG écrit sert mieux (« a logo or an icon is
+  better written as an SVG »), dans notre boucle comme au serveur MCP local ; une conversation commencée avant garde
+  les mots avec lesquels elle a commencé.
+- **D'après des images** : pour les conversations commencées depuis le 2026-11-12 (`Meta::prompt` 11, `IMAGE_FROM`),
+  l'outil prend aussi `images`, de 1 à 16 images dont partir (en changer une, ou en faire une d'après elles) : chacune
+  par son chemin tel qu'une réponse de l'outil ou un message le nomme (`files/<id>.png`), un chemin de la machine, ou un
+  fichier d'un dossier de la conversation. a1pa les lit (seulement si leurs premiers octets sont ceux d'une image) et
+  les envoie au fournisseur ; un chemin sans fichier, ou un fichier qui n'est pas une image, est dit à l'agent en
+  erreur, et aucune image n'est faite. La définition passe alors d'environ 0,6 Ko à 0,8 Ko. Dans ces conversations,
+  chaque image d'un message de l'utilisateur part au modèle avec une courte note qui dit où elle est gardée
+  (« [image kept at <chemin>] », le chemin de la machine ; `attach::Reader::paths`) : l'agent la nomme pour partir
+  d'elle, ou l'ouvre avec ses outils. La note est ajoutée au moment de l'envoi, comme le chemin d'un fichier joint, et
+  jamais écrite au journal : le message reste tel que l'utilisateur l'a envoyé, et les interfaces le montrent comme
+  avant. Une conversation commencée avant garde le schéma et les mots avec lesquels elle a commencé, octet pour octet.
 
 ---
 
@@ -942,7 +1147,8 @@ seconde mémoire (`crates/engine/src/side`).
   dit tout de suite, jamais attendu comme une panne (§4.4 ne vaut que pour les compactions).
 - Avant l'appel, la question attend que la conversation soit résumée jusqu'à sa fin (`settle`), comme un tour,
   mais 20 s au plus : passé ce délai, elle part avec la vue telle qu'elle est construite. Smart-Compact coupé (§9
-  bis), aucune vue n'existe : la sélection budgétée de l'historique (`handoff`) en tient lieu.
+  bis), aucune vue n'existe : la sélection budgétée de l'historique (`handoff`) en tient lieu, sans la phrase qui
+  nomme l'outil `recall`, qu'un appel sans outils n'a pas (de même pour la relecture d'un objectif, §7.3).
 - **Rien n'est journalisé** : ni la question ni la réponse n'entrent dans le journal, l'arbre ou les vues. Les
   échanges sont gardés à côté de la conversation (`side.json`, `STORAGE.md` §8) jusqu'à ce qu'on les efface ;
   les suivants les reçoivent entiers, comme les messages de la branche, les plus récents d'abord dans la moitié
@@ -953,6 +1159,33 @@ seconde mémoire (`crates/engine/src/side`).
   un tour au travail ; il quitte la question à côté.
 - Une panne ou un refus ne coûte rien : la question revient dans son champ, et la raison s'affiche sur place ;
   une question arrêtée avant son premier mot revient aussi, sans raison à dire.
+
+### 8 ter. Repartir à neuf avec l'essentiel (*amélioration a1pa*)
+
+Une nouvelle conversation qui continue une autre, ouverte par les points clés de celle-ci (`crates/engine/src/
+fresh`). Ce n'est ni une compaction ni une branche : l'ancienne reste telle quelle, la nouvelle a sa propre mémoire.
+
+- Les points clés sont écrits par l'appel de la question à côté (§8 bis : branche cachée à la fin, même system
+  prompt, même vue, aucun outil, rien de journalisé), avec la consigne `BRIEF` en anglais à la place de la
+  question ; Smart-Compact actif, les derniers messages suivent la consigne **entiers** (32 Ko au plus, jamais un
+  message coupé), puisque la vue ne les tient que résumés ; coupé, la sélection de l'historique (`handoff`) les a
+  déjà entiers, dans un budget plus large que celui d'une session, puisque les points clés se tirent de toute la
+  conversation : la moitié de la fenêtre du modèle, 64 000 octets au plus, jamais moins que le réglage. 8 Kio au
+  plus : ce qui dépasse est coupé à une fin de ligne (une barrière de code laissée ouverte est refermée) et l'appel
+  s'arrête là.
+- Les points clés arrivent dans un champ modifiable, mot par mot ; l'utilisateur les change s'il veut (taper
+  arrête l'écriture là où elle en est, et ce qu'il a tapé n'est jamais remplacé ni perdu), puis « Commencer ». Un
+  premier Échap arrête l'écriture et garde ce qui est écrit, un second ferme, comme la question à côté (décision
+  de l'utilisateur, 2026-11-11).
+- La nouvelle conversation s'ouvre par une `note` (`Key points of "Titre", the conversation this one carries on
+  from:` puis les points clés), montrée par les interfaces sous une ligne discrète dans leur langue ; elle prend
+  les dossiers, le modèle et le compte (choisi à la main ou non), le mode (Plan avec le mode d'avant, sans le plan
+  de l'ancienne), Smart-Compact, la revue, les décisions auto, le profil et « Feature pas encore en production » de
+  l'ancienne, et la nomme
+  (`Meta::carries_on`, `STORAGE.md` §8). Elle est titrée tout de suite, sans appel de modèle : « Suite : Titre »
+  (« Continued: Titre » en anglais, la langue de l'interface), une seule fois pour la suite d'une suite ; une
+  ancienne sans titre laisse la nouvelle se titrer comme une autre (décision de l'utilisateur, 2026-11-11). Les deux
+  se relient au-dessus du composer (« Reprise de », « Suite dans »). Si la note ne peut pas être journalisée, les points clés vont dans le brouillon de la nouvelle.
 
 ---
 
@@ -977,12 +1210,14 @@ d'images).
 ## 9 bis. Smart-Compact coupé (*option a1pa*)
 
 Le compactage de ce document s'appelle **Smart-Compact** dans l'interface (même nom en français et en anglais). Il est
-**actif par défaut**, partout. L'utilisateur peut le couper : un réglage global « Smart-Compact », et un choix par
+**actif par défaut**, partout, pour tous les modèles, sans défaut par palier (décision de l'utilisateur, 2026-11-11 :
+sur LongMemEval-S, les réponses justes restent dans le bruit de celles de l'historique entier, pour environ trois fois
+moins de tokens). L'utilisateur peut le couper : un réglage global « Smart-Compact », et un choix par
 conversation (palette, menu du composer) qui l'emporte sur le réglage. Le nom dit ce qu'il touche : les résumés et la
 vue, pas le journal, qui garde tout dans les deux cas. Phrase d'aide sous le réglage : « a1pa résume la conversation au
 fil de l'eau : elle ne se remplit jamais et n'oublie rien. Coupé, l'agent gère son propre contexte. » /
 « a1pa summarizes the conversation as it goes: it never fills up and forgets nothing. Off, the agent manages its own
-context. » C'est une option demandée par l'utilisateur (Décisions d'`AGENTS.md`, 2026-11-08), pas un
+context. » C'est une option demandée par l'utilisateur (`DECISIONS.md`, 2026-11-08), pas un
 changement du moteur : Smart-Compact actif, tout ce qui précède s'applique tel quel.
 
 Coupé, une conversation **laisse l'agent gérer son propre contexte** :
@@ -1037,7 +1272,7 @@ Coupé, une conversation **laisse l'agent gérer son propre contexte** :
   après lui ; le prompt du §10 décrit une vue et son zoom, qu'un tour coupé n'a pas. Les outils de mémoire sont
   remplacés par `recall`. Pour une API, le system prompt est celui de l'utilisateur seul.
 - **Sélection** (`handoff`) : les messages de l'utilisateur, de l'agent, d'une autre IA, d'un sous-agent et les notes ;
-  jamais les étapes d'outils (`recall` les lit ; validé par l'utilisateur le 2026-11-08, voir les Décisions d'`AGENTS.md`). Les
+  jamais les étapes d'outils (`recall` les lit ; validé par l'utilisateur le 2026-11-08, voir `DECISIONS.md`). Les
   messages sont relus du plus récent vers le plus ancien sur 4 096 pages et 8 fois le budget au plus (un message qui
   commence plus haut est relu entier). Chaque extrait : `<message id="i" role="user|assistant|note">`, la consigne, le texte entier,
   `</message>` ; entre deux extraits, `[messages a to b left out]`. L'en-tête : « This chat began before this session:
@@ -1248,6 +1483,21 @@ on utilise des faux fournisseurs déterministes.
    complète (§4.1). Lancer au repos, juste avant que le cache expire, les compactions dues n'aurait donc rien à lancer
    (mesuré pour le point 59, non retenu, décision de l'utilisateur du 2026-11-10) ; ce que la pause fait perdre est le
    préfixe des tours et des compactions qui expire, que seul un ping de maintien garderait, ce que le §6 refuse.
+   *Avec un cache d'une heure* (`cache_kept_an_hour`, `CONNECTORS.md` §6.20, écart validé ; coût du préfixe compté
+   en octets non lus, une écriture à 1,25 pour cinq minutes et à 2 pour une heure, une lecture à 0,05 de l'entrée
+   pour Opus 5.5 et Sonnet 5.5, à 0,1 pour Haiku 5.5, le reste à 1) : avec les mêmes pauses, tours **98,2 %** au lieu
+   de 95,8 % pour **0,84** fois le coût (lecture à 0,05) ou **0,90** fois (à 0,1), compactions **96,5 %** au lieu de
+   95,3 % pour **0,99** ou **1,00** fois ; sans pause, tours **98,25 %** au lieu de 98,23 % pour **1,18** ou **1,11**
+   fois le coût, compactions **96,5 %** au lieu de 96,2 % pour **1,12** ou **1,08** fois. L'heure paie donc quand
+   l'utilisateur s'absente plus de cinq minutes au moins un tour sur dix, et coûte d'un dixième à un cinquième de plus
+   sinon. *Avec les douze heures d'OpenAI* (`cache_kept_twelve_hours`, sur le même faux fournisseur, aux marques
+   d'Anthropic ; une écriture à 1,25 pour trente minutes et à 2,5 pour douze heures, une lecture à 0,05 de l'entrée
+   pour gpt-6.1-sol et terra, à 0,1 pour astra et luna) : avec les mêmes pauses de 10 minutes, tours **98,27 %** au
+   lieu de 98,23 % pour **1,30** fois le coût (lecture à 0,05) ou **1,18** fois (à 0,1), compactions **96,47 %** au
+   lieu de 96,46 % pour **1,26** ou **1,17** fois ; avec des pauses de 45 minutes ou de 2 heures, tours **98,27 %** au
+   lieu de 95,82 % pour **0,92** ou **0,96** fois, compactions **96,47 %** au lieu de 95,42 % pour **1,10** ou **1,07**
+   fois ; sans pause, **1,30** et **1,26** fois (**1,18** et **1,17**). Les trente minutes couvrent déjà les pauses de
+   10 minutes ; au-delà, les tours gagnent un peu mais les compactions paient plus : non retenu.
 3. **Dent de scie** : simulation de 30 000 messages ; la vue reste dans [64 Ko, 128 Ko] une fois amorcée, et le
    coût moyen est d'environ 21 lignes d'entrée par message (contre ~80 en fusionnant à chaque message).
 4. **Fail-safe** : une panne retarde les résumés sans jamais les couper, et l'arbre se complète au retour du

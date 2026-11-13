@@ -21,7 +21,9 @@ pub struct ModelPrice {
 }
 
 impl ModelPrice {
-    /// What `usage` costs, in micro-USD, rounded up (as the built-in table counts).
+    /// What `usage` costs, in micro-USD, rounded up (as the built-in table counts), its web
+    /// searches at the provider's own price (`alpaa_connectors::searches_cost`): the user's price
+    /// is for the model's tokens.
     pub fn cost(&self, usage: &Usage) -> u64 {
         // Nano-USD per token (USD per million × 1000): the sum is exact integer math.
         let nano = |usd: f64| (usd.max(0.0) * 1000.0).round() as u128;
@@ -29,7 +31,9 @@ impl ModelPrice {
             + u128::from(usage.cache_write) * nano(self.cache_write.unwrap_or(self.input))
             + u128::from(usage.cache_read) * nano(self.cache_read.unwrap_or(self.input))
             + u128::from(usage.output) * nano(self.output);
-        u64::try_from(total.div_ceil(1000)).unwrap_or(u64::MAX)
+        u64::try_from(total.div_ceil(1000))
+            .unwrap_or(u64::MAX)
+            .saturating_add(alpaa_connectors::searches_cost(usage))
     }
 }
 
@@ -207,9 +211,17 @@ mod tests {
             cache_read: 10_000,
             cache_write: 2000,
             output: 500,
+            web_searches: 0,
+            cache_write_long: 0,
         };
         // 1000×3 + 2000×3 (as input) + 10000×0.3 + 500×15 = 19 500 µUSD.
         assert_eq!(p.cost(&u), 19_500);
+        // Two web searches at the provider's cent each: the user's price is the tokens'.
+        let searched = Usage {
+            web_searches: 2,
+            ..u
+        };
+        assert_eq!(p.cost(&searched), 39_500);
         assert_eq!(p.cost(&Usage::default()), 0);
         // A fraction of a micro-USD is a whole one, as the table counts: one token at
         // 0.25 USD per million is a quarter of one.

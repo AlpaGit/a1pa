@@ -47,6 +47,10 @@ pub struct ListedModel {
     /// It reads PDF documents whole (`capabilities.pdf_input`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf: Option<bool>,
+    /// Its API runs the provider's own web search for it
+    /// (`capabilities.server_tools.web_search`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<bool>,
     /// The efforts it takes, least first, as the list names them; None: it does not say, empty:
     /// it says the model takes none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -254,6 +258,7 @@ pub(crate) fn read(entry: &Value) -> Option<ListedModel> {
                 .map(|_| true),
         ]),
         pdf: flag("/capabilities/pdf_input/supported"),
+        web_search: flag("/capabilities/server_tools/web_search/supported"),
         efforts: levels(entry, "/capabilities/effort").or_else(|| {
             [
                 "/reasoning/supported_efforts",

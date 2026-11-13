@@ -47,7 +47,18 @@ pub(crate) async fn git_live(
     limit: Duration,
     live: Live<'_>,
 ) -> Result<String, GitError> {
-    let mut cmd = command(dir, args, Mode::Asked);
+    run_live(dir, args, limit, Mode::Asked, live).await
+}
+
+/// The same, for whoever `mode` says: a run nobody asked for shows no window.
+pub(crate) async fn run_live(
+    dir: &Path,
+    args: &[&str],
+    limit: Duration,
+    mode: Mode,
+    live: Live<'_>,
+) -> Result<String, GitError> {
+    let mut cmd = command(dir, args, mode);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => GitError::NotInstalled,

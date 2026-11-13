@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 
 use super::overlay::{Shown, content_width, dialog, field};
 use super::{highlighted, hint, spans_width};
-use crate::app::{App, WorklistsDialog, Writes};
+use crate::app::{App, More, WorklistsDialog, Writes};
 use crate::port::Port;
 use crate::{texts, theme, wrap};
 
@@ -25,32 +25,58 @@ pub fn worklists<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, d: &Worklists
         || said::title().to_string(),
         |l| said::show_list().replace("{title}", &alpaa_engine::words::plain(&l.title)),
     );
-    let keys = key_lines(keys(list, several), cw);
+    // With no live list, the lists of the project in the trash still come back by M.
+    let restorable = list.is_some() || !app.more_rows(None).is_empty();
+    let keys = key_lines(keys(list, several, restorable), cw);
+    // The list's other actions, while they show: one line each, then their keys.
+    let more = d.more.map(|at| (at, app.more_rows(list)));
     let Some(list) = list else {
         let mut lines = wrap::wrap(&[Span::styled(said::empty(), theme::faint())], cw, &[], &[]);
-        let room = dialog(f, area, WIDTH, lines.len() + 2 + keys.len().max(1), &title);
+        let foot_rows = match &more {
+            Some((_, rows)) => rows.len() + 1,
+            None => keys.len().max(1),
+        };
+        let room = dialog(f, area, WIDTH, lines.len() + 2 + foot_rows, &title);
         lines.push(Line::raw(""));
         let foot = room.area.y + lines.len() as u16;
-        match &d.field {
-            Some((writes, input)) => field(f, line_at(room.area, foot), input, hint_of(*writes)),
-            None => lines.extend(keys),
+        let w = room.area.width as usize;
+        match (&d.field, &more) {
+            (Some((writes, input)), _) => {
+                field(f, line_at(room.area, foot), input, hint_of(*writes))
+            }
+            (None, Some((at, rows))) => more_lines(app, None, rows, *at, w, cw, &mut lines),
+            (None, None) => lines.extend(keys),
         }
         super::draw_lines(f.buffer_mut(), room.area, &lines);
         return (room.rect, Vec::new());
     };
     let rows = &list.items;
-    // The head, the rows (or what says there are none), a line of air, then the keys or the
-    // field.
+    // The head, the rows (or what says there are none), a line of air, then the keys, the
+    // field, the item's texts being edited or the other actions.
     let shown_rows = rows.len().max(1);
-    let foot = if d.field.is_some() { 1 } else { keys.len() };
+    let foot = match (&d.field, &d.form, &more) {
+        (Some(_), _, _) => 1,
+        (None, Some(_), _) => FORM_ROWS + 1,
+        (None, None, Some((_, more))) => more.len() + 1,
+        (None, None, None) => keys.len(),
+    };
     let room = dialog(f, area, WIDTH, 2 + shown_rows + 1 + foot, &title);
     let w = room.area.width as usize;
     let mut lines: Vec<Line<'static>> = vec![head(list), Line::raw("")];
     let fits = (room.area.height as usize)
         .saturating_sub(lines.len() + 1 + foot)
         .max(1);
-    let sel = d.sel.min(rows.len().saturating_sub(1));
-    let top = sel.saturating_sub(fits - 1);
+    // The item being edited holds the highlight while its texts show, else the one the keys act on.
+    let sel = match &d.form {
+        Some(form) => rows
+            .iter()
+            .position(|i| i.id == form.item)
+            .unwrap_or(rows.len()),
+        None => d.row(list),
+    };
+    let top = sel
+        .min(rows.len().saturating_sub(1))
+        .saturating_sub(fits - 1);
     let first_row = room.area.y + lines.len() as u16;
     if rows.is_empty() {
         lines.push(Line::from(Span::styled(said::no_items(), theme::faint())));
@@ -93,13 +119,68 @@ pub fn worklists<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, d: &Worklists
             spans.push(Span::styled(wrap::truncate(&more, rest), theme::faint()));
         }
         let row = Line::from(spans);
-        lines.push(if k == sel { highlighted(row, w) } else { row });
+        // While the list's other actions show, they hold the one highlight: they are the list's.
+        lines.push(if k == sel && d.more.is_none() {
+            highlighted(row, w)
+        } else {
+            row
+        });
     }
     lines.push(Line::raw(""));
     let foot_y = room.area.y + lines.len() as u16;
-    match &d.field {
-        Some((writes, input)) => field(f, line_at(room.area, foot_y), input, hint_of(*writes)),
-        None => lines.extend(keys),
+    match (&d.field, &d.form, &more) {
+        (Some((writes, input)), _, _) => {
+            field(f, line_at(room.area, foot_y), input, hint_of(*writes))
+        }
+        (None, Some(form), _) => {
+            // The labels and the fields not edited drawn here, the one with the keys after
+            // (its cursor shows).
+            let labels = [
+                said::title_hint(),
+                said::what_hint(),
+                said::done_when_hint(),
+            ];
+            let label_w = labels.iter().map(|l| wrap::width(l)).max().unwrap_or(0) + 2;
+            for (k, (label, input)) in labels.iter().zip(&form.fields).enumerate() {
+                let pad = label_w.saturating_sub(wrap::width(label));
+                let mut spans = vec![
+                    Span::styled(label.to_string(), theme::faint()),
+                    Span::raw(" ".repeat(pad)),
+                ];
+                if k != form.at {
+                    // Where the field's mark would be: the texts line up, edited or not. A line
+                    // break shown as a space, copied only when the text has one.
+                    let room = w.saturating_sub(label_w + 2);
+                    let text = match input.text.contains('\n') {
+                        true => std::borrow::Cow::Owned(input.text.replace('\n', " ")),
+                        false => std::borrow::Cow::Borrowed(input.text.as_str()),
+                    };
+                    spans.push(Span::raw("  "));
+                    spans.push(Span::styled(wrap::truncate(&text, room), theme::text()));
+                }
+                lines.push(Line::from(spans));
+            }
+            lines.extend(key_lines(
+                vec![
+                    ("Tab", texts::hint_next_field()),
+                    (texts::key_enter(), texts::hint_confirm()),
+                    (texts::key_esc(), texts::close()),
+                ],
+                cw,
+            ));
+            let at = line_at(room.area, foot_y + form.at as u16);
+            let at = Rect::new(
+                at.x + label_w as u16,
+                at.y,
+                at.width.saturating_sub(label_w as u16),
+                1,
+            );
+            super::draw_lines(f.buffer_mut(), room.area, &lines);
+            field(f, at, &form.fields[form.at], labels[form.at]);
+            return (room.rect, Vec::new());
+        }
+        (None, None, Some((at, rows))) => more_lines(app, Some(list), rows, *at, w, cw, &mut lines),
+        (None, None, None) => lines.extend(keys),
     }
     super::draw_lines(f.buffer_mut(), room.area, &lines);
     let shown = (top..rows.len().min(top + fits))
@@ -112,7 +193,7 @@ pub fn worklists<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, d: &Worklists
 fn head(l: &List) -> Line<'static> {
     let summary = said::summary(l);
     // Paused once a1pa led it; never started, nothing to say.
-    let state = match (l.running, led(l)) {
+    let state = match (l.running, l.led()) {
         (true, _) => said::running(),
         (false, true) => said::paused(),
         (false, false) => "",
@@ -126,16 +207,13 @@ fn head(l: &List) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Whether a1pa led the list once: a coordinator, or an item that went to a chat.
-fn led(l: &List) -> bool {
-    l.coordinator.is_some() || l.items.iter().any(|i| i.holder.is_some())
-}
-
-/// The keys of the dialog, those that apply: start or pause, add, a new list, the next one.
-fn keys(list: Option<&List>, several: bool) -> Vec<(&'static str, &'static str)> {
+/// The keys of the dialog, those that apply: start or pause, add, a new list, the next one. The
+/// same whatever the highlighted item's state: the dialog keeps its height while the highlight
+/// moves (a key that does not apply to it does nothing).
+fn keys(list: Option<&List>, several: bool, restorable: bool) -> Vec<(&'static str, &'static str)> {
     let mut out = Vec::new();
     if let Some(l) = list {
-        let label = match (l.running, led(l)) {
+        let label = match (l.running, l.led()) {
             (true, _) => said::pause(),
             (false, true) => said::resume(),
             (false, false) => said::run(),
@@ -144,12 +222,16 @@ fn keys(list: Option<&List>, several: bool) -> Vec<(&'static str, &'static str)>
     }
     out.push(("A", said::key_add()));
     if list.is_some_and(|l| !l.items.is_empty()) {
+        out.push(("E", said::edit()));
         out.push((texts::key_enter(), said::open_holder()));
         out.push(("D", said::mark_done()));
         out.push(("V", said::mark_verified()));
         out.push(("R", said::release()));
         out.push((texts::key_delete(), said::drop()));
         out.push(("Alt+↑ ↓", said::moved_key()));
+    }
+    if restorable {
+        out.push(("M", said::key_more()));
     }
     out.push(("N", said::key_new()));
     if several {
@@ -181,7 +263,70 @@ fn key_lines(pairs: Vec<(&'static str, &'static str)>, width: usize) -> Vec<Line
 fn hint_of(writes: Writes) -> &'static str {
     match writes {
         Writes::Item => said::add_hint(),
-        Writes::List => said::name_hint(),
+        Writes::List | Writes::Rename => said::name_hint(),
+        Writes::Rules => said::rules_field(),
+        Writes::Export => said::export_field(),
+    }
+}
+
+/// The fields of an item's texts: its title, what to do, when it is done.
+const FORM_ROWS: usize = 3;
+
+/// The rows of the list's other actions (`list`: None when the project has no live list), the
+/// row `at` highlighted, then their keys.
+fn more_lines<P: Port>(
+    app: &App<P>,
+    list: Option<&List>,
+    rows: &[More],
+    at: usize,
+    w: usize,
+    cw: usize,
+    lines: &mut Vec<Line<'static>>,
+) {
+    for (k, row) in rows.iter().enumerate() {
+        let line = Line::from(Span::styled(more_label(app, list, row), theme::text()));
+        lines.push(if k == at { highlighted(line, w) } else { line });
+    }
+    // Left and Right only where a value turns.
+    let mut keys = vec![(texts::key_enter(), texts::hint_choose())];
+    if rows
+        .iter()
+        .any(|r| matches!(r, More::Parallel | More::Profile { .. }))
+    {
+        keys.push((texts::key_left_right(), texts::hint_change()));
+    }
+    keys.push((texts::key_esc(), texts::close()));
+    lines.extend(key_lines(keys, cw));
+}
+
+/// What a row of the list's other actions says, with the value it turns.
+fn more_label<P: Port>(app: &App<P>, list: Option<&List>, row: &More) -> String {
+    // Allocated: the row's words, once per drawing, as every dialog's are.
+    match (row, list) {
+        (More::Parallel, Some(list)) => said::parallel().replace("{n}", &list.parallel.to_string()),
+        (More::Profile { reviewer }, Some(list)) => {
+            let (head, name, none) = if *reviewer {
+                (said::reviewer(), &list.reviewer, said::reviewer_default())
+            } else {
+                (said::executor(), &list.executor, said::profile_default())
+            };
+            said::profile_line()
+                .replace("{head}", head)
+                .replace("{name}", name.as_deref().unwrap_or(none))
+        }
+        (More::Parallel | More::Profile { .. }, None) => String::new(),
+        (More::Coordinator, _) => said::open_coordinator().to_string(),
+        (More::Rules, _) => said::rules().to_string(),
+        (More::Rename, _) => said::rename().to_string(),
+        (More::Export, _) => said::export().to_string(),
+        (More::Trash, _) => said::trash().to_string(),
+        (More::Restore(id), _) => {
+            let title = app.worklists.iter().find(|l| l.id == *id).map_or_else(
+                || said::untitled().to_string(),
+                |l| alpaa_engine::words::plain(&l.title),
+            );
+            said::restore_list().replace("{title}", &title)
+        }
     }
 }
 

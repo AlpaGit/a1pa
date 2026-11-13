@@ -60,10 +60,17 @@ words! {
     state_dropped { fr: "Écarté", en: "Dropped" }
     reviewing { fr: "En relecture", en: "Under review" }
     answering { fr: "Répond à la relecture", en: "Answering its review" }
+    /// Its review stopped before it ended: not reviewed again on its own.
+    review_stopped { fr: "Relecture arrêtée", en: "Review stopped" }
+    /// The gesture that asks a stopped review again.
+    review_again { fr: "Relire", en: "Review again" }
+    review_asked { fr: "Relecture demandée", en: "Review asked" }
+    /// The same, the list paused: its reviews wait for it to run.
+    review_asked_paused { fr: "Relecture demandée, au lancement du chantier", en: "Review asked, once the list runs" }
     /// `{title}`: the conversation that holds an item.
     held_by { fr: "Tenu par « {title} »", en: "Held by “{title}”" }
-    /// `{title}`: the conversation that did a finished item.
-    done_by { fr: "Fait par « {title} »", en: "Done by “{title}”" }
+    /// `{title}`: the conversation that did a finished item (after its state, which says done).
+    done_by { fr: "par « {title} »", en: "by “{title}”" }
     /// `{n}`: its holder's turns without news.
     quiet { fr: "Pas de nouvelles depuis {n} tours", en: "No news for {n} turns" }
     waits_answer { fr: "Attend ta réponse", en: "Waits for your answer" }
@@ -79,8 +86,10 @@ words! {
     parallel { fr: "{n} à la fois", en: "{n} at a time" }
     executor { fr: "Exécutant", en: "Executor" }
     reviewer { fr: "Relecteur", en: "Reviewer" }
-    /// A profile not chosen: the coordinator's model, the settings' reviewer.
+    /// The executor's preset not chosen: the coordinator's model.
     profile_default { fr: "Choix de la conversation", en: "The conversation's choice" }
+    /// The reviewer's preset not chosen: the reviewer model of the settings.
+    reviewer_default { fr: "Modèle du relecteur des réglages", en: "The settings' reviewer model" }
     /// A profile's line in the list's menu: `{head}` the executor or the reviewer, `{name}` its
     /// preset.
     profile_line { fr: "{head} : {name}", en: "{head}: {name}" }
@@ -92,6 +101,7 @@ words! {
     /// The palette's gestures on list `{title}`.
     palette_run { fr: "Lancer le chantier : {title}", en: "Run the work list: {title}" }
     palette_pause { fr: "Mettre en pause le chantier : {title}", en: "Pause the work list: {title}" }
+    palette_resume { fr: "Reprendre le chantier : {title}", en: "Resume the work list: {title}" }
     palette_export { fr: "Exporter le chantier en Markdown : {title}", en: "Export the work list as Markdown: {title}" }
     /// `{file}`: where the export went.
     exported { fr: "Exporté dans {file}", en: "Exported to {file}" }
@@ -144,6 +154,17 @@ words! {
     moved_key { fr: "Déplacer", en: "Move" }
     /// The terminal's field naming a new list.
     name_hint { fr: "Nom du chantier", en: "The list's name" }
+    /// The terminal's keys: the highlighted item's texts edited, the list's other actions.
+    key_more { fr: "Plus", en: "More" }
+    /// The terminal's fields of the list's rules (Enter saves) and of the file an export goes
+    /// to.
+    rules_field {
+        fr: "Règles du chantier (vide : le fichier d'instructions du projet)",
+        en: "The list's rules (empty: the project's instructions file)"
+    }
+    export_field { fr: "Fichier du chantier en Markdown", en: "The list's Markdown file" }
+    /// The notice's line of how many items at once changed.
+    parallel_changed { fr: "Nombre de points à la fois changé", en: "Items at once changed" }
 }
 
 /// An item's state in the interface's language.
@@ -166,6 +187,7 @@ pub fn status(i: &Item) -> Option<String> {
     match i.review {
         Phase::Running(_) => return Some(reviewing().to_string()),
         Phase::Answering => return Some(answering().to_string()),
+        Phase::Stopped => return Some(review_stopped().to_string()),
         Phase::None => {}
     }
     (i.state == State::Doing && i.quiet >= QUIET)

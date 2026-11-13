@@ -8,7 +8,9 @@ use alpaa_connectors::mcp_client::Spec;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::{CALL, Here, LIST, Places, Server, Source, found, run};
+use super::{
+    CALL, Here, LIST, Origin, Places, Server, ServerView, Source, State, found, listed, run,
+};
 
 #[test]
 fn servers_are_found_where_the_user_set_them_up_the_first_one_winning() {
@@ -73,6 +75,57 @@ fn servers_are_found_where_the_user_set_them_up_the_first_one_winning() {
     assert!(servers[5].off && servers[5].source == Source::ClaudeCode);
     assert!(servers[6].off);
     assert!(!servers[7].off);
+
+    // As the settings list them, none started: where, how (as written: a `${VAR}` stays its
+    // name), and the state.
+    let views: Vec<ServerView> = servers.iter().cloned().map(ServerView::of).collect();
+    assert_eq!(views[1].origin, Origin::Project("app".into()));
+    assert_eq!(
+        views[1].how,
+        "npx -y docs-mcp ${A1PA_NO_SUCH_VAR:-fallback}"
+    );
+    assert_eq!(
+        (views[3].state, views[5].state),
+        (State::Unread, State::Off)
+    );
+    assert_eq!(
+        views[7],
+        ServerView {
+            name: "sentry".into(),
+            origin: Origin::Codex,
+            how: "https://mcp.sentry.dev/mcp".into(),
+            state: State::Waiting,
+        }
+    );
+    // What a secret rides on is never shown: an address's user, password and query, the value
+    // of an argument that names a secret.
+    let shown = super::config::shown;
+    assert_eq!(
+        shown(None, &[], Some("https://u:t0k@mcp.example/x?token=t")),
+        "https://mcp.example/x"
+    );
+    let args = [
+        "pg-mcp",
+        "postgresql://me:pw@db/app",
+        "--api-key",
+        "k1",
+        "--token=k2",
+        "API_KEY=k3",
+    ];
+    assert_eq!(
+        shown(Some("npx"), &args, None),
+        "npx pg-mcp postgresql://db/app --api-key \u{2026} --token=\u{2026} API_KEY=\u{2026}"
+    );
+    // a1pa's settings turn one off, or on again over Codex's own off; an entry left with nothing
+    // goes.
+    let mut own = own;
+    listed::put_off(&mut own, "off_one", Some(false));
+    listed::put_off(&mut own, "mine", Some(true));
+    listed::put_off(&mut own, "github", None);
+    let servers = found(&own, std::slice::from_ref(&project), &places, &read);
+    assert!(!servers[6].off && servers[0].off && !servers[5].off);
+    assert_eq!(own["mine"]["command"].as_str(), Some("my-mcp"));
+    assert!(!own.contains_key("github"));
 }
 
 /// A server on the loopback that lists a tool that reads and one that writes, answers calls with
@@ -172,12 +225,14 @@ fn here(url: &str, read_only: bool) -> Here {
                     headers: BTreeMap::new(),
                 }),
                 off: false,
+                how: String::new(),
             },
             Server {
                 name: "quiet".into(),
                 source: Source::Codex,
                 spec: None,
                 off: true,
+                how: String::new(),
             },
         ],
         read_only,
@@ -239,15 +294,16 @@ async fn the_tools_list_the_servers_then_call_one() {
         url,
         headers: BTreeMap::new(),
     };
-    // Shared out of the pool's lock, which `forget` takes.
-    let held = super::pool()
-        .lock()
-        .get(&spec)
-        .map(|l| std::sync::Arc::clone(&l.session));
-    if let Some(session) = held {
-        super::forget(&spec, &session);
-    }
-    let asked = server.await.expect("the server ended");
+    // Listed running with its tools wherever it runs (here, in another folder too); turned off,
+    // it stops.
+    assert_eq!(super::running_anywhere(&spec), Some(2));
+    super::stop(&spec);
+    assert_eq!(super::running_anywhere(&spec), None);
+    // It ends at its fourth request: one missing fails here, in time, rather than waits.
+    let asked = tokio::time::timeout(std::time::Duration::from_secs(20), server)
+        .await
+        .expect("asked four times in time")
+        .expect("the server ended");
     let expected = [
         "initialize",
         "search {\"q\":\"zoom\"}",
@@ -255,4 +311,60 @@ async fn the_tools_list_the_servers_then_call_one() {
         "publish {}",
     ];
     assert_eq!(asked, expected, "started once, a refusal kept it");
+}
+
+/// A server Codex has off, turned on in a1pa's settings over Codex's own off, then off again,
+/// then on again: the list says each, read in a pretended machine's home (never the user's).
+#[test]
+fn a_server_codex_has_off_turns_on_and_off_in_a1pas_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (engine, _events) = crate::Engine::start_on(
+        rt.handle().clone(),
+        crate::Options {
+            paths: crate::config::Paths::in_dir(dir.path()),
+            factory: std::sync::Arc::new(|_, _| None),
+            pricer: std::sync::Arc::new(|_, _| 0),
+            features: Default::default(),
+        },
+    );
+    engine.pretend(crate::demo::machine::Machine::parse(""));
+    let codex = engine.inner.mcp_places().codex.unwrap();
+    std::fs::create_dir_all(&codex).unwrap();
+    let settings = "[mcp_servers.figma]\ncommand = \"figma-mcp\"\nenabled = false\n";
+    std::fs::write(codex.join("config.toml"), settings).unwrap();
+    let state = |e: &crate::Engine| {
+        let list = e.mcp_servers(None).servers;
+        list.into_iter()
+            .find(|v| v.name == "figma")
+            .map(|v| v.state)
+    };
+    let own = |e: &crate::Engine| e.config().mcp.get("figma").cloned();
+    assert_eq!(state(&engine), Some(State::Off));
+    engine.set_mcp_off(None, "figma", false);
+    assert_eq!(state(&engine), Some(State::Waiting));
+    assert_eq!(own(&engine).unwrap()["off"].as_bool(), Some(false));
+    engine.set_mcp_off(None, "figma", true);
+    assert_eq!(state(&engine), Some(State::Off));
+    assert_eq!(own(&engine).unwrap()["off"].as_bool(), Some(true));
+    engine.set_mcp_off(None, "figma", false);
+    assert_eq!(state(&engine), Some(State::Waiting));
+    engine.shutdown();
+}
+
+#[test]
+fn every_word_has_the_same_holes_in_both_languages() {
+    let holes = |s: &'static str| -> Vec<&'static str> {
+        s.split('{')
+            .skip(1)
+            .filter_map(|r| r.split('}').next())
+            .collect()
+    };
+    for (name, fr, en) in super::said::ALL {
+        assert_eq!(holes(fr), holes(en), "{name}");
+    }
 }

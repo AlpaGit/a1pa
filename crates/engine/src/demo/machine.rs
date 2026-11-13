@@ -16,11 +16,14 @@ enum Cli {
     Missing,
 }
 
-/// The pretended machine (two tags: copied freely).
+/// The pretended machine (two tags and a flag: copied freely).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Machine {
     claude: Cli,
     codex: Cli,
+    /// Its editors do not start (`editor:broken`): an opening says so, in the system's own
+    /// words for a program that is not there.
+    pub(crate) editor_broken: bool,
 }
 
 impl Machine {
@@ -34,8 +37,13 @@ impl Machine {
         let mut machine = Machine {
             claude: Cli::SignedOut,
             codex: Cli::SignedOut,
+            editor_broken: false,
         };
         for part in said.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            if part == "editor:broken" {
+                machine.editor_broken = true;
+                continue;
+            }
             let cli = part.split_once(':').and_then(|(name, state)| {
                 let state = match state.trim() {
                     "in" => Cli::SignedIn,

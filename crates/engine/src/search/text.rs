@@ -31,7 +31,7 @@ pub(super) struct Query {
 }
 
 /// Whether there is enough to look for: two letters or digits.
-pub(super) fn searchable(typed: &str) -> bool {
+pub(crate) fn searchable(typed: &str) -> bool {
     typed.chars().filter(|c| c.is_alphanumeric()).count() >= 2
 }
 
@@ -143,6 +143,29 @@ pub fn matches(text: &str, typed: &str) -> Vec<Range<usize>> {
     tokens(text)
         .filter(|r| query.finds(&fold(&text[r.clone()])))
         .collect()
+}
+
+/// An excerpt of `text` on one line around the first word of `typed` it holds, and the byte
+/// ranges of the words found in it, each typed word read as `matches` reads it. None: a word
+/// typed is not in `text`. Under two characters typed: its start, nothing found.
+pub(crate) fn excerpt(text: &str, typed: &str) -> Option<(String, Vec<Range<usize>>)> {
+    // Allocated: the words typed, folded, once per text looked at (a few short words).
+    let query = Query::new(tokens(typed).map(|r| fold(&typed[r])).collect());
+    if !query.is_empty() {
+        // Allocated: the text's words folded, once per text looked at.
+        let words: Vec<String> = tokens(text).map(|r| fold(&text[r])).collect();
+        let held = |t: &Term| {
+            let word = fold(&t.word);
+            words.iter().any(|w| match t.prefix {
+                true => w.starts_with(&word),
+                false => *w == word,
+            })
+        };
+        if !query.terms.iter().all(held) {
+            return None;
+        }
+    }
+    Some(snippet(text, &query))
 }
 
 /// A word without case, accents or ligatures, as the index compares words.

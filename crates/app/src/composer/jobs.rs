@@ -55,8 +55,11 @@ impl Composer {
         let model = self.model.read(cx);
         let id = self.draft_of.as_deref()?;
         // Cloned: drawn past the model's borrow (each line takes the context), a few short
-        // strings a job.
-        let list = model.threads.get(id)?.jobs.clone();
+        // strings a job. A subagent of the CLI's shows in the track, with its thread.
+        let list: Vec<alpaa_core::Job> = (model.threads.get(id)?.jobs.iter())
+            .filter(|j| j.agent.is_none())
+            .cloned()
+            .collect();
         if list.is_empty() {
             return None;
         }
@@ -363,7 +366,8 @@ impl Composer {
             .open
             .as_ref()
             .is_none_or(|(c, j)| c != id || list.iter().any(|x| x.id == *j));
-        let running = !list.is_empty();
+        // A subagent's work shows in the track, with no time of its own here.
+        let running = list.iter().any(|j| j.agent.is_none());
         if !still {
             self.jobs.open = None;
             self.jobs.output = None;
@@ -375,7 +379,11 @@ impl Composer {
             return;
         }
         // Copied: the times of the work shown, a few numbers, kept to tell when they change.
-        let since: Vec<i64> = list.iter().map(|j| j.since).collect();
+        let since: Vec<i64> = list
+            .iter()
+            .filter(|j| j.agent.is_none())
+            .map(|j| j.since)
+            .collect();
         if self.jobs._tick.is_none() || self.jobs.tick_for != since {
             // Copied: one for the timer, one to compare with the next set.
             self.jobs.tick_for = since.clone();

@@ -10,7 +10,7 @@ use alpaa_core::{BoxFuture, Pick, Provider};
 
 use super::{PlanLimits, cli_config, default_account_dir};
 use crate::config::{ConnectorConfig, ConnectorKind, Paths};
-use crate::{Factory, Pricer, demo};
+use crate::{Build, Factory, Pricer, demo};
 
 /// Reads an account's plan and windows without a model call (docs/CONNECTORS.md §3); None: not
 /// an account, or read within the given time already.
@@ -93,14 +93,39 @@ pub fn reset_spender() -> crate::resets::ResetSpender {
     )
 }
 
+/// Has a ChatGPT account's Codex make an image (`CodexCli::make_image`, docs/CONNECTORS.md
+/// §6.19).
+pub type ImageMaker = Arc<
+    dyn Fn(
+            &ConnectorConfig,
+            &Paths,
+            alpaa_connectors::image_gen::CodexImage,
+        ) -> BoxFuture<
+            'static,
+            Result<alpaa_connectors::image_gen::Made, alpaa_connectors::image_gen::Unmade>,
+        > + Send
+        + Sync,
+>;
+
+/// The account's own Codex making an image, with its own image tool.
+pub fn image_maker() -> ImageMaker {
+    Arc::new(|c: &ConnectorConfig, paths: &Paths, ask| {
+        let cli = CodexCli::new(cli_config(c, paths));
+        Box::pin(async move { cli.make_image(&ask).await })
+    })
+}
+
 /// Builds every kind of connector. The demo one exists only for a demo run (`demo`: a scenario
 /// for screenshots): a demo connector left in the user's settings never answers. On a demo run,
 /// the accounts and agents answer as the demo connector does: no program of the user's starts.
 pub fn factory(demo: bool) -> Factory {
     let real: Factory = Arc::new(
-        |c: &ConnectorConfig, paths: &Paths| -> Option<Arc<dyn Provider>> {
+        |c: &ConnectorConfig, paths: &Build| -> Option<Arc<dyn Provider>> {
             let api = |key: &String| {
-                let cfg = ApiConfig::new(key.clone());
+                // Anthropic's hour only: OpenAI's twelve hours, measured, cost more than its
+                // thirty minutes for the compactions (docs/CONNECTORS.md §6.20).
+                let long = c.kind == ConnectorKind::AnthropicApi && paths.long_cache;
+                let cfg = ApiConfig::new(key.clone()).with_long_cache(long);
                 match &c.base_url {
                     Some(url) => cfg.with_base_url(url.clone()),
                     None => cfg,
@@ -152,16 +177,18 @@ pub fn factory(demo: bool) -> Factory {
     let demo = demo::factory(Duration::from_millis(18), Some(real));
     // Built once: what every account and agent of a scenario answers through.
     let stand_in = demo::connector();
-    Arc::new(move |c: &ConnectorConfig, paths: &Paths| {
+    Arc::new(move |c: &ConnectorConfig, paths: &Build| {
         // A scenario never starts the user's CLIs or agents: they answer as the demo does.
         let runs_a_program = c.kind.is_account() || c.kind == ConnectorKind::Agent;
         demo(if runs_a_program { &stand_in } else { c }, paths)
     })
 }
 
-/// A request's cost in micro-USD (0 for what has no public price: accounts, demo).
+/// A request's cost in micro-USD (0 for what has no public price: accounts, demo). The web
+/// searches a key's API ran cost their fixed price even on a model whose tokens have none.
 pub fn pricer() -> Pricer {
     Arc::new(|pick: &Pick, usage| {
-        alpaa_connectors::cost(&pick.model, pick.speed.as_deref(), usage).unwrap_or(0)
+        alpaa_connectors::cost(&pick.model, pick.speed.as_deref(), usage)
+            .unwrap_or_else(|| alpaa_connectors::searches_cost(usage))
     })
 }

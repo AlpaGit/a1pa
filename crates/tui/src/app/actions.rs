@@ -13,6 +13,8 @@ impl<P: Port> App<P> {
     /// What the palette (or its key) asks.
     pub fn run(&mut self, action: Action) {
         self.overlay = None;
+        // What the palette asks starts afresh: no settings wait aside for its Escape.
+        self.settings_back = None;
         match action {
             Action::New => self.new_conversation(),
             Action::Model => self.open_panel(),
@@ -43,16 +45,24 @@ impl<P: Port> App<P> {
             Action::Import => self.open_import(),
             Action::NextUnseen => self.next_unseen(),
             Action::OpenParent => self.open_parent(),
+            Action::StartFresh => self.open_fresh(),
+            Action::OpenFreshFrom => self.open_fresh_link(false),
+            Action::OpenFreshNext => self.open_fresh_link(true),
             Action::Detach => self.detach_shown(),
             Action::TidyChildren => self.tidy_children(),
             Action::StopChildren => self.stop_children(),
             Action::Track => self.open_track(),
             Action::Tasks => self.open_tasks(),
             Action::Worklists => self.open_worklists(),
+            Action::Presets => self.open_presets(),
+            Action::Settings => self.open_settings(),
+            Action::ReadyAgents => self.open_ready(None),
+            Action::ReadyAgent(agent) => self.open_ready(Some(agent)),
             Action::TerminalColors => self.set_colors(TuiTheme::Terminal),
             Action::OwnColors => self.set_colors(TuiTheme::A1pa),
             Action::Inline => self.set_inline(true),
-            Action::RunPlan => self.run_plan(),
+            Action::RunPlan => self.run_plan(None),
+            Action::RunPlanIn(mode) => self.run_plan(Some(mode)),
             Action::FullScreen => self.set_inline(false),
             Action::Signature => {
                 self.overlay = Some(Overlay::Signatures(Signatures::new(&self.signature)));
@@ -80,12 +90,23 @@ impl<P: Port> App<P> {
                 self.thread_view_asked = Some((view, std::time::Instant::now()));
             }
             Action::SmartOnEverywhere => self.port.set_smart_compact(true),
+            Action::LongCacheOn | Action::LongCacheOff => {
+                self.port.set_long_cache(action == Action::LongCacheOn)
+            }
             Action::ReviewOffHere | Action::ReviewOnHere => {
                 let global = self.port.review();
                 let on = action == Action::ReviewOnHere;
                 self.set_review(alpaa_engine::smart::flipped(!on, global));
             }
             Action::ReviewAsSettings => self.set_review(None),
+            Action::WebOffHere | Action::WebOnHere => self.flip_web(),
+            Action::ProjectDev | Action::ProjectProd => {
+                self.set_project_dev(action == Action::ProjectDev)
+            }
+            Action::SyncOn | Action::SyncOff => self.set_sync(action == Action::SyncOn),
+            Action::Unreleased | Action::AsProject => {
+                self.set_unreleased(action == Action::Unreleased)
+            }
             Action::ReviewOffEverywhere => self.port.set_review_everywhere(false),
             Action::ReviewOnEverywhere => self.port.set_review_everywhere(true),
             Action::Pin | Action::Unpin => self.toggle_pin(),
@@ -111,9 +132,14 @@ impl<P: Port> App<P> {
             }
             Action::CopyReply => self.copy_last_reply(),
             Action::OpenLinks => self.open_links(),
+            Action::Unfinished => self.open_unfinished(),
+            Action::Machine => self.open_machine(),
+            Action::EndProcesses => self.end_processes_shown(),
             Action::SideChat => self.open_side(),
             Action::Optimize => self.optimize(None),
             Action::OptimizeUndo => self.optimize_undo(),
+            Action::WorkInCopy => self.work_in_copy(Default::default()),
+            Action::PrepareCopy => self.prepare_copy(),
             Action::SetGoal => {
                 if let Some(id) = self.current.clone() {
                     let c = self.drafts.entry(id.clone()).or_default();
@@ -129,6 +155,9 @@ impl<P: Port> App<P> {
                     self.port.accept_questions(&id, &self.sets_shown());
                 }
             }
+            Action::TidyCopiesOn | Action::TidyCopiesOff => {
+                self.port.set_tidy_copies(action == Action::TidyCopiesOn);
+            }
             Action::AutoAnswersOn | Action::AutoAnswersOff => {
                 if let Some(id) = self.current.clone() {
                     let on = action == Action::AutoAnswersOn;
@@ -139,9 +168,13 @@ impl<P: Port> App<P> {
             Action::ResumeGoal => self.goal_command("resume"),
             Action::ClearGoal => self.goal_command("clear"),
             Action::AttachEditor => self.attach_editor(),
+            Action::Outside => self.write_outside(),
             Action::Dictate => self.dictate(),
             Action::AttachContext => self.open_context_pick(),
             Action::Folders => self.open_folders(),
+            Action::Recall => self.open_recall(),
+            Action::Goto => self.open_goto(),
+            Action::Export => self.open_export(),
             Action::Plan => self.toggle_plan(),
             Action::UseAccount(kind) | Action::SignIn(kind) => self.port.add_account(kind),
             Action::UpdateCli => {
@@ -164,6 +197,8 @@ impl<P: Port> App<P> {
             }
             Action::Switch => self.open_switch(),
             Action::Skills => self.open_skills(),
+            Action::McpServers => self.open_mcp(),
+            Action::Scripts => self.open_scripts(None),
             Action::Spread => {
                 self.overlay = Some(Overlay::Spread(0, alpaa_engine::context::Call::Turn));
                 // What the conversation took since it began, said at the dialog's head.
@@ -205,10 +240,37 @@ impl<P: Port> App<P> {
         // says ("Ctrl+K", then Enter).
         if self.plan_offered() {
             out.insert(0, Action::RunPlan);
+            // Then in the other modes its agent works in.
+            for (k, mode) in self.plan_modes().into_iter().enumerate() {
+                out.insert(k + 1, Action::RunPlanIn(mode));
+            }
         }
         out.extend([Action::New, Action::Model]);
         if self.current.is_some() {
-            out.extend([Action::SideChat, Action::AttachEditor, Action::Dictate]);
+            out.extend([
+                Action::SideChat,
+                Action::AttachEditor,
+                Action::Outside,
+                Action::Dictate,
+            ]);
+            // A fresh start from a conversation that holds something and is no room (the
+            // engine's rule); the two it links.
+            let count = self.thread().and_then(|t| t.count);
+            let fresh = self
+                .current
+                .as_deref()
+                .and_then(|id| self.meta(id))
+                .is_some_and(|m| alpaa_engine::fresh::offered(m, count));
+            if fresh {
+                out.push(Action::StartFresh);
+            }
+            let (from, next) = self.fresh_links();
+            if from.is_some() {
+                out.push(Action::OpenFreshFrom);
+            }
+            if next.is_some() {
+                out.push(Action::OpenFreshNext);
+            }
             // The goal's gestures, as the window's line offers them.
             use alpaa_engine::goal::GoalState;
             match self.goal_shown().map(|g| g.state) {
@@ -234,16 +296,38 @@ impl<P: Port> App<P> {
                 true => Action::AutoAnswersOff,
                 false => Action::AutoAnswersOn,
             });
+            out.push(match self.port.tidy_copies() {
+                true => Action::TidyCopiesOff,
+                false => Action::TidyCopiesOn,
+            });
             // The window's "+" menu, here: another conversation's context, the folder, Plan.
             if self.others() {
                 out.push(Action::AttachContext);
             }
             out.push(Action::Folders);
+            out.push(Action::Recall);
+            out.push(Action::Goto);
+            out.push(Action::Export);
             if self.plan_here().0 {
                 out.push(Action::Plan);
             }
             self.optimize_actions(&mut out);
+            if self.copy_offered() {
+                out.push(Action::WorkInCopy);
+            }
+            if self.copy_held() {
+                out.push(Action::PrepareCopy);
+            }
             self.track_actions(&mut out);
+            // The project's scripts, where the conversation works in a folder.
+            if self
+                .current
+                .as_deref()
+                .and_then(|id| self.meta(id))
+                .is_some_and(|m| !m.folders.is_empty())
+            {
+                out.push(Action::Scripts);
+            }
         }
         match self.shown_pinned() {
             Some(true) => out.push(Action::Unpin),
@@ -261,6 +345,7 @@ impl<P: Port> App<P> {
         }
         out.push(Action::Tasks);
         out.push(Action::Worklists);
+        out.push(Action::Presets);
         if self
             .current
             .as_deref()
@@ -298,6 +383,10 @@ impl<P: Port> App<P> {
         if !self.areas.thread_links.is_empty() {
             out.push(Action::OpenLinks);
         }
+        // What agents left waiting in its folders, while there is (`unfinished`).
+        if self.unfinished_count() > 0 {
+            out.push(Action::Unfinished);
+        }
         out.extend([Action::List, Action::Previous, Action::Next, Action::Bottom]);
         // Offered while a conversation of the list (never one in the trash) is marked.
         if self
@@ -327,12 +416,49 @@ impl<P: Port> App<P> {
                 out.push(Action::ReviewAsSettings);
             }
         }
+        // The provider's own web search, turned the other way.
+        match self.web() {
+            Some(true) => out.push(Action::WebOffHere),
+            Some(false) => out.push(Action::WebOnHere),
+            None => {}
+        }
+        // What is in production: the first project turned the other way, then the feature,
+        // which counts only in a project in production, and is not this conversation's to turn
+        // when it comes from the one that launched it. Without folders there is no project, and
+        // nothing to say of it (`cutover::of`).
+        let p = self.cutover();
+        if let Some((_, dev)) = p.projects.first() {
+            use alpaa_engine::skills::Cutover;
+            out.push(match dev {
+                true => Action::ProjectProd,
+                false => Action::ProjectDev,
+            });
+            match p.cut {
+                Cutover::Project => {}
+                _ if p.inherited => {}
+                Cutover::Feature => out.push(Action::AsProject),
+                Cutover::None => out.push(Action::Unreleased),
+            }
+        }
+        // The sync after each commit in the project of its first folder, turned the other way.
+        if let Some(on) = self.sync_on() {
+            out.push(match on {
+                true => Action::SyncOff,
+                false => Action::SyncOn,
+            });
+        }
         // The settings, in the settings page's order (`setting_list::SECTIONS`): what was used
         // and what is left, the providers, the appearance, the agents' shell, the memory.
-        out.extend([Action::Analytics, Action::Usage]);
+        out.extend([Action::Analytics, Action::Usage, Action::Machine]);
+        if self.current.is_some() {
+            out.push(Action::EndProcesses);
+        }
+        out.push(Action::Settings);
         out.push(Action::Providers);
         out.push(Action::Switch);
         out.push(Action::Skills);
+        out.push(Action::McpServers);
+        out.extend(super::ready::actions());
         if self.current.is_some() {
             out.push(Action::Spread);
         }
@@ -371,6 +497,10 @@ impl<P: Port> App<P> {
             Action::ReviewOffEverywhere
         } else {
             Action::ReviewOnEverywhere
+        });
+        out.push(match self.port.long_cache() {
+            true => Action::LongCacheOff,
+            false => Action::LongCacheOn,
         });
         out.extend([Action::Help, Action::Quit]);
         out
@@ -502,6 +632,73 @@ impl<P: Port> App<P> {
             Some(on) => (on, true),
             None => (self.port.review(), false),
         })
+    }
+
+    /// What is in production for the conversation shown: its projects, what holds, its marks
+    /// (`alpaa_engine::cutover::production`, as the engine's skills go by it).
+    pub fn cutover(&self) -> alpaa_engine::cutover::Production {
+        let m = self.current.as_deref().and_then(|id| self.meta(id));
+        alpaa_engine::cutover::production(&self.projects, |i| self.meta(i), m)
+    }
+
+    /// The first project of the conversation shown in development (`dev`), or in production:
+    /// the engine keeps the rest of what was said of it.
+    pub fn set_project_dev(&mut self, dev: bool) {
+        let Some((key, _)) = self.cutover().projects.into_iter().next() else {
+            return;
+        };
+        self.port.set_project_dev(&key, dev);
+        // Shown at once, the engine's word on it, the same, follows.
+        let mut state = self.projects.state(&key);
+        state.dev = dev;
+        match state == alpaa_engine::projects::ProjectState::default() {
+            true => self.projects.states.remove(&key),
+            false => self.projects.states.insert(key, state),
+        };
+    }
+
+    /// The feature of the conversation shown not yet in production (`on`), or as its project.
+    pub fn set_unreleased(&mut self, on: bool) {
+        // Cloned: the id outlives the borrow of the list the update below takes.
+        let Some(id) = self.current.clone() else {
+            return;
+        };
+        if let Some(m) = self.list.iter_mut().find(|m| m.id == id) {
+            m.unreleased = on;
+        }
+        self.port.set_unreleased(&id, on);
+    }
+
+    /// Whether the conversation shown offers its provider's own web search, where its connector
+    /// runs one (`alpaa_engine::web_search`). None: none to offer.
+    pub fn web(&self) -> Option<bool> {
+        let meta = self.current.as_ref().and_then(|id| self.meta(id))?;
+        // Copied: the conversation's pick, else the settings', a few short names, read when the
+        // palette lists its entries.
+        let pick = meta.pick.clone().or_else(|| self.port.default_pick())?;
+        let kind = self
+            .connectors
+            .iter()
+            .find(|c| c.config.id == pick.connector)?
+            .config
+            .kind;
+        alpaa_engine::web_search::offered_on(kind).then(|| alpaa_engine::web_search::on(meta))
+    }
+
+    /// The provider's own web search flipped for the conversation shown, nothing written when
+    /// the other way is its default: its tools change once, from its next call on.
+    pub fn flip_web(&mut self) {
+        // Cloned: the id outlives the borrow of the list the update below takes.
+        let Some(id) = self.current.clone() else {
+            return;
+        };
+        let Some(m) = self.list.iter_mut().find(|m| m.id == id) else {
+            return;
+        };
+        let on = alpaa_engine::web_search::flipped(m);
+        // The list's copy at once: the palette reads it before the host tells it.
+        m.web = on;
+        self.port.set_web(&id, on);
     }
 
     /// The adversarial review for the conversation shown; None: as the settings say.

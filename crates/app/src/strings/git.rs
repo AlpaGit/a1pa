@@ -57,15 +57,9 @@ alpaa_engine::texts! {
     git_done_commit_push { fr: "Validé et poussé", en: "Committed and pushed" }
     git_done_push { fr: "Poussé", en: "Pushed" }
     git_done_pull { fr: "Récupéré", en: "Pulled" }
-    /// The settings' section of the model that writes commit messages.
-    commit_model { fr: "Modèle des messages de commit", en: "Commit message model" }
     commit_model_body {
         fr: "Il écrit le message à partir des changements quand le champ est vide.",
         en: "It writes the message from the changes when the field is empty.",
-    }
-    commit_model_auto {
-        fr: "Automatique (un modèle intermédiaire)",
-        en: "Automatic (a middle model)",
     }
     /// The settings' section of the model that reviews goals.
     goal_judge { fr: "Modèle du juge d'objectif", en: "Goal reviewer model" }

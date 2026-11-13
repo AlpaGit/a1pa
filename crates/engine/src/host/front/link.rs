@@ -55,6 +55,8 @@ pub(super) struct State {
     pub config: Config,
     /// Until then, the folder is left for a window that takes over.
     pub grace: Option<Instant>,
+    /// The host said the user quit it on purpose (`Out::QuitByUser`).
+    pub quit_by_user: bool,
     /// A thread is looking for a host.
     pub linking: bool,
     pub quit: bool,
@@ -479,7 +481,11 @@ impl Link {
 /// A message sent while no host is reached shows in its conversation's queue, as the engine
 /// will queue it: the list to tell, if it changed.
 fn show_waiting(st: &mut State, command: &Command) -> Option<Vec<Meta>> {
-    let (Command::send { id, text, files } | Command::send_now { id, text, files }) = command
+    let (Command::send { id, text, files }
+    | Command::send_answer {
+        id, text, files, ..
+    }
+    | Command::send_now { id, text, files }) = command
     else {
         return None;
     };

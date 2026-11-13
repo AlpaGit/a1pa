@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyBinding, MouseButton, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder,
+    IntoElement, KeyBinding, MouseButton, ParentElement, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder,
 };
 
 use crate::components::kbd::Kbd;
@@ -61,6 +61,9 @@ pub struct MenuItem {
     label: SharedString,
     icon: Option<IconName>,
     detail: Option<SharedString>,
+    /// The detail is a short state that matters more than the label's end: it stays whole,
+    /// and a long label is cut (`state`).
+    state: bool,
     shortcut: Option<SharedString>,
     trailing: Option<SlotRenderer>,
     checked: bool,
@@ -74,6 +77,7 @@ impl MenuItem {
             label: label.into(),
             icon: None,
             detail: None,
+            state: false,
             shortcut: None,
             trailing: None,
             checked: false,
@@ -90,6 +94,14 @@ impl MenuItem {
     /// Secondary text after the label, such as an account name.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// A short state after the label ("done", "working"): always whole, the label cut before
+    /// it when the row is too narrow for both (a task's title may be long).
+    pub fn state(mut self, state: impl Into<SharedString>) -> Self {
+        self.detail = Some(state.into());
+        self.state = true;
         self
     }
 
@@ -145,6 +157,9 @@ pub struct Menu {
     entries: Vec<MenuEntry>,
     highlighted: Option<usize>,
     width: Pixels,
+    /// At most this tall, its rows scrolled (a long list of models): None, as tall as its rows.
+    max_height: Option<Pixels>,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<MenuDismissed> for Menu {}
@@ -163,16 +178,29 @@ impl Menu {
         let highlighted = entries
             .iter()
             .position(|entry| matches!(entry, MenuEntry::Item(item) if item.checked));
+        let scroll = ScrollHandle::new();
+        // The choice in force in view when a long menu opens on it.
+        if let Some(ix) = highlighted {
+            scroll.scroll_to_item(ix);
+        }
         Self {
             focus_handle,
             entries,
             highlighted,
             width: size::MENU_WIDTH,
+            max_height: None,
+            scroll,
         }
     }
 
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
+        self
+    }
+
+    /// At most `height` tall, its rows scrolled; the highlighted one is kept in view.
+    pub fn max_height(mut self, height: Pixels) -> Self {
+        self.max_height = Some(height);
         self
     }
 
@@ -199,6 +227,7 @@ impl Menu {
         for _ in 0..len {
             if self.selectable(ix) {
                 self.highlighted = Some(ix);
+                self.scroll.scroll_to_item(ix);
                 cx.notify();
                 return;
             }
@@ -297,14 +326,24 @@ impl Menu {
                     .items_baseline()
                     .gap(space::S2)
                     .overflow_hidden()
-                    .child(div().flex_none().child(item.label.clone()))
-                    .when_some(item.detail.clone(), |this, detail| {
-                        this.child(
-                            // Flex: a block holding a line in a row is laid out at no width
-                            // when the row measures it (`OneLine`).
+                    .map(|this| match item.state {
+                        // Flex: a block holding a line in a row is laid out at no width when the
+                        // row measures it (`OneLine`).
+                        true => this.child(
                             div()
                                 .flex()
                                 .min_w_0()
+                                .child(OneLine::new(item.label.clone())),
+                        ),
+                        false => this.child(div().flex_none().child(item.label.clone())),
+                    })
+                    .when_some(item.detail.clone(), |this, detail| {
+                        this.child(
+                            // Flex, as above.
+                            div()
+                                .flex()
+                                .min_w_0()
+                                .when(item.state, |this| this.flex_none())
                                 .text_scale(TextSize::Sm)
                                 .text_color(theme.text_muted)
                                 .child(OneLine::new(detail)),
@@ -362,6 +401,19 @@ impl Render for Menu {
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(MenuDismissed)))
-            .child(Popover::new().width(self.width).children(rows))
+            .child(match self.max_height {
+                None => Popover::new().width(self.width).children(rows),
+                Some(height) => Popover::new().width(self.width).max_height(height).child(
+                    div()
+                        .id("menu-rows")
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        // Each row keeps its height: the list scrolls rather than shrinks them.
+                        .children(rows.into_iter().map(|row| div().flex_none().child(row))),
+                ),
+            })
     }
 }

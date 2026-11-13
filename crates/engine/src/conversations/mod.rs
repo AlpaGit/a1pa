@@ -101,6 +101,8 @@ pub fn fresh(
         mode: None,
         smart: Default::default(),
         review: None,
+        web: None,
+        unreleased: false,
         to_project: false,
         by_hand: false,
         sending: Vec::new(),
@@ -108,9 +110,11 @@ pub fn fresh(
         goal: None,
         launched_by: None,
         reviewer: false,
+        copy: None,
         answer_to: Vec::new(),
         run: None,
         mail: Vec::new(),
+        ran: Vec::new(),
         wakes: Vec::new(),
         prompt: PROMPT,
         questions: Vec::new(),
@@ -234,9 +238,24 @@ impl Conversations {
         folders: Vec<PathBuf>,
     ) -> Meta {
         let mut m = fresh(new_id(), pick, parent, title, folders);
-        // A branch begins with its parent's prompt: its first turn reads the parent's cache.
+        // A branch begins with its parent's prompt: its first turn reads the parent's cache. It
+        // carries on from where its parent does (a fresh start's note is in its past too).
         if let Some(p) = m.parent.as_ref().and_then(|p| self.metas.get(&p.id)) {
             m.prompt = p.prompt;
+            // Copied: the link names the conversation by its id.
+            m.carries_on = p.carries_on.clone();
+        }
+        // Made to work in a copy another conversation made (a branch, a conversation it started,
+        // one carried on from it): it takes the copy's record, so the copy stays while it works
+        // there, and its git panel integrates as the first one's (`copies`).
+        if let Some(first) = m.folders.first() {
+            m.copy = self
+                .metas
+                .values()
+                .filter_map(|o| o.in_copy())
+                .find(|c| crate::copies::within(first, &c.path).is_some())
+                // Copied: a few short strings and paths.
+                .cloned();
         }
         self.metas.insert(m.id.clone(), m.clone());
         self.write(&m);

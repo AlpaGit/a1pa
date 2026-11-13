@@ -1,7 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use alpaa_core::Mode;
-
 use super::context::{Shape, file};
 use super::folders::{chip, chosen, recent, restored, typed};
 use super::*;
@@ -222,22 +220,6 @@ fn both_languages_carry_the_same_placeholders() {
     for (name, fr, en) in said::WORDS {
         assert_eq!(holes(fr), holes(en), "{name}");
     }
-}
-
-/// Turning Plan off goes back to the mode the conversation had, not to the settings' (a
-/// Supervised conversation never lands in full access that way); one put in Plan elsewhere goes
-/// back to the settings'.
-#[test]
-fn plan_turned_off_goes_back_to_the_mode_before_it() {
-    let mut before = BeforePlan::default();
-    before.note("a", Some(Mode::Supervised), Some(Mode::Plan));
-    before.note("a", Some(Mode::Plan), Some(Mode::Plan));
-    assert_eq!(before.back("a"), Some(Mode::Supervised));
-    before.note("b", None, Some(Mode::Plan));
-    assert_eq!(before.back("b"), None, "as the settings say");
-    before.note("a", Some(Mode::Plan), Some(Mode::Edits));
-    assert_eq!(before.back("a"), None, "left by another way: forgotten");
-    assert_eq!(before.back("c"), None, "never seen");
 }
 
 /// An Undo puts the folder back where it was, in the list as it is now: what was added

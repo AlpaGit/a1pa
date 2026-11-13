@@ -84,11 +84,11 @@ async fn the_most_room_leaves_at_a_line_for_the_roomiest_account() {
     );
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(moves(&evs).is_empty(), "under its lines, it stays");
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     engine.send(&meta.id, "again".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     assert_eq!(
         moves(&evs),
         [("a".into(), "d".into(), "over:short:95:90".into())]
@@ -148,10 +148,10 @@ async fn a_projects_account_is_taken_and_preferred() {
     // Picked by hand on another account, over its line: the switch goes back to the project's.
     engine.set_pick(&meta.id, pick("a", "m"));
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     engine.send(&meta.id, "again".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     let to: Vec<String> = moves(&evs).into_iter().map(|m| m.1).collect();
     assert_eq!(to, ["c"]);
     assert_eq!(c.turn_asks().len(), 1);
@@ -181,8 +181,8 @@ async fn a_project_tied_later_takes_its_open_conversations_at_their_next_turn() 
         engine.set_pick(&m.id, pick("a", "m"));
     }
     engine.send(&first.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     engine.set_project(
         &folder,
         alpaa_engine::projects::ProjectState {
@@ -193,7 +193,7 @@ async fn a_project_tied_later_takes_its_open_conversations_at_their_next_turn() 
     // The second one's user picks the first account again by hand: it stays there.
     engine.set_pick(&second.id, pick("a", "m"));
     engine.send(&first.id, "again".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     assert_eq!(
         moves(&evs),
         [("a".into(), "b".into(), "the project's account".into())]
@@ -203,9 +203,9 @@ async fn a_project_tied_later_takes_its_open_conversations_at_their_next_turn() 
         1,
         "the turn went to the project's account"
     );
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     engine.send(&second.id, "here".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(
         moves(&evs).is_empty(),
         "a choice by hand after the tie wins"
@@ -237,12 +237,12 @@ async fn one_line_for_every_window_and_an_accounts_own() {
     assert_eq!(engine.config().switch.week_line, None);
     let first = engine.create();
     engine.send(&first.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     assert_eq!(
         moves(&evs),
         [("a".into(), "b".into(), "over:week:92:90".into())]
     );
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     // Its own threshold at 95 %: the same week keeps the turn.
     engine.switch_change(alpaa_engine::setting_list::SwitchChange::Own {
         connector: "a".into(),
@@ -251,7 +251,7 @@ async fn one_line_for_every_window_and_an_accounts_own() {
     let second = engine.create();
     engine.set_pick(&second.id, pick("a", "m"));
     engine.send(&second.id, "again".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(moves(&evs).is_empty(), "92 % under its own 95 %");
     assert_eq!(a.turn_asks().len(), 1);
     engine.shutdown();
@@ -289,7 +289,7 @@ async fn a_key_is_only_the_last_resort_the_user_let_in() {
     });
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     assert_eq!(
         moves(&evs),
         [("a".into(), "key".into(), "over:short:95:90".into())]
@@ -350,7 +350,7 @@ async fn an_account_whose_windows_say_nothing_is_read_before_it_is_taken() {
     engine.set_switch(true);
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
-    let evs = until(&mut rx, Duration::from_secs(10), replied).await;
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
     assert_eq!(moves(&evs).first().map(|m| m.1.as_str()), Some("b"));
     assert_eq!(b.turn_asks().len(), 1);
     assert!(

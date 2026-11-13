@@ -21,12 +21,46 @@ impl<P: Port> App<P> {
         // line takes text (the protocol's, the services' list), it goes nowhere.
         let line = match &mut self.overlay {
             Some(Overlay::Instance(d)) => Some(Some(d.field_mut())),
+            Some(Overlay::Presets(d)) => Some(d.edit.as_mut().map(|e| e.field_mut())),
+            Some(Overlay::Ready(d)) => Some(d.field_mut()),
             Some(Overlay::Server(d)) => Some(d.form.as_mut().and_then(|f| f.field_mut())),
             _ => None,
         };
         if let Some(line) = line {
             if let Some(field) = line {
                 field.insert(&text.replace(['\r', '\n'], " "));
+            }
+            return;
+        }
+        // The work lists' dialog: in its field or the item's text edited (a list's rules keep
+        // their lines), else nowhere: never in the draft behind it.
+        if let Some(Overlay::Worklists(d)) = &mut self.overlay {
+            let rules = matches!(&d.field, Some((super::Writes::Rules, _)));
+            let field = match (&mut d.field, &mut d.form) {
+                (Some((_, field)), _) => Some(field),
+                (None, Some(form)) => form.fields.get_mut(form.at),
+                (None, None) => None,
+            };
+            if let Some(field) = field {
+                match rules {
+                    true => field.insert(&text.replace("\r\n", "\n").replace('\r', "\n")),
+                    false => field.insert(&text.replace(['\r', '\n'], " ")),
+                }
+            }
+            return;
+        }
+        // An edit of a message sent keeps its lines.
+        if let Some(Overlay::EditSent(d)) = &mut self.overlay {
+            d.input
+                .insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
+            return;
+        }
+        // A brief keeps its lines, and what is pasted in it is the user's.
+        if let Some(Overlay::Fresh(d)) = &mut self.overlay {
+            if d.starting.is_none() {
+                d.input
+                    .insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                self.typed_in_brief();
             }
             return;
         }
@@ -39,6 +73,14 @@ impl<P: Port> App<P> {
             Some(Overlay::Picker(p)) => {
                 p.typed(&self.connectors);
                 Some(&mut p.filter)
+            }
+            Some(Overlay::Recall(d)) => {
+                d.typed(Instant::now());
+                Some(&mut d.filter)
+            }
+            Some(Overlay::Goto(d)) => {
+                d.typed(Instant::now());
+                Some(&mut d.filter)
             }
             _ => None,
         };

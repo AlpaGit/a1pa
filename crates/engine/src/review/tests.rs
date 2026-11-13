@@ -189,3 +189,41 @@ fn both_languages_say_every_word_with_its_title() {
         assert!(fr.contains("{title}") && en.contains("{title}"), "{name}");
     }
 }
+
+/// A review's findings are addressed by a file change after its report, gone through, wherever
+/// the report came in the turn; a command alone, a refused change, or a change decided before the
+/// report reached the agent does not count, and a report counted once is not counted again.
+#[tokio::test]
+async fn a_reports_findings_are_addressed_by_a_change_after_it() {
+    let report =
+        |n| crate::subchats::prompt::reviewed("Fix", "c2", "Sonnet 5.5", Some(n), "1. A test.");
+    let (_dir, mem) = crate::chat::native::tests::memory_of(&[
+        (Kind::User, "Go on.".into()),
+        (Kind::Tool, EDIT.into()),
+        (Kind::Work, report(1)),
+        (Kind::Echo, EDITED.into()),
+        (Kind::Tool, r#"Bash {"command":"cargo test"}"#.into()),
+        (Kind::Echo, "test result: ok".into()),
+        (Kind::Agent, "Ran the tests.".into()),
+        (Kind::Work, report(2)),
+        (Kind::Tool, EDIT.into()),
+        (
+            Kind::Echo,
+            "error: The user doesn't want to proceed with this tool use.".into(),
+        ),
+        (Kind::Tool, EDIT.into()),
+        (Kind::Echo, EDITED.into()),
+        (Kind::Agent, "Added the test.".into()),
+    ]);
+    let end = mem.count();
+    // The first report's finding: only an edit decided before it, then a command. The second's
+    // two: a refused edit, then one gone through, which addresses both reports' findings.
+    assert_eq!(super::turn::addressed(&mem, 0, end, None), (3, Some(7)));
+    assert_eq!(
+        super::turn::addressed(&mem, 0, end, Some(7)),
+        (0, None),
+        "counted once"
+    );
+    // Only up to the first report's command: nothing addressed, its finding left to count.
+    assert_eq!(super::turn::addressed(&mem, 0, 7, None), (0, None));
+}

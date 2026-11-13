@@ -26,6 +26,24 @@ impl Front {
         self.ask_within(Command::put_path { path }, FILE_WAIT)
     }
 
+    /// A file picked under the `@` (`Command::file_picked`): read and kept by the host when
+    /// `join`, waited for as a file is. None: no answer; Some(None): nothing joined.
+    pub fn file_picked_read(
+        &self,
+        id: String,
+        path: String,
+        lines: Option<(u32, u32)>,
+        join: bool,
+    ) -> Option<Option<Attachment>> {
+        let picked = Command::file_picked {
+            id,
+            path,
+            lines,
+            join,
+        };
+        self.ask_within(picked, FILE_WAIT)
+    }
+
     /// An image's address of a copied page, fetched here, then kept by the host. It waits for
     /// the network: off the screen's thread.
     pub fn fetch_file(&self, url: &str) -> Option<Attachment> {

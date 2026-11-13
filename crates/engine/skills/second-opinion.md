@@ -8,12 +8,13 @@ description: Use when the user asks for a second opinion, an outside view, or an
 Ask one other chat for an independent view, then go on with your work or end your turn: its answer comes back to you
 as a message.
 
-1. Read `list_models` (your own connector and model are marked "this chat"). It ends with the presets the user saved,
-   each with when to use it: when one's note fits this question, take its connector, model, effort and mode. Else,
-   and say in one line that no preset fits, choose a model from another provider when one is there, else another
-   model, else your own (a fresh chat still reads without your reasoning), with a high reasoning effort where the
-   model takes one. A connector listed without modes in folders cannot open files: for a question about files, prefer
-   one with modes, or quote in the brief what matters of them.
+1. Read `list_models` (your own connector and model are marked "this chat"). It starts with the ready-made agents
+   and ends with the presets the user saved, each with when to use it, and says how to start a chat as one. Take the
+   ready-made reviewer (another provider's model when the user has one), or a preset whose note fits this question
+   better. With neither listed, choose a model from another provider when one is there, else another model, else your
+   own (a fresh chat still reads without your reasoning), with a high reasoning effort where the model takes one. A
+   connector listed without modes in folders cannot open files: for a question about files, prefer one with modes, or
+   quote in the brief what matters of them.
 2. Brief it without your conclusion: the question, the facts, the files it needs by their full path, the
    constraints. Do not say what you think or what you expect it to find: a reviewer handed the answer tends to
    confirm it. Leave `context` out: this conversation's key points carry its reasoning.

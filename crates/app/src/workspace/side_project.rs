@@ -1,24 +1,204 @@
-//! A project in the list (`side_rows`): a chevron, its name, how many conversations it holds when
-//! closed, and the button that starts a conversation in it, on hover and on the keyboard's cursor.
-//! When a conversation inside waits for the user, its name is in bold with a short text ("1
-//! waiting"), never a dot (AGENTS.md §4). Open or closed, it stays so (`projects.json`). A pinned
-//! project with nothing active is drawn quieter. Its menu and renaming: `project_menu`.
+//! A project in the list (`side_rows`): its icon (the one the user picked, else the one its folder
+//! holds, read off the interface's thread by the engine, `project_icon`; else its name's initial
+//! on a neutral box), the chevron in its place on hover and on the keyboard's cursor; its name,
+//! in a medium weight, quiet; how many conversations it holds when closed, and the button that
+//! starts a conversation in it, on hover and on the cursor. Closed, the most pressing of what it
+//! holds sits small on its icon's corner, an icon of the set, never a dot (AGENTS.md §4). Open or
+//! closed, it stays so (`projects.json`). A pinned project with nothing active is drawn quieter.
+//! Its menu and renaming: `project_menu`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use alpaa_engine::project_icon::{self, Format};
+use alpaa_engine::sections::Urgent;
 
 use alpaa_ui::{
     ActiveTheme, Icon, IconButton, IconName, IconSize, OneLine, StyledExt, TextSize,
     focus::focus_ring, focus_visible, radius, size, space,
 };
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    App, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::Workspace;
+use super::sidebar::SideRow;
 use crate::strings as s;
 
+/// An icon read for a project, as drawn: the pick it was read for (another pick reads again),
+/// and the image (none: its initial).
+pub(super) type ShownIcon = (Option<String>, Option<Arc<gpui::Image>>);
+
 impl Workspace {
+    /// Each project the list shows has its icon asked for once, and again when the user picks
+    /// another: read off the interface's thread, kept while the app runs.
+    pub(super) fn follow_project_icons(&mut self, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        // The few projects to ask for, gathered before the asks borrow the workspace.
+        let asks: Vec<(PathBuf, Option<String>)> = self
+            .side_rows
+            .iter()
+            .filter_map(|r| match r {
+                SideRow::Project { key, .. } => Some(key),
+                _ => None,
+            })
+            .filter_map(|key| {
+                let pick = model.projects.state(key).icon;
+                let asked = self.project_icons.get(key).is_some_and(|(p, _)| *p == pick);
+                // Owned: the ask outlives the borrow of the rows.
+                (!asked).then(|| (key.clone(), pick))
+            })
+            .collect();
+        for (key, pick) in asks {
+            let reading = self.model.read(cx).engine.project_icon(&key);
+            // Marked asked at once: one read per project and pick, not one per list made.
+            // Owned: the map keeps the key and the pick.
+            self.project_icons.insert(key.clone(), (pick.clone(), None));
+            cx.spawn(async move |this, cx| {
+                let icon = reading.await;
+                this.update(cx, |this, cx| {
+                    let image = icon.map(|i| {
+                        let format = match i.format {
+                            Format::Png => gpui::ImageFormat::Png,
+                            Format::Svg => gpui::ImageFormat::Svg,
+                            Format::Jpeg => gpui::ImageFormat::Jpeg,
+                            Format::Gif => gpui::ImageFormat::Gif,
+                            Format::Webp => gpui::ImageFormat::Webp,
+                        };
+                        // Copied once: GPUI's image owns its bytes (32 KB at most found, a few KB
+                        // picked, made small), shared by every frame that draws it.
+                        Arc::new(gpui::Image::from_bytes(format, i.bytes.to_vec()))
+                    });
+                    this.project_icons.insert(key, (pick, image));
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// The system's file picker for project `key`'s icon: what is chosen is kept by the engine
+    /// (made small, `project_icon::PICKED_SIDE`), or its words said in the notice. Never in a
+    /// capture, which opens nothing of the machine's.
+    pub(super) fn pick_project_icon(&mut self, key: PathBuf, cx: &mut Context<Self>) {
+        if crate::screen::capture() {
+            return;
+        }
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(s::pick_icon().into()),
+        });
+        // Shared with the task that keeps what is chosen.
+        let engine = Arc::clone(&self.model.read(cx).engine);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(file) = paths.into_iter().next() else {
+                return;
+            };
+            if let Err(said) = engine.pick_project_icon(&key, file).await {
+                this.update(cx, |this, cx| this.notify(&said, None, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Takes the icon the user picked for project `key` away, with Undo: its folder's own, or
+    /// its initial, shows again.
+    pub(super) fn drop_project_icon(&mut self, key: PathBuf, cx: &mut Context<Self>) {
+        let was = self.model.read(cx).projects.state(&key);
+        let state = alpaa_engine::projects::ProjectState {
+            icon: None,
+            // Copied: the notice keeps the state before.
+            ..was.clone()
+        };
+        // Copied: the notice keeps the project it gives back.
+        let undo = super::notice::Undoable::Project {
+            key: key.clone(),
+            state: was,
+        };
+        self.notify(s::icon_dropped(), Some(undo), cx);
+        self.set_project_state(key, state, cx);
+    }
+
+    /// Project `key`'s icon at the start of its row, 16 px: its image, else its initial on a
+    /// neutral box; the chevron in its place on hover and on the cursor (`chevron`), and closed,
+    /// the badge of what it holds.
+    #[allow(clippy::too_many_arguments)]
+    fn project_lead(
+        &self,
+        key: &Path,
+        name: &str,
+        chevron: IconName,
+        cursor: bool,
+        group: SharedString,
+        badge: Option<gpui::AnyElement>,
+        cx: &App,
+    ) -> gpui::AnyElement {
+        let theme = cx.theme();
+        // A handle to the image (shared), not its bytes.
+        let image = self
+            .project_icons
+            .get(key)
+            .and_then(|(_, i)| i.as_ref().map(Arc::clone));
+        let icon = match image {
+            Some(image) => gpui::img(image)
+                .size(size::ICON_MD)
+                .rounded(radius::SM)
+                .into_any_element(),
+            None => div()
+                .size(size::ICON_MD)
+                .rounded(radius::SM)
+                .bg(theme.bg_active)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_scale(TextSize::Xs)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text_muted)
+                .child(project_icon::initial(name))
+                .into_any_element(),
+        };
+        div()
+            .relative()
+            .flex_none()
+            .size(size::ICON_MD)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when(cursor, |d| d.invisible())
+                    .group_hover(group.clone(), |s| s.invisible())
+                    .child(icon),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .when(!cursor, |d| d.invisible())
+                    .group_hover(group.clone(), |s| s.visible())
+                    .child(
+                        Icon::new(chevron)
+                            .size(IconSize::Md)
+                            .color(theme.text_faint),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .group_hover(group, |s| s.invisible())
+                    .children(badge),
+            )
+            .into_any_element()
+    }
+
     /// Opens project `key` in the list, or closes it.
     pub(super) fn toggle_project(&mut self, key: &Path, cx: &mut Context<Self>) {
         let mut state = self.model.read(cx).projects.state(key);
@@ -53,7 +233,7 @@ impl Workspace {
         name: String,
         count: usize,
         open: bool,
-        waiting: usize,
+        urgent: Option<Urgent>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -64,9 +244,17 @@ impl Workspace {
             && focus_visible(cx)
             && self.side_cursor.as_deref() == Some(stop.as_str());
         let group: SharedString = format!("side-{stop}").into();
-        let said = s::project_waiting(waiting);
         // A pinned project with nothing active: kept at hand, quieter.
         let quiet = count == 0;
+        // Nothing to show under a quiet one: drawn closed.
+        let chevron = match open && !quiet {
+            true => IconName::ChevronDown,
+            false => IconName::ChevronRight,
+        };
+        let badge = urgent
+            .filter(|_| !open)
+            .map(|u| self.urgent_badge(&stop, u, cx));
+        let lead = self.project_lead(&key, &name, chevron, cursor, group.clone(), badge, cx);
         // Its name as a field, while it is renamed (a handle to the field, not a copy of it).
         let field = self
             .project_rename
@@ -87,6 +275,7 @@ impl Workspace {
         div()
             .px(space::S2)
             .pt(if ix == 0 { space::S2 } else { space::S1 })
+            .pb(space::S1)
             .child(
                 div()
                     .id(SharedString::from(stop))
@@ -95,24 +284,16 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(space::S2)
-                    .h(size::ROW)
+                    .h(size::SIDE_ROW)
                     .pl(space::S3)
                     .pr(space::S1)
                     .rounded(radius::MD)
                     .cursor_pointer()
                     .text_scale(TextSize::Md)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_muted)
                     .hover(|d| d.bg(theme.bg_hover).text_color(theme.text))
-                    .child(
-                        // Nothing to show under a quiet one: drawn closed.
-                        Icon::new(if open && !quiet {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(IconSize::Sm)
-                        .color(theme.text_faint),
-                    )
+                    .child(lead)
                     .when(quiet, |d| d.text_color(theme.text_faint))
                     .child(match field {
                         // The name's own place, on a surface: nothing beside it moves.
@@ -129,19 +310,9 @@ impl Workspace {
                             .flex()
                             .flex_1()
                             .min_w_0()
-                            .when(said.is_some(), |d| {
-                                d.font_weight(FontWeight::SEMIBOLD).text_color(theme.text)
-                            })
                             .child(OneLine::new(name))
                             .into_any_element(),
                     })
-                    .children(said.map(|said| {
-                        div()
-                            .flex_none()
-                            .text_scale(TextSize::Xs)
-                            .text_color(theme.text_muted)
-                            .child(said)
-                    }))
                     .when(!open && !quiet, |d| {
                         d.child(
                             div()
@@ -151,13 +322,6 @@ impl Workspace {
                                 .child(count.to_string()),
                         )
                     })
-                    // Folded, with none waiting: the most important mark of its conversations, after its
-                    // count (read as its own, never as "1 finished").
-                    .children(
-                        (!open && waiting == 0)
-                            .then(|| self.project_mark(ix, cx))
-                            .flatten(),
-                    )
                     .child(
                         IconButton::new(
                             SharedString::from(format!("side-new-{}", new_key.display())),

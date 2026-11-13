@@ -47,8 +47,8 @@ fn pi() -> AcpConfig {
 }
 
 fn folder(name: &str) -> PathBuf {
-    // Named as the bench sweeps them at its end (`cli.rs`): the process id between dashes.
-    let dir = std::env::temp_dir().join(format!("a1pa-test-pi-{}-{name}", std::process::id()));
+    // Named for this process: the bench removes it at its end (`cli.rs`).
+    let dir = tempfile::named(&format!("pi-{name}")).expect("the folder's name");
     std::fs::create_dir_all(&dir).expect("the folder");
     dir
 }

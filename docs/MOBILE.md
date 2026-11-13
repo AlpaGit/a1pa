@@ -6,12 +6,12 @@ code une seule fois. Comparaison avec l'app Claude, le contrôle à distance de 
 
 ## 1. Le principe
 
-- **Le téléphone est un client du moteur du PC**, comme le terminal (`AGENTS.md`, décision « un seul moteur par
-  dossier de données »). Le moteur reste sur le PC : mémoire, journaux, agents de code, comptes. Rien de tout cela
+- **Le téléphone est un client du moteur du PC**, comme le terminal (un seul moteur par dossier de données :
+  `INTERFACE.md` §2). Le moteur reste sur le PC : mémoire, journaux, agents de code, comptes. Rien de tout cela
   ne part sur le téléphone, sauf ce qu'il affiche.
 - **Il faut donc que le PC soit allumé, avec a1pa ouvert** (ou un terminal qui héberge le moteur). Sous Windows, un
   téléphone appairé suffit à garder a1pa au travail quand on ferme sa fenêtre : elle se cache, un signe dans la zone
-  de notification le dit (Ouvrir, Quitter), et le téléphone le joint toujours (`AGENTS.md`, Décisions). Une vraie
+  de notification le dit (Ouvrir, Quitter), et le téléphone le joint toujours (`INTERFACE.md` §2). Une vraie
   synchronisation, avec un moteur sur le téléphone, est un autre chantier, contraire à la règle d'un seul processus
   par conversation (`docs/MEMORY.md`) ; elle n'est pas prévue.
 - Ce qui arrive sur le PC arrive sur le téléphone en direct (streaming, messages, file, demandes d'approbation des
@@ -27,7 +27,8 @@ code une seule fois. Comparaison avec l'app Claude, le contrôle à distance de 
   sombre par défaut, clair au choix, mêmes textes en français et en anglais (`texts!`).
 - Ce qu'on y trouve : la liste des conversations, le fil (streaming par mots entiers, comme partout), le composer
   avec la file, le choix du modèle et du compte avec la jauge d'usage, les demandes d'approbation des agents de code,
-  la recherche. Le panneau Git et les réglages avancés restent sur le PC.
+  la recherche, et dans la feuille Usage (en tête de la liste), les agents tout faits, en lecture et en changement
+  (`INTERFACE.md` §4). Le panneau Git et les autres réglages avancés restent sur le PC.
 - Hors ligne : la dernière vue chargée reste lisible ; ce qu'on écrit est gardé sur le téléphone et part tout seul
   au retour du lien (« ne jamais perdre ce que l'utilisateur a tapé »).
 - Les mêmes principes : aucune friction, rien ne bouge sous le doigt, une action principale par écran, cibles
@@ -181,7 +182,7 @@ sans rien installer.
 - Le PC connaît plusieurs routes ; le téléphone les essaie dans l'ordre et prend la première qui répond, puis
   revient à la route prioritaire dès qu'elle répond de nouveau.
 - Par défaut, seul le réseau local est ouvert, et seulement après l'appairage d'un premier téléphone (et pendant
-  que le code d'appairage se montre, sur sa page ou au pied de la liste : il sert la page). Les autres routes s'ouvrent d'un geste dans les
+  que le code d'appairage se montre sur sa page : il sert la page). Les autres routes s'ouvrent d'un geste dans les
   réglages. Aucune n'appelle un service tiers sans ce geste.
 - Réglages (`[phone]` dans la config, sans secret) : `relay` (désactivé par défaut), `relay_address` (absent :
   `wss://relay.noalpa.com`), `lan` (absent : ouvert dès qu'un téléphone est appairé), `listen` (l'adresse où
@@ -216,16 +217,12 @@ Ouvrir le moteur au-delà du PC permettrait à quiconque sur ce réseau de lire 
 agents de code sur le PC (en accès complet). Ce n'est pas de la sécurité de façade : c'est la seule protection, et
 elle coûte un geste.
 
-- Sur le PC : « Connecter un téléphone » (palette ou réglages) affiche un QR code qui contient les routes et un jeton
-  à usage unique. Tant qu'aucun téléphone n'est appairé, le pied de la liste des conversations montre aussi le vrai
-  QR code, en petit (« Connecter ton téléphone ») ; un clic l'agrandit. Sur un PC qui n'a jamais ouvert d'appairage,
-  ce petit code est flou, « Afficher » dessus, jusqu'au premier clic : la première écoute de la route directe fait
-  poser au pare-feu du système une question que personne n'a demandée. Après ce clic, ou dès que le PC a son
-  identité (un appairage ouvert une fois), le code se montre avec la ligne (un seul réglage dans le code de la
-  fenêtre, `OPEN_ON_SIGHT`, l'ouvre dès l'affichage). Un téléphone appairé, la ligne laisse place à une petite icône
-  à côté de Réglages (« 1 téléphone connecté ») qui ouvre la liste des téléphones et « Connecter un autre
-  téléphone ». Ligne et icône se masquent d'un clic droit (« Masquer », avec Annuler ; la palette les remontre),
-  dans `hidden_entries` de la config.
+- Sur le PC : « Connecter un téléphone » (palette, réglages, ou l'icône du téléphone dans la rangée d'icônes du
+  pied de la liste) affiche un QR code qui contient les routes et un jeton à usage unique ; le code ne vit que sur
+  cette page (point 24 de la liste tirée de Paseo : le pied de la liste n'est plus qu'une rangée d'icônes). L'icône
+  dit « Connecter ton téléphone » tant qu'aucun téléphone n'est appairé, puis « 1 téléphone connecté », et ouvre la
+  même page (la liste des téléphones et « Connecter un autre téléphone ») ; elle se masque d'un clic droit
+  (« Masquer », avec Annuler ; la palette la remontre), dans `hidden_entries` de la config.
 - Dans le terminal, « Connecter un téléphone » (palette, `/telephone`) affiche le QR code en blocs, deux modules par
   case pour qu'ils restent carrés ; un terminal trop petit pour le code entier dit la taille qu'il lui faut. Client
   de l'hôte, il tient l'appairage ouvert le temps du dialogue (`open_pairing`, `close_pairing`) et reçoit, lui seul,
@@ -234,7 +231,7 @@ elle coûte un geste.
   jamais pour un autre ; les routes restent ouvertes tant qu'un téléphone attend la réponse, le code fermé ou non.
 - **Un clic sur le PC accepte le téléphone.** Le jeton dépensé n'appaire pas encore : le téléphone attend la réponse
   de l'utilisateur, et une carte calme « Un téléphone veut se connecter » (le nom que donne l'appareil, « Accepter »
-  en action principale, « Refuser ») prend la place de la ligne du pied de liste. Elle ne prend ni le focus ni la
+  en action principale, « Refuser ») se pose au-dessus de la rangée d'icônes du pied de liste. Elle ne prend ni le focus ni la
   touche Entrée. Rien n'est écrit sur le disque avant l'acceptation ; sans réponse en 5 minutes, le téléphone est
   refusé, comme par « Refuser ». C'est ce qui rend un code visible sans danger : qui le voit par un partage d'écran
   ou une photo n'obtient rien sans ce clic.
@@ -244,9 +241,8 @@ elle coûte un geste.
 - Pas de mot de passe, pas de compte, pas d'expiration arbitraire.
 - Le QR code ouvre `http://<IP du PC>:<port>/#v=1&r=…&s=…&k=…&t=…&l=<routes directes>&o=<relais activé>`
   (§8.3), ou, relais activé et son hôte servant l'app de cette version, `https://relay.noalpa.com/app/<paquet>/#v=1&r=…&s=…&k=…&t=…&o=1`
-  (§2.1). Le jeton vit tant que la page « Connecter un téléphone » est ouverte, que la ligne du pied de liste montre
-  son code dans une fenêtre affichée et active, ou que le dialogue du terminal se montre, et 10 secondes après (une fenêtre
-  quittée un instant garde son jeton et sa route) ; il change toutes les 3 minutes (un téléphone qui attend une réponse
+  (§2.1). Le jeton vit tant que la page « Connecter un téléphone » est ouverte ou que le dialogue du terminal se
+  montre, et 10 secondes après (une page quittée un instant garde son jeton et sa route) ; il change toutes les 3 minutes (un téléphone qui attend une réponse
   l'arrête), et il est révoqué dès que ni l'une ni l'autre ne se montre. Les routes qu'il a ouvertes se referment
   alors s'il n'y a toujours aucun téléphone.
 - Sur le disque, `<data>/phones` : 1 octet de version, les 64 de l'identité du PC, 2 pour le port de la route

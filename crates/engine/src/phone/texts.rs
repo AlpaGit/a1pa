@@ -104,6 +104,9 @@ web_texts! {
     /// Steps of a coding agent (files, commands): how many calls they made.
     calls_one { fr: "1 étape", en: "1 step" }
     calls_many { fr: "{n} étapes", en: "{n} steps" }
+    /// Steps that only made images (`generate_image`): how many, as the window says them.
+    images_one { fr: "1 image", en: "1 image" }
+    images_many { fr: "{n} images", en: "{n} images" }
     thinking { fr: "Réflexion…", en: "Thinking…" }
     image { fr: "Image", en: "Image" }
     note_kind { fr: "Note", en: "Note" }
@@ -251,6 +254,12 @@ web_texts! {
     /// what it says for a model without effort levels, its model name's label, the slider's.
     panel_reset { fr: "Revenir aux défauts", en: "Back to defaults" }
     effort_none { fr: "Ce modèle n'a pas de niveau d'effort", en: "This model has no effort levels" }
+    /// Under the slider, for a model that searches a conversation's memory on its own only from
+    /// some effort up (`effort::recall_note`).
+    effort_recall {
+        fr: "En dessous de l'effort {effort}, ce modèle ne fouille pas sa mémoire de lui-même.",
+        en: "Below {effort} effort, this model does not search its memory on its own.",
+    }
     change_model_named { fr: "Changer de modèle : {model}", en: "Change model: {model}" }
     effort_title { fr: "Effort", en: "Effort" }
     speed_now { fr: "Vitesse : {speed}", en: "Speed: {speed}" }

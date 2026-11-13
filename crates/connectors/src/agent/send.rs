@@ -409,6 +409,8 @@ mod tests {
             cache_read: 0,
             cache_write: 0,
             output: 2,
+            web_searches: 0,
+            cache_write_long: 0,
         };
         assert_eq!(used(told, true, 100, 5000), told);
         assert_eq!(used(told, false, 100, 5000), Usage { output: 25, ..told });

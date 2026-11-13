@@ -115,6 +115,8 @@ impl Composer {
         if self.model.read(cx).joining(id) == 0 {
             return false;
         }
+        // The cards it answers are decided now, as Enter was pressed.
+        self.model.update(cx, |m, _| m.decide_answer(id));
         // Copied: the hold names its conversation, the field may show another meanwhile.
         self.send_when_joined = Some((id.to_string(), now));
         cx.notify();

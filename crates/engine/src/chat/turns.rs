@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::call::{Next, call};
 use super::send::to_draft;
-use super::{Chat, ChatState, TurnState};
+use super::{Chat, ChatState, Recheck, TurnState};
 use crate::limits::sleep_until;
 use crate::rest::rest;
 use crate::{EngineEvent, Failure, FailureKind, Inner};
@@ -44,7 +44,7 @@ pub(crate) fn kick(inner: &Arc<Inner>, chat: &Arc<Chat>) {
             wake.cancel();
         }
         st.limit_wait = false;
-        st.recheck = false;
+        st.recheck = Recheck::None;
         // What it asks is kept for a crash to leave (`waits`).
         inner.waits.waiting(&chat.id, &st.wait, &inner.saver);
         let halt = CancellationToken::new();
@@ -55,6 +55,8 @@ pub(crate) fn kick(inner: &Arc<Inner>, chat: &Arc<Chat>) {
     if judged {
         crate::goal::edit(inner, &chat.id, |g| g.checking = false);
     }
+    // Where its repositories stand before its agent commits (`git_sync`).
+    inner.sync_before_turn(&chat.id);
     let (inner, chat) = (inner.clone(), chat.clone());
     inner
         .clone()
@@ -71,12 +73,18 @@ async fn turns(inner: &Arc<Inner>, chat: &Arc<Chat>, mut halt: CancellationToken
         // What an earlier call failed with is not this one's (`subchats`).
         inner.subchats.calling(&chat.id);
         let next = call(inner, chat, &halt).await;
-        // A call that answered with nothing left to do: the turn went well (`plus::plan`).
-        let well = matches!(next, Next::Go);
         let mut st = chat.st.lock();
+        // A call that answered to its end with nothing left to do: the turn went well
+        // (`plus::plan`). Taken: the next call says its own.
+        let well = std::mem::take(&mut st.answered) && matches!(next, Next::Go);
         let halted = halt.is_cancelled();
-        let again =
-            std::mem::take(&mut st.recheck) && matches!(next, Next::Wait { limit: true, .. });
+        // A change told while the turn was ending: a limit lifted brings back what waits on a
+        // limit; a connector repaired or the user's "Retry", whatever it waits on.
+        let again = match std::mem::take(&mut st.recheck) {
+            Recheck::All => matches!(next, Next::Park | Next::Wait { .. }),
+            Recheck::Limits => matches!(next, Next::Wait { limit: true, .. }),
+            Recheck::None => false,
+        };
         if !halted && !inner.leaving() && (matches!(next, Next::Go) || again) && !st.wait.is_empty()
         {
             halt = CancellationToken::new();
@@ -84,6 +92,9 @@ async fn turns(inner: &Arc<Inner>, chat: &Arc<Chat>, mut halt: CancellationToken
             continue;
         }
         st.busy = false;
+        // What follows the turn (its report, its reviewer, the goal's, the work lists) counted
+        // in the same hold: no one reads it at rest between the two (`Following`).
+        st.following += 1;
         st.inbox = None;
         st.halt = None;
         st.sent.clear();
@@ -130,6 +141,8 @@ async fn turns(inner: &Arc<Inner>, chat: &Arc<Chat>, mut halt: CancellationToken
         let (ended, from) = (state.clone(), st.turn_from);
         inner.turn_state(&chat.id, state);
         drop(st);
+        // Let go once what follows the turn is done, whichever way it returns.
+        let _following = super::Following(Arc::clone(chat));
         // Its report goes to the conversation that started it (`reports`).
         if reports {
             inner.turn_ended(chat, halted, &ended, from);
@@ -141,19 +154,35 @@ async fn turns(inner: &Arc<Inner>, chat: &Arc<Chat>, mut halt: CancellationToken
         if done && !halted {
             // Where the turn ended, before the queue sends what waited behind it.
             let end = chat.mem.count();
-            // In Plan, a reply that changed nothing is the plan, offered to run.
+            inner.release_queue(&chat.id);
+            // In Plan, a reply that carried nothing out is the plan, offered to run once nothing
+            // more goes after it.
             if well {
                 inner.plan_turn_ended(&chat.id, &chat.mem, from, end);
             }
-            inner.release_queue(&chat.id);
             // With the goal on and nothing more to send, its reviewer reads the turn.
             crate::goal::review_after(inner, chat);
             // A turn that did work: a1pa's own reviewer reads it (`review`).
             inner.review_after(chat, from, end);
         }
+        // The findings of the reviews this turn read that it addressed, stopped or not: counted
+        // for the Analytics (`review`).
+        if done && !leaving {
+            inner.count_addressed(chat, from);
+            // A copy still under its drawn name: its branch named from the first message.
+            inner.name_copy(&chat.id);
+            // The TEMP markers its agent may have left or lifted, looked at again off the turns'
+            // way (`unfinished`).
+            let folders = inner.folders_of(&chat.id);
+            inner.look_unfinished(&folders, false);
+            // A commit its agent made: synced now that it is done (`git_sync`).
+            inner.sync_after_turn(&chat.id, &folders);
+        }
         // The work lists it holds items of: reviewed once done, led on (`worklists`), whichever
-        // way the turn ended (an item marked done and then stopped is reviewed too).
-        crate::worklists::foreman::turn_ended(inner, chat, from);
+        // way the turn ended (an item marked done and then stopped is reviewed too); one it
+        // works on goes to its review anyway when the turn ended well without marking it done.
+        let ended_well = done && !halted && well;
+        crate::worklists::foreman::turn_ended(inner, chat, from, ended_well);
         rest(inner, chat);
         return;
     }
@@ -195,6 +224,9 @@ pub(crate) fn stop(inner: &Arc<Inner>, chat: &Arc<Chat>) {
         st.limit_wait = false;
         st.anyway = false;
         st.refused.clear();
+        // A command's output no model got stays in the journal: the next turn reads it in its
+        // view (`bang`).
+        st.carry.clear();
         // A turn running gives back what it did not hand on when it ends; one waiting is waiting
         // no more (`waits`).
         (!st.busy).then(|| {

@@ -11,6 +11,7 @@
 mod asks;
 mod cache;
 mod changes;
+mod commands;
 mod content;
 mod controls;
 #[cfg(test)]
@@ -33,6 +34,7 @@ mod sent_files;
 mod shape;
 mod steps;
 mod sync;
+mod todos;
 mod turned;
 mod user_row;
 mod waiting_line;
@@ -90,12 +92,16 @@ pub struct ThreadView {
     shows_failure: bool,
     /// The agent's questions end the rows (`decisions`), and what their block keeps.
     shows_decisions: bool,
+    /// The agent's list of the turn at work, folded to its step at work (`todos`).
+    todos_folded: bool,
     cards: decisions::Cards,
     anchor: Option<u64>,
     /// The thread shown holds a window, not the conversation's end (as of the last sync).
     in_window: bool,
     /// Rendered replies, by conversation and first message, kept across switches.
     markdowns: Cache<Entity<Markdown>>,
+    /// What the replies of the conversation shown know of the commands they write.
+    commands: commands::Offered,
     live: Entity<Markdown>,
     /// How much of the reply being written is drawn, and which start of it.
     live_len: usize,
@@ -188,6 +194,9 @@ pub struct ThreadView {
     /// were read to: read once per new call, not at each frame (`shown_changes`).
     step_changes: changes::Cache,
     step_lines: steps::Lines,
+    /// The web searches whose pages show all, past the first few (by the steps' first message
+    /// and the call's place among them): the user asked.
+    all_pages: HashSet<(u64, usize)>,
     /// The copy button just used: it shows a check for a moment.
     copied: Option<SharedString>,
     _copied_reset: Option<Task<()>>,
@@ -223,10 +232,12 @@ impl ThreadView {
             shows_live: false,
             shows_failure: false,
             shows_decisions: false,
+            todos_folded: false,
             cards: Default::default(),
             anchor: None,
             in_window: false,
             markdowns: Cache::new(cache::OTHERS),
+            commands: Default::default(),
             live,
             live_len: 0,
             live_gen: 0,
@@ -278,6 +289,7 @@ impl ThreadView {
             folds: Default::default(),
             step_changes: Default::default(),
             step_lines: Default::default(),
+            all_pages: HashSet::new(),
             copied: None,
             _copied_reset: None,
             _subs: subs,
@@ -328,6 +340,9 @@ impl ThreadView {
             // forks are indexed again, once. The panes changed: this one may show another
             // conversation (the one it showed went to the trash).
             Change::List | Change::Panes => {
+                // A folder, Smart-Compact or the model changed: what a reply offers follows
+                // (its templates read again for other folders).
+                self.sync_commands(cx);
                 let model = self.model.read(cx);
                 if model.list_rev != self.forks_rev {
                     self.forks = Forks::new(&model.list);
@@ -345,6 +360,8 @@ impl ThreadView {
             }
             // The settings changed: the turns fold, or unfold, as the setting says now.
             Change::Connectors => {
+                // The CLI's commands came, a connector changed: what a reply offers follows.
+                self.tell_commands(cx);
                 let view = self.model.read(cx).engine.thread_view();
                 if self.folds.view() != Some(view) {
                     self.sync(false, cx);
@@ -353,6 +370,8 @@ impl ThreadView {
             }
             // A picture of a sent image was decoded: its square, the same size, is drawn again.
             Change::Pics => cx.notify(),
+            // The templates of the conversation shown were read: what a reply offers follows.
+            Change::Templates(id) if self.id.as_ref() == Some(id) => self.tell_commands(cx),
             _ => {}
         }
     }

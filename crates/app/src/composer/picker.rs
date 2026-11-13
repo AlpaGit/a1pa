@@ -19,10 +19,16 @@ use gpui::{
     StatefulInteractiveElement, Styled, canvas, div,
 };
 
-/// Where the composer's card was last drawn, top edge in the window: what floats above it grows
-/// up to there and no further. Shared on one thread: the card's probe writes it as the frame is
-/// laid out, the next render reads it.
-pub(super) type CardTop = Rc<Cell<Option<Pixels>>>;
+/// Where the composer's card was last drawn in the window: what floats above it grows up to its
+/// top and no further, and a narrow card leaves the model's effort out of its button. Shared on
+/// one thread: the card's probe writes it as the frame is laid out, the next render reads it.
+pub(super) type CardTop = Rc<Cell<Option<gpui::Bounds<Pixels>>>>;
+
+/// Whether the card, as last drawn, is narrow (a narrow window with its list open): its model's
+/// button leaves the effort to its panel, and the mode's button leaves the row.
+pub(super) fn narrow(card: Option<gpui::Bounds<Pixels>>) -> bool {
+    card.is_some_and(|card| card.size.width < size::COMPOSER_NARROW)
+}
 
 use super::Composer;
 use super::pick_list::{PickEntry, label_on};
@@ -54,6 +60,8 @@ impl Composer {
         }
         self.picker_open = true;
         self.stash_menu = None;
+        self.recall = None;
+        self.goto = None;
         // Opened on the conversation's connector: a key its provider refused its list is read
         // again (`Engine::models_touched`; the panel's own opening asked already, within the
         // minute, so this asks nothing more).
@@ -184,11 +192,19 @@ impl Composer {
     }
 
     /// Notes where the card's top is drawn (`CardTop`): a probe over the card, drawing nothing.
+    /// The card crossing the narrow width (the list or a pane opened, the window resized): the
+    /// frame that finds it is drawn as the card was, and the next one, asked for at once, as it
+    /// is (`narrow`): its width is known only once laid out, after its render.
     pub(super) fn card_probe(&self) -> impl IntoElement + use<> {
         // Shared: the probe writes it in the frame's layout, the next render reads it.
         let top = Rc::clone(&self.card_top);
         canvas(
-            move |bounds, _, _| top.set(Some(bounds.origin.y)),
+            move |bounds, window, _| {
+                if narrow(top.get()) != narrow(Some(bounds)) {
+                    window.request_animation_frame();
+                }
+                top.set(Some(bounds));
+            },
             |_, _, _, _| {},
         )
         .absolute()
@@ -198,7 +214,7 @@ impl Composer {
     /// The room above the card for what floats there: the window's margin and its own gap
     /// under it taken off, never less than a few rows.
     pub(super) fn room_above(&self) -> Option<Pixels> {
-        let top = self.card_top.get()?;
+        let top = self.card_top.get()?.origin.y;
         Some((top - space::S2 * 3.).max(size::ROW * 4.))
     }
 

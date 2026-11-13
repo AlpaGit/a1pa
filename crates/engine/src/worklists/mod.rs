@@ -28,6 +28,7 @@ pub mod said;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod unmarked;
 
 use std::path::{Path, PathBuf};
 
@@ -35,7 +36,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use journal::Event;
-pub use list::{Asked, Handoff, Item, List, Note, PARALLEL, Phase, QUIET, State};
+pub use list::{Asked, Handoff, Item, List, Note, PARALLEL, PARALLEL_MOST, Phase, QUIET, State};
 
 use crate::conversations::now_ms;
 use crate::{EngineEvent, Inner};
@@ -55,10 +56,10 @@ pub(crate) struct Book {
     lists: Mutex<Vec<Kept>>,
     /// One pump of the lists' work at a time (`foreman`), held across its awaits.
     pub(crate) pumping: tokio::sync::Mutex<()>,
-    /// The items whose review stopped before it ended (`foreman::review_stopped`).
-    gave_up: Mutex<std::collections::HashSet<(String, u32)>>,
     /// The reviewer whose findings each item answering its review waits on (`foreman`).
     reviewers: Mutex<std::collections::HashMap<(String, u32), String>>,
+    /// How many times a1pa marked each item done for its agent (`unmarked`).
+    auto: Mutex<std::collections::HashMap<(String, u32), u8>>,
 }
 
 impl Book {
@@ -116,8 +117,8 @@ impl Book {
             dir,
             lists: Mutex::new(lists),
             pumping: tokio::sync::Mutex::new(()),
-            gave_up: Mutex::default(),
             reviewers: Mutex::default(),
+            auto: Mutex::default(),
         }
     }
 
@@ -341,6 +342,10 @@ pub enum Edit {
         text: String,
     },
     Trash(bool),
+    /// A done item whose review stopped, reviewed again.
+    Review {
+        item: u32,
+    },
 }
 
 /// An item to add, as the user or an agent writes it.
@@ -395,6 +400,14 @@ impl Edit {
                 text: text.trim().to_string(),
             },
             Edit::Trash(on) => Event::Trashed(on),
+            Edit::Review { item } => {
+                list.item(item)
+                    .filter(|i| i.state == State::Done && i.review == Phase::Stopped)?;
+                Event::Review {
+                    item,
+                    phase: Phase::None,
+                }
+            }
         })
     }
 }
@@ -432,12 +445,18 @@ impl Inner {
     }
 
     /// Whether `text`, mail for conversation `to`, is the report of a conversation that holds an
-    /// item of a list `to` coordinates: it waits in `to`'s journal without opening a turn.
+    /// item of a list `to` coordinates, or that of a review a1pa started and that was stopped: it
+    /// waits in `to`'s journal without opening a turn.
     pub(crate) fn worklist_report(&self, to: &str, text: &str) -> bool {
         let Some(r) = crate::subchats::said::read(alpaa_core::Kind::Work, text) else {
             return false;
         };
         use crate::subchats::said::Said;
+        // A review a1pa started, stopped (the user's Stop, an item changed or taken back under
+        // it): nothing to answer, whoever held the work since; an item says where it stands.
+        if r.said == Said::Stopped && self.is_reviewer(r.id) {
+            return true;
+        }
         // A failure, an approval waiting or a stop wakes the coordinator, as any child's would.
         if !matches!(r.said, Said::Finished | Said::Silent) {
             return false;

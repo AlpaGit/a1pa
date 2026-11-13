@@ -1,6 +1,6 @@
 //! Codex's requests to the user (approvals, an MCP server's forms), and their answers.
 
-use alpaa_core::{Approval, Decision, Need};
+use alpaa_core::{Approval, Covers, Decision, Need};
 use serde_json::{Value, json};
 
 use super::super::reply::{Reply, Tag, closed, reply};
@@ -105,6 +105,13 @@ impl Call<'_> {
                 .respond(&id, json!({"decision": "acceptForSession"}));
             return;
         }
+        // For the turn: every command or change of its need (answered here, `allowed`). An
+        // access asked is granted for the rest of the call by either answer, and a form's server
+        // keeps what it keeps: nothing to claim on the card.
+        let covers = match &reply {
+            Reply::Decision => Covers::Need,
+            Reply::Permissions(_) | Reply::Form(_) | Reply::Questions(..) => Covers::Unknown,
+        };
         let approval = Approval {
             id: key(&id),
             need,
@@ -112,6 +119,7 @@ impl Call<'_> {
             what,
             why: reason.map(str::to_string),
             input: p.clone(),
+            covers,
         };
         // A compaction has no tools, and never asks (its policy): refused if it does.
         let answer = match &self.tools {

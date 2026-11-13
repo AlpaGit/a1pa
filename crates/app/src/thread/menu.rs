@@ -50,6 +50,8 @@ pub(super) enum MessageAction {
     Regenerate,
     /// A report of another conversation: that conversation, opened.
     OpenSender,
+    /// The reply's known command at this place (`Target::commands`), put in the field.
+    PutCommand(usize),
     Separator,
 }
 
@@ -61,6 +63,7 @@ pub(super) fn message_actions(
     pointed: Option<&Pointed>,
     image: bool,
     regenerate: bool,
+    commands: usize,
 ) -> Vec<MessageAction> {
     use MessageAction::*;
     // Built once per opening: a handful of items.
@@ -83,6 +86,11 @@ pub(super) fn message_actions(
         Shown::Agent if regenerate => out.push(Regenerate),
         Shown::Agent | Shown::Other => {}
     }
+    // The commands it writes, each put in the field from the keyboard as a click would.
+    if commands > 0 {
+        out.push(Separator);
+        out.extend((0..commands).map(PutCommand));
+    }
     out
 }
 
@@ -101,6 +109,8 @@ struct Target {
     model: gpui::Entity<Model>,
     /// The conversation the menu opened in: an image joined goes to its draft.
     conv: Option<String>,
+    /// The known commands the reply writes (`Markdown::known_commands`).
+    commands: Vec<String>,
 }
 
 impl ThreadView {
@@ -185,8 +195,22 @@ impl ThreadView {
             .thread_of(self.id.as_deref())
             .is_some_and(|t| t.running());
         let question = self.asked_before(first, cx).filter(|_| !running);
-        let mut actions =
-            message_actions(shown, pointed.as_ref(), image.is_some(), question.is_some());
+        // Copied: the menu's items outlive the reply's borrow (a few short commands).
+        let commands = match shown {
+            Shown::Agent => self
+                .markdowns
+                .get(first)
+                .map(|md| md.read(cx).known_commands().to_vec())
+                .unwrap_or_default(),
+            Shown::User | Shown::Other => Vec::new(),
+        };
+        let mut actions = message_actions(
+            shown,
+            pointed.as_ref(),
+            image.is_some(),
+            question.is_some(),
+            commands.len(),
+        );
         let report = match &item {
             Item::Other { kind, text, .. } => {
                 alpaa_engine::subchats::said::read(*kind, text).map(|r| {
@@ -218,6 +242,7 @@ impl ThreadView {
             model: self.model.clone(),
             // Copied: the menu outlives the borrow of the view.
             conv: self.id.clone(),
+            commands,
         });
         // The menu owns its items.
         let entries: Vec<MenuEntry> = actions.into_iter().map(|a| entry(a, &target)).collect();
@@ -247,6 +272,16 @@ fn entry(action: MessageAction, target: &Arc<Target>) -> MenuEntry {
     if action == Separator {
         return MenuEntry::Separator;
     }
+    if let PutCommand(k) = action {
+        // Shared: the item's handler holds what the menu acts on.
+        let t = Arc::clone(target);
+        return MenuItem::new(s::menu_put_command())
+            .icon(IconName::Terminal)
+            // Copied: the item shows the command beside its words.
+            .detail(target.commands.get(k).cloned().unwrap_or_default())
+            .on_select(move |window, cx| run(action, &t, window, cx))
+            .into();
+    }
     // Beside the selection's own copy, the message's says what it copies.
     let selected = matches!(target.pointed, Some(Pointed::Selection(_)));
     let (label, icon): (&'static str, IconName) = match action {
@@ -272,7 +307,7 @@ fn entry(action: MessageAction, target: &Arc<Target>) -> MenuEntry {
             alpaa_engine::subchats::said::subchat_open(),
             IconName::MessageSquare,
         ),
-        Separator => return MenuEntry::Separator,
+        PutCommand(_) | Separator => return MenuEntry::Separator,
     };
     // Shared: each item's handler holds what the menu acts on.
     let t = Arc::clone(target);
@@ -373,6 +408,12 @@ fn run(action: MessageAction, t: &Arc<Target>, window: &mut Window, cx: &mut App
                 t.model.update(cx, |m, cx| m.select(&id, cx));
             }
         }
+        PutCommand(k) => {
+            if let Some(command) = t.commands.get(k) {
+                // Copied once, on the click: the field takes it.
+                super::commands::put_command(&t.view, command.clone(), window, cx);
+            }
+        }
         Separator => {}
     }
 }
@@ -453,25 +494,30 @@ mod tests {
     #[test]
     fn a_messages_menu_offers_what_was_pressed_then_its_own() {
         assert_eq!(
-            message_actions(Shown::User, None, false, false),
+            message_actions(Shown::User, None, false, false, 0),
             vec![Copy, Edit]
         );
         assert_eq!(
-            message_actions(Shown::Agent, None, false, true),
+            message_actions(Shown::Agent, None, false, true, 0),
             vec![Copy, Regenerate]
         );
         assert_eq!(
-            message_actions(Shown::Agent, None, false, false),
+            message_actions(Shown::Agent, None, false, false, 0),
             vec![Copy]
+        );
+        // The commands a reply writes, each put in the field, after its own items.
+        assert_eq!(
+            message_actions(Shown::Agent, None, false, true, 2),
+            vec![Copy, Regenerate, Separator, PutCommand(0), PutCommand(1)]
         );
         let code = Pointed::Code("fn x() {}".into());
         assert_eq!(
-            message_actions(Shown::Agent, Some(&code), false, true),
+            message_actions(Shown::Agent, Some(&code), false, true, 0),
             vec![CopyCode, Separator, Copy, Regenerate]
         );
         let selection = Pointed::Selection("some words".into());
         assert_eq!(
-            message_actions(Shown::Agent, Some(&selection), false, false),
+            message_actions(Shown::Agent, Some(&selection), false, false, 0),
             vec![
                 CopySelection,
                 QuoteSelection,
@@ -483,11 +529,11 @@ mod tests {
         );
         let link = Pointed::Link("https://example.org".into());
         assert_eq!(
-            message_actions(Shown::Other, Some(&link), false, false),
+            message_actions(Shown::Other, Some(&link), false, false, 0),
             vec![OpenLink, CopyLink, Separator, Copy]
         );
         assert_eq!(
-            message_actions(Shown::User, None, true, false),
+            message_actions(Shown::User, None, true, false, 0),
             vec![
                 ViewImage,
                 CopyImage,

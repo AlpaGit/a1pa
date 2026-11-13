@@ -2,9 +2,7 @@
 //! drawn), the versions of a message, a quiet line.
 
 use alpaa_ui::{ActiveTheme, Markdown, StyledExt, TextSize};
-use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, SharedString, Styled, div,
-};
+use gpui::{App, AppContext, Context, Entity, IntoElement, ParentElement, Styled, div};
 
 use super::shape::Shape;
 use super::{Row, ThreadView, flash, marks};
@@ -33,7 +31,7 @@ impl ThreadView {
     pub(super) fn markdown(
         &mut self,
         first: u64,
-        text: &SharedString,
+        text: &str,
         cx: &mut Context<Self>,
     ) -> Entity<Markdown> {
         self.rendered(first, text, false, cx)
@@ -98,12 +96,21 @@ impl ThreadView {
             .as_ref()
             .filter(|(f, _)| *f == first)
             .map(|(_, words)| flash::highlighter(words));
+        // A reply's commands are links where they are known (`commands`): what the conversation
+        // offers, as the last change of the list, the connectors or the templates told it.
+        let known = self.commands_known().filter(|_| !message);
+        let thread = cx.weak_entity();
         let md = cx.new(|cx| {
             // Owned: the rendering keeps its source.
             let mut md = match message {
                 true => Markdown::message(text.to_string()),
-                false => Markdown::new(text.to_string()),
+                false => {
+                    Markdown::new(text.to_string()).on_link(super::commands::reply_link(thread))
+                }
             };
+            if known.is_some() {
+                md.set_commands(known, cx);
+            }
             if marks.is_some() {
                 md.set_highlight(marks, cx);
             }

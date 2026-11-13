@@ -23,6 +23,8 @@ alpaa_engine::texts! {
     menu_quote { fr: "Citer dans la réponse", en: "Quote in reply" }
     menu_ask_aside { fr: "Demander à côté", en: "Ask on the side" }
     menu_search_conversations { fr: "Rechercher dans les conversations", en: "Search conversations" }
+    /// A command a reply writes, put in the field (the command beside these words).
+    menu_put_command { fr: "Mettre dans le champ", en: "Put in the field" }
     /// Beside the selection's own copy: the whole message.
     menu_copy_message { fr: "Copier le message", en: "Copy message" }
     /// The palette's entry, and its keys.

@@ -24,6 +24,7 @@ use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, ImageCaps, Provide
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
+pub(crate) use key::{BAD_KEY, listed};
 pub use key::{KeyCheck, check_key};
 pub use list::{ListedModel, list_models};
 

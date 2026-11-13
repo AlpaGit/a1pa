@@ -65,14 +65,19 @@ impl<P: Port> App<P> {
         (offered, offered && self.mode() == Mode::Plan)
     }
 
-    /// Plan, or back to the mode the conversation had before it.
+    /// Plan, or back to the mode the conversation had before it (supervised when it had none
+    /// and the settings' mode is Plan: following them would stay in Plan).
     pub(super) fn toggle_plan(&mut self) {
         let (offered, on) = self.plan_here();
         if !offered {
             return;
         }
         let mode = match (on, self.current.as_deref()) {
-            (true, Some(id)) => self.before_plan.back(id),
+            (true, Some(id)) => alpaa_engine::plus::plan::run_mode(
+                None,
+                self.meta(id).and_then(alpaa_engine::plus::plan::back),
+                self.default_mode,
+            ),
             _ => Some(Mode::Plan),
         };
         self.set_mode(mode);
@@ -90,25 +95,41 @@ impl<P: Port> App<P> {
         alpaa_engine::plus::plan::offered(meta, t.running(), t.count)
     }
 
-    /// Carries the plan out (the engine sets the mode before Plan and sends the message); the
-    /// turn it opens shows from its message, as one sent from here (AGENTS.md §3, "Streaming").
-    pub(super) fn run_plan(&mut self) {
+    /// The modes a plan of the conversation shown may run in besides its own (the mode before
+    /// Plan, supervised when Plan is the settings'), the most supervised first, never Plan.
+    pub(super) fn plan_modes(&self) -> Vec<Mode> {
+        let Some(meta) = self.current.as_deref().and_then(|id| self.meta(id)) else {
+            return Vec::new();
+        };
+        let runs_in = alpaa_engine::plus::plan::runs_in(meta, self.default_mode);
+        let mut modes = self.modes();
+        modes.retain(|m| *m != Mode::Plan && *m != runs_in);
+        modes
+    }
+
+    /// Carries the plan out, in `mode` when one is asked (the engine sets the mode and sends the
+    /// message); the turn it opens shows from its message, as one sent from here (AGENTS.md §3,
+    /// "Streaming").
+    pub(super) fn run_plan(&mut self, mode: Option<Mode>) {
         if !self.plan_offered() {
             return;
         }
-        // Owned: the port names the conversation past the borrow of the thread.
+        self.pressed();
+        // Copied: the conversation's id, past the borrows of the calls below.
         let Some(id) = self.current.clone() else {
             return;
         };
-        if let Some(t) = self.threads.get_mut(&id) {
+        self.sent_from_here(&id);
+        let id = id.as_str();
+        if let Some(t) = self.threads.get_mut(id) {
             t.scroll = crate::app::Scroll {
                 turn: t.count,
                 ..Default::default()
             };
             t.failure = None;
         }
-        self.pressed();
-        self.port.run_plan(&id);
+        self.port
+            .run_plan(id, alpaa_engine::plus::plan_run_message(), mode);
     }
 
     /// Whether another conversation is there to take context from.

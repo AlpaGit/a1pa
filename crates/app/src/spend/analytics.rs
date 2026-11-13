@@ -404,8 +404,9 @@ impl Spend {
                 .child(figure)
                 .children(saved),
         );
-        // Whether the period has its agents' time or conversations to show without tokens.
-        let worked = !data.time.is_empty() || !data.top.is_empty();
+        // Whether the period has its agents' time, conversations or reviews to show without
+        // tokens.
+        let worked = !data.time.is_empty() || !data.top.is_empty() || !data.reviews.is_empty();
         out = out.child(self.render_chart(col_w, cx));
         if total.tokens.total() == 0 {
             out = out.child(
@@ -421,12 +422,14 @@ impl Spend {
             return out
                 .child(self.render_time(cx))
                 .child(self.render_top(window, cx))
+                .children(self.render_reviews(cx))
                 .into_any_element();
         }
         out.child(self.render_purposes(cx))
             .child(self.render_by_model(cx))
             .child(self.render_time(cx))
             .child(self.render_top(window, cx))
+            .children(self.render_reviews(cx))
             .into_any_element()
     }
 }

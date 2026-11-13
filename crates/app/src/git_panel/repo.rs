@@ -3,6 +3,7 @@
 //! one action it needs next with the others a quiet menu away.
 
 use alpaa_engine::git::{Head, Next, Op, Operation, Phase, Probe, Status};
+use alpaa_engine::git_sync::{Syncing, said};
 use alpaa_engine::resolve::Resolving;
 use alpaa_ui::{
     ActiveTheme, Button, ButtonVariant, Icon, IconButton, IconName, IconSize, MenuEntry, MenuItem,
@@ -34,7 +35,9 @@ impl GitPanel {
         // A model resolving the conflicts holds the branch and the abort too: either would pull
         // the repository from under it.
         let resolve = repo.resolve.as_ref().filter(|r| resolving(r));
-        let blocked = busy.is_some() || resolve.is_some();
+        // A sync at work holds them as well.
+        let syncing = Self::syncing_label(repo);
+        let blocked = busy.is_some() || resolve.is_some() || syncing.is_some();
         let changes = status.changes.len();
         let conflicts = status.conflicts();
         let staged = status.staged();
@@ -252,7 +255,11 @@ impl GitPanel {
                 .flex_1()
                 .min_h_0()
                 .into_any_element();
-                self.changes_keys(list, cx).into_any_element()
+                // Three rows kept at least (fewer files, as many): what is left to do and the
+                // scripts below give way first when the panel lacks height.
+                self.changes_keys(list, cx)
+                    .min_h(alpaa_ui::size::CONTROL_SM * changes.min(3) as f32)
+                    .into_any_element()
             } else {
                 // The actions stay at the bottom, where they are when there are changes.
                 div().flex_1().into_any_element()
@@ -261,7 +268,15 @@ impl GitPanel {
                 div()
                     .flex()
                     .flex_col()
+                    // The foot's blocks give way when the panel lacks height: their column
+                    // scrolls, the actions stay.
+                    .min_h_0()
                     .gap(space::S2)
+                    // What is left to do in the folder (its TEMP markers), what turns left
+                    // heavy, the project's scripts, an unusual commit and how the last sync
+                    // ended, over the actions: they grow upward, the list above stays where it
+                    // is.
+                    .children(self.render_foot(window, cx))
                     .when(
                         changes > 0 && staged > 0 && status.operation.is_none(),
                         |d| d.child(faint(s::git_staged_only(staged))),
@@ -285,13 +300,27 @@ impl GitPanel {
                     })
                     // A resolution going on: its Stop over the button, never beside it (the
                     // button keeps its width); once the operation goes on, nothing stops it,
-                    // and the line git or a hook last wrote takes that place.
+                    // and the line git or a hook last wrote takes that place. A sync's
+                    // resolution stops the same way.
                     .children(resolve.and_then(|r| self.render_resolving(r, cx)))
+                    .when(
+                        matches!(repo.syncing, Some(Syncing::Resolving { .. })),
+                        |d| d.child(self.resolve_stop(cx)),
+                    )
                     // The branch's pull request, or why its forge could not be asked; over the
                     // actions, growing upward: the list above it stays where it is.
                     .children(self.render_pr(status, repo, cx))
                     .children(self.render_pr_field(cx))
-                    .children(self.render_actions(status, busy, repo.phase, resolve, window, cx)),
+                    .children(self.render_actions(
+                        status,
+                        busy,
+                        repo.phase,
+                        resolve,
+                        syncing,
+                        Self::rewritten_over(repo),
+                        window,
+                        cx,
+                    )),
             )
             .into_any_element()
     }
@@ -312,21 +341,24 @@ impl GitPanel {
                     .into_any_element()
             }),
             Resolving::Done(_) => None,
-            Resolving::Asked | Resolving::File { .. } => Some(
-                div()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        Button::new("git-resolve-stop", s::git_resolve_stop())
-                            .ghost()
-                            .small()
-                            .icon(IconName::Stop)
-                            .shortcut("escape")
-                            .on_click(cx.listener(|this, _, _, cx| this.stop_resolving(cx))),
-                    )
-                    .into_any_element(),
-            ),
+            Resolving::Asked | Resolving::File { .. } => Some(self.resolve_stop(cx)),
         }
+    }
+
+    /// The Stop of a resolution at work (the panel's, or a sync's), at the right over the button.
+    fn resolve_stop(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        div()
+            .flex()
+            .justify_end()
+            .child(
+                Button::new("git-resolve-stop", s::git_resolve_stop())
+                    .ghost()
+                    .small()
+                    .icon(IconName::Stop)
+                    .shortcut("escape")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_resolving(cx))),
+            )
+            .into_any_element()
     }
 
     /// The main action, full width, and a quiet menu with the others; while an action runs, its
@@ -338,17 +370,33 @@ impl GitPanel {
         busy: Option<&Op>,
         phase: Option<Phase>,
         resolving: Option<&Resolving>,
+        syncing: Option<String>,
+        over: Option<&str>,
         window: &mut Window,
         cx: &Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let next = status.next();
+        // A branch the last sync held as rewritten: the push over the remote's is the main
+        // action, the others (a Pull would bring back what was rewritten) a quiet menu away.
+        let next = status.next().filter(|_| over.is_none());
         let others: Vec<Next> = status
             .actions()
             .into_iter()
             .filter(|a| Some(*a) != next)
             .collect();
         let done = self.done_label();
+        // The branch a copy's work goes into, named by Integrate.
+        let into = self.model.read(cx).copy_into();
+        let into = into.as_deref();
+        let quiet_sync = syncing.is_none();
         let main = match (busy, next) {
+            // A sync at work, with no gesture: the button says its step.
+            (None, _) if let Some(label) = syncing => Some(
+                Button::new("git-main", label)
+                    .primary()
+                    .small()
+                    .full_width()
+                    .busy(true),
+            ),
             // A model resolves the conflicts: the button says where it is.
             _ if let Some(r) = resolving => Some(
                 Button::new("git-main", resolving_label(r))
@@ -357,6 +405,22 @@ impl GitPanel {
                     .full_width()
                     .busy(true),
             ),
+            // The user rewrote the branch: pushed over the remote's, on their gesture.
+            (None, _) if let Some(expect) = over => {
+                // Copied into the handler: the commit the remote's branch is expected at.
+                let expect = expect.to_string();
+                Some(
+                    Button::new("git-main", said::push_over())
+                        .primary()
+                        .small()
+                        .icon(IconName::ArrowUp)
+                        .tooltip(said::rewritten())
+                        .full_width()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.run(Op::PushOver(expect.clone()), cx)
+                        })),
+                )
+            }
             // What just went through says so a moment, in its place.
             (None, _) if let Some(label) = done => Some(
                 Button::new("git-main", label)
@@ -374,7 +438,9 @@ impl GitPanel {
                     .full_width()
                     .disabled(true),
             ),
-            (Some(op), Some(_)) => Some(
+            // An action running where there is a main one (the push over a rewritten branch
+            // too): it says so in its place, at its width.
+            (Some(op), next) if next.is_some() || over.is_some() => Some(
                 Button::new("git-main", busy_label(op, phase, status))
                     .primary()
                     .small()
@@ -382,7 +448,7 @@ impl GitPanel {
                     .busy(true),
             ),
             (None, Some(n)) => Some(
-                Button::new("git-main", next_label(n))
+                Button::new("git-main", next_label(n, into))
                     .primary()
                     .small()
                     .icon(next_icon(n))
@@ -426,7 +492,7 @@ impl GitPanel {
         // Nothing to propose but an action running (a pull, a branch switch): it says so where
         // the quiet buttons are, at their width.
         let running = match (busy, next) {
-            (Some(op), None) => Some(
+            (Some(op), None) if over.is_none() => Some(
                 Button::new("git-running", busy_label(op, phase, status))
                     .ghost()
                     .small()
@@ -437,8 +503,13 @@ impl GitPanel {
         if main.is_none() && running.is_none() && others.is_empty() {
             return None;
         }
-        let quiet = next.is_none() && busy.is_none() && done.is_none() && resolving.is_none();
-        let more = next.is_some() && !others.is_empty();
+        let quiet = next.is_none()
+            && busy.is_none()
+            && done.is_none()
+            && resolving.is_none()
+            && quiet_sync
+            && over.is_none();
+        let more = (next.is_some() || over.is_some()) && !others.is_empty();
         let menu = self.menu_of(MenuKind::Actions);
         Some(
             div()
@@ -452,12 +523,15 @@ impl GitPanel {
                 // Nothing to propose: what stays at hand shows plainly, as quiet buttons.
                 .when(quiet, |d| {
                     d.children(others.iter().map(|&a| {
-                        Button::new(SharedString::from(format!("git-{a:?}")), next_label(a))
-                            .ghost()
-                            .small()
-                            .icon(next_icon(a))
-                            .tooltip(next_hint(a))
-                            .on_click(cx.listener(move |this, _, _, cx| this.act(a, cx)))
+                        Button::new(
+                            SharedString::from(format!("git-{a:?}")),
+                            next_label(a, into),
+                        )
+                        .ghost()
+                        .small()
+                        .icon(next_icon(a))
+                        .tooltip(next_hint(a))
+                        .on_click(cx.listener(move |this, _, _, cx| this.act(a, cx)))
                     }))
                 })
                 .when(more, |d| {
@@ -471,7 +545,7 @@ impl GitPanel {
                                     "git-more",
                                     &self.more,
                                     s::git_more(),
-                                    busy.is_some(),
+                                    busy.is_some() || !quiet_sync,
                                     window,
                                     cx,
                                 )
@@ -503,14 +577,19 @@ impl GitPanel {
         else {
             return Vec::new();
         };
-        let next = status.next();
+        let m = self.model.read(cx);
+        // As the actions' row: with a push over the remote's as the main action, every other.
+        let next = status
+            .next()
+            .filter(|_| m.repo().and_then(Self::rewritten_over).is_none());
+        let into = m.copy_into();
         status
             .actions()
             .into_iter()
             .filter(|a| Some(*a) != next)
             .map(|a| {
                 let weak = weak.clone();
-                MenuItem::new(next_label(a))
+                MenuItem::new(next_label(a, into.as_deref()))
                     .icon(next_icon(a))
                     .on_select(move |_, cx| {
                         weak.update(cx, |this, cx| this.act(a, cx)).ok();

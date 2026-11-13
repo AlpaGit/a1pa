@@ -26,14 +26,21 @@ pub(super) struct Raw {
     pub s: TcpStream,
 }
 
+/// The longest a read waits, and a wait for a line in all.
+const READ: Duration = Duration::from_secs(20);
+
 impl Raw {
     /// Connects to the host and knocks as a terminal of this build, bearing `token`.
     pub fn knock(data: &Path, token: &str, front: u64) -> Raw {
         let (port, _) = instance(data);
         let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        // On the handle that reads: under Windows a cloned socket keeps timeouts of its own.
+        let r = s.try_clone().unwrap();
+        r.set_read_timeout(Some(READ)).unwrap();
+        // A host that stops reading never holds a write (a flood, a call) for ever either.
+        s.set_write_timeout(Some(READ)).unwrap();
         let mut raw = Raw {
-            r: BufReader::new(s.try_clone().unwrap()),
+            r: BufReader::new(r),
             s,
         };
         raw.send(&Knock {
@@ -59,21 +66,52 @@ impl Raw {
         }
     }
 
+    /// The first line that `f` accepts, `READ` at most in all, whatever else comes meanwhile;
+    /// fails saying `what` otherwise.
+    pub fn until(&mut self, what: &str, f: impl Fn(&str) -> bool) -> String {
+        let end = Instant::now() + READ;
+        let line = loop {
+            let left = end.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "never came: {what}");
+            self.read_within(left);
+            match self.line() {
+                Some(l) if f(&l) => break l,
+                Some(_) => {}
+                None => panic!("never came: {what}"),
+            }
+        };
+        self.read_within(READ);
+        line
+    }
+
     /// Whether the host closes the connection within `wait` (what it sent before is read and
     /// dropped): false if it stays open.
     pub fn closed_within(&mut self, wait: Duration) -> bool {
         let end = Instant::now() + wait;
         let mut buf = vec![0u8; 64 * 1024];
-        while Instant::now() < end {
-            match self.r.read(&mut buf) {
-                Ok(0) => return true,
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return false,
-                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return false,
-                Err(_) => return true,
+        let closed = loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break false;
             }
-        }
-        false
+            // Each read waits what is left, never more: `wait` is the whole wait.
+            self.read_within(left);
+            match self.r.read(&mut buf) {
+                Ok(0) => break true,
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break false,
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => break false,
+                Err(_) => break true,
+            }
+        };
+        self.read_within(READ);
+        closed
+    }
+
+    /// The reading handle's timeout: `left`, `READ` at most (a zero would mean none at all).
+    fn read_within(&self, left: Duration) {
+        let wait = left.clamp(Duration::from_millis(1), READ);
+        let _ = self.r.get_ref().set_read_timeout(Some(wait));
     }
 }
 

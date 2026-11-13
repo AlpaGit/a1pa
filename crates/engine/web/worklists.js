@@ -49,10 +49,11 @@ function summary(l) {
 /** What an item's row says beside its state (`said::status`), else who holds it. */
 function status(i) {
   if ((i.asked || []).some((q) => q.answer == null)) return t("worklists.waits_answer");
-  // As the engine writes it: "None", { Running: reviewer }, "Answering".
+  // As the engine writes it: "None", { Running: reviewer }, "Answering", "Stopped".
   const review = i.review || "None";
   if (typeof review === "object" && review.Running !== undefined) return t("worklists.reviewing");
   if (review === "Answering") return t("worklists.answering");
+  if (review === "Stopped") return t("worklists.review_stopped");
   if (i.state === "doing" && (i.quiet || 0) >= (BOOT.worklist_quiet || 3)) return t("worklists.quiet", { n: i.quiet });
   // Held while it is worked on; once finished, who did it (dropped: no one to name).
   if (i.holder && i.state !== "dropped") {
@@ -194,6 +195,22 @@ function itemRow(list, i, onOpen) {
       el("span.faint.track-detail", null, el("span", { text: t(STATE_WORDS[i.state]) }), more ? el("span.wl-more", { text: more }) : null),
     ),
   );
+  // Done, its review stopped: asked again beside it, while its holder is there to read.
+  const holder = i.holder && S.list.get(i.holder);
+  if (i.state === "done" && i.review === "Stopped" && holder && !holder.trashed) {
+    const again = el(
+      "button.link-btn",
+      {
+        type: "button",
+        onclick: () => {
+          edit(list.id, { Review: { item: i.id } });
+          toast(t(list.running ? "worklists.review_asked" : "worklists.review_asked_paused"));
+        },
+      },
+      t("worklists.review_again"),
+    );
+    return el("div.track-row", null, main, again);
+  }
   // Only what is still ahead can be dropped: a finished row stays calm.
   const drop =
     i.state !== "todo" && i.state !== "doing"

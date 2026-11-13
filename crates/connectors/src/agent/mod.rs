@@ -247,7 +247,7 @@ impl<W: Wire> Api<W> {
                 };
                 entry(
                     Kind::Echo,
-                    if back.fail {
+                    if back.fail && !back.text.starts_with("error:") {
                         format!("error: {}", back.text)
                     } else {
                         back.text.clone()
@@ -317,10 +317,13 @@ impl<W: Wire> Api<W> {
         } else {
             say.text
         };
+        // An answer that says it failed (`error:`, a1pa's word for it) is a failed result in the
+        // provider's protocol too; its words keep the prefix, for a protocol without the flag.
+        let fail = text.starts_with("error:");
         Some(Back {
             id: u.id.clone(),
             text,
-            fail: false,
+            fail,
             imgs: say.imgs,
         })
     }

@@ -39,6 +39,9 @@ impl Engine {
         let inner = &self.inner;
         // Owned: the chat stopped after the book's lock.
         let mut taken: Option<String> = None;
+        // The reviewer of an item the user changes under its review (owned, stopped after the
+        // lock): its review is of an item that is no longer as it read it.
+        let mut reviewing: Option<String> = None;
         // The chat at work on an item whose texts change, and what it is told of them (owned:
         // posted after the book's lock).
         let mut tell: Option<(String, String)> = None;
@@ -52,6 +55,10 @@ impl Engine {
                     {
                         return (Vec::new(), false);
                     }
+                    // A review asked again reads its holder's work: gone, nothing to read.
+                    Edit::Review { item } if !holder(*item).is_some_and(|h| inner.alive(h)) => {
+                        return (Vec::new(), false);
+                    }
                     Edit::Remove { item }
                     | Edit::Release { item }
                     | Edit::State {
@@ -59,6 +66,12 @@ impl Engine {
                         state: State::Dropped | State::Todo,
                     } => taken = holder(*item).map(str::to_string),
                     _ => {}
+                }
+                if let Edit::Remove { item } | Edit::Release { item } | Edit::State { item, .. } =
+                    &edit
+                    && let Some(super::Phase::Running(r)) = l.item(*item).map(|i| &i.review)
+                {
+                    reviewing = Some(r.clone());
                 }
                 // The texts of an item a chat works on: it reads them again, as they are now.
                 let told = match &edit {
@@ -92,6 +105,9 @@ impl Engine {
         }
         if let Some(h) = taken.filter(|h| inner.at_work(h)) {
             self.stop(&h);
+        }
+        if let Some(r) = reviewing {
+            self.stop(&r);
         }
         if let Some((h, text)) = tell {
             inner.post_mail(&h, text);

@@ -4,15 +4,15 @@
 
 use alpaa_engine::import::{ImportView, Origin, Outcome, Problem, What};
 use alpaa_engine::lang::{self, Lang};
-use alpaa_ui::{
-    ActiveTheme, Button, ButtonVariant, IconName, StyledExt, TextSize, radius, size, space,
-};
+use std::sync::Arc;
+
+use alpaa_ui::{ActiveTheme, Button, ButtonVariant, IconName, StyledExt, TextSize, size, space};
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, PathPromptOptions, SharedString, Styled, div,
     prelude::FluentBuilder,
 };
 
-use super::{Settings, SettingsEvent};
+use super::{Settings, SettingsEvent, rows};
 use crate::strings as s;
 
 /// A count with its digits grouped as the language writes them: "31 506", "31,506".
@@ -106,46 +106,18 @@ fn outcome(o: &Outcome) -> String {
 }
 
 impl Settings {
-    /// A row: what it is, a line under it, one action on the right.
+    /// A row: what it is, a line under it (wrapped: cut to one line it said half of what an
+    /// option does in a narrow window), one action on the right.
     fn import_row(
         &self,
         title: &'static str,
         detail: String,
         action: AnyElement,
         cx: &Context<Self>,
-    ) -> gpui::Div {
-        let theme = cx.theme().clone();
-        div()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .px(space::S4)
-            .py(space::S3)
-            .rounded(radius::MD)
-            .bg(theme.bg_surface)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_scale(TextSize::Md)
-                            .text_color(theme.text)
-                            .child(title),
-                    )
-                    .child(
-                        // Wrapped, as the other settings' explanations: cut to one line it said
-                        // half of what an option does in a narrow window.
-                        div()
-                            .min_w_0()
-                            .text_scale(TextSize::Sm)
-                            .text_color(theme.text_faint)
-                            .child(detail),
-                    ),
-            )
-            .child(action)
+    ) -> AnyElement {
+        rows::row(title, None, action, cx)
+            .child(rows::hint_line(detail.into(), cx))
+            .into_any_element()
     }
 
     /// A state where a button would be: as high as one, quiet.
@@ -161,6 +133,7 @@ impl Settings {
     }
 
     fn import_stop_button(&self, id: &'static str) -> AnyElement {
+        // A handle on the model (a count), for the click.
         let engine = self.model.clone();
         Button::new(id, s::stop())
             .variant(ButtonVariant::Secondary)
@@ -172,7 +145,8 @@ impl Settings {
 
     /// Picks exports (or sessions' logs) with the system's picker, and imports them.
     fn choose_export(&mut self, cx: &mut Context<Self>) {
-        let engine = self.model.read(cx).engine.clone();
+        // A share of the engine (a count), for the imports after the picker.
+        let engine = Arc::clone(&self.model.read(cx).engine);
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -190,17 +164,18 @@ impl Settings {
         .detach();
     }
 
+    /// One card: each source this computer holds, an export picked as a file, whether tool
+    /// steps come too; then how the last import went, under the card.
     pub(super) fn render_import(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let theme = cx.theme().clone();
+        // Copied: the import's state, read once for the card (a few sources).
         let view = self.model.read(cx).import.clone();
-        let mut section = Self::untitled();
+        // Allocated: the card's rows, a handful per frame.
+        let mut parts: Vec<AnyElement> = Vec::with_capacity(view.sources.len() + 3);
+        if !view.scanned && view.sources.is_empty() {
+            parts.push(rows::quiet(s::import_reading().into(), cx).into_any_element());
+        }
         if view.scanned && view.sources.is_empty() {
-            section = section.child(
-                div()
-                    .text_scale(TextSize::Md)
-                    .text_color(theme.text_faint)
-                    .child(s::import_none_found()),
-            );
+            parts.push(rows::quiet(s::import_none_found().into(), cx).into_any_element());
         }
         for (k, src) in view.sources.iter().enumerate() {
             let what = What::Local(src.origin);
@@ -211,6 +186,7 @@ impl Settings {
                     s::import_found_many(),
                 );
                 let pending = src.pending();
+                // Allocated: the line's words, once per frame.
                 if pending == 0 {
                     format!("{found}, {}", s::import_all_done())
                 } else {
@@ -226,22 +202,25 @@ impl Settings {
             } else if view.queued.contains(&what) {
                 Self::import_state(s::import_waiting(), cx)
             } else if src.pending() > 0 {
+                // A handle on the model (a count) and the source, for the click.
                 let model = self.model.clone();
                 let w = what.clone();
                 Button::new(("import-local", k), s::import_action())
                     .variant(ButtonVariant::Secondary)
                     .small()
+                    // Cloned: each click hands the engine its own source.
                     .on_click(move |_, _, cx| model.read(cx).engine.import(w.clone()))
                     .into_any_element()
             } else {
                 Self::import_state(s::import_up_to_date(), cx)
             };
-            section = section.child(self.import_row(name(src.origin), detail, action, cx));
+            parts.push(self.import_row(name(src.origin), detail, action, cx));
         }
 
         let file = |w: &What| matches!(w, What::File(_));
         // An export picked while another import runs waits its turn: said in place.
         let export_detail = progress(&view, file).unwrap_or_else(|| {
+            // Owned: the row's line, once per frame.
             if view.queued.iter().any(file) {
                 s::import_waiting().to_string()
             } else {
@@ -257,50 +236,43 @@ impl Settings {
                 .on_click(cx.listener(|this, _, _, cx| this.choose_export(cx)))
                 .into_any_element()
         };
-        section =
-            section.child(self.import_row(s::import_export(), export_detail, export_action, cx));
+        parts.push(self.import_row(s::import_export(), export_detail, export_action, cx));
 
         let tools = view.tools;
+        // A handle on the model (a count), for the switch.
         let model = self.model.clone();
-        // A box ticked or not: the same button either way, nothing moves when it changes.
-        let toggle = Button::new("import-tools", s::import_tools_include())
-            .variant(ButtonVariant::Secondary)
-            .small()
-            .icon(if tools {
-                IconName::SquareCheck
-            } else {
-                IconName::Square
-            })
-            .on_click(move |_, _, cx| model.read(cx).engine.set_import_tools(!tools))
-            .into_any_element();
-        section = section.child(self.import_row(
-            s::import_tools(),
-            s::import_tools_body().to_string(),
-            toggle,
-            cx,
-        ));
+        // A switch, as every setting on or off.
+        let toggle = alpaa_ui::Switch::new("import-tools", tools)
+            .tooltip(s::import_tools_include())
+            .on_toggle(move |_, _, cx| model.read(cx).engine.set_import_tools(!tools));
+        parts.push(
+            rows::row(s::import_tools(), Some(s::import_tools_body()), toggle, cx)
+                .into_any_element(),
+        );
 
-        // How the last import went: below everything, its line's place kept even while empty, so
+        // How the last import went: under the card, its line's place kept even while empty, so
         // nothing moves when it appears.
         let last = view.last.as_ref().filter(|_| view.running.is_none());
+        // Copied: the line's two colors (`Hsla` is `Copy`).
+        let (danger, muted) = (cx.theme().danger, cx.theme().text_muted);
         let line = div()
             .min_h(size::CONTROL_SM)
             .flex()
             .items_center()
             .gap(space::S3)
             .px(space::S4);
-        section.child(line.when_some(last, |d, o| {
+        rows::card(None, parts, cx).child(line.when_some(last, |d, o| {
             let can_undo = !o.created.is_empty();
             d.child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_scale(TextSize::Sm)
-                    .text_color(if o.problem.is_some() {
-                        theme.danger
-                    } else {
-                        theme.text_muted
+                    .text_color(match o.problem.is_some() {
+                        true => danger,
+                        false => muted,
                     })
+                    // Allocated: the line's words, once per frame.
                     .child(SharedString::from(outcome(o))),
             )
             .when(can_undo, |d| {

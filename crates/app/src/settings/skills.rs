@@ -9,15 +9,16 @@ use std::sync::Arc;
 
 use alpaa_engine::skills::{Mode, SkillView, State, said};
 use alpaa_ui::{
-    ActiveTheme, Button, ButtonVariant, MenuEntry, MenuItem, PointerMenu, StyledExt, TextSize,
-    radius, size, space,
+    ActiveTheme, Button, ButtonVariant, MenuEntry, MenuItem, OneLine, PointerMenu, StyledExt,
+    TextSize, size, space,
 };
 use gpui::{
-    Context, Div, IntoElement, ParentElement, SharedString, Styled, Window, div,
+    AnyElement, Context, Div, IntoElement, ParentElement, SharedString, Styled, Window, div,
     prelude::FluentBuilder,
 };
 
-use super::Settings;
+use super::{Settings, rows};
+use crate::strings as s;
 
 impl Settings {
     /// Reads the skills again, off the UI thread, for the conversation shown.
@@ -38,33 +39,19 @@ impl Settings {
         }));
     }
 
+    /// Two cards: the folder of the user's own (what skills are, and the button that opens it),
+    /// then a row per skill; under them, the conversation the states are of.
     pub(super) fn render_skills(&self, cx: &mut Context<Self>) -> Div {
-        // Cloned: the theme's colors, read while the rows are built.
-        let theme = cx.theme().clone();
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(space::S3)
-            .child(
-                // Shrinks and wraps, so the button beside it always shows.
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_scale(TextSize::Md)
-                    .text_color(theme.text_muted)
-                    .child(said::body()),
-            )
-            .child(
-                Button::new("skills-folder", said::open_folder())
-                    .small()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let folder = this.model.read(cx).engine.skills_folder();
-                        // Made when missing and shown, off the UI thread (the disk, a program).
-                        cx.background_executor()
-                            .spawn(async move { alpaa_engine::skills::show_folder(&folder) })
-                            .detach();
-                    })),
-            );
+        let folder = Button::new("skills-folder", said::open_folder())
+            .small()
+            .on_click(cx.listener(|this, _, _, cx| {
+                let folder = this.model.read(cx).engine.skills_folder();
+                // Made when missing and shown, off the UI thread (the disk, a program).
+                cx.background_executor()
+                    .spawn(async move { alpaa_engine::skills::show_folder(&folder) })
+                    .detach();
+            }));
+        let head = rows::row(s::skills_folder(), Some(said::body()), folder, cx);
         let m = self.model.read(cx);
         let title =
             m.current
@@ -74,28 +61,39 @@ impl Settings {
                     "" => said::untitled(),
                     t => t,
                 });
-        let of = (!self.skills.list.is_empty()).then(|| {
-            super::wrapping(said::states_of(title, self.skills.reaches))
-                .text_scale(TextSize::Sm)
-                .text_color(theme.text_faint)
-        });
-        let rows = self
+        // Allocated: the line's words, once per frame.
+        let of = (!self.skills.list.is_empty())
+            .then(|| rows::note(said::states_of(title, self.skills.reaches), cx));
+        // Allocated: a row per skill, once per frame.
+        let list: Vec<AnyElement> = self
             .skills
             .list
             .iter()
-            .map(|v| self.skill_row(v, &theme, cx));
-        Self::untitled()
-            .child(head)
-            .children(of)
-            .child(div().flex().flex_col().gap(space::S1).children(rows))
+            .map(|v| self.skill_row(v, cx).into_any_element())
+            .collect();
+        // Allocated: the first card's one row, once per frame.
+        let mut cards = div().flex().flex_col().gap(space::S6).child(rows::card(
+            None,
+            vec![head.into_any_element()],
+            cx,
+        ));
+        if !list.is_empty() {
+            cards = cards.child(rows::card(None, list, cx).children(of));
+        }
+        cards
     }
 
-    /// A skill: its name (and whose), its state here, what it is for, and the menu of its
-    /// modes.
-    fn skill_row(&self, v: &SkillView, theme: &alpaa_ui::Theme, cx: &mut Context<Self>) -> Div {
+    /// A skill: its name (and whose) and its state, the menu of its modes on the right; what it
+    /// is for under them.
+    fn skill_row(&self, v: &SkillView, cx: &mut Context<Self>) -> Div {
+        // Copied: the colors the row needs (`Hsla` is `Copy`).
+        let (text, muted, faint) = {
+            let t = cx.theme();
+            (t.text, t.text_muted, t.text_faint)
+        };
         let state = match (v.state, self.skills.reaches) {
-            (State::Absent, _) | (_, false) => theme.text_faint,
-            _ => theme.text_muted,
+            (State::Absent, _) | (_, false) => faint,
+            _ => muted,
         };
         let open = self.skill_menu.as_ref().is_some_and(|(n, _)| *n == v.name);
         // Owned: the handler names the skill whose menu it opens.
@@ -106,44 +104,61 @@ impl Settings {
             said::mode(v.mode),
         )
         .small()
-        .variant(ButtonVariant::Ghost)
+        .variant(ButtonVariant::Secondary)
         .menu(open)
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_skill_menu(&name, mode, window, cx);
         }));
+        // The review's skill and the hard cutover's follow their own settings, not a mode.
+        let follows = match v.name.as_str() {
+            _ if v.own => None,
+            alpaa_engine::skills::REVIEW => Some(said::review_follows()),
+            alpaa_engine::skills::CUTOVER | alpaa_engine::skills::CUTOVER_FEATURE => {
+                Some(alpaa_engine::cutover::said::follows())
+            }
+            _ => None,
+        };
+        let button = match follows {
+            Some(words) => div()
+                .text_scale(TextSize::Sm)
+                .text_color(faint)
+                .child(words)
+                .into_any_element(),
+            None => button.into_any_element(),
+        };
         // A flex column of its own: the button keeps its label's width, and its menu opens under
         // it.
-        let follows = v.name == alpaa_engine::skills::REVIEW && !v.own;
-        let button = match follows {
-            true => div()
-                .text_scale(TextSize::Sm)
-                .text_color(theme.text_faint)
-                .child(said::review_follows())
-                .into_any_element(),
-            false => button.into_any_element(),
-        };
-        let modes = div().flex().flex_col().flex_none().child(button).when_some(
-            self.skill_menu.as_ref().filter(|(n, _)| *n == v.name),
-            |d, (_, menu)| d.child(menu.render()),
-        );
-        // The name, whose, the state and the menu on one line; the description under them, in a
-        // box as wide as the row, measured at the width it is drawn at.
+        let modes = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_end()
+            .child(button)
+            .when_some(
+                self.skill_menu.as_ref().filter(|(n, _)| *n == v.name),
+                |d, (_, menu)| d.child(menu.render()),
+            );
+        // The name, whose and the state on one line beside the menu; the description under
+        // them, as wide as the card's rows. One line, not a wrapping one: under GPUI 0.2.2 a
+        // wrapping row of texts left 12 px more under each skill than under a setting's row.
         let head = div()
+            .w_full()
+            .min_h(size::CONTROL_SM)
             .flex()
             .items_center()
-            .gap(space::S3)
+            .gap(space::S4)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_wrap()
-                    .items_baseline()
+                    .items_center()
                     .gap_x(space::S2)
                     .child(
                         div()
+                            .flex_none()
                             .text_scale(TextSize::Md)
-                            .text_color(theme.text)
+                            .text_color(text)
                             // Cloned: the row's own copy of the name.
                             .child(v.name.clone()),
                     )
@@ -151,35 +166,32 @@ impl Settings {
                         d.child(
                             div()
                                 .text_scale(TextSize::Sm)
-                                .text_color(theme.text_muted)
+                                .text_color(muted)
                                 .child(said::own()),
                         )
                     })
+                    // Cut at the room there is: a reason may name a long folder. Flex: a block
+                    // holding a line in a row is laid out at no width when the row measures it.
                     .child(
                         div()
+                            .flex()
+                            .min_w_0()
                             .text_scale(TextSize::Sm)
                             .text_color(state)
-                            .child(said::state_with(v.state, v.reason.as_ref())),
+                            .child(OneLine::new(said::state_with(v.state, v.reason.as_ref()))),
                     ),
             )
             .child(modes);
         div()
+            .w_full()
+            .px(space::S4)
+            .py(space::S3)
             .flex()
             .flex_col()
             .gap(space::S1)
-            .px(space::S4)
-            .py(space::S2)
-            .rounded(radius::MD)
-            .bg(theme.bg_surface)
             .child(head)
-            .child(
-                super::wrapping(
-                    // Cloned: the row's own copy of the description, whole.
-                    v.description.clone(),
-                )
-                .text_scale(TextSize::Sm)
-                .text_color(theme.text_muted),
-            )
+            // Cloned: the row's own copy of the description, whole.
+            .child(rows::hint_line(v.description.clone().into(), cx))
     }
 
     /// Opens the menu of skill `name`'s modes under its button, `mode` checked; a mode chosen

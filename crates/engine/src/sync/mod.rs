@@ -197,14 +197,24 @@ pub(crate) fn merge_meta(base: Option<&Meta>, ours: &Meta, disk: &Meta) -> Merge
         &disk.wakes,
     );
     m.trashed = pick(base.map(|b| &b.trashed), &ours.trashed, &disk.trashed);
-    m.folders = pick(base.map(|b| &b.folders), &ours.folders, &disk.folders);
+    // The folders and the working copy go together (a conversation in a copy has its first
+    // folder in it): both from the side that changed either since `base`.
+    let moved_here = base.is_some_and(|b| b.folders != ours.folders || b.copy != ours.copy);
+    if !moved_here {
+        // Cloned: the merged meta owns its own.
+        m.folders = disk.folders.clone();
+        m.copy = disk.copy.clone();
+    }
     m.src = pick(base.map(|b| &b.src), &ours.src, &disk.src);
     m.marks = pick(base.map(|b| &b.marks), &ours.marks, &disk.marks);
     m.pinned = pick(base.map(|b| &b.pinned), &ours.pinned, &disk.pinned);
     m.snoozed = pick(base.map(|b| &b.snoozed), &ours.snoozed, &disk.snoozed);
     m.settled = pick(base.map(|b| &b.settled), &ours.settled, &disk.settled);
     m.back = pick(base.map(|b| &b.back), &ours.back, &disk.back);
-    m.mode = pick(base.map(|b| &b.mode), &ours.mode, &disk.mode);
+    // The mode and Plan's record go together: one never comes from another side than the other.
+    // Both are `Copy` (a mode, two small values): the pair costs no allocation.
+    let modes = |m: &Meta| (m.mode, m.plan);
+    (m.mode, m.plan) = pick(base.map(modes).as_ref(), &modes(ours), &modes(disk));
     m.smart = pick(base.map(|b| &b.smart), &ours.smart, &disk.smart);
     m.review = pick(base.map(|b| &b.review), &ours.review, &disk.review);
     m.prompt = pick(base.map(|b| &b.prompt), &ours.prompt, &disk.prompt);
@@ -228,6 +238,14 @@ pub(crate) fn merge_meta(base: Option<&Meta>, ours: &Meta, disk: &Meta) -> Merge
     m.room = pick(base.map(|b| &b.room), &ours.room, &disk.room);
     m.files = pick(base.map(|b| &b.files), &ours.files, &disk.files);
     m.edit = pick(base.map(|b| &b.edit), &ours.edit, &disk.edit);
+    // The user's choices: the web search, the feature not yet in production.
+    m.web = pick(base.map(|b| &b.web), &ours.web, &disk.web);
+    m.unreleased = pick(
+        base.map(|b| &b.unreleased),
+        &ours.unreleased,
+        &disk.unreleased,
+    );
+    m.ran = pick(base.map(|b| &b.ran), &ours.ran, &disk.ran);
     m.draft = draft;
     m.queue = merge_queue(base.map_or(&empty, |b| &b.queue), &ours.queue, &disk.queue);
     Merged { meta: m, extra }
@@ -294,6 +312,9 @@ pub(crate) fn merge_config(base: Option<&Config>, ours: &Config, disk: &Config) 
         &ours.connectors,
         &disk.connectors,
     );
+    // The MCP servers one by one (`user_mcp`): one turned off here and one the user wrote in
+    // the file by hand meanwhile both stay.
+    merged.mcp = merge_table(base.map(|b| &b.mcp), &ours.mcp, &disk.mcp);
     // What this version does not know: the disk's, the newest, else what this process read.
     merged.unknown = if disk.unknown == crate::config::Unknown::default() {
         ours.unknown.clone()
@@ -301,6 +322,25 @@ pub(crate) fn merge_config(base: Option<&Config>, ours: &Config, disk: &Config) 
         disk.unknown.clone()
     };
     merged
+}
+
+/// A table merged key by key: a key this process did not change since `base` takes the disk's
+/// (or goes with it); one it changed keeps its own.
+fn merge_table(base: Option<&toml::Table>, ours: &toml::Table, disk: &toml::Table) -> toml::Table {
+    // Cloned: the merged settings own their table (a few servers).
+    let mut out = ours.clone();
+    let keys: std::collections::BTreeSet<&String> = ours.keys().chain(disk.keys()).collect();
+    for k in keys {
+        let changed_here = base.is_some_and(|b| b.get(k) != ours.get(k));
+        if !changed_here {
+            match disk.get(k) {
+                // Cloned: as above.
+                Some(v) => out.insert(k.clone(), v.clone()),
+                None => out.remove(k),
+            };
+        }
+    }
+    out
 }
 
 /// Connectors merged by id: one added on either side stays, one removed on one side goes unless
@@ -374,6 +414,8 @@ fn usage_sub(a: Usage, b: Usage) -> Usage {
         cache_read: a.cache_read.saturating_sub(b.cache_read),
         cache_write: a.cache_write.saturating_sub(b.cache_write),
         output: a.output.saturating_sub(b.output),
+        web_searches: a.web_searches.saturating_sub(b.web_searches),
+        cache_write_long: a.cache_write_long.saturating_sub(b.cache_write_long),
     }
 }
 

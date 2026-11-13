@@ -216,6 +216,9 @@ pub fn approval(
     waiting: usize,
     choice: usize,
     reachable: bool,
+    // Its call runs: a message written now declines it (none kept for background work, none
+    // posed again after a restart).
+    answered_by_message: bool,
     width: usize,
 ) -> Asked {
     let w = room(width);
@@ -301,6 +304,24 @@ pub fn approval(
         body.push(Line::default());
         wrapped_into(&mut body, &mut cuts, &why, theme::faint(), w);
     }
+    // What its turn's leave would cover when a1pa knows it, then that a message written now
+    // answers it too, declined: a1pa's words, left out of a copy as the answers are.
+    let words = body.len();
+    if let Some(covers) = alpaa_engine::approval::covers(a) {
+        body.push(Line::default());
+        wrapped_into(&mut body, &mut cuts, &covers, theme::faint(), w);
+    }
+    if answered_by_message {
+        body.push(Line::default());
+        wrapped_into(
+            &mut body,
+            &mut cuts,
+            alpaa_engine::approval::approval_instead(),
+            theme::faint(),
+            w,
+        );
+    }
+    decor.extend(words..body.len());
     body.push(Line::default());
     // The answers on one line, one under the other where they do not fit; then the keys.
     let pills: Vec<Span<'static>> = [

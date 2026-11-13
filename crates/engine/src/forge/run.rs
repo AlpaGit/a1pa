@@ -288,3 +288,31 @@ pub(super) async fn item(
         Err(e) => Err(e),
     }
 }
+
+/// Pull request `number`'s head: its branch, whether it comes from a fork, whether it is open.
+pub(super) async fn head(
+    program: &Path,
+    kind: ForgeKind,
+    root: &Path,
+    number: u64,
+) -> Result<super::PrHead, ForgeError> {
+    // Allocated: the number as an argument, once.
+    let n = number.to_string();
+    // Allocated: the few arguments, once per read.
+    let args: Vec<&str> = match kind {
+        ForgeKind::Github => vec![
+            "pr",
+            "view",
+            &n,
+            "--json",
+            "headRefName,isCrossRepository,state",
+        ],
+        ForgeKind::Gitlab => vec!["mr", "view", &n, "-F", "json"],
+        ForgeKind::Gitea => vec!["pr", &n, "-o", "json"],
+    };
+    match cli(program, kind, root, &args).await {
+        Ok(out) => parse::head(kind, &out).ok_or(ForgeError::Unreadable),
+        Err(e) if none_found(&e) => Err(ForgeError::NotFound(number)),
+        Err(e) => Err(e),
+    }
+}

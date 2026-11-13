@@ -11,6 +11,9 @@ use super::journal::Event;
 /// How many items a1pa's own chats work on at once, by default (`List::parallel`).
 pub const PARALLEL: u8 = 2;
 
+/// How many at once the interfaces offer at most (from 1).
+pub const PARALLEL_MOST: u8 = 4;
+
 /// An item's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -60,6 +63,10 @@ pub enum Phase {
     Running(String),
     /// The reviewer found points: the holder's next turn fixes or contests them.
     Answering,
+    /// Its review stopped before it ended (the user's Stop, the item changed under it, a
+    /// failure only the user repairs): done, unreviewed, not reviewed again on its own; the user
+    /// asks again (`Edit::Review`), marks it verified or gives it back to work.
+    Stopped,
 }
 
 /// A short note in an item's journal. Cloned with the item it is part of.
@@ -237,6 +244,12 @@ impl List {
         self.items
             .iter()
             .filter(move |i| i.holder.as_deref() == Some(id) && !i.state.finished())
+    }
+
+    /// Whether a1pa led the list once (a coordinator, or an item that went to a chat): paused,
+    /// it resumes rather than starts, in every interface.
+    pub fn led(&self) -> bool {
+        self.coordinator.is_some() || self.items.iter().any(|i| i.holder.is_some())
     }
 
     /// The items in each state, as the lines and the tools count them.

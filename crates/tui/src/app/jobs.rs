@@ -52,11 +52,14 @@ impl<P: Port> App<P> {
         let jobs = self.jobs_shown();
         for j in jobs {
             let what = alpaa_engine::words::plain(&j.what);
-            // Owned: each entry keeps the job it acts on and its words.
-            out.push(Entry::Job(
-                JobAct::Output(j.id.clone()),
-                said::entry_output().replace("{what}", &what),
-            ));
+            // Owned: each entry keeps the job it acts on and its words. A subagent's work shows in
+            // its thread, not as an output: only its stop.
+            if j.agent.is_none() {
+                out.push(Entry::Job(
+                    JobAct::Output(j.id.clone()),
+                    said::entry_output().replace("{what}", &what),
+                ));
+            }
             out.push(Entry::Job(
                 JobAct::Stop(Some(j.id.clone())),
                 said::entry_stop().replace("{what}", &what),

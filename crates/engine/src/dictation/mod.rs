@@ -484,8 +484,14 @@ impl Drop for Dictation {
     fn drop(&mut self) {
         if let Some((rt, gone)) = self.own.take() {
             gone.store(true, Ordering::SeqCst);
-            // Its tasks dropped; a transcription under way ends on its own.
-            rt.shutdown_background();
+            // Its tasks dropped; a transcription under way ends on its own. In a test, they end
+            // before the test's folder goes (a fetch under way made it again), at once: a test's
+            // ear is scripted. Waited for only off a runtime, where a thread may block.
+            if crate::saver::tested() && tokio::runtime::Handle::try_current().is_err() {
+                rt.shutdown_timeout(Duration::from_secs(20));
+            } else {
+                rt.shutdown_background();
+            }
         }
     }
 }

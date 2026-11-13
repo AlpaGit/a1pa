@@ -197,6 +197,16 @@ pub fn hex(id: &[u8; 16]) -> String {
     out
 }
 
+/// Where a file a message names (`files/<id>.png`, from data folder `data`) is on this machine;
+/// a path already of the machine's (an older journal's) as it is. Allocated: a path, for an
+/// interface that opens it.
+pub fn on_machine(data: &std::path::Path, named: &str) -> std::path::PathBuf {
+    match named.strip_prefix(SHOWN) {
+        Some(rest) => data.join("files").join(rest),
+        None => std::path::PathBuf::from(named),
+    }
+}
+
 /// An id written out, read back; None: not 32 hex digits.
 pub fn parse(hex: &str) -> Option<[u8; 16]> {
     if hex.len() != 32 {
@@ -236,6 +246,39 @@ impl Store {
     /// Where the file of id `hex` is kept (it may not exist).
     pub fn path(&self, hex: &str) -> PathBuf {
         self.dir.join(hex)
+    }
+
+    /// Keeps the file at `scratch`, in the store's own folder and already written to the disk,
+    /// under `id` (the first 128 bits of its SHA-256): a rename; the same content already kept, it
+    /// goes. Answers its id.
+    pub fn adopt(&self, scratch: &std::path::Path, id: &[u8; 16]) -> io::Result<String> {
+        let id = hex(id);
+        let path = self.path(&id);
+        if path.exists() {
+            std::fs::remove_file(scratch)?;
+            return Ok(id);
+        }
+        match std::fs::rename(scratch, &path) {
+            Ok(()) => Ok(id),
+            // Another writer kept it first: the same bytes.
+            Err(_) if path.exists() => {
+                let _ = std::fs::remove_file(scratch);
+                Ok(id)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A scratch file's place in the store's folder, its own for each call: written by a slow
+    /// writer (a command's whole output) before it is kept (`adopt`), taken away by `sweep`
+    /// if a crash leaves it.
+    pub fn scratch(&self) -> PathBuf {
+        // Allocated: the name, once per scratch file.
+        self.dir.join(format!(
+            "{TMP}{}.s{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
     }
 
     /// Keeps `bytes` (once: a file already kept is not written again); answers its id.
@@ -384,6 +427,23 @@ impl Store {
             std::path::MAIN_SEPARATOR
         );
         std::borrow::Cow::Owned(text.replace(&named, &here))
+    }
+
+    /// `text` with the files it names where they are on this machine named back as a message
+    /// names them (`expand` undone): what a tool said goes in the journal, which keeps no path
+    /// of a machine's own; borrowed when it names none.
+    pub fn shrink<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        // Allocated: the words looked for, and below what they become (a result that names a
+        // kept file, once).
+        let here = format!(
+            "{KEPT_AT} {}{}",
+            self.dir.display(),
+            std::path::MAIN_SEPARATOR
+        );
+        if !text.contains(&here) {
+            return std::borrow::Cow::Borrowed(text);
+        }
+        std::borrow::Cow::Owned(text.replace(&here, &format!("{KEPT_AT} {SHOWN}")))
     }
 
     /// Takes away what writers a crash stopped left beside the files, an hour old or more (a

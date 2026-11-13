@@ -55,14 +55,14 @@ fn projects_hold_their_conversations_and_a_snooze_is_undone() {
         (
             Lang::Fr,
             "Projets",
-            "1 attend",
+            "△",
             "En veille (1)",
             "Conversation en veille   Ctrl+Z annuler",
         ),
         (
             Lang::En,
             "Projects",
-            "1 waiting",
+            "△",
             "Snoozed (1)",
             "Conversation snoozed   Ctrl+Z undo",
         ),
@@ -97,8 +97,13 @@ fn projects_hold_their_conversations_and_a_snooze_is_undone() {
             let (lines, _) = draw(&mut a, 120, 40);
             show(&format!("{l:?} 120x40 projects"), &lines);
             let head = row_of(&lines, projects).expect("the projects' heading");
-            assert!(lines[head + 1].contains("a1pa"), "{lines:?}");
-            assert!(lines[head + 1].contains(waits), "{}", lines[head + 1]);
+            // The project, its initial first; the conversation that waits under it, its mark at
+            // its end.
+            assert!(lines[head + 1].contains("A a1pa"), "{lines:?}");
+            assert!(
+                lines[head + 2..].iter().take(2).any(|l| l.contains(waits)),
+                "{lines:?}"
+            );
             assert!(has(&lines, "site"), "the closed project");
             assert!(
                 !has(&lines, "Refonte du site"),

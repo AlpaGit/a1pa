@@ -9,6 +9,8 @@ use crate::{Branch, Change, ChangeKind, Head};
 #[derive(Debug, Default, PartialEq)]
 pub struct Porcelain {
     pub head: Option<Head>,
+    /// The commit HEAD is on, whole (None: a branch with no commit yet).
+    pub oid: Option<Box<str>>,
     pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
@@ -80,6 +82,7 @@ pub fn status(out: &str) -> Porcelain {
         _ if oid == "(initial)" => Head::Unborn(h),
         _ => Head::Branch(h),
     });
+    p.oid = (!oid.is_empty() && oid != "(initial)").then(|| oid.into_boxed_str());
     p
 }
 

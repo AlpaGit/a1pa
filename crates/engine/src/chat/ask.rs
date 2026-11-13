@@ -81,14 +81,38 @@ pub(super) fn smart(
     // (no tools, no local MCP server), the present ones only.
     let loads = if account { mcp.is_some() } else { tools_here };
     let reach = Reach::of(lister && work.is_some_and(|w| w.skills().is_some()), loads);
-    // The goal, if any, after the turn's state: never in the system prompt (docs/MEMORY.md §6).
-    let mut state = crate::coding::state(work);
+    // The turn's state (Smart-Compact on: it says the call is a turn), then the goal, if any,
+    // after it: never in the system prompt (docs/MEMORY.md §6, §7).
+    let mut state = crate::coding::state(work, true);
     if let Some(goal) = inner.goal_block(&chat.id, mcp.is_some() || goal_tool) {
         state.push_str(&goal);
     }
     // The work list item it holds, or the list it coordinates, likewise after the view.
     let listed = mcp.is_some() || (tools_here && inner.worklist_tools_offered(&chat.id));
     if let Some(block) = inner.worklist_block(&chat.id, listed) {
+        state.push_str(&block);
+    }
+    // Work an earlier turn left in the background, while it runs, likewise (`jobs`); never a
+    // command the user runs (`bang`): its end comes with their next message.
+    if let Some(block) = crate::jobs::still_running(&inner.jobs.left_by_agent(&chat.id)) {
+        state.push_str(&block);
+    }
+    // The CLI's own subagents a usage limit cut in the last turn, likewise (`cli_agents`).
+    let cut = {
+        let mut st = chat.st.lock();
+        let block = crate::cli_agents::cut_block(&st.agents_cut);
+        st.agents_told = block.is_some();
+        block
+    };
+    if let Some(block) = cut {
+        state.push_str(&block);
+    }
+    // The TEMP markers left open in its folders, while the skill that says what to do with
+    // them is on, likewise (`unfinished`); the whole list from the local MCP server.
+    let marks_on = judged.iter().any(|j| {
+        j.skill.name == crate::unfinished::SKILL && j.state == crate::skills::State::Present
+    });
+    if let Some(block) = inner.unfinished_block(&chat.id, marks_on, mcp.is_some()) {
         state.push_str(&block);
     }
     // Shared: the connector holds the tools for the call. A memory is a shared handle, and the
@@ -106,6 +130,7 @@ pub(super) fn smart(
         goal: goal_tool.then(|| (Arc::clone(inner), chat.id.clone())),
         // Shared with the call's tools; the id copied for them.
         ours: tools_here.then(|| (Arc::clone(inner), chat.id.clone())),
+        web: tools_here && inner.web_search_offered(&chat.id),
     });
     // A model whose context can't hold the view gets a coarser one of the same tree, never an
     // error (docs/MEMORY.md §7); the skills block gives way after it (`fit`). Beside them, all
@@ -155,7 +180,13 @@ pub(super) fn smart(
     spread.add(
         Part::Tools,
         if served {
-            crate::context::tool_bytes(&crate::mcp::listed(true, inner.timed_tools(&chat.id)))
+            crate::context::tool_bytes(&crate::mcp::listed(
+                true,
+                inner.timed_tools(&chat.id),
+                inner.makes_images().then(|| inner.began(&chat.id)),
+                inner.scoped_tools(&chat.id),
+                inner.agent_param(&chat.id),
+            ))
         } else {
             tool_bytes
         },

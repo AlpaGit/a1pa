@@ -115,7 +115,7 @@ impl Workspace {
             while let Some(id) = clicks.recv().await {
                 let opened = this.update_in(cx, |this, window, cx| {
                     // Hidden while a1pa worked behind it: shown again, its sign gone.
-                    crate::background::reopen(window);
+                    crate::background::reopen(window, cx);
                     let there = this
                         .model
                         .read(cx)

@@ -1,6 +1,7 @@
 //! Context from another conversation joined to the draft (`alpaa_engine::plus::context`): read
 //! off the UI thread, then joined as any text file is (`files`), with a line under the composer
-//! while it is read, and one when that conversation has nothing summarized yet.
+//! while it is read, and one when that conversation has nothing summarized yet. And a file of the
+//! conversation's folders named after an `@` (`alpaa_engine::plus::files`), joined the same way.
 
 use alpaa_engine::clip::Clip;
 use alpaa_engine::plus::context::Shape;
@@ -50,6 +51,43 @@ impl Model {
                     None => {
                         // Copied: the line keeps one, the event names the other.
                         m.context_empty = Some(here.clone());
+                        cx.emit(Change::Files(here));
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+    /// A file of the shown conversation's folders named after an `@` (`plus::files`), its
+    /// `lines` when a range names them: joined to the draft as a text file named by its path, or
+    /// whole when it is not text. Counted as a file on its way, so a send waits for it.
+    pub fn join_file(&mut self, path: &str, lines: Option<(u32, u32)>, cx: &mut Context<Model>) {
+        // Copied: the task names the conversation it joins to.
+        let Some(here) = self.current.clone() else {
+            return;
+        };
+        // Copied: the count's key; the task keeps its own.
+        *self.joining.entry(here.clone()).or_default() += 1;
+        self.join_failed = None;
+        cx.notify();
+        let read = self.engine.file_clip(&here, path, lines);
+        cx.spawn(async move |this, cx| {
+            let clip = read.await;
+            this.update(cx, |m, cx| {
+                if let Some(left) = m.joining.get_mut(&here) {
+                    *left = left.saturating_sub(1);
+                    if *left == 0 {
+                        m.joining.remove(&here);
+                    }
+                }
+                match clip {
+                    Some(clip) => m.join_in(Some(here), vec![clip], cx),
+                    // Gone meanwhile, or none of its lines: said under the composer, as a file
+                    // that could not be joined; a send held for it is told.
+                    None => {
+                        m.join_failed = Some(here.clone());
                         cx.emit(Change::Files(here));
                         cx.notify();
                     }

@@ -13,8 +13,11 @@
 //! `//` sends a `/` as written.
 
 pub mod folders;
+mod known;
 pub mod said;
 pub mod templates;
+
+pub use known::{Known, known};
 
 use std::borrow::Cow;
 
@@ -54,6 +57,8 @@ pub enum Cmd {
     /// An issue or a pull request of the folder's forge, joined by its number (`forge`):
     /// `/issue 12`.
     Issue,
+    /// A working copy for the conversation (`copies`): `/copy`, `/copy feature`, `/copy #12`.
+    Copy,
     Help,
 }
 
@@ -190,6 +195,11 @@ const ALL: &[Names] = &[
         cmd: Cmd::Issue,
         fr: "issue",
         en: "issue",
+    },
+    Names {
+        cmd: Cmd::Copy,
+        fr: "copie",
+        en: "copy",
     },
     Names {
         cmd: Cmd::Help,

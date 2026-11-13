@@ -9,15 +9,10 @@ use alpaa_ui::{
 };
 use gpui::{
     Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, list, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::Workspace;
-use super::chrome::MovesWindow;
-use crate::actions::{
-    CollapseItem, ConfirmItem, ContextMenu, ExpandItem, NewConversation, RenameConversation,
-    SelectNextItem, SelectPreviousItem, TrashConversation,
-};
 use crate::strings as s;
 
 pub(super) use super::side_rows::SideRow;
@@ -25,7 +20,7 @@ pub(super) use super::side_rows::SideRow;
 impl Workspace {
     /// The pointer came over the list, or left it: held, it keeps its order; let go, it takes
     /// the order of now.
-    fn hold_list(&mut self, held: bool, cx: &mut Context<Self>) {
+    pub(super) fn hold_list(&mut self, held: bool, cx: &mut Context<Self>) {
         if self.side_held == held {
             return;
         }
@@ -36,7 +31,7 @@ impl Workspace {
         }
     }
 
-    fn render_side_row(
+    pub(super) fn render_side_row(
         &mut self,
         ix: usize,
         window: &mut Window,
@@ -58,9 +53,12 @@ impl Workspace {
                 name,
                 count,
                 open,
-                waiting,
-                ..
-            } => return self.render_project(ix, key, name, count, open, waiting, window, cx),
+                urgent,
+            } => return self.render_project(ix, key, name, count, open, urgent, window, cx),
+            SideRow::Copy { branch, .. } => return self.render_copy(branch, cx),
+            SideRow::More { key, hidden, open } => {
+                return self.render_more(key, hidden, open, window, cx);
+            }
             SideRow::Conversation(f) => *f,
         };
         let model = self.model.read(cx);
@@ -86,13 +84,20 @@ impl Workspace {
         let asks = family
             .members
             .iter()
-            .any(|m| model.threads.get(m).is_some_and(|t| !t.asks.is_empty()));
-        // A question first; else a goal blocked on the user's answer; else what calls the user in
-        // its track, risen here.
+            .any(|m| model.threads.get(m).is_some_and(|t| t.asks.waits()));
+        // A failure the user acts on (a sign-in to redo, a key): it waits for the user too.
+        let failed = family
+            .members
+            .iter()
+            .any(|m| model.threads.get(m).is_some_and(|t| t.failure.is_some()));
+        // A question first; else a goal blocked on the user's answer; else a failure to act on;
+        // else what calls the user in its track, risen here.
         let waits = if asks || alpaa_engine::questions::waits_for_user(&family.latest) {
             Some(s::mark_waiting())
         } else if alpaa_engine::goal::waits_for_user(family.latest.goal.as_ref()) {
             Some(alpaa_engine::goal::said::goal_waits_you())
+        } else if failed {
+            Some(s::mark_failure())
         } else {
             family
                 .members
@@ -159,14 +164,32 @@ impl Workspace {
         };
         let group_name: SharedString = format!("row-{root}").into();
         // Under a project: set in, under the project's name (the nearest row above that heads
-        // something says; only the rows shown are drawn, and a heading is never far).
-        let nested = matches!(
-            self.side_rows[..ix]
-                .iter()
-                .rev()
-                .find(|r| matches!(r, SideRow::Project { .. } | SideRow::Section { .. })),
-            Some(SideRow::Project { .. })
-        );
+        // something says; only the rows shown are drawn, and a heading is never far); under a
+        // shared copy's line (the rows right after it, as many as it says), set in once more.
+        let head = self.side_rows[..ix]
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, r)| {
+                matches!(
+                    r,
+                    SideRow::Project { .. } | SideRow::Section { .. } | SideRow::Copy { .. }
+                )
+            });
+        let (nested, in_copy) = match head {
+            Some((at, SideRow::Copy { count, .. })) => (true, ix - at <= *count),
+            Some((_, SideRow::Project { .. })) => (true, false),
+            _ => (false, false),
+        };
+        let indent = match (nested, in_copy) {
+            (_, true) => space::S3 + space::S4 + space::S4,
+            (true, false) => space::S3 + space::S4,
+            (false, false) => space::S3,
+        };
+        let info = self.info_line(&family, in_copy, cx);
+        // At its end, when it shows no state: the time of its last activity, quiet.
+        let updated = family.latest.updated;
+        let probe = self.card_probe(&root);
         let pinned = family.pinned.is_some();
         let title = if family.latest.title.is_empty() {
             s::untitled().to_string()
@@ -210,11 +233,28 @@ impl Workspace {
         // turn ended unseen. The actions stop short of it: it stays where it was, readable.
         let state = self.row_mark(&root, waits, busy, unseen, cx);
         let actions_end = match state.is_some() {
-            true => space::S8,
+            true => space::S8 + space::S2,
             false => space::S1,
         };
+        // Its end, the same width whatever it shows (a state, a time, nothing), so the title's
+        // cut never moves; a date, past a week, may take more.
+        let time = state.is_none().then(|| {
+            alpaa_engine::sections::said::row_time(updated, chrono::Utc::now().timestamp_millis())
+        });
+        let end = div()
+            .flex_none()
+            .min_w(space::S8 + space::S2)
+            .flex()
+            .justify_end()
+            .text_scale(TextSize::Xs)
+            .text_color(theme.text_faint)
+            .children(state)
+            .children(time);
+        // Copied: the hover's handler owns the row it is for.
+        let hover_root = root.clone();
         div()
             .px(space::S2)
+            .pb(space::S1)
             .relative()
             .children(mark)
             .child(
@@ -225,9 +265,10 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(space::S2)
-                    .h(size::ROW)
-                    .px(space::S3)
-                    .when(nested, |d| d.pl(space::S8))
+                    .min_h(size::SIDE_ROW)
+                    .when(info.is_some(), |d| d.py(space::S1))
+                    .pl(indent)
+                    .pr(space::S3)
                     .rounded(radius::MD)
                     .cursor_pointer()
                     .text_scale(TextSize::Md)
@@ -238,8 +279,20 @@ impl Workspace {
                     })
                     .when(selected, |d| d.bg(theme.bg_active))
                     .hover(|d| d.bg(theme.bg_hover).text_color(theme.text))
-                    .child(div().flex().flex_1().min_w_0().child(OneLine::new(title)))
-                    .children(state)
+                    .children(probe)
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        this.hover_row(&hover_root, *over, cx)
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(OneLine::new(title))
+                            .children(info),
+                    )
+                    .child(end)
                     // The row's actions, over its end (before its state, when it has one): they
                     // show on hover and on the keyboard's cursor, on the row's own background,
                     // and take no room at rest: the title keeps its width and never moves.
@@ -400,146 +453,6 @@ impl Workspace {
                     })),
             )
             .into_any_element()
-    }
-
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let empty = self.side_rows.is_empty();
-        div()
-            // A row's menu opened at the pointer: here, not in its row, which the list stops
-            // drawing once it scrolls out of view.
-            .children(
-                self.row_menu
-                    .as_ref()
-                    .filter(|m| m.menu.at_pointer())
-                    .map(|m| m.menu.render()),
-            )
-            .track_focus(&self.zones.list)
-            .w(size::SIDEBAR)
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .bg(theme.bg_sidebar)
-            .child(
-                div()
-                    .id("sidebar-top")
-                    .h(size::TITLEBAR)
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .px(space::S3)
-                    .child(
-                        IconButton::new("hide-sidebar", IconName::PanelLeft, s::toggle_sidebar())
-                            .hint_beside(true)
-                            .shortcut("secondary-b")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_sidebar(false, window, cx)
-                            })),
-                    )
-                    // Only the empty space drags the window, so the buttons get their clicks.
-                    .child(
-                        div()
-                            .id("sidebar-drag")
-                            .flex_1()
-                            .h_full()
-                            .moves_window()
-                            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, w, cx| {
-                                // Copied: the paths are the drop's, read on another thread.
-                                this.drop_files(paths.paths().to_vec(), w, cx)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(space::S1)
-                            .child(
-                                IconButton::new("search", IconName::Search, s::search())
-                                    .shortcut("secondary-k")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_palette(window, cx)
-                                    })),
-                            )
-                            .child(
-                                IconButton::new("new", IconName::Plus, s::new_conversation())
-                                    .shortcut("secondary-n")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.new_conversation(window, cx)
-                                    })),
-                            ),
-                    ),
-            )
-            .when(empty, |d| {
-                d.child(
-                    div().px(space::S2).pt(space::S4).child(
-                        div()
-                            .px(space::S3)
-                            .text_scale(TextSize::Sm)
-                            .text_color(theme.text_faint)
-                            .child(s::no_conversations()),
-                    ),
-                )
-            })
-            .child(
-                div()
-                    .id("side-list")
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .track_focus(&self.side_focus)
-                    .key_context("SideList")
-                    .on_hover(
-                        cx.listener(|this, hovered: &bool, _, cx| this.hold_list(*hovered, cx)),
-                    )
-                    .on_action(cx.listener(|this, _: &SelectNextItem, _, cx| this.side_move(1, cx)))
-                    .on_action(
-                        cx.listener(|this, _: &SelectPreviousItem, _, cx| this.side_move(-1, cx)),
-                    )
-                    .on_action(
-                        cx.listener(|this, _: &crate::actions::OpenBeside, window, cx| {
-                            if let Some(id) = this.side_cursor_id(cx) {
-                                this.open_beside(&id, None, window, cx)
-                            }
-                        }),
-                    )
-                    .on_action(
-                        cx.listener(|this, _: &ConfirmItem, window, cx| this.side_open(window, cx)),
-                    )
-                    .on_action(cx.listener(|this, _: &ExpandItem, _, cx| this.side_fold(true, cx)))
-                    .on_action(
-                        cx.listener(|this, _: &CollapseItem, _, cx| this.side_fold(false, cx)),
-                    )
-                    .on_action(cx.listener(|this, _: &RenameConversation, window, cx| {
-                        if let Some(key) = this.cursor_project_row(cx) {
-                            this.start_project_rename(key, window, cx);
-                        } else if let Some(id) = this.side_cursor_id(cx) {
-                            this.side_rename(id, window, cx);
-                        }
-                    }))
-                    // Cmd/Ctrl+N here: in the cursor's project, if it is in one.
-                    .on_action(cx.listener(|this, _: &NewConversation, window, cx| {
-                        this.side_new(window, cx)
-                    }))
-                    .on_action(
-                        cx.listener(|this, _: &TrashConversation, _, cx| this.side_trash(cx)),
-                    )
-                    .on_action(cx.listener(|this, _: &ContextMenu, window, cx| {
-                        this.cursor_row_menu(window, cx)
-                    }))
-                    .child(
-                        list(
-                            self.side_list.clone(),
-                            cx.processor(|this: &mut Workspace, ix: usize, window, cx| {
-                                this.render_side_row(ix, window, cx)
-                            }),
-                        )
-                        .flex_1()
-                        .min_h_0()
-                        .pb(space::S4),
-                    ),
-            )
-            .child(self.render_side_foot(cx))
     }
 }
 

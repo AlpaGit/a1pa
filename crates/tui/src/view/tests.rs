@@ -1,5 +1,5 @@
 //! The screens, drawn into a test terminal at 80×24 and 120×40, in French and in English: the
-//! drawings are printed (`cargo test -p tui -- --nocapture`) to be looked at, and checked for
+//! drawings are printed (`cargo test --workspace --lib view::tests -- --nocapture`) to be looked at, and checked for
 //! what each state must say and where. `tools/tui-shots.ps1` paints them, colors included.
 
 use alpaa_core::Kind;
@@ -21,27 +21,41 @@ use alpaa_engine::host::LinkState;
 mod acp;
 mod adds;
 mod agent;
+mod bang;
+mod copies;
+mod cutover;
 mod decisions;
 mod dialogs;
 mod dictation;
 mod editor;
+mod export;
 mod folds;
+mod fresh;
 mod goal;
+mod goto;
+mod images;
 mod imports;
 mod inline;
 mod jobs;
 mod links;
 mod list;
+mod machine;
 mod marks;
+mod mcp;
 mod optimize;
 mod phone;
 mod presets;
 mod providers;
+mod ready;
+mod recall;
 mod recent;
 mod rooms;
+mod rules;
+mod scripts;
 mod select;
 mod sent;
 mod server;
+mod settings;
 mod side;
 mod skills;
 mod slash;
@@ -49,30 +63,46 @@ mod smart;
 mod speeds;
 mod spread;
 mod steps;
+mod subagents;
 mod subchats;
 mod switch;
+mod synced;
+mod tab;
 mod tasks;
+mod todos;
+mod unfinished;
 mod usage;
 mod waiting;
 mod wake;
 mod worklists;
 
-/// The language is global: the tests that draw take turns.
-static LANG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// This thread's language until dropped, then the one it said before (a panic included).
+struct Here(Option<Lang>);
 
-/// Runs `f` while no other test changes the interface's language, without changing it.
-pub(crate) fn lang_held<T>(f: impl FnOnce() -> T) -> T {
-    let _turn = LANG.lock().unwrap_or_else(|e| e.into_inner());
+impl Here {
+    fn say(l: Lang) -> Here {
+        Here(lang::tests_here(Some(l)))
+    }
+}
+
+impl Drop for Here {
+    fn drop(&mut self) {
+        lang::tests_here(self.0);
+    }
+}
+
+/// Runs `f` with the interface in English on this thread, whatever another test draws in.
+pub(crate) fn in_english<T>(f: impl FnOnce() -> T) -> T {
+    let _here = Here::say(Lang::En);
     f()
 }
 
+/// Runs `f` with the interface in `l` on this thread (the language is the process's in the
+/// app: each test thread says its own, and the tests that draw run side by side).
 fn in_lang<T>(l: Lang, f: impl FnOnce() -> T) -> T {
-    let _turn = LANG.lock().unwrap_or_else(|e| e.into_inner());
-    lang::set(l);
+    let _here = Here::say(l);
     crate::theme::set(super::shots::theme());
-    let out = f();
-    lang::set(Lang::En);
-    out
+    f()
 }
 
 /// The screen as text, its trailing spaces cut; and where the cursor is.
@@ -142,7 +172,7 @@ fn a_conversation_wide_with_its_list_and_narrow_without() {
         // The list beside: the name, the groups by date, the conversation shown with its bar.
         assert!(lines[1].contains("a1pa"));
         assert!(has(&lines, "Aujourd'hui"));
-        let shown = row_of(&lines, "Architecture du flux d'év").expect("its row");
+        let shown = row_of(&lines, "Architecture du").expect("its row");
         assert!(lines[shown].starts_with('┃'));
         assert!(has(&lines, "Hier"));
         // The user's message on its card, the reply lined up with its text.

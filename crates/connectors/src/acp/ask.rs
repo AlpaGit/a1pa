@@ -148,6 +148,10 @@ pub(crate) fn approval(call: &Value) -> Approval {
         what,
         why,
         input: input.clone(),
+        // For the turn: every request of its kind, until the call ends (`allowed`).
+        // The agent's kinds (execute, edit, other) are its protocol's words, and one kind may
+        // hold an extension's own gates: the card claims nothing it cannot say plainly.
+        covers: alpaa_core::Covers::Unknown,
     }
 }
 

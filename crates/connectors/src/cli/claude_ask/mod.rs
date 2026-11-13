@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use alpaa_core::{ANSWERED, Approval, Decision, Mode, Need, ToolHost};
+use alpaa_core::{ANSWERED, Approval, Covers, Decision, Mode, Need, ToolHost};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -131,6 +131,7 @@ pub(crate) fn read(msg: &Value) -> Option<Control> {
                 why: why(request),
                 tool: tool.clone(),
                 input: input.clone(),
+                covers: covers(&request["permission_suggestions"]),
             };
             let removal = removal(&tool, request);
             let tag = Tag::Tool(Tool {
@@ -166,6 +167,9 @@ fn elicitation(id: String, request: &Value) -> Control {
         what: request["message"].as_str().unwrap_or_default().to_string(),
         why: None,
         input: request.clone(),
+        // For the turn, its form takes the server's "for the session" option.
+        // What the form's server keeps is its own: nothing to claim on the card.
+        covers: Covers::Unknown,
     };
     let tag = Tag::Form(form);
     Control::Ask(Box::new(Asked {
@@ -296,6 +300,41 @@ pub(crate) fn tool_use(tag: &Tag) -> Option<&str> {
     }
 }
 
+/// What "allow the like of it until the call ends" covers, as `session_rules` answers it: the
+/// rules Claude Code suggests (a shell's pattern as it reads, another tool's as `Tool(pattern)`,
+/// a tool's name alone for all of it), else the whole tool. A suggestion of another type (a mode,
+/// folders) counts as the like of it: every request of its need.
+fn covers(suggestions: &Value) -> Covers {
+    let Some(all) = suggestions.as_array().filter(|a| !a.is_empty()) else {
+        return Covers::Tool;
+    };
+    // Allocated: a pattern or two, once per request.
+    let mut patterns = Vec::new();
+    for s in all {
+        // A mode, folders added, a rule that is not an allow: what that grants is Claude Code's
+        // to say, and the card claims nothing rather than too much.
+        if s["type"] != "addRules" || !matches!(s["behavior"].as_str(), None | Some("allow")) {
+            return Covers::Unknown;
+        }
+        for rule in s["rules"].as_array().into_iter().flatten() {
+            let Some(tool) = rule["toolName"].as_str().filter(|t| !t.is_empty()) else {
+                return Covers::Unknown;
+            };
+            // Owned: the pattern goes with the approval to every front end.
+            patterns.push(match rule["ruleContent"].as_str() {
+                Some(content) if matches!(tool, "Bash" | "PowerShell") => content.to_string(),
+                Some(content) => format!("{tool}({content})"),
+                None => tool.to_string(),
+            });
+        }
+    }
+    // Suggestions that add no rule add nothing (`session_rules` sends them back as they are).
+    match patterns.is_empty() {
+        true => Covers::Unknown,
+        false => Covers::Patterns(patterns),
+    }
+}
+
 /// What "allow the like of it until the call ends" adds: Claude Code's own suggestions for the
 /// session (the rest of this call), else the whole tool for the session.
 fn session_rules(tag: &Tool) -> Value {
@@ -325,9 +364,12 @@ pub(crate) fn refuse(id: &str, why: &str) -> String {
 }
 
 /// The control request that opens a session as the Agent SDK opens it, before the first message.
+/// `forwardSubagentText`: its subagents' replies, tool calls and results come with the call that
+/// started each one, to follow them (`claude_subagents`); a version that lacks the field leaves it
+/// unread.
 pub(crate) fn initialize() -> String {
     line(
-        &json!({"type": "control_request", "request_id": "a1pa-init", "request": {"subtype": "initialize"}}),
+        &json!({"type": "control_request", "request_id": "a1pa-init", "request": {"subtype": "initialize", "forwardSubagentText": true}}),
     )
 }
 
@@ -341,12 +383,20 @@ pub(crate) fn control(line: &str) -> Option<Control> {
     read(&msg)
 }
 
+/// a1pa's own tools that only read (the user's conversations, `alpaa_engine::subchats::prompt`
+/// `LIST` and `READ`), after the prefix Claude Code names them with (`claude_stream::PREFIX`):
+/// never asked about, in any mode, Plan included (docs/CONNECTORS.md §6.3). A read of what the
+/// user's own a1pa holds has nothing to approve, and a card for it would hold a turn nobody
+/// watches (the command line's background host).
+const READS: [&str; 2] = ["list_chats", "read_chat"];
+
 /// What a control message from Claude Code calls for, in a session that runs in `mode` (as it
 /// said itself; None: a chat, or not said yet). A permission request goes to the user, but in
-/// Auto (what Claude Code still forwards is approved on its own) and Claude Code's own
-/// removal check in full access (approved: the user chose to be asked nothing). A session that
-/// fell back from Auto runs in Manual: its requests come to the user. A withdrawn request is
-/// dropped, a form only the user could fill is declined, any other request is refused at once.
+/// Auto (what Claude Code still forwards is approved on its own), Claude Code's own removal
+/// check in full access (approved: the user chose to be asked nothing) and a1pa's own reads
+/// (`READS`). A session that fell back from Auto runs in Manual: its requests come to the user.
+/// A withdrawn request is dropped, a form only the user could fill is declined, any other
+/// request is refused at once.
 pub(crate) fn on_control(
     control: Control,
     tools: Option<&Arc<dyn ToolHost>>,
@@ -368,7 +418,11 @@ pub(crate) fn on_control(
                 return;
             }
             let auto = mode == Some(Mode::Auto) || (mode == Some(Mode::Full) && removal);
-            if tool && auto {
+            let ours = approval
+                .tool
+                .strip_prefix(crate::cli::claude_stream::PREFIX)
+                .is_some_and(|t| READS.contains(&t));
+            if tool && (auto || ours) {
                 tracing::debug!("claude code asked about {}: approved", approval.tool);
                 let _ = input.send(answer(&id, &tag, Decision::Allow));
                 return;

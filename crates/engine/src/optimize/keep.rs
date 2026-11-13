@@ -11,7 +11,8 @@
 //! then `intent.json` (the files it puts back, and the index that follows), puts the files back,
 //! writes the index and removes the intent: cut anywhere (a crash, a machine that stops), the
 //! next swap or start finishes it from the intent, which putting back again leaves the same. A
-//! copy goes `KEEP_FOR` after it was made.
+//! copy goes `KEEP_FOR` after it was made. The files beside the copies' folders are not theirs
+//! (`since`).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -129,6 +130,11 @@ impl Kept {
         };
         let _swapping = self.swapping.lock();
         for e in entries.flatten() {
+            // A copy is a folder; a file beside them is another record (`since::NAME`), never
+            // a copy, nor swept with them.
+            if !e.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
             let old = e
                 .metadata()
                 .and_then(|m| m.modified())

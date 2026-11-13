@@ -97,6 +97,9 @@ pub(super) struct Call<'a> {
     loading: bool,
     /// Messages handed while a prompt runs, for the next one.
     queued: Vec<Say>,
+    /// A request was declined by the user's message: the prompt under way was cancelled, and
+    /// its `cancelled` end goes on with that message rather than ending the call.
+    answering: bool,
     /// The session's options as last told (its opening, or the answer to setting one): what the
     /// model and the effort are chosen from.
     options: Value,
@@ -142,6 +145,7 @@ impl<'a> Call<'a> {
             head: false,
             loading: false,
             queued: Vec::new(),
+            answering: false,
             options: Value::Null,
             stale: false,
             allowed: HashSet::new(),
@@ -315,6 +319,15 @@ impl<'a> Call<'a> {
             Decision::Allow => {}
         }
         self.respond(&tag.id, ask::outcome(&tag.options, allow));
+        // Declined by the user's message: the prompt stops at once, and the message goes on in
+        // the same session, as the user's next words (docs/CONNECTORS.md §6.3). A refusal told
+        // in the result alone is passed over by an agent that goes on with its plan.
+        if decision == Decision::Answered && !self.answering {
+            self.answering = true;
+            if let Some(session) = &self.session {
+                self.line(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}));
+            }
+        }
     }
 
     fn servers(&self, http: bool) -> Value {
@@ -441,6 +454,16 @@ impl<'a> Call<'a> {
                     self.updates.send(Event::Usage(usage));
                 }
                 match result["stopReason"].as_str().unwrap_or("end_turn") {
+                    // Cancelled for the user's message: it goes on now, or, none here (it waits
+                    // for the next call), the call ends as the user asked.
+                    "cancelled" if std::mem::take(&mut self.answering) => {
+                        if self.queued.is_empty() {
+                            let last = std::mem::take(&mut self.updates.last);
+                            self.end(Outcome::Done(last));
+                        } else {
+                            self.prompt_more();
+                        }
+                    }
                     "cancelled" => self.end(Outcome::Lost),
                     "refusal" => {
                         let why = "The agent refused to go on.".to_string();

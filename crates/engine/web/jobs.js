@@ -82,7 +82,8 @@ function tail(out) {
 /** Fills `box` with conversation `id`'s background work, hidden when none runs. */
 export function drawJobs(box, id) {
   const th = S.threads.get(id);
-  const jobs = (th && th.jobs) || [];
+  // A subagent of the CLI's shows in the track, with its thread.
+  const jobs = ((th && th.jobs) || []).filter((j) => !j.agent);
   if (open.id && (open.id !== id || !jobs.some((j) => j.id === open.job))) {
     stopReading();
     Object.assign(open, { id: null, job: null, out: undefined });

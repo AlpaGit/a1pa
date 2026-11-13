@@ -68,6 +68,10 @@ pub(super) fn after(
             Some(Stop::Cut) => Ended::Cut,
         }
     };
+    // No call runs now: what the user sends before the next one answers no card (`approvals`).
+    inner.approvals.ended(&chat.id);
+    // An optimizing work's files measured again once it rests (`optimize::Since`).
+    inner.optimizing_ended(&chat.id);
     {
         let mut st = chat.st.lock();
         st.inbox = None;
@@ -92,6 +96,24 @@ pub(super) fn after(
         };
         let rest: Vec<Range> = st.wait.drain(..).collect();
         st.wait = back.into_iter().chain(rest).collect();
+        st.answered = matches!(ended, Ended::Done);
+        // The subagents this call left unfinished: named to the next calls when a usage limit
+        // cut them (`cli_agents::cut_block`), until one that carried them answers or the user
+        // stops it; a refusal keeps them for the replay on another model.
+        let failed = std::mem::take(&mut st.agents_failed);
+        st.agents_now.clear();
+        let told = std::mem::take(&mut st.agents_told);
+        match ended {
+            Ended::Limit => {
+                for f in crate::cli_agents::outermost(&failed) {
+                    if !st.agents_cut.contains(&f) {
+                        st.agents_cut.push(f);
+                    }
+                }
+            }
+            Ended::Done | Ended::Cut | Ended::Stopped if told => st.agents_cut.clear(),
+            _ => {}
+        }
         if matches!(ended, Ended::Done | Ended::Cut) {
             st.downs = 0;
             st.no_pdfs = false;

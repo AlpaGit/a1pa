@@ -11,23 +11,45 @@ pub const RECENT: usize = 6;
 
 /// The folders of `list`'s conversations (not in the trash), the most recently active first,
 /// then those a CLI last worked in (`worked`, `import::worked`), each once, `linked` (the
-/// conversation's own) left out; `RECENT` at most.
+/// conversation's own) left out; `RECENT` at most. A folder within a conversation's working copy
+/// is listed as its repository's (`copies::outside`): the copy is that conversation's alone.
 pub fn recent(list: &[Meta], linked: &[PathBuf], worked: &[PathBuf]) -> Vec<PathBuf> {
     // Borrowed: the list's metas, ordered by their last activity, a few hundred at most.
     let mut metas: Vec<&Meta> = list.iter().filter(|m| m.trashed.is_none()).collect();
     metas.sort_by_key(|m| std::cmp::Reverse(m.updated));
     // Allocated: the folders handed out, six at most.
     let mut out: Vec<PathBuf> = Vec::with_capacity(RECENT);
-    for folder in metas.iter().flat_map(|m| &m.folders).chain(worked) {
-        if out.len() == RECENT {
-            break;
-        }
-        if !linked.contains(folder) && !out.contains(folder) {
-            // Copied: the menu keeps the path it acts on.
-            out.push(folder.clone());
+    // A copy's folders as its repository's, the conversation's own too: its repository is how
+    // the conversation leaves its copy.
+    for m in metas {
+        for f in &m.folders {
+            push(&mut out, linked, m.in_copy(), f);
         }
     }
+    for f in worked {
+        push(&mut out, linked, None, f);
+    }
     out
+}
+
+/// `folder` (as its repository's when it is in `copy`) put after `out`'s, unless `linked` has it,
+/// `out` has it already or is full.
+fn push(
+    out: &mut Vec<PathBuf>,
+    linked: &[PathBuf],
+    copy: Option<&crate::copies::WorkCopy>,
+    f: &Path,
+) {
+    if out.len() == RECENT {
+        return;
+    }
+    // Copied: the menu keeps the path it acts on (six at most).
+    let folder = copy
+        .and_then(|c| crate::copies::in_repo(f, c))
+        .unwrap_or_else(|| f.to_path_buf());
+    if !linked.contains(&folder) && !out.contains(&folder) {
+        out.push(folder);
+    }
 }
 
 /// A folder's name as the chip and the menu show it: its last part, else the whole path (a

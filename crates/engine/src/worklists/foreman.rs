@@ -18,6 +18,10 @@ use crate::Inner;
 use crate::chat::Chat;
 use crate::review::WorkReview;
 
+mod verdicts;
+
+pub(crate) use verdicts::{review_stopped, reviewed};
+
 /// Whether conversation `id` holds an item of `l` that is not verified yet: its turns are
 /// reviewed by the list, once the item is done, not each one (`review`).
 pub(crate) fn holds_unverified(l: &List, id: &str) -> bool {
@@ -28,11 +32,12 @@ pub(crate) fn holds_unverified(l: &List, id: &str) -> bool {
         })
 }
 
-/// Whether item `i` takes one of the list's slots: held by a conversation alive, at work or under
-/// review.
+/// Whether item `i` takes one of the list's slots: held by a conversation alive, at work, under
+/// review or answering it (a review stopped waits on the user and holds no slot).
 fn busy(i: &Item, alive: &impl Fn(&str) -> bool) -> bool {
     let held = i.holder.as_deref().is_some_and(alive);
-    held && (i.state == State::Doing || (i.state == State::Done && i.review != Phase::None))
+    let reviewed = matches!(i.review, Phase::Running(_) | Phase::Answering);
+    held && (i.state == State::Doing || (i.state == State::Done && reviewed))
 }
 
 /// List `list` runs or pauses. Running, it gets a coordinator first if it has none alive: the
@@ -137,9 +142,9 @@ async fn pump_now(inner: &Arc<Inner>, list: &str) {
 type Due = (u32, String, u64, Option<Pick>, String);
 
 /// The items of `list` marked done, not reviewed yet, whose holder rests: each one's work read by
-/// a fresh reviewer, or verified at once when it changed and ran nothing.
+/// a fresh reviewer, or verified at once when it changed and ran nothing (one a1pa marked done
+/// for its agent is read all the same: `unmarked`).
 async fn review_due(inner: &Arc<Inner>, list: &str) -> bool {
-    let gave_up = inner.worklists.gave_up(list);
     // Owned: what each review needs, out of the book's lock (a few items); the reviewer's pick
     // copied for each, and the item as the reviewer reads it.
     let due: Vec<Due> = inner
@@ -149,7 +154,6 @@ async fn review_due(inner: &Arc<Inner>, list: &str) -> bool {
             l.items
                 .iter()
                 .filter(|i| i.state == State::Done && i.review == Phase::None)
-                .filter(|i| !gave_up.contains(&i.id))
                 .filter_map(|i| {
                     let h = i.holder.as_deref()?;
                     (inner.alive(h) && !inner.at_work(h)).then(|| {
@@ -165,13 +169,15 @@ async fn review_due(inner: &Arc<Inner>, list: &str) -> bool {
                 .collect()
         })
         .unwrap_or_default();
-    let any = !due.is_empty();
+    // Whether an item's review changed (none when no reviewer could start).
+    let mut any = false;
     for (item, holder, from, pick, words) in due {
         let Some(chat) = inner.chat(&holder).await else {
             continue;
         };
         let end = chat.mem.count();
-        let ev = match inner.review_work(&chat, from, end, pick, &words) {
+        let forced = super::unmarked::forced(inner, list, item);
+        let ev = match inner.review_work(&chat, from, end, pick, &words, forced) {
             WorkReview::Started(reviewer) => Event::Review {
                 item,
                 phase: Phase::Running(reviewer),
@@ -180,11 +186,10 @@ async fn review_due(inner: &Arc<Inner>, list: &str) -> bool {
                 item,
                 state: State::Verified,
             },
-            // Done stays done: a1pa does not call it verified without a review, nor try again
-            // at each pass (the user marks it, or a model comes back at the next start).
+            // Done stays done: a1pa does not call it verified without a review. Nothing written:
+            // the next pass tries again, and starts it once a model can run one.
             WorkReview::Unavailable => {
-                tracing::warn!("work list {list}: item {item} done, no reviewer could start");
-                inner.worklists.give_up(list, item);
+                tracing::debug!("work list {list}: item {item} done, no reviewer could start");
                 continue;
             }
         };
@@ -192,6 +197,7 @@ async fn review_due(inner: &Arc<Inner>, list: &str) -> bool {
         // Allocated: the one event, once per item reviewed.
         let ev = vec![ev];
         inner.worklists.change(list, |_| (ev, ()));
+        any = true;
         if verified {
             told_finished(inner, list, item);
         }
@@ -203,6 +209,9 @@ async fn review_due(inner: &Arc<Inner>, list: &str) -> bool {
 /// the child made and the item taken at once, under the book's lock (no agent takes it between).
 /// The child, its task waiting in its meta; None: nothing to start.
 fn start_next(inner: &Arc<Inner>, list: &str) -> Option<String> {
+    // What the Worker may run on (`make_child`), read before the book's lock: the connectors'
+    // locks are never taken under it.
+    let views = inner.connector_views();
     inner
         .worklists
         .change(list, |l| {
@@ -225,7 +234,7 @@ fn start_next(inner: &Arc<Inner>, list: &str) -> Option<String> {
             }) else {
                 return (Vec::new(), None);
             };
-            let Some(child) = make_child(inner, l, item, coordinator) else {
+            let Some(child) = make_child(inner, l, item, coordinator, &views) else {
                 return (Vec::new(), None);
             };
             let ev = Event::Claimed {
@@ -241,10 +250,17 @@ fn start_next(inner: &Arc<Inner>, list: &str) -> Option<String> {
 }
 
 /// Item `item`'s chat, a child of `coordinator` in its folders: on the executor's preset of the
-/// list when it is there, else the coordinator's choice; in the preset's mode when it is no freer
+/// list when it is there, else the ready-made Worker's (the coordinator's choice while the user
+/// changed nothing of it, `ready`); in the preset's or the Worker's mode when it is no freer
 /// than the coordinator's, else the coordinator's. Its task is in its meta from its first write:
 /// a crash never leaves it made without it (gone, the item is simply taken on again). Its id.
-fn make_child(inner: &Arc<Inner>, l: &List, item: &Item, coordinator: &str) -> Option<String> {
+fn make_child(
+    inner: &Arc<Inner>,
+    l: &List,
+    item: &Item,
+    coordinator: &str,
+    views: &[crate::ConnectorView],
+) -> Option<String> {
     let preset = l
         .executor
         .as_deref()
@@ -259,18 +275,22 @@ fn make_child(inner: &Arc<Inner>, l: &List, item: &Item, coordinator: &str) -> O
                 .cloned()
         })
         .filter(|p| inner.provider(&p.connector).is_some());
+    // Without a model nothing would answer it: no chat is started (the item stays to do).
+    let (pick, chosen) = match &preset {
+        Some(p) => (p.pick(), p.mode),
+        None => {
+            let own = inner.pick_of(coordinator)?;
+            let worker = crate::ready::Agent::Worker;
+            let cfg = inner.config.read();
+            crate::ready::resolve(&cfg, worker, Some(&own), views)
+                .unwrap_or_else(|| (own, crate::ready::mode_of(&cfg, worker)))
+        }
+    };
     let base_mode = inner.mode_of(coordinator);
     let rank = |m: Mode| Mode::ALL.iter().position(|x| *x == m);
-    let mode = preset
-        .as_ref()
-        .and_then(|p| p.mode)
+    let mode = chosen
         .filter(|m| rank(*m) <= rank(base_mode))
         .unwrap_or(base_mode);
-    // Without a model nothing would answer it: no chat is started (the item stays to do).
-    let pick = match &preset {
-        Some(p) => p.pick(),
-        None => inner.pick_of(coordinator)?,
-    };
     let child = crate::conversations::new_id();
     let mut convs = inner.convs.lock();
     let parent = convs.get(coordinator)?;
@@ -290,7 +310,7 @@ fn make_child(inner: &Arc<Inner>, l: &List, item: &Item, coordinator: &str) -> O
         } else {
             Some(mode)
         };
-        m.mail.push(crate::conversations::Mail { at: None, text });
+        m.mail.push(crate::conversations::Mail::new(text));
     });
     Some(child)
 }
@@ -323,13 +343,12 @@ pub(crate) fn trashed<'a>(inner: &Arc<Inner>, ids: impl Iterator<Item = &'a str>
                 .filter(|i| !i.state.finished())
                 .map(|i| Event::Released { item: i.id })
                 .collect();
-            // A reviewer gone with its review unsaid: the item stays done, not reviewed again
-            // on its own (as when the user stops a reviewer).
+            // A reviewer gone with its review unsaid: the item stays done, its review stopped,
+            // not reviewed again on its own (as when the user stops a reviewer).
             for i in l.items.iter().filter(|i| reviewing(i)) {
-                inner.worklists.give_up(&l.id, i.id);
                 events.push(Event::Review {
                     item: i.id,
-                    phase: Phase::None,
+                    phase: Phase::Stopped,
                 });
             }
             (events, ())
@@ -350,10 +369,15 @@ fn preset_pick(inner: &Inner, name: &str) -> Option<Pick> {
 
 /// A turn of conversation `chat` ended on its own (not stopped), its journal at `end`: an item it
 /// held that answered its review is verified; one it works on that heard nothing new from it
-/// counts one more quiet turn; then its lists are led on.
-pub(crate) fn turn_ended(inner: &Arc<Inner>, chat: &Chat, from: Option<u64>) {
+/// counts one more quiet turn; then its lists are led on. `well`: the turn ended with its answer
+/// (no failure, no stop): an item it works on, not marked done, goes to its review all the same
+/// (`unmarked`), the reviewer judging it against its "done when".
+pub(crate) fn turn_ended(inner: &Arc<Inner>, chat: &Chat, from: Option<u64>, well: bool) {
     let id = chat.id.as_str();
     let lists = inner.lists_of(id);
+    // After the answers to a review: an item taken back to work while it answered goes to its
+    // review again, rather than stay with nobody at work on it.
+    let unmarked = well && !super::unmarked::waits_on_others(inner, id);
     // Whether this turn read the report of reviewer `r`: its findings, logged in its messages.
     let read_report = |r: &str| {
         // A turn whose start is not known answers, as before a restart.
@@ -402,6 +426,9 @@ pub(crate) fn turn_ended(inner: &Arc<Inner>, chat: &Chat, from: Option<u64>) {
                 .collect();
             (events, ())
         });
+        if unmarked {
+            super::unmarked::mark(inner, list, id);
+        }
         inner.worklists.quiet_tick(list, id);
         pump(inner, list);
     }
@@ -419,74 +446,9 @@ pub(crate) fn turn_ended(inner: &Arc<Inner>, chat: &Chat, from: Option<u64>) {
     }
 }
 
-/// a1pa's reviewer `reviewer` reported (`findings`: its findings counted, None when its reply
-/// numbers none): the item it read is verified when it found nothing, else it waits for its
-/// holder's answer.
-pub(crate) fn reviewed(inner: &Arc<Inner>, reviewer: &str, findings: Option<usize>) {
-    let Some((list, item)) = under_review(inner, reviewer) else {
-        return;
-    };
-    let ev = match findings {
-        Some(0) => Event::State {
-            item,
-            state: State::Verified,
-        },
-        _ => Event::Review {
-            item,
-            phase: Phase::Answering,
-        },
-    };
-    let verified = matches!(ev, Event::State { .. });
-    if !verified {
-        inner.worklists.reviewed_by(&list, item, reviewer);
-    }
-    // Allocated: the one event, once per review.
-    let ev = vec![ev];
-    inner.worklists.change(&list, |_| (ev, ()));
-    if verified {
-        told_finished(inner, &list, item);
-    }
-    inner.emit_worklists();
-    pump(inner, &list);
-}
-
-/// a1pa's reviewer `reviewer` stopped before its review (the user's Stop, a failure only the user
-/// repairs): the item stays done, unreviewed, and is not reviewed again on its own (the panel
-/// marks it verified, or the user starts its work anew).
-pub(crate) fn review_stopped(inner: &Arc<Inner>, reviewer: &str) {
-    let Some((list, item)) = under_review(inner, reviewer) else {
-        return;
-    };
-    inner.worklists.give_up(&list, item);
-    inner.worklists.change(&list, |_| {
-        let ev = Event::Review {
-            item,
-            phase: Phase::None,
-        };
-        // Allocated: the one event, once.
-        (vec![ev], ())
-    });
-    inner.emit_worklists();
-    pump(inner, &list);
-}
-
-/// The list and item reviewer `reviewer` reads.
-fn under_review(inner: &Inner, reviewer: &str) -> Option<(String, u32)> {
-    inner
-        .worklists
-        .each(|l| {
-            l.items
-                .iter()
-                .find(|i| matches!(&i.review, Phase::Running(r) if r == reviewer))
-                // Owned: the id outlives the book's lock.
-                .map(|i| (l.id.clone(), i.id))
-        })
-        .into_iter()
-        .next()
-}
-
 /// An item verified: every interface says it in one calm line.
 fn told_finished(inner: &Arc<Inner>, list: &str, item: u32) {
+    inner.worklists.auto_forget(list, item);
     let said = inner.worklists.read(list, |l| {
         let title = l.item(item).map(|i| i.title.as_str()).unwrap_or_default();
         // Allocated: the line, once per item verified.
@@ -501,41 +463,5 @@ fn told_finished(inner: &Arc<Inner>, list: &str, item: u32) {
             item,
             text,
         });
-    }
-}
-
-impl super::Book {
-    /// The items of list `list` whose review stopped before it ended, not reviewed again on their
-    /// own (in memory: a restart tries once more).
-    pub(crate) fn gave_up(&self, list: &str) -> Vec<u32> {
-        // Allocated: their numbers, read out of the set's lock (a few at most).
-        self.gave_up
-            .lock()
-            .iter()
-            .filter(|(l, _)| l == list)
-            .map(|(_, i)| *i)
-            .collect()
-    }
-
-    fn give_up(&self, list: &str, item: u32) {
-        // Owned: kept while the process lives.
-        self.gave_up.lock().insert((list.to_string(), item));
-    }
-
-    /// Item `item` of `list` answers the findings of `reviewer` (in memory: a restart forgets it).
-    fn reviewed_by(&self, list: &str, item: u32, reviewer: &str) {
-        // Owned: kept while the item answers.
-        self.reviewers
-            .lock()
-            .insert((list.to_string(), item), reviewer.to_string());
-    }
-
-    /// Who reviewed item `item` of `list`, while it answers.
-    fn reviewer_of(&self, list: &str, item: u32) -> Option<String> {
-        // Copied: the id outlives the lock; the key is built once per question.
-        self.reviewers
-            .lock()
-            .get(&(list.to_string(), item))
-            .cloned()
     }
 }

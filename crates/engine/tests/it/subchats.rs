@@ -261,6 +261,12 @@ async fn a_report_after_the_users_stop_waits_for_their_next_message() {
         !reports(std::slice::from_ref(e), &parent.id).is_empty()
     })
     .await;
+    // Handed to the conversation's turns, not only logged, before the user writes.
+    let end = Instant::now() + WITHIN;
+    while alpaa_engine::subchats::tests_delivering(&engine, &parent.id) {
+        assert!(Instant::now() < end, "the report never handed");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     engine.send(&parent.id, "Go on".into());
     until(&mut rx, WITHIN, |e| said(e, &parent.id, "noted")).await;
     let read: Vec<String> = a
@@ -270,6 +276,63 @@ async fn a_report_after_the_users_stop_waits_for_their_next_message() {
         .filter(|t| t.contains("finished its turn"))
         .collect();
     assert_eq!(read.len(), 1, "{read:#?}");
-    assert!(read[0].contains("done: Do Long.") && read[0].ends_with("Go on"));
+    assert!(
+        read[0].contains("done: Do Long.") && read[0].ends_with("Go on"),
+        "{read:#?}"
+    );
+    engine.shutdown();
+}
+
+/// A child started as a ready-made agent runs on what its rule finds, in its mode, never freer
+/// than its parent, what is passed beside it winning; a preset named as an agent is the preset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_child_starts_as_a_ready_made_agent_or_a_preset() {
+    alpaa_engine::subchats::tests_quiet(QUIET);
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let a = Fake::new(move |c: Call| {
+        async move {
+            if turn_text(&c.ask).ends_with("Start them") {
+                let tools = c.ask.tools.clone().unwrap();
+                for input in [
+                    json!({ "title": "Look", "task": "Look.", "agent": "explorer" }),
+                    json!({ "title": "Free", "task": "Free.", "agent": "explorer", "mode": "full" }),
+                    json!({ "title": "Mine", "task": "Mine.", "agent": "planner" }),
+                ] {
+                    let said = tools.call("start_chat".into(), input).await;
+                    assert!(said.text.starts_with("Started chat "), "{}", said.text);
+                }
+                let gone = json!({ "title": "Gone", "task": "Gone.", "agent": "nobody" });
+                let said = tools.call("start_chat".into(), gone).await;
+                assert!(said.text.starts_with("No agent nobody"), "{}", said.text);
+                reply(&c.events, "started")
+            } else {
+                reply(&c.events, "noted")
+            }
+        }
+        .boxed()
+    });
+    let (engine, mut rx) = engine(dir.path(), vec![("a", ConnectorKind::AnthropicApi, a)]);
+    let parent = engine.create_in(vec![work.path().to_path_buf()]);
+    engine.set_mode(&parent.id, Some(Mode::Supervised));
+    // The user's preset named as the Planner: theirs, not a1pa's.
+    let saved = engine.save_preset(Some(&parent.id)).unwrap();
+    engine.edit_preset(&saved, "planner".into(), String::new());
+    engine.send(&parent.id, "Start them".into());
+    until(&mut rx, WITHIN, |e| said(e, &parent.id, "started")).await;
+    let child = |title: &str| {
+        engine
+            .conversations()
+            .into_iter()
+            .find(|m| m.title == title && m.launched_by.as_deref() == Some(parent.id.as_str()))
+            .unwrap_or_else(|| panic!("{title}"))
+    };
+    let look = child("Look");
+    assert_eq!(look.pick.unwrap().model, "claude-haiku-5-5");
+    assert_eq!(look.mode, Some(Mode::Plan));
+    assert_eq!(child("Free").mode, Some(Mode::Supervised));
+    let mine = child("Mine");
+    assert_eq!(mine.mode, Some(Mode::Supervised));
+    assert_eq!(mine.pick.unwrap().effort, None);
     engine.shutdown();
 }

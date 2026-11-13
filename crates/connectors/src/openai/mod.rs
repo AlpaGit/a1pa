@@ -28,6 +28,8 @@ pub struct OpenAiApi {
     api: Arc<Api<OpenAi>>,
     /// What the key's provider listed: a model the catalog does not know goes by it.
     said: Arc<Said>,
+    /// The cache kept twelve hours (`ApiConfig::long_cache`): the capabilities say so.
+    long: bool,
 }
 
 impl OpenAiApi {
@@ -41,8 +43,10 @@ impl OpenAiApi {
         // Shared: the wire reads the list for its requests, the connector for `caps`.
         let wire = OpenAi {
             said: Some(Arc::clone(&said)),
+            long: config.long_cache,
         };
         OpenAiApi {
+            long: config.long_cache,
             api: Arc::new(Api::new(wire, config, flights)),
             said,
         }
@@ -64,7 +68,11 @@ impl OpenAiApi {
 
 impl Provider for OpenAiApi {
     fn caps(&self, model: &str) -> Caps {
-        models::openai(model, self.said.told(model))
+        let mut caps = models::openai(model, self.said.told(model));
+        if self.long && models::known(models::OPENAI, model) {
+            caps.cache.ttl_ms = LONG_TTL.as_millis() as u64;
+        }
+        caps
     }
 
     fn call(
@@ -85,6 +93,20 @@ pub(crate) struct OpenAi {
     /// servers' safe values (no reasoning settings, no output cap of ours). None: a server's
     /// wire, whose settings say it (`server::tune`).
     said: Option<Arc<Said>>,
+    /// The cache kept twelve hours rather than thirty minutes (`ApiConfig::long_cache`).
+    long: bool,
+}
+
+/// How long a long cache lives: OpenAI's `"12h"` (developers.openai.com, prompt caching, read
+/// 2026-11-12), offered in the Responses API from GPT-5.6 on.
+const LONG_TTL: Duration = Duration::from_secs(12 * 3600);
+
+impl OpenAi {
+    /// Whether `model`'s requests ask for the long cache: on, and a model of a1pa's catalog (all
+    /// past GPT-5.6); a model only the key's list names may be older, and would refuse the value.
+    fn long_for(&self, model: &str) -> bool {
+        self.long && models::known(models::OPENAI, model)
+    }
 }
 
 /// A stream read so far: the final response, or an error event; its usage.
@@ -136,7 +158,20 @@ fn input(item: &Item) -> Vec<Value> {
             content.extend(imgs.iter().map(image));
             vec![json!({"role": "user", "content": content})]
         }
-        Item::Turn(out) => out.clone(),
+        // A web search the API ran stays out of what goes back: with nothing stored (`store`
+        // false), its id names nothing there; the reply that read it goes back whole. So does the
+        // thought right before it, which the API refuses without the item that followed it.
+        // Cloned: the next request owns its input (what the step left, once per request).
+        Item::Turn(out) => out
+            .iter()
+            .enumerate()
+            .filter(|(k, o)| {
+                let search = |o: Option<&Value>| o.is_some_and(|o| o["type"] == "web_search_call");
+                let before_one = o["type"] == "reasoning" && search(out.get(k + 1));
+                !search(Some(o)) && !before_one
+            })
+            .map(|(_, o)| o.clone())
+            .collect(),
         Item::Back(backs) => backs
             .iter()
             .map(|b| {
@@ -153,13 +188,88 @@ fn set_usage(usage: &mut Usage, res: &Value) {
     let get = |v: &Value| v.as_u64().unwrap_or(0);
     usage.cache_read = get(&u["input_tokens_details"]["cached_tokens"]);
     usage.cache_write = get(&u["input_tokens_details"]["cache_write_tokens"]);
+    // The part of it written for twelve hours, which costs more (`cache_write_tokens_details`,
+    // a part of the total: developers.openai.com, prompt caching, read 2026-11-12).
+    usage.cache_write_long =
+        get(&u["input_tokens_details"]["cache_write_tokens_details"]["ttl_12h_tokens"]);
     usage.input = get(&u["input_tokens"]).saturating_sub(usage.cache_read + usage.cache_write);
     usage.output = get(&u["output_tokens"]);
+    // The searches its own web search ran: only a search action is billed, not a page opened
+    // or searched (developers.openai.com, web search guide and pricing, read 2026-11-12), and a
+    // call that failed ran none.
+    usage.web_searches = res["output"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|o| o["type"] == "web_search_call" && o["status"] != "failed")
+        .filter(|o| o["action"]["type"].as_str().is_none_or(|t| t == "search"))
+        .count() as u64;
 }
 
-/// The messages of an output item: a reply and the web sources it cites. Thoughts are never
-/// logged; tool calls are logged from the step's uses.
-fn entries(o: &Value) -> Vec<(Kind, String)> {
+/// The titles the replies of an output give the pages they cite (`url_citation`), by address:
+/// the pages its searches read are logged with them.
+fn cited(out: &[Value]) -> std::collections::HashMap<&str, &str> {
+    out.iter()
+        .filter(|o| o["type"] == "message")
+        .filter_map(|o| o["content"].as_array())
+        .flatten()
+        .filter_map(|c| c["annotations"].as_array())
+        .flatten()
+        .filter(|a| a["type"] == "url_citation")
+        .filter_map(|a| Some((a["url"].as_str()?, a["title"].as_str()?)))
+        .filter(|(_, title)| !title.trim().is_empty())
+        .collect()
+}
+
+/// The messages of an output item: a reply, or a web search and the pages it read (each its
+/// address, then its title where a reply cited it, `titles`). Thoughts are never logged; tool
+/// calls are logged from the step's uses.
+fn entries(o: &Value, titles: &std::collections::HashMap<&str, &str>) -> Vec<(Kind, String)> {
+    // A web search the API ran: logged as a tool call, with the pages it read as its result.
+    if o["type"] == "web_search_call" {
+        let action = &o["action"];
+        // What it did: a search names its query; a page it opened, or searched within, its
+        // address (the guide's `open_page` and `find_in_page`).
+        let input = match (action["query"].as_str(), action["pattern"].as_str()) {
+            (Some(_), _) => json!({"query": action["query"]}),
+            (None, Some(_)) => json!({"url": action["url"], "pattern": action["pattern"]}),
+            (None, None) => json!({"url": action["url"]}),
+        };
+        // Allocated: the call's line and its result's, once per search logged.
+        let mut out = vec![(Kind::Tool, format!("web_search {input}"))];
+        // The pages a search read; the page itself for one opened or searched within.
+        let pages: Vec<&str> = match action["sources"].as_array() {
+            Some(s) => s.iter().filter_map(|x| x["url"].as_str()).collect(),
+            None => action["url"].as_str().into_iter().collect(),
+        };
+        // Allocated: the result's text, once per search logged; a title's line break a space.
+        let mut text = String::new();
+        for url in &pages {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(url);
+            if let Some(title) = titles.get(url) {
+                text.push(' ');
+                text.extend(
+                    title
+                        .chars()
+                        .map(|ch| if ch.is_control() { ' ' } else { ch }),
+                );
+            }
+        }
+        out.push((
+            Kind::Echo,
+            if o["status"] == "failed" {
+                "error: the search failed".to_string()
+            } else if text.is_empty() {
+                "(no output)".to_string()
+            } else {
+                text
+            },
+        ));
+        return out;
+    }
     if o["type"] != "message" {
         return Vec::new();
     }
@@ -171,34 +281,24 @@ fn entries(o: &Value) -> Vec<(Kind, String)> {
         .iter()
         .map(|c| c["text"].as_str().unwrap_or_default())
         .collect();
-    let mut cited: Vec<String> = Vec::new();
-    for a in content
-        .iter()
-        .filter_map(|c| c["annotations"].as_array())
-        .flatten()
-    {
-        if a["type"] == "url_citation" {
-            let line = format!(
-                "{} {}",
-                a["title"].as_str().unwrap_or_default(),
-                a["url"].as_str().unwrap_or_default()
-            );
-            if !cited.contains(&line) {
-                cited.push(line);
-            }
-        }
-    }
+    // Its citations (`url_citation`) name pages its search already logged: a result of no call
+    // would answer the next call in every reading of the steps, so they stay out.
     let mut out = Vec::new();
     if !text.trim().is_empty() {
         out.push((Kind::Agent, text.trim().to_string()));
-    }
-    if !cited.is_empty() {
-        out.push((Kind::Echo, format!("sources:\n{}", cited.join("\n"))));
     }
     out
 }
 
 impl Wire for OpenAi {
+    /// A request refused for the provider's own web search (a model that lacks it: OpenAI's list
+    /// says nothing of it): sent again at once without it.
+    fn repair(&self, model: &str, why: &str) -> bool {
+        self.said
+            .as_ref()
+            .is_some_and(|s| s.refused_web(model, why))
+    }
+
     fn said(&self, text: &str) -> Option<Vec<Value>> {
         Some(vec![json!({
             "type": "message",
@@ -213,6 +313,14 @@ impl Wire for OpenAi {
     const TTL: Duration = Duration::from_secs(1800);
     const PATH: &'static str = "/responses";
     const BASE: &'static str = "https://api.openai.com/v1";
+
+    fn ttl(&self, model: &str) -> Duration {
+        if self.long_for(model) {
+            LONG_TTL
+        } else {
+            Self::TTL
+        }
+    }
 
     fn headers(&self, key: &str, _ask: &Ask) -> Vec<(&'static str, String)> {
         vec![
@@ -249,13 +357,40 @@ impl Wire for OpenAi {
         body.insert("reasoning".into(), Value::Object(reasoning));
         body.insert("max_output_tokens".into(), json!(max));
         body.insert("service_tier".into(), json!(tier));
-        if !ask.blocks.last().is_some_and(|b| b.mark) {
-            body.insert("prompt_cache_options".into(), json!({"mode": "explicit"}));
+        // The request's own lifetime for its marks and the implicit one (a mark of its own would
+        // override it), when the long cache is on.
+        let explicit = !ask.blocks.last().is_some_and(|b| b.mark);
+        // Allocated: the options' small object, once per request.
+        match (explicit, self.long_for(&ask.pick.model)) {
+            (true, true) => {
+                body.insert(
+                    "prompt_cache_options".into(),
+                    json!({"mode": "explicit", "ttl": "12h"}),
+                );
+            }
+            (true, false) => {
+                body.insert("prompt_cache_options".into(), json!({"mode": "explicit"}));
+            }
+            (false, true) => {
+                body.insert("prompt_cache_options".into(), json!({"ttl": "12h"}));
+            }
+            (false, false) => {}
         }
         body.insert("input".into(), Value::Array(all));
         if let Some(said) = &self.said {
             let model = ask.pick.model.as_str();
             let told = said.told(model);
+            // The provider's own web search, when the conversation offers it and the list does
+            // not say the model lacks it, with the pages each search read
+            // (developers.openai.com, web search, read 2026-11-12).
+            let offered = ask.tools.as_ref().is_some_and(|t| t.web_search());
+            if offered && told.web_search != Some(false) {
+                // Allocated: the tool's definition and the pages asked for, once per request.
+                if let Some(list) = body.get_mut("tools").and_then(Value::as_array_mut) {
+                    list.push(json!({"type": "web_search"}));
+                }
+                body.insert("include".into(), json!(["web_search_call.action.sources"]));
+            }
             if !models::openai(model, told).reasoning {
                 body.remove("reasoning");
             }
@@ -342,7 +477,10 @@ impl Wire for OpenAi {
             .map(|c| c["refusal"].as_str().unwrap_or_default())
             .collect();
         let refused = (!refusals.is_empty()).then(|| format!("refused: {}", refusals.join(" ")));
-        let entries = out.iter().flat_map(entries).collect();
+        // Allocated: the cited pages' titles by address, borrowed from the output, once per
+        // response.
+        let titles = cited(&out);
+        let entries = out.iter().flat_map(|o| entries(o, &titles)).collect();
         let step = Step::answered(out, uses, entries);
         match res["status"].as_str().unwrap_or_default() {
             "failed" => {

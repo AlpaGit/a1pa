@@ -14,7 +14,12 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::frames::begin();
         let theme = cx.theme().clone();
-        let sidebar = self.sidebar_shown(window);
+        let settings_side = self.settings_side(window);
+        // The list, unless the settings take its place.
+        let sidebar = self.sidebar_shown(window) && self.page != Page::Settings;
+        // What the column on the left holds: the list, or the settings' index.
+        let left = sidebar || settings_side;
+
         let narrow = window.viewport_size().width < size::NARROW_WINDOW;
         // The work lists' panel takes the git panel's place while it is open (one at a time).
         let work_open = self.worklist.read(cx).is_open();
@@ -63,12 +68,14 @@ impl Render for Workspace {
                     Page::Phone => d.child(self.phone.clone()),
                     Page::Analytics | Page::Usage => d.child(self.spend.clone()),
                     Page::Diff => d.child(self.diff.clone()),
+                    Page::Machine => d.child(self.machine.clone()),
                     _ => d.child(self.trash.clone()),
                 }))
                 // The lines of a file already keep left of the git panel (below).
                 .children(self.render_notice_foot(
                     git_open && narrow && other != Page::Diff && {
-                        let list = if sidebar { size::SIDEBAR } else { gpui::px(0.) };
+                        let list = if left { size::SIDEBAR } else { gpui::px(0.) };
+
                         super::notice_view::beside_git(window.viewport_size().width - list)
                     },
                     cx,
@@ -101,7 +108,13 @@ impl Render for Workspace {
             .when(self.types_into_composer(), |d| {
                 d.children(self.composer_input(window, cx))
             })
-            .when(sidebar, |d| d.child(self.render_sidebar(cx)))
+            // The settings take the list's place: their index in a wide window, nothing in a
+            // narrow one (the page shows its sections first).
+            .map(|d| match (self.page == Page::Settings, settings_side) {
+                (true, true) => d.child(self.render_settings_side(cx)),
+                (true, false) => d,
+                (false, _) => d.when(sidebar, |d| d.child(self.render_sidebar(cx))),
+            })
             .child(
                 div()
                     .flex_1()
@@ -109,7 +122,7 @@ impl Render for Workspace {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(self.render_titlebar(sidebar, window, cx))
+                    .child(self.render_titlebar(sidebar || self.page == Page::Settings, window, cx))
                     .child(
                         div()
                             .relative()
@@ -164,10 +177,24 @@ impl Render for Workspace {
                             }),
                     ),
             )
+            // A row's card, over the thread beside the list (`side_card`).
+            .when(sidebar, |d| d.children(self.render_card(window, cx)))
             .when_some(self.palette.clone(), |d, p| d.child(p))
             // A share of the dialog for this frame.
             .when_some(self.side.as_ref().map(|(s, _)| s.clone()), |d, s| {
                 d.child(s)
+            })
+            // A share of the subagent's thread for this frame.
+            .when_some(self.cli_agent.as_ref().map(|(a, _)| a.clone()), |d, a| {
+                d.child(a)
+            })
+            // A share of the fresh start's dialog for this frame.
+            .when_some(self.fresh.as_ref().map(|(f, _)| f.clone()), |d, f| {
+                d.child(f)
+            })
+            // A share of the export's dialog for this frame.
+            .when_some(self.export.as_ref().map(|(e, _)| e.clone()), |d, e| {
+                d.child(e)
             })
             // A share of the import's dialog for this frame.
             .when_some(self.import_pick.as_ref().map(|(p, _)| p.clone()), |d, p| {
@@ -188,23 +215,18 @@ impl Render for Workspace {
 const PAIRING_LINGERS: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Workspace {
-    /// Whether the code shows now: the phone's page asks for one, or the foot's row shows it live
-    /// in a window the user looks at.
+    /// Whether the code shows now: the phone's page asks for one.
     fn pairing_shown(&self, cx: &App) -> bool {
         // Hidden while a1pa works behind it: no one sees a code, none lives.
         if crate::background::away() {
             return false;
         }
-        // A capture's window is never activated: it stands for one the user looks at.
-        let looked_at = self.window_active || crate::screen::capture();
-        let page = self.page == Page::Phone && self.phone.read(cx).wants_code();
-        page || (looked_at && self.phone_foot(cx).row == Some(true))
+        self.page == Page::Phone && self.phone.read(cx).wants_code()
     }
 
-    /// The pairing's token lives as long as its page shows, or the foot's phone row in a window
-    /// shown and active, and `PAIRING_LINGERS` after: called wherever these change (a page, a
-    /// conversation chosen, a rename, the list folded, the window's activation, the phones), never
-    /// from a frame (`render` changes nothing). The engine only spawns: nothing waits here.
+    /// The pairing's token lives as long as its page shows, and `PAIRING_LINGERS` after: called
+    /// wherever that changes (a page, the phones), never from a frame (`render` changes nothing).
+    /// The engine only spawns: nothing waits here.
     pub(super) fn follow_pairing(&mut self, cx: &mut Context<Self>) {
         let shown = self.pairing_shown(cx);
         if shown {

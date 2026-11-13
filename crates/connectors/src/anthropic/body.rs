@@ -182,6 +182,21 @@ mod tests {
             json!({"type": "adaptive", "display": "summarized"})
         );
         assert!(body.get("tools").is_none());
+        // Kept an hour: every mark asks for it, nothing added where none was.
+        let mut long = body.clone();
+        super::super::kept_an_hour(&mut long);
+        let hour = json!({"type": "ephemeral", "ttl": "1h"});
+        assert_eq!(long["system"][0]["cache_control"], hour);
+        assert_eq!(long["cache_control"], hour);
+        assert_eq!(long["messages"][0]["content"][2]["cache_control"], hour);
+        assert!(
+            long["messages"][0]["content"][1]
+                .get("cache_control")
+                .is_none()
+        );
+        let mut bare = json!({"messages": []});
+        super::super::kept_an_hour(&mut bare);
+        assert_eq!(bare, json!({"messages": []}));
     }
 
     #[test]

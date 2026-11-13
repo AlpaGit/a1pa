@@ -4,7 +4,9 @@
 //! (Plan, Supervised, Accept edits, Auto, Full access, from the most supervised to the freest),
 //! each with a sentence, the one in force checked, then back to the settings' once one was
 //! picked. A click opens the menu, never steps to the next mode. The menu takes the focus while
-//! it is open (arrows, Enter, Escape; `MODE_KEYS` opens it) and gives it back.
+//! it is open (arrows, Enter, Escape; `MODE_KEYS` opens it) and gives it back. The same menu,
+//! opened from the plan's line (`plan`), lists the other modes the plan may run in: a row runs
+//! it there.
 
 use std::time::{Duration, Instant};
 
@@ -31,6 +33,10 @@ pub const MODE_KEYS: &str = "secondary-shift-o";
 /// A click on the button right after a click outside closed the menu does not open it again.
 const REOPEN_AFTER: Duration = Duration::from_millis(300);
 
+/// How much faster the mode's button shrinks than the model's in a tight composer: the model's
+/// name is cut last.
+const MODE_SHRINK: f32 = 20.;
+
 /// The mode menu's state.
 #[derive(Default)]
 pub(super) struct ModeMenu {
@@ -48,6 +54,8 @@ struct Open {
     scroll: ScrollHandle,
     /// Whether the scroll has reached the mode in force since the menu opened.
     revealed: bool,
+    /// Opened from the plan's line: its rows run the plan in their mode.
+    run: bool,
 }
 
 /// A row of the menu.
@@ -84,8 +92,34 @@ impl Composer {
         model.modes_apply(id).then(|| model.mode_of(id))
     }
 
+    /// The modes a plan of the conversation shown may run in besides its own, the most
+    /// supervised first (never Plan).
+    pub(super) fn plan_modes(&self, cx: &App) -> Vec<Mode> {
+        let model = self.model.read(cx);
+        let Some(id) = self.draft_of.as_deref() else {
+            return Vec::new();
+        };
+        let runs_in = model.plan_runs_in(id);
+        let mut modes = model.modes_offered(id);
+        modes.retain(|m| *m != Mode::Plan && *m != runs_in);
+        modes
+    }
+
+    /// Whether the menu is open from the plan's line.
+    pub(super) fn plan_menu_open(&self) -> bool {
+        self.mode_menu.open.as_ref().is_some_and(|o| o.run)
+    }
+
+    /// The plan's other modes: the menu opens, or closes.
+    pub fn toggle_plan_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_mode_menu(true, window, cx);
+    }
+
     /// The menu's rows for the conversation shown.
     fn mode_choices(&self, cx: &App) -> Vec<Choice> {
+        if self.plan_menu_open() {
+            return self.plan_modes(cx).into_iter().map(Choice::Mode).collect();
+        }
         let model = self.model.read(cx);
         let Some(id) = self.draft_of.as_deref() else {
             return Vec::new();
@@ -100,7 +134,8 @@ impl Composer {
     /// The mode's button, beside the model's: only where the mode has an effect.
     pub(super) fn render_mode_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (mode, _) = self.agent_mode(cx)?;
-        let open = self.mode_menu.open.is_some();
+        // Open from the plan's line, it is not this button's.
+        let open = self.mode_menu.open.as_ref().is_some_and(|o| !o.run);
         let button = Button::new("mode-picker", s::mode_label(mode))
             .ghost()
             .small()
@@ -111,11 +146,25 @@ impl Composer {
             true => button,
             false => button.tooltip(s::agent_mode()).shortcut(MODE_KEYS),
         };
-        Some(button.into_any_element())
+        // In a tight composer, it gives way before the model's button, whose name says more.
+        let gives_way = div()
+            .flex()
+            .min_w_0()
+            .map(|mut d| {
+                d.style().flex_shrink = Some(MODE_SHRINK);
+                d
+            })
+            .child(button);
+        Some(gives_way.into_any_element())
     }
 
     /// The button and its keys: the menu opens, or closes.
     pub fn toggle_mode_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_mode_menu(false, window, cx);
+    }
+
+    /// The menu opens (`run`: from the plan's line), or closes.
+    fn open_mode_menu(&mut self, run: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .mode_menu
             .closed_at
@@ -124,9 +173,13 @@ impl Composer {
         {
             return;
         }
-        if self.mode_menu.open.is_some() {
+        // Open from the other button: it closes, and this one opens at once.
+        if let Some(same) = self.mode_menu.open.as_ref().map(|o| o.run == run) {
             self.close_mode_menu(window, cx);
-            return;
+            if same {
+                return;
+            }
+            self.mode_menu.closed_at = None;
         }
         let Some((mode, _)) = self.agent_mode(cx) else {
             return;
@@ -138,18 +191,25 @@ impl Composer {
         let restore = window.focused(cx);
         let focus = cx.focus_handle();
         window.focus(&focus);
-        let sel = self
-            .mode_choices(cx)
-            .iter()
-            .position(|c| *c == Choice::Mode(mode))
-            .unwrap_or(0);
         self.mode_menu.open = Some(Open {
             focus,
-            sel,
+            sel: 0,
             restore,
             scroll: ScrollHandle::new(),
             revealed: false,
+            run,
         });
+        let sel = match run {
+            true => 0,
+            false => self
+                .mode_choices(cx)
+                .iter()
+                .position(|c| *c == Choice::Mode(mode))
+                .unwrap_or(0),
+        };
+        if let Some(open) = self.mode_menu.open.as_mut() {
+            open.sel = sel;
+        }
         cx.notify();
     }
 
@@ -166,6 +226,15 @@ impl Composer {
     }
 
     fn choose_mode(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        if self.plan_menu_open() {
+            self.close_mode_menu(window, cx);
+            if let Choice::Mode(mode) = choice {
+                self.act(cx, |m, cx| m.run_plan(Some(mode), cx));
+                // The line goes, its chevron with it: the focus goes back to the field.
+                self.focus(window, cx);
+            }
+            return;
+        }
         let mode = match choice {
             Choice::Mode(m) => Some(m),
             Choice::Settings => None,
@@ -210,7 +279,15 @@ impl Composer {
             }
             window.request_animation_frame();
         }
-        let Some((mode, _)) = self.agent_mode(cx) else {
+        // From the plan's line, it goes with the line (the plan run here or elsewhere, a message
+        // sent, an edit begun).
+        let plan_gone = self.plan_menu_open()
+            && (self.editing.is_some()
+                || self
+                    .draft_of
+                    .as_deref()
+                    .is_none_or(|id| !self.model.read(cx).plan_offered(id)));
+        let Some((mode, _)) = self.agent_mode(cx).filter(|_| !plan_gone) else {
             cx.defer_in(window, |this, window, cx| this.close_mode_menu(window, cx));
             return None;
         };
@@ -221,6 +298,7 @@ impl Composer {
         // Copied: the theme's colors, read while `cx` is lent to the rows' listeners.
         let theme = cx.theme().clone();
         let default = self.model.read(cx).engine.config().default_mode;
+        let run = self.plan_menu_open();
         let list = self.mode_choices(cx);
         let review = self
             .draft_of
@@ -234,7 +312,10 @@ impl Composer {
                 .pb(space::S1)
                 .text_scale(TextSize::Xs)
                 .text_color(theme.text_faint)
-                .child(s::agent_mode()),
+                .child(match run {
+                    true => alpaa_engine::plus::plan_run_other(),
+                    false => s::agent_mode(),
+                }),
         );
         // The rows scroll when the window is too low for them all (never over the title bar).
         let mut rows = div()
@@ -251,7 +332,7 @@ impl Composer {
                 Choice::Mode(m) => (
                     s::mode_label(m).to_string(),
                     Some(s::mode_body(m)),
-                    m == mode,
+                    m == mode && !run,
                 ),
                 Choice::Settings => (
                     s::mode_as_settings().replace("{mode}", s::mode_label(default)),

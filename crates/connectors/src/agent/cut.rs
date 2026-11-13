@@ -93,11 +93,30 @@ pub(crate) fn dry(step: &Step, held: &Option<String>) -> bool {
 }
 
 /// The cut output as it goes back: a thought cut before its signature came is left out (the
-/// API refuses a thought it cannot check); the rest goes as it was written.
+/// API refuses a thought it cannot check), and so is a call of a tool the API runs itself (its
+/// web search) whose result the cut left out (refused without it); the rest goes as it was
+/// written.
 pub(crate) fn sent_back(out: Vec<Value>) -> Vec<Value> {
+    // Allocated: the ids of the API's own calls that have their result, copied out before the
+    // output moves (a few short ids, on a cut step only).
+    let answered: Vec<String> = out
+        .iter()
+        .filter(|b| {
+            b["type"]
+                .as_str()
+                .is_some_and(|t| t.ends_with("_tool_result"))
+        })
+        .filter_map(|b| b["tool_use_id"].as_str().map(str::to_string))
+        .collect();
     out.into_iter()
         .filter(|b| {
             b["type"] != "thinking" || b["signature"].as_str().is_some_and(|s| !s.is_empty())
+        })
+        .filter(|b| {
+            b["type"] != "server_tool_use"
+                || b["id"]
+                    .as_str()
+                    .is_some_and(|id| answered.iter().any(|a| a == id))
         })
         .collect()
 }

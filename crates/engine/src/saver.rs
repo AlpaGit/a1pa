@@ -48,6 +48,8 @@ struct Pending {
     files: HashMap<PathBuf, Entry>,
     /// A task is writing, or about to: it takes what comes meanwhile.
     running: bool,
+    /// Nothing more is written (`close`): what comes, or fails, from then on is dropped.
+    closed: bool,
 }
 
 pub(crate) struct Saver {
@@ -144,6 +146,9 @@ impl Saver {
         };
         let start = {
             let mut p = self.pending.lock();
+            if p.closed {
+                return;
+            }
             // Changes not written yet all stand on the oldest base.
             if let (Some(old), Some((base, _))) = (p.files.get_mut(&path), entry.shared.as_mut())
                 && let Some((old_base, _)) = old.shared.take()
@@ -154,7 +159,8 @@ impl Saver {
             !std::mem::replace(&mut p.running, true)
         };
         if start {
-            let me = self.clone();
+            // Shared with the task that writes, which outlives this call.
+            let me = Arc::clone(self);
             rt.spawn(async move { me.run().await });
         }
     }
@@ -164,7 +170,8 @@ impl Saver {
             // What comes in the next moment joins this batch: a message changes its
             // conversation's meta several times at once, and is written once.
             tokio::time::sleep(GATHER).await;
-            let me = self.clone();
+            // Shared with the blocking task that writes, which outlives this borrow.
+            let me = Arc::clone(&self);
             let failed = tokio::task::spawn_blocking(move || me.drain())
                 .await
                 .unwrap_or(true);
@@ -297,6 +304,24 @@ impl Saver {
         self.drain();
     }
 
+    /// Writes what is pending now, on the caller's thread, after any batch on its way, then
+    /// nothing more: what comes later, or fails now, is dropped (a test's engine let go,
+    /// `Inner::let_go`). Closed under the queue's lock: a write queued meanwhile is either in
+    /// this last batch or refused.
+    pub fn close(&self) {
+        let _writing = self.writing.lock();
+        let batch = {
+            let mut p = self.pending.lock();
+            p.closed = true;
+            std::mem::take(&mut p.files)
+        };
+        for (path, entry) in batch {
+            if let Err(e) = self.write(&path, &entry) {
+                tracing::debug!("writing {} at the close: {e}", path.display());
+            }
+        }
+    }
+
     /// No write of this process lands while the guard lives: a file read under it is never
     /// older than what this process knows it wrote (`Inner::reread_meta`).
     pub fn hold(&self) -> parking_lot::MutexGuard<'_, ()> {
@@ -304,8 +329,10 @@ impl Saver {
     }
 }
 
-/// `bytes` as `path`'s content: written beside it, then moved in place. The name beside it is
-/// this process's own: another process writing the same file never moves a half-written copy.
+/// `bytes` as `path`'s content: written beside it, then moved in place; the copy beside goes when
+/// either fails. The name beside it is this process's own: another process writing the same file
+/// never moves a half-written copy. Nothing is flushed to the disk itself here: the few writes a
+/// machine that stops must find do it after (`sync`).
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -313,8 +340,11 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.new", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(tmp, path)
+    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Set by tests: `sync` returns at once. What it guards against (a machine that stops) can't
@@ -322,7 +352,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 static NO_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Tests only: this process's writes skip the flush to the disk itself (`sync`), the
-/// memories' journals and the search index too.
+/// memories' journals and the search index too, and the process is a test's (`tested`).
 #[doc(hidden)]
 pub fn tests_without_disk_flush() {
     NO_SYNC.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -349,7 +379,16 @@ pub(crate) fn sync(path: &Path) -> std::io::Result<()> {
 
 /// Whether this process's writes are flushed to the disk itself: never in a test.
 pub(crate) fn flushes() -> bool {
-    !(cfg!(test) || NO_SYNC.load(std::sync::atomic::Ordering::Relaxed))
+    !tested()
+}
+
+/// Whether this process runs tests: the engine's own, or those that set
+/// `tests_without_disk_flush` (the integration tests, the terminal's dictation); never a1pa
+/// itself. A test's search index closes at once, on the caller's thread (`Search::close`), its
+/// setup steps end sooner (`copies::setup`), and a dictation of its own ends its tasks when
+/// dropped (`Dictation`): its temporary folder goes whole, and a stalled step never holds it.
+pub(crate) fn tested() -> bool {
+    cfg!(test) || NO_SYNC.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Keeps an unreadable file aside (`<name>.bad`, else `<name>.bad.2`…) before anything is
@@ -398,11 +437,25 @@ mod tests {
         }
         let start = std::time::Instant::now();
         while std::fs::read_to_string(&path).ok().as_deref() != Some("99") {
-            assert!(start.elapsed() < Duration::from_secs(5), "never written");
+            assert!(start.elapsed() < Duration::from_secs(20), "never written");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         saver.flush();
         assert!(!saver.pending.lock().running || saver.pending.lock().files.is_empty());
+    }
+
+    /// Closed, what waited is on disk at once, and what comes after never is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closed_saver_writes_what_waited_then_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.json"), dir.path().join("b.json"));
+        let saver = Saver::new(Handle::current());
+        saver.put(a.clone(), b"a".to_vec());
+        saver.close();
+        assert_eq!(std::fs::read(&a).unwrap(), b"a");
+        saver.put(b.clone(), b"b".to_vec());
+        saver.flush();
+        assert!(!b.exists());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! A process and everything it started, ended at once (Windows): what `taskkill /T /F` does,
 //! without starting a program for it (taskkill took from 650 to 800 ms here, and a stop must
-//! be at once).
+//! be at once). What shows a window is left running, with all it started (`spare`).
 
 use std::ffi::c_void;
 
@@ -58,13 +58,14 @@ unsafe extern "system" {
 }
 
 /// A process opened to be ended: while its handle is open, its id names no other process.
-struct Opened {
+pub(super) struct Opened {
     handle: Handle,
-    created: u64,
+    /// When it started, as the system counts process start times.
+    pub(super) created: u64,
 }
 
 impl Opened {
-    fn open(pid: u32) -> Option<Opened> {
+    pub(super) fn open(pid: u32) -> Option<Opened> {
         // SAFETY: a plain call; a process gone or out of reach gives a null handle.
         let handle = unsafe { OpenProcess(ACCESS, 0, pid) };
         if handle.is_null() {
@@ -82,9 +83,14 @@ impl Opened {
         (ok != 0).then_some(opened)
     }
 
-    fn end(&self) {
+    pub(super) fn end(&self) {
         // SAFETY: `handle` is live and was opened with PROCESS_TERMINATE.
         unsafe { TerminateProcess(self.handle, 1) };
+    }
+
+    /// Its handle, live while `self` is.
+    pub(super) fn handle(&self) -> std::os::windows::io::RawHandle {
+        self.handle
     }
 }
 
@@ -104,34 +110,63 @@ fn now() -> u64 {
 }
 
 /// Every process now running, with its parent's id. A list the system does not give: none.
-fn processes() -> Vec<(u32, u32)> {
+pub(super) fn processes() -> Vec<(u32, u32)> {
+    // The pairs, a few hundred: each pass walks them for every process it ends.
+    let mut all = Vec::with_capacity(512);
+    each(|e| all.push((e.pid, e.parent)));
+    all
+}
+
+/// Every process now running among `pids`, with its parent's id and its program's name
+/// (`node.exe`): what the user is shown of a conversation's processes (`machine`).
+pub(super) fn named(pids: &[u32]) -> Vec<(u32, u32, String)> {
+    // A handful, those asked for.
+    let mut found = Vec::with_capacity(pids.len());
+    each(|e| {
+        if pids.contains(&e.pid) {
+            let end = e.exe.iter().position(|&c| c == 0).unwrap_or(e.exe.len());
+            // Allocated: the name the user reads, once a look.
+            found.push((e.pid, e.parent, String::from_utf16_lossy(&e.exe[..end])));
+        }
+    });
+    found
+}
+
+/// Calls `f` with each process now running, as the system lists them. None listed: never.
+fn each(mut f: impl FnMut(&Entry)) {
     // SAFETY: a plain call; its handle is checked, then closed below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(SNAP_PROCESSES, 0) };
     if snapshot.is_null() || snapshot as isize == INVALID {
-        return Vec::new();
+        return;
     }
     // SAFETY: an all-zero PROCESSENTRY32W is a valid value (integers and an array of them).
     let mut entry: Entry = unsafe { std::mem::zeroed() };
     entry.size = size_of::<Entry>() as u32;
-    // The pairs, a few hundred: each pass walks them for every process it ends.
-    let mut all = Vec::with_capacity(512);
     // SAFETY: `snapshot` is live and `entry` is a PROCESSENTRY32W of ours, its size set.
     let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
     while more {
-        all.push((entry.pid, entry.parent));
+        f(&entry);
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
     }
     // SAFETY: `snapshot` is live and closed only here.
     unsafe { CloseHandle(snapshot) };
-    all
 }
 
-/// Ends `root` and every process it started, theirs too. A process is taken as a child only if
-/// it started after its parent did and before the list was read: an id a dead process left may
-/// name a process since, even between the list and its opening. `root` first, so it starts
-/// nothing more; another look catches what the tree started meanwhile.
-pub(super) fn kill(root: u32) {
+/// Ends `root` and every process it started, theirs too, but a process that shows a window and
+/// all it started (`spare`); `root` itself too when `spare_root` (a process a stopped command
+/// left, never one a1pa started: a CLI is always ended). A process is taken as a child only if it
+/// started after its parent did and before the list was read: an id a dead process left may name
+/// a process since, even between the list and its opening. `root` first, so it starts nothing
+/// more; another look catches what the tree started meanwhile.
+pub(super) fn kill(root: u32, spare_root: bool) {
+    let mut windowed = super::spare::windowed();
+    if !spare_root {
+        windowed.remove(&root);
+    }
+    if windowed.contains(&root) {
+        return;
+    }
     let Some(first) = Opened::open(root) else {
         return;
     };
@@ -153,7 +188,8 @@ pub(super) fn kill(root: u32) {
                 let Some(child) = Opened::open(pid) else {
                     continue;
                 };
-                if child.created < born || child.created > listed {
+                // A window's process is left, and with it all it started: never walked.
+                if child.created < born || child.created > listed || windowed.contains(&pid) {
                     continue;
                 }
                 child.end();

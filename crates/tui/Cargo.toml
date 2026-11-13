@@ -29,6 +29,8 @@ unicode-segmentation = "1.12"
 # Already in the workspace: local dates for the list's groups.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tracing = "0.1"
+# Already in the workspace (engine): the command line's answers in JSON (`command_line`).
+serde_json = "1"
 
 # The exe's icon on Windows (build.rs), as the window's: embed-resource, already in the tree as
 # GPUI's build dependency (crates/app/Cargo.toml). Built only on a Windows host.
@@ -36,5 +38,6 @@ tracing = "0.1"
 embed-resource = "3.0"
 
 [dev-dependencies]
-serde_json = "1"
-tempfile = "3"
+# The tests' folders, named for their process and swept once it ends (AGENTS.md §9):
+# `tempfile::tempdir()` and `TempDir` as before, under a1pa's rule (crates/testdir).
+tempfile = { package = "testdir", path = "../testdir" }

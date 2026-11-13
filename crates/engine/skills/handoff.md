@@ -8,10 +8,11 @@ description: Use when the user asks to hand the current task to another chat or 
 Hand the task to a new chat with `start_chat`, then end your turn: never wait for it and never poll it. Its report
 comes back to you as a message when its turn ends.
 
-1. Choose where it runs. Read `list_models` first: it ends with the presets the user saved, each with when to use it.
-   If the user named a connector, a model or a preset, take it; else, a preset whose note fits this work, passing its
-   connector, model, effort and mode to `start_chat`; else leave them out, and it runs as you do. Tell the user in one
-   line when the one they named is not there, or its connector is signed out, and run on the closest one offered.
+1. Choose where it runs. Read `list_models` first: it starts with the ready-made agents and ends with the presets the
+   user saved, each with when to use it, and says how to start a chat as one. If the user named a connector, a model,
+   an agent or a preset, take it; else, a preset whose note fits this work; else the ready-made worker; else leave
+   them out, and it runs as you do. Tell the user in one line when the one they named is not there, or its connector
+   is signed out, and run on the closest one offered.
 2. Write a complete brief: the new chat knows nothing of this conversation. Use these sections, in this order, each
    one short and concrete:
    - Task: what to do, in one or two sentences, with the intent of the user's request kept. If the user asked only to

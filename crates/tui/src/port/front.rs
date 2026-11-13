@@ -12,7 +12,7 @@ use alpaa_engine::conversations::{Attachment, Meta};
 use alpaa_engine::host::Front;
 use alpaa_engine::palette::Signature;
 
-use super::{Msg, Port, Side};
+use super::{Fresh, Msg, Port, Side};
 
 pub struct FrontPort {
     pub front: Arc<Front>,
@@ -42,11 +42,16 @@ impl Port for FrontPort {
     fn send(&self, id: &str, text: String, files: Vec<Attachment>) {
         self.front.send(id.to_string(), text, files);
     }
+    fn send_answer(&self, id: &str, text: String, files: Vec<Attachment>, cards: Vec<String>) {
+        // Owned: the command travels to the host.
+        self.front.send_answer(id.to_string(), text, files, cards);
+    }
     fn send_now(&self, id: &str, text: String, files: Vec<Attachment>) {
         self.front.send_now(id.to_string(), text, files);
     }
-    fn run_plan(&self, id: &str) {
-        self.front.run_plan(id.to_string());
+    fn run_plan(&self, id: &str, words: &str, mode: Option<alpaa_core::Mode>) {
+        // Owned: the command travels to the host.
+        self.front.run_plan(id.to_string(), words.to_string(), mode);
     }
     fn join(&self, id: &str, clips: Vec<Clip>) {
         self.keep_clips(id, clips);
@@ -62,6 +67,12 @@ impl Port for FrontPort {
     }
     fn forge_item(&self, id: &str, folder: std::path::PathBuf, number: u64) {
         self.forge_item_of(id, folder, number);
+    }
+    fn look_unfinished(&self, id: &str) {
+        self.front.look_unfinished(id.to_string());
+    }
+    fn open_at(&self, target: std::path::PathBuf, line: u32, key: Option<std::path::PathBuf>) {
+        self.open_at_of(target, line, key);
     }
     fn add_folder(&self, id: &str, folder: std::path::PathBuf) {
         self.front.add_folder(id.to_string(), folder);
@@ -137,6 +148,23 @@ impl Port for FrontPort {
     fn save_preset(&self, id: Option<&str>) {
         self.front.save_preset(id.map(str::to_string));
     }
+    fn edit_preset(&self, name: &str, new_name: String, when: String) {
+        // Owned: the command carries it to the host.
+        self.front.edit_preset(name.to_string(), new_name, when);
+    }
+    fn remove_preset(&self, name: &str) -> Option<(usize, alpaa_engine::presets::Preset)> {
+        // Owned: the command carries it to the host.
+        self.front.remove_preset(name.to_string()).flatten()
+    }
+    fn put_preset(&self, at: usize, preset: alpaa_engine::presets::Preset) {
+        self.front.put_preset(at, preset);
+    }
+    fn set_ready_agent(
+        &self,
+        changed: alpaa_engine::ready::Changed,
+    ) -> Option<alpaa_engine::ready::Changed> {
+        self.front.set_ready_agent(changed).flatten()
+    }
     fn edit_instance(&self, id: &str, edit: alpaa_engine::instance::InstanceEdit) {
         self.front.edit_instance(id.to_string(), edit);
     }
@@ -188,6 +216,23 @@ impl Port for FrontPort {
     fn auto_answers(&self) -> bool {
         self.front.settings().auto_answers()
     }
+    fn tidy_copies(&self) -> bool {
+        self.front.settings().tidy_copies()
+    }
+    fn set_tidy_copies(&self, on: bool) {
+        self.front
+            .apply_setting(alpaa_engine::setting_list::Change::TidyCopies(on));
+    }
+    fn data(&self) -> &std::path::Path {
+        self.front.data()
+    }
+    fn long_cache(&self) -> bool {
+        self.front.settings().long_cache()
+    }
+    fn set_long_cache(&self, on: bool) {
+        self.front
+            .apply_setting(alpaa_engine::setting_list::Change::LongCache(on));
+    }
     fn default_mode(&self) -> Mode {
         self.front.settings().default_mode
     }
@@ -211,6 +256,14 @@ impl Port for FrontPort {
         // Owned: the command travels to the host.
         self.front.set_review(id.to_string(), on);
     }
+    fn set_web(&self, id: &str, on: Option<bool>) {
+        // Owned: the command travels to the host.
+        self.front.set_web(id.to_string(), on);
+    }
+    fn set_unreleased(&self, id: &str, on: bool) {
+        // Owned: the command travels to the host.
+        self.front.set_unreleased(id.to_string(), on);
+    }
     fn look(&self) -> crate::look::Look {
         let s = self.front.settings();
         (s.theme, s.tui.theme, s.custom_theme())
@@ -229,6 +282,9 @@ impl Port for FrontPort {
     }
     fn tui_inline(&self) -> bool {
         self.front.settings().tui.inline
+    }
+    fn notifications(&self) -> bool {
+        self.front.settings().notifications()
     }
     fn set_tui_inline(&self, on: bool) {
         self.front
@@ -279,6 +335,26 @@ impl Port for FrontPort {
             let _ = tx.send(Msg::Used { id, used });
         });
     }
+    fn cli_agents(&self, id: &str) {
+        // Shared with the thread that asks, off the screen's, and the sender of its answer.
+        // Owned: the command travels to the host, and the id comes back with the answer.
+        let (front, tx, id) = (Arc::clone(&self.front), self.tx.clone(), id.to_string());
+        std::thread::spawn(move || {
+            // Copied: the id goes to the host and comes back with what it read.
+            let rows = front.cli_agents(id.clone());
+            let _ = tx.send(Msg::CliAgents { id, rows });
+        });
+    }
+    fn cli_agent(&self, id: &str, call: &str) {
+        // Shared and owned: as above, the call with them.
+        let (front, tx) = (Arc::clone(&self.front), self.tx.clone());
+        let (id, call) = (id.to_string(), call.to_string());
+        std::thread::spawn(move || {
+            // Copied: the ids go to the host and come back with what it read.
+            let thread = front.cli_agent(id.clone(), call.clone()).flatten();
+            let _ = tx.send(Msg::CliAgent { id, call, thread });
+        });
+    }
     fn put_wake(&self, id: &str, at: usize, wake: alpaa_engine::wake::Wake) {
         self.front.put_wake(id.to_string(), at, wake);
     }
@@ -316,6 +392,12 @@ impl Port for FrontPort {
         self.front
             .worklist_run(list.to_string(), on, from.map(str::to_string));
     }
+    fn write_export(&self, path: std::path::PathBuf, text: String) {
+        self.export_written(path, text, false);
+    }
+    fn save_conversation(&self, path: std::path::PathBuf, text: String) {
+        self.export_written(path, text, true);
+    }
     fn goal_restore(&self, id: &str, goal: Option<alpaa_engine::goal::Goal>) {
         self.front.goal_restore(id.to_string(), goal);
     }
@@ -331,6 +413,10 @@ impl Port for FrontPort {
     fn set_project(&self, key: &std::path::Path, state: alpaa_engine::projects::ProjectState) {
         // Owned: the command carries it to the host.
         self.front.set_project(key.to_path_buf(), state);
+    }
+    fn set_project_dev(&self, key: &std::path::Path, dev: bool) {
+        // Owned: the command carries it to the host.
+        self.front.set_project_dev(key.to_path_buf(), dev);
     }
     fn put_away_days(&self) -> u32 {
         self.front.settings().put_away_days()
@@ -353,6 +439,15 @@ impl Port for FrontPort {
             hidden_models: s.hidden_models,
             // The presets head the picker and the palette.
             presets: s.presets,
+            // The palette's "Image model" entries follow it.
+            image_order: s.image_order,
+            // The settings' line of the commit messages' model, and its palette's entries.
+            commit_model: s.commit_model,
+            // What the ready-made agents take for a new conversation (`ready::for_new`): what the
+            // user changed of them, and what a new conversation starts on.
+            agents: s.agents,
+            default_pick: s.default_pick,
+            connectors: s.connectors,
             ..alpaa_engine::config::Config::default()
         }
     }
@@ -377,7 +472,7 @@ impl Port for FrontPort {
         self.clis_found();
     }
     fn worked_in(&self) {
-        self.worked_read();
+        self.front.look_for_worked();
     }
     fn add_account(&self, kind: ConnectorKind) {
         // Named in the terminal's language, as the window names it in its own.
@@ -406,6 +501,18 @@ impl Port for FrontPort {
         self.front
             .apply_setting(alpaa_engine::setting_list::Change::AutoSwitch(on));
     }
+    fn set_image_order(&self, order: Vec<String>) {
+        self.front.set_image_order(order);
+    }
+    fn set_commit_model(&self, pick: Option<Pick>) {
+        self.front.set_commit_model(pick);
+    }
+    fn language(&self) -> alpaa_engine::lang::LanguageChoice {
+        self.front.settings().language
+    }
+    fn apply_setting(&self, change: alpaa_engine::setting_list::Change) {
+        self.front.apply_setting(change);
+    }
     fn switch_change(&self, change: alpaa_engine::setting_list::SwitchChange) {
         self.front.switch_change(change);
     }
@@ -419,6 +526,87 @@ impl Port for FrontPort {
         // Owned: the command travels to the host.
         self.front.set_skill(name.to_string(), mode);
     }
+    fn read_mcp(&self, id: Option<&str>, n: u64) {
+        self.mcp_read(id, n);
+    }
+    fn read_scripts(&self, id: &str, n: u64) {
+        // Shared with the thread that asks, off the screen's, and the sender of its answer.
+        // Owned: the command travels to the host, and the id comes back with the answer.
+        let (front, tx, id) = (Arc::clone(&self.front), self.tx.clone(), id.to_string());
+        std::thread::spawn(move || {
+            // Copied: the id goes to the host and comes back with what it read.
+            let listed = front.scripts(id.clone());
+            let _ = tx.send(Msg::Scripts { n, id, listed });
+        });
+    }
+    fn start_script(&self, id: &str, name: &str) {
+        // Shared with the thread that asks, off the screen's (the host waits for the start),
+        // and the sender of why it did not. Owned: the command travels to the host.
+        let (front, tx) = (Arc::clone(&self.front), self.tx.clone());
+        let (id, name) = (id.to_string(), name.to_string());
+        std::thread::spawn(move || {
+            if let Some(Err(why)) = front.start_script(id, name) {
+                let line = alpaa_engine::scripts::said::unoffered(&why);
+                let _ = tx.send(Msg::ScriptRefused(line));
+            }
+        });
+    }
+    fn stop_script(&self, id: &str, name: &str) {
+        // Owned: the command travels to the host.
+        self.front.stop_script(id.to_string(), name.to_string());
+    }
+    fn script_output(&self, id: &str, name: &str, seen: u64) {
+        // Shared with the thread that asks, off the screen's, and the sender of its answer.
+        // Owned: the command travels to the host, and the ids come back with the answer.
+        let (front, tx) = (Arc::clone(&self.front), self.tx.clone());
+        let (id, name) = (id.to_string(), name.to_string());
+        std::thread::spawn(move || {
+            // Copied: the ids go to the host and come back with what it read.
+            let out = front
+                .script_output(id.clone(), name.clone(), seen)
+                .flatten();
+            let _ = tx.send(Msg::ScriptOutput { id, name, out });
+        });
+    }
+    fn recall(&self, query: &str, n: u64) {
+        self.recall_for(query, n);
+    }
+    fn keep_cleared(&self, text: String) {
+        self.front.keep_cleared(text);
+    }
+    fn sent_in(&self, id: &str, query: &str, n: u64) {
+        self.sent_in_for(id, query, n);
+    }
+    fn sent_text(&self, id: &str, first: u64, n: u64) {
+        self.sent_text_for(id, first, n);
+    }
+    fn files_in(&self, id: &str, query: &str) {
+        self.files_in_for(id, query);
+    }
+    fn machine(&self) {
+        self.machine_for();
+    }
+    fn end_processes(&self, id: &str) {
+        // Owned: the command travels to the host.
+        self.front.end_processes(id.to_string());
+    }
+    fn read_load(&self) {
+        self.read_load_for();
+    }
+    fn file_picked(&self, id: &str, path: &str, lines: Option<(u32, u32)>, join: bool) {
+        self.file_picked_for(id, path, lines, join);
+    }
+    fn branch(&self, id: &str, at: u64, text: String) {
+        self.branch_for(id, at, text);
+    }
+    fn export(&self, id: &str, format: alpaa_engine::export::Format, steps: bool, save: bool) {
+        self.export_for(id, format, steps, save);
+    }
+    fn set_mcp_off(&self, id: Option<&str>, name: &str, off: bool) {
+        // Owned: the command travels to the host.
+        self.front
+            .set_mcp_off(id.map(str::to_string), name.to_string(), off);
+    }
     fn use_reset(&self, connector: &str) {
         // Owned: the command travels to the host.
         self.front.use_reset(connector.to_string());
@@ -429,8 +617,20 @@ impl Port for FrontPort {
     fn optimize(&self, id: &str, pick: Option<Pick>) {
         self.optimize_on(id, pick);
     }
+    fn work_in_copy(&self, id: &str, from: alpaa_engine::copies::CopyFrom) {
+        self.copy_of(id, from);
+    }
+    fn prepare_copy(&self, id: &str) {
+        self.copy_prepared(id);
+    }
     fn optimize_undo(&self, id: &str) {
         self.optimize_put_back(id);
+    }
+    fn add_tool_rules(&self, rules: Vec<alpaa_engine::tool_rules::ToolRule>) {
+        self.rules_added(rules);
+    }
+    fn tool_rules_undo(&self, added: Vec<alpaa_engine::tool_rules::add::Added>) {
+        self.rules_taken_back(added);
     }
     fn analytics(&self, from: i32, to: i32, rank: alpaa_engine::timing::Rank) {
         self.analytics_of(from, to, rank);
@@ -493,6 +693,24 @@ impl Port for FrontPort {
     fn untidy(&self, id: &str, ids: Vec<String>) {
         // Owned: the command travels to the host.
         self.front.untidy(id.to_string(), ids);
+    }
+    fn fresh(&self, id: &str, act: Fresh) {
+        // Owned: the command travels to the host.
+        let id = id.to_string();
+        match act {
+            Fresh::Brief => self.front.fresh_brief(id),
+            Fresh::Stop => self.front.fresh_stop(id),
+            Fresh::Start(brief) => {
+                // Shared with the thread that asks, off the screen's, and the sender of its
+                // answer.
+                let (front, tx) = (Arc::clone(&self.front), self.tx.clone());
+                std::thread::spawn(move || {
+                    // Copied: the id goes to the host and comes back with what it made.
+                    let made = front.fresh_start(id.clone(), brief).flatten().map(|m| m.id);
+                    let _ = tx.send(Msg::Fresh { from: id, made });
+                });
+            }
+        }
     }
     fn side(&self, id: &str, act: Side) {
         // Owned: the command travels to the host.

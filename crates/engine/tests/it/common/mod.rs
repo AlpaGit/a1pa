@@ -21,8 +21,42 @@ pub struct Call {
     pub n: usize,
     pub ask: Ask,
     pub events: UnboundedSender<Event>,
-    pub inbox: UnboundedReceiver<Say>,
+    pub inbox: Inbox,
     pub stop: CancellationToken,
+}
+
+/// The messages handed to a call while it runs. What its script never takes goes back to the
+/// engine with the call's end (`End::left`), as a real connector gives it back: the engine sends
+/// it again with the next call, never counts it answered.
+pub struct Inbox(Arc<Mutex<UnboundedReceiver<Say>>>);
+
+impl Inbox {
+    pub async fn recv(&mut self) -> Option<Say> {
+        std::future::poll_fn(|cx| self.0.lock().poll_recv(cx)).await
+    }
+
+    pub fn try_recv(&mut self) -> Result<Say, tokio::sync::mpsc::error::TryRecvError> {
+        self.0.lock().try_recv()
+    }
+
+    /// The call takes no message: the engine keeps them for the next call.
+    pub fn close(&self) {
+        self.0.lock().close();
+    }
+}
+
+/// `script`'s end, with what it left in `inbox` given back.
+async fn giving_back(
+    script: BoxFuture<'static, End>,
+    inbox: Arc<Mutex<UnboundedReceiver<Say>>>,
+) -> End {
+    let mut end = script.await;
+    let mut rx = inbox.lock();
+    rx.close();
+    while let Ok(say) = rx.try_recv() {
+        end.left.push(say);
+    }
+    end
 }
 
 pub type Script = Box<dyn Fn(Call) -> BoxFuture<'static, End> + Send + Sync>;
@@ -141,20 +175,22 @@ impl Provider for Fake {
                     n,
                     ask,
                     events,
-                    inbox,
+                    inbox: Inbox(Arc::new(Mutex::new(inbox))),
                     stop,
                 }),
                 None => async { End::ok("a short summary line") }.boxed(),
             };
         }
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        (self.turns)(Call {
+        let inbox = Arc::new(Mutex::new(inbox));
+        let script = (self.turns)(Call {
             n,
             ask,
             events,
-            inbox,
+            inbox: Inbox(Arc::clone(&inbox)),
             stop,
-        })
+        });
+        giving_back(script, inbox).boxed()
     }
 }
 
@@ -243,17 +279,20 @@ pub fn start(
         .iter()
         .map(|(id, f)| (id.to_string(), f.clone()))
         .collect();
-    let factory: alpaa_engine::Factory = Arc::new(move |c: &ConnectorConfig, _: &Paths| {
-        map.iter()
-            .find(|(id, _)| *id == c.id)
-            .map(|(_, f)| f.clone() as Arc<dyn Provider>)
-    });
+    let factory: alpaa_engine::Factory =
+        Arc::new(move |c: &ConnectorConfig, _: &alpaa_engine::Build| {
+            map.iter()
+                .find(|(id, _)| *id == c.id)
+                .map(|(_, f)| f.clone() as Arc<dyn Provider>)
+        });
     // Never the machine's home: nothing of the user's is scanned or imported.
     alpaa_engine::import::tests_home(&Paths::in_dir(dir).data, None);
     // No machine stops in a test: a flush to the disk itself only costs time.
     alpaa_engine::tests_without_disk_flush();
     // No test waits for real: a card takes a message as soon as it shows.
     alpaa_engine::tests_without_card_guard();
+    // A test's folder sits in the system's temporary folder: git looks in it alone.
+    alpaa_engine::unfinished::tests_with_own_repos_only();
     Engine::start_on(
         tokio::runtime::Handle::current(),
         Options {

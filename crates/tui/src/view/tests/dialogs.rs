@@ -72,8 +72,8 @@ fn the_palette_offers_actions_conversations_and_messages() {
             let mut a = app();
             a.input(ctrl('k'));
             // Tall enough for every action and the conversations after them.
-            let (lines, _) = draw(&mut a, 120, 60);
-            show(&format!("{l:?} 120x60 palette"), &lines);
+            let (lines, _) = draw(&mut a, 120, 64);
+            show(&format!("{l:?} 120x64 palette"), &lines);
             assert!(has(&lines, title));
             assert!(has(&lines, "Actions"));
             let row = row_of(&lines, action).expect("an action");

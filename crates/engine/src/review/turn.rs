@@ -56,30 +56,106 @@ impl Turn {
 
 /// The turn of `mem`'s messages from `from` to `end` (`turn_of`). A turn resumed after a restart
 /// opens on a1pa's note: the turn it goes on with is read from where that one began.
-pub(super) fn read_turn(
+pub(crate) fn read_turn(
     mem: &alpaa_memory::Memory,
     from: u64,
     end: u64,
     reviewer: impl Fn(&str) -> bool,
 ) -> Option<Turn> {
+    let from = opener(mem, from);
+    turn_of(messages(mem, from, end)?, reviewer)
+}
+
+/// The findings the turn of `mem`'s messages from `from` to `end` addressed: for each report of
+/// a1pa's reviewer it read past message `after` (the last one counted), wherever it came in the
+/// turn, the findings it counted once a file change after it went through (a change whose result
+/// never came counts: nothing refused it). With where the last report whose findings it counted
+/// lies (None: none counted): a turn asked again (a reconnection) reads it again without counting
+/// it twice, and one that addressed nothing yet still can. Reads a report's first page, which
+/// counts its findings; a call's text only after a report with findings; a result's first page
+/// only for a change.
+pub(crate) fn addressed(
+    mem: &alpaa_memory::Memory,
+    from: u64,
+    end: u64,
+    after: Option<u64>,
+) -> (u64, Option<u64>) {
+    let mut at = opener(mem, from);
+    let (mut total, mut pending, mut latest, mut last) = (0, 0, None, None);
+    // Whether each call waiting for its result changes files (results answer the oldest first);
+    // a call made before any report with findings is never read.
+    let mut calls: std::collections::VecDeque<bool> = std::collections::VecDeque::new();
+    while at < end {
+        let Some(r) = mem.message(at) else {
+            break;
+        };
+        let mut page = at;
+        while mem.message(page).is_some_and(|m| m.more) && page + 1 < end {
+            page += 1;
+        }
+        match r.kind {
+            Kind::Work if after.is_none_or(|a| at > a) => {
+                // Allocated: a report's first page, its head, once.
+                let head = mem.say(at, at + 1).0;
+                if let Some(rep) = said::read(Kind::Work, &head)
+                    && rep.said == Said::Reviewed
+                {
+                    latest = Some(at);
+                    pending += rep.findings.unwrap_or(0) as u64;
+                }
+            }
+            Kind::Tool => {
+                let change = pending > 0
+                    // Allocated: the call whole, once, only while findings wait.
+                    && matches!(act(&mem.say(at, page + 1).0), Act::Change(f) if !f.is_empty());
+                calls.push_back(change);
+            }
+            // Allocated: a result's first page, which says whether it went through.
+            Kind::Echo
+                if calls.pop_front() == Some(true)
+                    && crate::changes::went_through(&mem.say(at, at + 1).0) =>
+            {
+                total += std::mem::take(&mut pending);
+                last = latest;
+            }
+            _ => {}
+        }
+        at = page + 1;
+    }
+    // A change cut before its result (a stop, a restart) was not refused.
+    if pending > 0 && calls.contains(&true) {
+        total += pending;
+        last = latest;
+    }
+    (total, last)
+}
+
+/// Where the turn whose messages start at `from` began: a turn resumed after a restart opens on
+/// a1pa's note, and goes on with the turn that opened before it.
+pub(crate) fn opener(mem: &alpaa_memory::Memory, from: u64) -> u64 {
     let mut from = from;
     while mem
         .message(from)
         .is_some_and(|r| crate::resume::is_note(r.kind, &mem.say(from, from + 1).0))
     {
         let floor = from.saturating_sub(BACK);
-        let opener = (floor..from).rev().find(|&i| {
+        let began = (floor..from).rev().find(|&i| {
             mem.message(i).is_some_and(|r| {
                 !r.more
                     && matches!(r.kind, Kind::User | Kind::Work)
                     && (i == 0 || mem.message(i - 1).is_none_or(|p| !p.more))
             })
         });
-        match opener {
+        match began {
             Some(at) => from = at,
             None => break,
         }
     }
+    from
+}
+
+/// `mem`'s messages from `from` to `end`, each whole (its kind, its pages joined).
+fn messages(mem: &alpaa_memory::Memory, from: u64, end: u64) -> Option<Vec<(Kind, String)>> {
     // Allocated: each message whole, its pages joined (kind and text), a few per turn, read
     // once when the turn ends.
     let mut messages: Vec<(Kind, String)> = Vec::new();
@@ -93,7 +169,7 @@ pub(super) fn read_turn(
         messages.push((first.kind, mem.say(at, last + 1).0));
         at = last + 1;
     }
-    turn_of(messages, reviewer)
+    Some(messages)
 }
 
 /// The turn `messages` make (each whole, in order): None for the turn that answers a review,
@@ -109,6 +185,11 @@ pub(crate) fn turn_of(
     {
         return None;
     }
+    Some(build(messages))
+}
+
+/// The turn `messages` make, whatever opened it.
+fn build(messages: Vec<(Kind, String)>) -> Turn {
     let mut turn = Turn::default();
     for (kind, text) in messages {
         match kind {
@@ -132,7 +213,7 @@ pub(crate) fn turn_of(
             _ => {}
         }
     }
-    Some(turn)
+    turn
 }
 
 /// The reviewer's instruction (English, as every prompt): what the turn was asked, the changes

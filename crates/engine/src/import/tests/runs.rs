@@ -98,7 +98,7 @@ fn open(dir: &Path) -> (Store, Option<alpaa_memory::store::Saved>) {
         match Store::open(dir) {
             Ok((s, saved, _)) => return (s, saved),
             Err(e) => {
-                assert!(start.elapsed() < Duration::from_secs(10), "{e}");
+                assert!(start.elapsed() < Duration::from_secs(20), "{e}");
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
@@ -485,7 +485,7 @@ async fn an_import_asked_before_a_crash_goes_on_at_the_next_start() {
         if kept.contains(r#""queue":[]"#) {
             break;
         }
-        assert!(start_at.elapsed() < Duration::from_secs(10), "{kept}");
+        assert!(start_at.elapsed() < Duration::from_secs(20), "{kept}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     engine.shutdown();

@@ -19,6 +19,7 @@ fn job(id: &str, kind: JobKind, what: &str, now: i64) -> Job {
         kind,
         what: what.into(),
         since: now - 12 * 60_000,
+        agent: None,
     }
 }
 

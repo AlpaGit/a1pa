@@ -20,7 +20,7 @@ use crate::commit_msg::Failure;
 use crate::{Engine, EngineEvent, Inner};
 
 pub use ask::Sides;
-pub(crate) use ask::aside;
+pub(crate) use ask::{History, aside};
 pub use store::Aside;
 
 /// How many clearings of one side chat can be undone (the notice offers them 5 s).
@@ -256,6 +256,8 @@ impl Engine {
                     &id,
                     crate::conversations::Out::text(brought.message()),
                     None,
+                    Vec::new(),
+                    // A gesture's message: it answers no card (docs/CONNECTORS.md §6.3).
                     Vec::new(),
                 );
             }

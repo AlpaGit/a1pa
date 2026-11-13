@@ -51,6 +51,8 @@ pub(super) enum Hub {
     Leave(u64),
     /// Tells every client the folder goes to a window, then lets them go.
     HandOver,
+    /// Tells every client the user quit the host, then lets them go (one takes its place).
+    QuitByUser,
     /// Lets every client go: the host quits (one of them takes its place).
     Close,
 }
@@ -220,23 +222,32 @@ pub(super) fn run(rx: Receiver<Hub>, engine: &Engine) {
                 });
                 // The list, then the connectors, right after the welcome: a client takes both
                 // before it counts as linked (`Front`). Git Bash as it stands, for the agents'
-                // shell in its settings; the list's projects, for its layout.
+                // shell in its settings; the list's projects, for its layout; the folders a CLI
+                // worked in, for its empty state and its recent folders; the projects' scripts
+                // as they run.
                 let list = Out::List(list.iter().map(wire::listed).collect());
                 let connectors = EngineEvent::Connectors(unkeyed_views(engine.connectors()));
                 let git_bash = EngineEvent::GitBash(engine.git_bash());
                 let projects = EngineEvent::Projects(engine.projects());
+                let worked = EngineEvent::Worked(engine.worked());
                 let schedules = EngineEvent::Schedules(engine.schedules());
                 let worklists = EngineEvent::Worklists(engine.worklists());
+                let scripts = EngineEvent::Scripts(engine.script_runs());
+                // Each linked folder's TEMP markers, as last found.
+                let unfinished = engine.unfinished().into_iter().map(EngineEvent::Unfinished);
                 // Last, the end of what streams now: a client tells from there which turn ended
                 // while its link was down.
                 let mut lines = welcome
                     .into_iter()
                     .chain(wire::line(&list))
                     .chain(
-                        [connectors, git_bash, projects, schedules, worklists]
-                            .into_iter()
-                            .chain(mirror.catch_up())
-                            .filter_map(|ev| wire::line(&Out::Event(ev))),
+                        [
+                            connectors, git_bash, projects, worked, schedules, worklists, scripts,
+                        ]
+                        .into_iter()
+                        .chain(unfinished)
+                        .chain(mirror.catch_up())
+                        .filter_map(|ev| wire::line(&Out::Event(ev))),
                     )
                     .chain(wire::line(&Out::CaughtUp));
                 if lines.all(|l| client.take(&l)) {
@@ -250,6 +261,10 @@ pub(super) fn run(rx: Receiver<Hub>, engine: &Engine) {
             }
             Hub::HandOver => {
                 clients.send(&Out::HandingOver, None);
+                return;
+            }
+            Hub::QuitByUser => {
+                clients.send(&Out::QuitByUser, None);
                 return;
             }
             Hub::Close => return,
@@ -287,6 +302,11 @@ struct Live {
     spreads: crate::context::Last,
     /// What its coding agent runs in the background: one that joins shows it.
     jobs: Vec<alpaa_core::Job>,
+    /// The agent's own list in the turn at work: one that joins shows it.
+    todos: Vec<alpaa_core::Todo>,
+    /// The CLI's own subagents that run: one that joins shows them in the track (their threads
+    /// it reads when it opens one, `cli_agent`).
+    agents: Vec<crate::cli_agents::CliAgent>,
 }
 
 impl Mirror {
@@ -322,8 +342,10 @@ impl Mirror {
                         live.text.clear();
                         live.thinking.clear();
                         // An approval belongs to its call: none waits once the turn is over,
-                        // whether it said so or not (a stop, a takeover).
+                        // whether it said so or not (a stop, a takeover). The agent's list is the
+                        // turn's.
                         live.asks.clear();
+                        live.todos.clear();
                     }
                     TurnState::Running => {
                         live.failure = None;
@@ -359,10 +381,25 @@ impl Mirror {
                 live.jobs = jobs.clone();
                 (id, live)
             }
+            EngineEvent::Todos { id, todos } => {
+                let live = self.0.entry(id.clone()).or_default();
+                // Cloned: kept for one that joins, a few short steps.
+                live.todos = todos.clone();
+                (id, live)
+            }
             EngineEvent::Context { id, spread } => {
                 let live = self.0.entry(id.clone()).or_default();
                 // Cloned: kept for one that joins, a few hundred bytes a kind of call.
                 live.spreads.keep(spread.clone());
+                (id, live)
+            }
+            EngineEvent::CliAgent { id, agent } => {
+                let live = self.0.entry(id.clone()).or_default();
+                live.agents.retain(|a| a.call != agent.call);
+                if agent.ended.is_none() {
+                    // Cloned: kept for one that joins while it runs, a few short strings.
+                    live.agents.push(agent.clone());
+                }
                 (id, live)
             }
             _ => return,
@@ -374,6 +411,8 @@ impl Mirror {
             && live.asks.is_empty()
             && live.spreads.is_empty()
             && live.jobs.is_empty()
+            && live.todos.is_empty()
+            && live.agents.is_empty()
         {
             let id = id.clone();
             self.0.remove(&id);
@@ -426,6 +465,18 @@ impl Mirror {
                     jobs: live.jobs.clone(),
                 });
             }
+            if !live.todos.is_empty() {
+                out.push(EngineEvent::Todos {
+                    id: id.clone(),
+                    // Cloned: the catch-up's own copy, a few short steps.
+                    todos: live.todos.clone(),
+                });
+            }
+            out.extend(live.agents.iter().map(|a| EngineEvent::CliAgent {
+                id: id.clone(),
+                // Cloned: the catch-up's own copy, a few short strings.
+                agent: a.clone(),
+            }));
         }
         out
     }

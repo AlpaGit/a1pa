@@ -307,17 +307,13 @@ async fn the_servers_offer_is_read() {
 #[tokio::test]
 async fn a_turn_streams_and_asks() {
     let (url, seen) = serve(None).await;
-    let dir = std::env::temp_dir().join(format!("a1pa-test-opencode-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let gone = dir.clone();
+    let dir = tempfile::tempdir().unwrap();
     let host = Arc::new(Host {
-        work: Work::new(vec![dir], Mode::Supervised),
+        work: Work::new(vec![dir.path().to_path_buf()], Mode::Supervised),
         asked: Mutex::new(Vec::new()),
     });
     let p = OpenCodeAgent::new(server(&url, None));
     let (end, events) = call(&p, "run bash", Arc::clone(&host)).await;
-    // The run leaves nothing in the system's temporary folder.
-    let _ = std::fs::remove_dir_all(&gone);
     assert!(end.ok, "{}", end.text);
     assert_eq!(end.text, "Done.");
     assert_eq!(host.asked.lock().unwrap().len(), 1);

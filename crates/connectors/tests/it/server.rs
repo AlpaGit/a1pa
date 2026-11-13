@@ -87,7 +87,9 @@ async fn a_chat_server_streams_thoughts_a_reply_and_its_usage() {
             input: 100,
             cache_read: 900,
             cache_write: 0,
-            output: 5
+            output: 5,
+            web_searches: 0,
+            cache_write_long: 0,
         }]
     );
     let got = &server.requests()[0];

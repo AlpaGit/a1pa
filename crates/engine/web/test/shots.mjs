@@ -72,11 +72,80 @@ async function run(theme, [w, h]) {
     await b.eval(`(() => { const s = document.querySelector('#overlay.open .sheet .rank-head'); s.scrollIntoView({ block: "center" }); })()`);
     await sleep(300);
     await b.shot(`usage-build-${tag}`);
+    // a1pa's reviews of the period, at the end of the sheet.
+    await b.eval(`(() => { const p = [...document.querySelectorAll('#overlay.open .sheet .usage-period')].pop(); p.scrollIntoView({ block: "end" }); })()`);
+    await sleep(300);
+    await b.shot(`usage-reviews-${tag}`);
     // "Use a reset": the sheet closes, a countdown with Undo; undone, nothing is spent.
     await b.click(`[...document.querySelectorAll('.usage-resets button')][0]`);
     await b.until(`!!document.querySelector('#toast .toast-action')`);
     await b.shot(`usage-reset-${tag}`);
     await b.click(`document.querySelector('#toast .toast-action')`);
+    await sleep(400);
+  }
+
+  // The ready-made agents in the same sheet: a row each; one opened, its lines; its models.
+  if (want("ready")) {
+    // Before the PC says what they run on: Automatic alone, never a model guessed.
+    await mock({ stallready: 1 });
+    await b.click(`document.querySelector('.icon-btn[aria-label="Usage"]')`);
+    await b.until(`!!document.querySelector('#overlay.open .sheet .usage-block .picker')`);
+    await b.eval(`document.querySelector('#overlay.open .usage-block .picker').scrollIntoView({ block: "center" })`);
+    await sleep(300);
+    await b.shot(`ready-waiting-${tag}`);
+    await b.click(`document.querySelector('#overlay.open .usage-block .picker .picker-row')`);
+    await b.until(`!!document.querySelector('#overlay.open .sheet .ready-note')`);
+    await sleep(300);
+    await b.shot(`ready-waiting-agent-${tag}`);
+    await b.eval(`history.back()`);
+    await sleep(400);
+    await mock({ stallready: 0 });
+    await b.click(`document.querySelector('.icon-btn[aria-label="Usage"]')`);
+    await b.until(`!!document.querySelector('#overlay.open .sheet .usage-block .picker')`);
+    await b.eval(`document.querySelector('#overlay.open .usage-block .picker').scrollIntoView({ block: "center" })`);
+    await sleep(300);
+    await b.shot(`ready-${tag}`);
+    await b.click(`document.querySelector('#overlay.open .usage-block .picker .picker-row')`);
+    await b.until(`!!document.querySelector('#overlay.open .sheet .ready-note')`);
+    await sleep(300);
+    await b.shot(`ready-agent-${tag}`);
+    await b.click(`document.querySelector('#overlay.open .sheet .picker .picker-row')`);
+    await b.until(`document.querySelectorAll('#overlay.open .sheet .picker-group').length > 1`);
+    await sleep(300);
+    await b.shot(`ready-models-${tag}`);
+    // A model chosen: the agent's sheet again, its model fixed and "Back to default" under it.
+    await b.click(`[...document.querySelectorAll('#overlay.open .sheet .picker-row')][2]`);
+    await b.until(`!!document.querySelector('#overlay.open .sheet .goal-acts')`);
+    await sleep(300);
+    await b.shot(`ready-changed-${tag}`);
+    // Its modes: the four that bound it, then the conversation's; the one in force taken again.
+    await b.click(`[...document.querySelectorAll('#overlay.open .sheet .picker-row')][2]`);
+    await b.until(`!document.querySelector('#overlay.open .sheet .goal-acts')`);
+    await sleep(300);
+    await b.shot(`ready-modes-${tag}`);
+    await b.click(`document.querySelector('#overlay.open .sheet .picker-row.on')`);
+    await b.until(`!!document.querySelector('#overlay.open .sheet .goal-acts')`);
+    await b.click(`document.querySelector('#overlay.open .sheet .goal-acts button')`);
+    await b.until(`!!document.querySelector('#toast .toast-action')`);
+    await b.shot(`ready-back-${tag}`);
+    await b.click(`document.querySelector('#toast .toast-action')`);
+    await sleep(400);
+    // No connector can run them: each row says so, and an agent's effort line stays in place.
+    await mock({ noready: 1 });
+    await b.eval(`history.back()`);
+    await sleep(400);
+    await b.click(`document.querySelector('.icon-btn[aria-label="Usage"]')`);
+    await b.until(`!!document.querySelector('#overlay.open .sheet .usage-block .picker')`);
+    await b.eval(`document.querySelector('#overlay.open .usage-block .picker').scrollIntoView({ block: "center" })`);
+    await sleep(500);
+    await b.shot(`ready-none-${tag}`);
+    // The Planner, on Automatic: nothing to run it on.
+    await b.click(`document.querySelectorAll('#overlay.open .usage-block .picker .picker-row')[1]`);
+    await b.until(`!!document.querySelector('#overlay.open .sheet .ready-note')`);
+    await sleep(300);
+    await b.shot(`ready-none-agent-${tag}`);
+    await mock({ noready: 0 });
+    await b.eval(`history.back()`);
     await sleep(400);
   }
 
@@ -171,6 +240,40 @@ async function run(theme, [w, h]) {
     await b.eval(back);
     await sleep(300);
   }
+  // A turn that started subagents of Codex: the track's line, its sheet (after the children,
+  // none here), one's thread read only.
+  if (want("agents")) {
+    await b.click(row("Parseur et fichiers vides"));
+    await b.until(`!!document.querySelector('.track-line:not([hidden])')`);
+    await sleep(300);
+    await b.shot(`agents-line-${tag}`);
+    await b.click(`document.querySelector('.track-line')`);
+    await sleep(600);
+    await b.shot(`agents-sheet-${tag}`);
+    await b.click(`document.querySelector('.track-row .action-row')`);
+    await b.until(`!!document.querySelector('.agent-thread .agent-task')`);
+    await sleep(400);
+    await b.shot(`agents-thread-${tag}`);
+    await b.eval(back);
+    await sleep(300);
+    await b.eval(back);
+    await sleep(300);
+  }
+  // Started fresh with the key points: the note in the page's words, the link to the original,
+  // then the original's link to its continuation.
+  if (want("fresh")) {
+    await b.click(row("Icônes, la suite"));
+    await b.until(`!!document.querySelector('.lineage-line:not([hidden])')`);
+    await sleep(300);
+    await b.shot(`fresh-${tag}`);
+    await b.click(`[...document.querySelectorAll('.lineage-line:not([hidden])')][0]`);
+    await sleep(400);
+    await b.shot(`fresh-old-${tag}`);
+    await b.eval(back);
+    await sleep(300);
+    await b.eval(back);
+    await sleep(300);
+  }
   await b.click(row("Plan de migration"));
   await b.until(`document.querySelectorAll('.msg.agent .md').length >= 2`);
   if (want("thread")) await b.shot(`thread-${tag}`);
@@ -212,6 +315,35 @@ async function run(theme, [w, h]) {
     await b.eval(clear);
   }
 
+  // `@` in a conversation tied to a folder: its files over the conversations, then one picked
+  // with a range, joined as a text file.
+  if (want("mention-files")) {
+    const clear = `(() => { const f = document.querySelector('.field-input'); f.focus(); f.value = ""; f.dispatchEvent(new Event("input", { bubbles: true })); })()`;
+    // A conversation tied to the shop's folder, then back to the one the next steps show.
+    await b.eval(back);
+    await sleep(300);
+    await b.click(row("Revue avant la mise en production"));
+    await b.until(`!!document.querySelector('.field-input')`);
+    await sleep(300);
+    await b.eval(clear);
+    await b.type("Regarde @cart");
+    await b.until(`[...document.querySelectorAll('.slash-row')].some((n) => n.textContent.includes("cart.ts"))`);
+    await sleep(300);
+    await b.shot(`mention-files-${tag}`);
+    await b.type("#12-40");
+    await sleep(300);
+    await b.click(`[...document.querySelectorAll('.slash-row')].find((n) => n.textContent.includes("cart.ts"))`);
+    await b.until(`document.querySelectorAll('.files .file').length >= 1`);
+    await sleep(300);
+    await b.shot(`mention-files-joined-${tag}`);
+    await b.eval(`[...document.querySelectorAll('.files .file .icon-btn')].forEach((n) => n.click())`);
+    await b.eval(clear);
+    await b.eval(back);
+    await sleep(300);
+    await b.click(row("Plan de migration"));
+    await b.until(`document.querySelectorAll('.msg.agent .md').length >= 2`);
+  }
+
   // An image pasted, and a file picked: their chips above the field.
   if (want("files")) {
     await b.eval(`(() => {
@@ -245,6 +377,24 @@ async function run(theme, [w, h]) {
   await b.click(`document.querySelector('.chip')`);
   await b.until(`!!document.querySelector('#overlay.open .sheet .panel')`);
   if (want("panel")) await b.shot(`panel-${tag}`);
+  // A model that searches its memory on its own from some effort only: the panel says from
+  // which, under the slider; then back to the conversation's model.
+  if (want("panel-recall")) {
+    await b.click(`document.querySelector('#overlay.open .panel-model')`);
+    await b.until(`[...document.querySelectorAll('#overlay.open .picker-row')].some((n) => n.textContent.includes("GPT-6 Luna"))`);
+    await b.click(`[...document.querySelectorAll('#overlay.open .picker-row')].find((n) => n.textContent.includes("GPT-6 Luna"))`);
+    await sleep(400);
+    await b.click(`document.querySelector('.chip')`);
+    await b.until(`!!document.querySelector('#overlay.open .panel-recall')`);
+    await sleep(300);
+    await b.shot(`panel-recall-${tag}`);
+    await b.click(`document.querySelector('#overlay.open .panel-model')`);
+    await b.until(`[...document.querySelectorAll('#overlay.open .picker-row')].some((n) => n.textContent.includes("Opus 5.5"))`);
+    await b.click(`[...document.querySelectorAll('#overlay.open .picker-row')].find((n) => n.textContent.includes("Opus 5.5"))`);
+    await sleep(400);
+    await b.click(`document.querySelector('.chip')`);
+    await b.until(`!!document.querySelector('#overlay.open .sheet .panel')`);
+  }
   // Where the context goes, from the panel's last line: the turn's, then a compaction's.
   if (want("context")) {
     await b.click(`document.querySelector('.panel-context')`);
@@ -278,6 +428,32 @@ async function run(theme, [w, h]) {
     await b.shot(`profile-list-${tag}`);
     await b.eval(back);
     await sleep(300);
+    await b.eval(back);
+    await sleep(300);
+  }
+
+  // "Work in a copy": the folder sheet of a conversation with nothing said yet, the copy made with
+  // its setup's failing step under the composer; a pull request from a fork, its setup held.
+  if (want("copy")) {
+    await b.click(row("Nouvelle page produit"));
+    await b.until(`!!document.querySelector('.composer-row .icon-btn')`);
+    await b.click(`document.querySelector('.composer-row .icon-btn')`);
+    await b.until(`!!document.querySelector('#overlay.open .sheet .actions')`);
+    await b.click(`[...document.querySelectorAll('#overlay .action-row')].find((n) => n.querySelector('.picker-about'))`);
+    await sleep(300);
+    await b.shot(`copy-folders-${tag}`);
+    await b.click(`[...document.querySelectorAll('#overlay .action-row')].find((n) => n.textContent.includes("Travailler dans une copie"))`);
+    await sleep(150);
+    await b.shot(`copy-making-${tag}`);
+    await b.until(`(document.querySelector('.status-text') || {}).textContent.includes("sortie 1")`);
+    await sleep(200);
+    await b.shot(`copy-failed-${tag}`);
+    await b.eval(back);
+    await sleep(300);
+    await b.click(row("Revue de la PR 7"));
+    await b.until(`!!document.querySelector('.status-action')`);
+    await sleep(300);
+    await b.shot(`copy-held-${tag}`);
     await b.eval(back);
     await sleep(300);
   }
@@ -334,9 +510,66 @@ async function run(theme, [w, h]) {
     await sleep(300);
   }
 
+  // The project's scripts from the "+" menu: each with where it stands, the failed one's output
+  // open under it.
+  if (want("scripts")) {
+    await b.click(row("Refactor du module"));
+    await b.until(`!!document.querySelector('.composer-row .icon-btn')`);
+    await b.click(`document.querySelector('.composer-row .icon-btn')`);
+    await b.until(`!!document.querySelector('#overlay.open .sheet .actions')`);
+    await b.click(`[...document.querySelectorAll('#overlay .action-row')].find((n) => n.textContent.includes("Scripts"))`);
+    await b.until(`!!document.querySelector('#overlay.open .sheet .script-row')`);
+    await sleep(300);
+    await b.shot(`scripts-${tag}`);
+    await b.click(`document.querySelector('#overlay .script-row')`);
+    await b.until(`!!document.querySelector('#overlay .script-output:not(.faint)')`);
+    await sleep(300);
+    await b.shot(`scripts-output-${tag}`);
+    await b.eval(back);
+    await sleep(300);
+    await b.eval(back);
+    await sleep(300);
+  }
+
+  // An image a1pa had made, under its steps (`image_gen`).
+  if (want("image-made")) {
+    await b.click(row("Logo du site"));
+    await b.until(`!!document.querySelector('.made img')`);
+    await sleep(600);
+    await b.shot(`image-made-${tag}`);
+    await b.eval(back);
+    await sleep(300);
+  }
+  // A command that failed, and one at work over the composer (`bang`, `jobs.js`).
+  if (want("shell-states")) {
+    await b.click(row("Publier le site"));
+    await b.until(`!!document.querySelector('.thread-screen .report')`);
+    await sleep(400);
+    await b.shot(`shell-states-${tag}`);
+    await b.eval(back);
+    await sleep(300);
+  }
+
   await b.click(row("Nettoyage des branches"));
   await b.until(`!!document.querySelector('.card.approval')`);
   if (want("approval")) await b.shot(`approval-${tag}`);
+  // A command the user ran with `!`: one quiet line, its output under it.
+  if (want("shell")) {
+    await b.eval(`(() => { const r = [...document.querySelectorAll('.thread-screen .report')].find((n) => n.textContent.includes("git branch")); r && r.scrollIntoView({ block: "center" }); })()`);
+    await sleep(300);
+    await b.shot(`shell-${tag}`);
+    await b.eval(`document.querySelector('.card.approval').scrollIntoView({ block: "end" })`);
+    await sleep(200);
+  }
+  // Words typed while the card waits, past the focus guard: the main button answers by them.
+  if (want("approval-typed")) {
+    await sleep(1600);
+    await b.eval(`document.querySelector('.field-input').focus()`);
+    await b.type("Non, garde la branche main");
+    await sleep(300);
+    await b.shot(`approval-typed-${tag}`);
+    await b.eval(`(() => { const f = document.querySelector('.field-input'); f.value = ""; f.dispatchEvent(new Event("input", { bubbles: true })); })()`);
+  }
   await b.eval(back);
   await sleep(300);
 
@@ -354,6 +587,57 @@ async function run(theme, [w, h]) {
     await b.click(row("Mise à jour des dépendances"));
     await b.until(`document.querySelectorAll('.quiet').length >= 3`);
     await b.shot(`resumed-${tag}`);
+    await b.eval(back);
+    await sleep(300);
+  }
+
+  // What is in production, from the folder sheet: the feature marked, its reminder under the
+  // composer; the project in development, its reminder and the sheet without the feature's row.
+  // Everything is set back as it was after.
+  if (want("cutover")) {
+    const folders = async () => {
+      await b.click(`document.querySelector('.composer-row .icon-btn')`);
+      await b.until(`!!document.querySelector('#overlay.open .sheet .actions')`);
+      await b.click(`[...document.querySelectorAll('#overlay .action-row')].find((n) => n.querySelector('.picker-about'))`);
+      await sleep(300);
+      await b.eval(`(() => { const r = [...document.querySelectorAll('#overlay .action-row')].pop(); r.scrollIntoView({ block: "end" }); })()`);
+      await sleep(200);
+    };
+    const tap = (words) => b.click(`[...document.querySelectorAll('#overlay .action-row')].find((n) => n.textContent.trim() === ${JSON.stringify(words)})`);
+    await b.click(row("Mise à jour des dépendances"));
+    await b.until(`!!document.querySelector('.composer-row .icon-btn')`);
+    await folders();
+    await b.shot(`cutover-folders-${tag}`);
+    await tap("Feature pas encore en production");
+    await b.until(`(document.querySelector('.status-text') || {}).textContent?.includes("hardcutover")`);
+    await sleep(300);
+    await b.shot(`cutover-feature-${tag}`);
+    await folders();
+    await tap("En développement");
+    await sleep(300);
+    await b.shot(`cutover-dev-${tag}`);
+    await folders();
+    await b.shot(`cutover-dev-folders-${tag}`);
+    await tap("En production");
+    await sleep(200);
+    await folders();
+    await tap("Feature pas encore en production");
+    await sleep(200);
+    await b.eval(back);
+    await sleep(300);
+  }
+
+  // The agent's own list in its turn at work, then folded to its step at work.
+  if (want("todos")) {
+    await b.click(row("Tests de la file hors ligne"));
+    await b.until(`!!document.querySelector('.todos-head')`);
+    await sleep(300);
+    await b.shot(`todos-${tag}`);
+    await b.click(`document.querySelector('.todos-head')`);
+    await b.until(`document.querySelectorAll('.todo').length === 1`);
+    await sleep(200);
+    await b.shot(`todos-folded-${tag}`);
+    await b.click(`document.querySelector('.todos-head')`);
     await b.eval(back);
     await sleep(300);
   }

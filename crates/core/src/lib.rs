@@ -9,18 +9,20 @@ mod kind;
 mod part;
 mod question;
 mod repair;
+pub mod todos;
 mod work;
 
 pub use call::{
     Ask, Block, BoxFuture, CacheCaps, Caps, End, Event, FAST, ImageCaps, Img, Native, PDF, Past,
     Pick, Provider, Say, Stop, ToolHost, ToolSpec, ULTRAFAST, Usage,
 };
-pub use jobs::{Job, JobControl, JobKind};
+pub use jobs::{Job, JobControl, JobKind, Subagent};
 pub use kind::Kind;
 pub use part::Part;
 pub use question::{Answer, Choice, Question, Questions};
 pub use repair::repair_input;
-pub use work::{ANSWERED, Approval, Decision, Mode, Need, Work};
+pub use todos::{Todo, TodoState};
+pub use work::{ANSWERED, Approval, CONVERSATION_VAR, Covers, Decision, Mode, Need, Work};
 
 /// The agent's name, as written in every log and summary forever (docs/MEMORY.md §2.3).
 pub const AGENT: &str = "a1pa";

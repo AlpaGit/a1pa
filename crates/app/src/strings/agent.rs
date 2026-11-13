@@ -32,7 +32,6 @@ alpaa_engine::texts! {
     /// Back to what the settings say, the mode they hold now in place of `{mode}`.
     mode_as_settings { fr: "Comme dans les réglages ({mode})", en: "As in settings ({mode})" }
     mode_as_settings_short { fr: "comme dans les réglages", en: "as in settings" }
-    coding_agents { fr: "Agents de code", en: "Coding agents" }
     coding_agents_body {
         fr: "Le mode des conversations liées à un dossier, tant qu'elles n'en choisissent pas un autre : ce que l'agent fait sans te demander.",
         en: "The mode of conversations linked to a folder, until they pick another: what the agent does without asking you.",

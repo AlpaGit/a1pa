@@ -58,7 +58,8 @@ pub(super) async fn call<T: Send + 'static>(
     search: &Arc<Search>,
     f: impl FnOnce(&mut Db) -> db::Result<T> + Send + 'static,
 ) -> Result<T, Fail> {
-    let search = search.clone();
+    // Shared with the blocking task, which outlives the borrow.
+    let search = Arc::clone(search);
     tokio::task::spawn_blocking(move || {
         let mut guard = search.db.lock();
         let db = guard
@@ -77,6 +78,10 @@ pub(super) async fn run(weak: Weak<Inner>, search: Arc<Search>) {
             return;
         }
         if !open(&search).await {
+            // Closed meanwhile: nothing to try again.
+            if search.is_closed() {
+                return;
+            }
             tokio::time::sleep(RETRY).await;
             continue;
         }
@@ -99,7 +104,8 @@ pub(super) async fn run(weak: Weak<Inner>, search: Arc<Search>) {
 
 /// Opens the index if it is not; false if it can't be now.
 async fn open(search: &Arc<Search>) -> bool {
-    let s = search.clone();
+    // Shared with the blocking task, which outlives the borrow.
+    let s = Arc::clone(search);
     tokio::task::spawn_blocking(move || {
         let mut db = s.db.lock();
         if db.is_none() && !s.is_closed() {
@@ -119,7 +125,8 @@ async fn remake(search: &Arc<Search>) {
     search.caught_up.store(false, Ordering::Relaxed);
     search.damaged.store(false, Ordering::Relaxed);
     search.pages.lock().clear();
-    let s = search.clone();
+    // Shared with the blocking task, which outlives the borrow.
+    let s = Arc::clone(search);
     let _ = tokio::task::spawn_blocking(move || {
         let mut db = s.db.lock();
         // Closed first: its files can't go while they are open.

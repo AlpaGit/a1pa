@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 
 use alpaa_core::Kind;
 use alpaa_engine::host::LinkState;
+use alpaa_engine::notify::Moment;
 use alpaa_engine::search::Found;
 use alpaa_engine::{EngineEvent, TurnState};
 
-use super::{App, FRAME, Overlay, PAGE, RETRY, TYPING};
+use super::{App, FRAME, Overlay, RETRY, TYPING};
 use crate::port::{Msg, Port};
 use crate::texts;
 
@@ -26,9 +27,48 @@ impl<P: Port> App<P> {
             // A connector set up meanwhile: nothing to offer any more.
             Msg::Clis(found) if self.wants_clis() => self.found = Some(found),
             Msg::Clis(_) => {}
-            Msg::Worked(folders) => self.worked_in = folders,
+            Msg::Exported { file, error } => {
+                // The work lists' dialog still open: a failed export's path offered again in
+                // its field, as it was typed (the list it was for kept), the reason in the line.
+                if let Some(super::overlay::Overlay::Worklists(d)) = &mut self.overlay
+                    && let Some((list, typed)) = d.exporting.take()
+                    && error.is_some()
+                    && d.field.is_none()
+                {
+                    d.field = Some((
+                        super::Writes::Export,
+                        crate::composer::Composer::with(&typed),
+                    ));
+                    d.target = Some(list);
+                }
+                // Allocated: the line said, once per export.
+                let line = match error {
+                    None => alpaa_engine::worklists::said::exported()
+                        .replace("{file}", &file.display().to_string()),
+                    Some(why) => {
+                        alpaa_engine::worklists::said::export_failed().replace("{why}", &why)
+                    }
+                };
+                self.worklist_line = Some((line, self.now));
+            }
             Msg::Skills(n, skills) if n == self.skills_asked => self.skills = skills,
             Msg::Skills(..) => {}
+            Msg::Mcp(n, servers) if n == self.mcp_asked => self.mcp = Some(servers),
+            Msg::Mcp(..) => {}
+            Msg::Recall(n, found) => self.recall_found(n, found),
+            Msg::SentIn(n, words, found) => self.goto_found(n, words, found),
+            Msg::SentText(n, text) => self.goto_text(n, text),
+            Msg::FilesIn { id, query, offered } => self.files_found(id, query, offered),
+            Msg::Machine(read) => self.machine_came(read),
+            Msg::Load(load) => self.load_came(load),
+            Msg::Branched { from, first, made } => self.branched(from, first, made),
+            Msg::ConversationExport {
+                id,
+                format,
+                save,
+                text,
+            } => self.exported_read(&id, format, save, text),
+            Msg::ConversationSaved { file, error } => self.conversation_saved(&file, error),
             Msg::Joined { id, files, failed } => self.joined(&id, files, failed),
             Msg::Clipboard { id, pasted } => self.clipboard_read(id, pasted),
             Msg::Editor { id, picked } => self.editor_read(id, picked),
@@ -39,16 +79,26 @@ impl<P: Port> App<P> {
             }
             Msg::Tidied { parent, ids } => self.tidied(parent, ids),
             Msg::JobOutput { id, job, out } => self.job_output_came(id, job, out),
+            Msg::Scripts { n, id, listed } => self.scripts_came(n, id, listed),
+            Msg::ScriptOutput { id, name, out } => self.script_output_came(id, name, out),
+            Msg::ScriptRefused(line) => self.said_line = Some(line.into()),
+            Msg::Said(line) => self.said_line = Some(line.into()),
+            Msg::Fresh { from, made } => self.fresh_started(from, made),
             Msg::Used { id, used } => {
                 if let Some(used) = used {
                     self.used = Some((id, used));
                 }
             }
+            Msg::CliAgents { id, rows } => self.cli_agents_came(id, rows),
+            Msg::CliAgent { id, call, thread } => self.cli_agent_came(id, call, thread),
             Msg::Templates(list) => self.slash.templates = list,
             Msg::Analytics(a) => self.analytics_came(*a),
             Msg::Instructions { id, found } => self.instructions_came(id, found),
             Msg::Optimized { id, started } => self.optimized(id, started),
+            Msg::CopyMade { id, line } => self.copy_made(id, line),
             Msg::OptimizeUndone { id, done } => self.optimize_undone(id, done),
+            Msg::RulesAdded(added) => self.rules_added(added),
+            Msg::RulesUndone(undone) => self.rules_undone(undone),
             Msg::Always(written) => self.always_written(written),
             Msg::RoomOpened(room) => self.room_opened(room),
             Msg::Registry(read) => self.registry_came(read),
@@ -68,6 +118,8 @@ impl<P: Port> App<P> {
     fn take(&mut self, ev: EngineEvent) {
         match ev {
             EngineEvent::Conversations(list) => {
+                // A question that waits now, a goal met or blocked: may call the user back.
+                self.listed_moments(&list);
                 // The row the keys move stays on its conversation when the list moves.
                 let held = self.listed_family().map(|f| f.root);
                 self.list = list;
@@ -81,33 +133,34 @@ impl<P: Port> App<P> {
                     .min(rows.len().saturating_sub(1));
                 self.goal_dialog_follows();
                 self.decisions_follow();
+                self.try_start();
             }
             EngineEvent::Projects(projects) => self.projects = projects,
+            EngineEvent::RulesJudged => self.look_instructions(),
+            EngineEvent::Worked(folders) => self.worked_in = folders,
             EngineEvent::Schedules(list) => self.schedules = list,
             EngineEvent::Worklists(lists) => self.worklists = lists,
             // Said in the status line, calmly.
             EngineEvent::WorklistDone { text, .. } => self.worklist_line = Some((text, self.now)),
             EngineEvent::Opened { id, count } => self.opened(&id, count),
-            EngineEvent::Messages { id, from, roots } => {
-                let t = self.threads.entry(id.clone()).or_default();
-                t.loading_older = false;
-                for r in roots {
-                    t.roots.insert(r.i, r);
-                }
-                t.loaded_from = t.loaded_from.min(from);
-                t.rebuild();
-            }
+            EngineEvent::Messages { id, from, roots } => self.take_page(&id, from, roots),
             EngineEvent::Logged { id, roots } => {
                 let t = self.threads.entry(id).or_default();
                 let replies = roots.iter().any(|r| r.kind != Kind::User);
+                // Under a window, past what is loaded: only the count follows.
+                let detached = t.detached();
                 for r in roots {
                     t.count = Some(t.count.unwrap_or(0).max(r.i + 1));
-                    t.roots.insert(r.i, r);
+                    if !detached {
+                        t.roots.insert(r.i, r);
+                    }
                 }
                 if replies {
                     t.clear_stream();
                 }
-                t.rebuild();
+                if !detached {
+                    t.rebuild();
+                }
             }
             EngineEvent::Delta { id, thought, text } => {
                 let t = self.threads.entry(id).or_default();
@@ -132,6 +185,8 @@ impl<P: Port> App<P> {
                 }
                 if idle {
                     t.clear_stream();
+                    // The agent's list is the turn's.
+                    t.todos.clear();
                 }
                 if state == TurnState::Running {
                     t.failure = None;
@@ -139,6 +194,10 @@ impl<P: Port> App<P> {
                 // A turn at work that ends in a conversation not shown: marked in the list.
                 let ended = t.running() && idle;
                 let failed = t.failure.is_some();
+                // How long it ran, from when the engine began it (none known: not long).
+                let ran_ms = t
+                    .began
+                    .map_or(0, |b| chrono::Utc::now().timestamp_millis() - b.at);
                 t.turn = Some(state);
                 t.mark_live();
                 if ended {
@@ -148,6 +207,7 @@ impl<P: Port> App<P> {
                         Some(_) => None,
                     };
                     self.seen.ended(&id, failed, looking);
+                    self.call_back(&id, Moment::Ended { ran_ms }, Instant::now());
                 }
             }
             EngineEvent::Failure { id, failure } => {
@@ -207,9 +267,20 @@ impl<P: Port> App<P> {
                 }
             }
             EngineEvent::Side { id, update } => self.side_update(&id, update),
-            // TEMP: a fresh start's brief, shown in its preview (item 56 of the list of reprises;
-            // waits for: the approved questions the coordinator queued before it).
-            EngineEvent::Brief { .. } => {}
+            EngineEvent::Brief { id, update } => self.brief_update(id, update),
+            EngineEvent::CopyAside { ids, aside } => self.copy_aside(&ids, &aside),
+            EngineEvent::Synced { ids, said } => self.synced(ids, said),
+            EngineEvent::Scripts(runs) => self.script_runs = runs,
+            // Kept per folder, none for a folder that has none (`unfinished`).
+            EngineEvent::Unfinished(marks) => match marks.count() {
+                0 => {
+                    self.unfinished.remove(&marks.folder);
+                }
+                // Owned: the map keeps the folder, the list kept with it.
+                _ => {
+                    self.unfinished.insert(marks.folder.clone(), marks);
+                }
+            },
             EngineEvent::GitBash(state) => self.git_bash = state,
             // This terminal hosts the engine: its own view of the phones; else the host's word,
             // to this front end alone while it holds the pairing.
@@ -229,10 +300,19 @@ impl<P: Port> App<P> {
                 self.threads.entry(id).or_default().spreads.keep(spread);
             }
             EngineEvent::Approval { id, approval } => {
+                // Copied: the approval goes to the list, its id to what was told.
+                let approval_id = approval.id.clone();
                 let list = self.approvals.entry(id.clone()).or_default();
                 if !list.iter().any(|a| a.id == approval.id) {
                     list.push(approval);
                 }
+                // Told once, even when a relink tells it again.
+                if !self.asked_told.contains(&approval_id) {
+                    // Copied: the set keeps the approval's id.
+                    self.asked_told.insert(approval_id);
+                    self.call_back(&id, Moment::Asks, Instant::now());
+                }
+                let list = self.approvals.entry(id.clone()).or_default();
                 if self.current.as_deref() == Some(id.as_str()) && list.len() == 1 {
                     self.choice = 0;
                 }
@@ -240,6 +320,13 @@ impl<P: Port> App<P> {
             EngineEvent::Approved { id, approval, .. } => self.resolved(&id, &approval),
             EngineEvent::Jobs { id, jobs } => {
                 self.threads.entry(id).or_default().jobs = jobs;
+            }
+            EngineEvent::CliAgent { id, agent } => self.cli_agent_row(id, agent),
+            EngineEvent::CliAgentEntry { id, call, n, entry } => {
+                self.cli_agent_entry(id, call, n, entry)
+            }
+            EngineEvent::Todos { id, todos } => {
+                self.threads.entry(id).or_default().todos = todos;
             }
             EngineEvent::RanIn { id, mode } => {
                 let t = self.threads.entry(id).or_default();
@@ -286,6 +373,13 @@ impl<P: Port> App<P> {
             }
             // Another run of the host: it cut what worked, and resumes it or says so.
             LinkState::CaughtUp { same_run: false } => self.seen.forget_away(),
+            LinkState::Hosting | LinkState::Connected if !self.list_told => {
+                // The engine's list from now on: where the launch options asked to open is
+                // looked for in it (a list told while unlinked held only what waited here).
+                self.list_told = true;
+                self.try_start();
+                self.linked(state);
+            }
             LinkState::Hosting | LinkState::Connected => {
                 match state {
                     // Owned: the ids wait for the catch-up, past this borrow (a few at most).
@@ -304,6 +398,8 @@ impl<P: Port> App<P> {
                 // What the former engine asked is void there: its calls stopped. The pairing
                 // held there too: asked again of this one (`follow_pairing`).
                 self.approvals.clear();
+                // A brief the former engine was writing tells no more.
+                self.briefs_relinked();
                 self.pairing_held = false;
                 if let Some(super::overlay::Overlay::Phone(d)) = &mut self.overlay {
                     *d = super::PhoneDialog::default();
@@ -319,9 +415,16 @@ impl<P: Port> App<P> {
                     t.elsewhere = false;
                     // The former engine's held processes went with it; the catch-up tells what runs.
                     t.jobs.clear();
+                    t.todos.clear();
+                    // So did its word on the subagents at work: the catch-up tells those that
+                    // still run, the next opening reads those that ended meanwhile.
+                    t.agents.retain(|a| a.ended.is_some());
+                    t.agents_read = false;
                 }
                 if let Some(id) = self.current.clone() {
                     self.port.open(&id);
+                    // What was asked of the former engine may have been lost with it.
+                    self.ask_again(&id);
                 }
                 self.default_pick = self.port.default_pick();
                 self.note_card(Instant::now());
@@ -342,17 +445,32 @@ impl<P: Port> App<P> {
         if !shown {
             return;
         }
+        self.read_cli_agents(id);
+        let t = self.threads.entry(id.to_string()).or_default();
         if !t.history {
             t.history = true;
-            let mut from = count.saturating_sub(PAGE);
-            if let Some(r) = t.reveal {
-                from = from.min(r.saturating_sub(PAGE / 4));
+            if count == 0 {
+                return;
             }
-            t.loaded_from = from;
-            if count > 0 {
-                self.port.load(id, from, count);
+            // Its last page; to show a message, from a quarter page before it, or a window
+            // around it when it is far from the end (in the scrollback, the message alone).
+            let inline = self.layout.inline();
+            let reveal = t.reveal.filter(|_| !inline);
+            let page = super::window::opening(reveal, count);
+            t.loaded_from = page.from;
+            if page.replaces.is_some() {
+                // In place of what was logged while it was not shown (a turn in the background).
+                t.asked = Some(page);
+                t.scroll = super::Scroll {
+                    follow: false,
+                    ..super::Scroll::default()
+                };
             }
-        } else if count > known {
+            self.port.load(id, page.from, page.to);
+            if inline && let Some(r) = t.reveal {
+                self.load_around(id, r);
+            }
+        } else if count > known && !t.detached() {
             self.port.load(id, known, count);
         }
     }
@@ -399,11 +517,15 @@ impl<P: Port> App<P> {
         self.take_drafts(now);
         self.read_level(now);
         self.tick_jobs(now);
+        self.tick_scripts(now);
+        self.tick_machine(now);
         if let Some(Overlay::Palette(s)) = &mut self.overlay
             && let Some(query) = s.due(now)
         {
             self.port.search(&query);
         }
+        self.recall_tick(now);
+        self.goto_tick(now);
     }
 
     /// When `tick` has something to do next.
@@ -422,10 +544,24 @@ impl<P: Port> App<P> {
         {
             at = at.min(due);
         }
+        if let Some(Overlay::Recall(d)) = &self.overlay
+            && let Some(due) = d.due_at()
+        {
+            at = at.min(due);
+        }
+        if let Some(Overlay::Goto(d)) = &self.overlay
+            && let Some(due) = d.due_at()
+        {
+            at = at.min(due);
+        }
         // An approval's keys about to answer it: the card says so then. So does the card of a
         // phone waiting.
         if let Some(ready) = self.card_ready_at().filter(|&r| r > now) {
             at = at.min(ready);
+        }
+        // A moment that may call the user back, once it settled.
+        if let Some(due) = self.calls_at() {
+            at = at.min(due);
         }
         if let Some(ready) = self.phone_ready_at().filter(|&r| r > now) {
             at = at.min(ready);

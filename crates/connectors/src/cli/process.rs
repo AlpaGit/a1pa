@@ -122,10 +122,11 @@ fn lock(buf: &Mutex<Clip>) -> MutexGuard<'_, Clip> {
 }
 
 /// Waits for a CLI that has said its last: its exit (`EXIT` at most, then it is killed with its
-/// tree), then the end of its error output (`DRAIN` at most: only a child it left behind still
-/// holds it, a dev server it started, which outlives the call and dies with the app, `guard`).
-/// A stop kills it at once. A call that was `answered` needs no error output: it does not wait
-/// for it. The exit code, the errors.
+/// tree, `platform::kill`), then the end of its error output (`DRAIN` at most: only a child it
+/// left behind still holds it, a dev server it started, which outlives the call and dies with the
+/// app, `guard`). A stop ends it at once, with all the call started (`platform::stop`). A call
+/// that was `answered` needs no error output: it does not wait for it. The exit code, the
+/// errors.
 pub(crate) async fn finish(
     child: &mut Child,
     mut errors: Errors,
@@ -137,7 +138,10 @@ pub(crate) async fn finish(
         _ = stop.cancelled() => None,
     };
     let Some(status) = exited else {
-        platform::kill(child).await;
+        match stop.is_cancelled() {
+            true => platform::stop(child).await,
+            false => platform::kill(child).await,
+        }
         return (None, errors.take());
     };
     if !answered && !errors.ended(DRAIN).await {

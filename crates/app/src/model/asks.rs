@@ -16,8 +16,9 @@ use super::{Change, Model};
 /// results stay in the conversation, which says what was decided.
 const KEPT: usize = 200;
 
-/// How long a card shows before a message the user sends answers it, as the engine counts it:
-/// one that came as they typed is not what their Enter meant (AGENTS.md §3, "Focus").
+/// How long a card shows before a message the user sends answers it, as the engine counts it,
+/// and how long without a keystroke it must have shown first: one that came as they typed is
+/// not what their Enter meant (AGENTS.md §3, "Focus").
 pub const MESSAGE_GUARD: Duration = Duration::from_millis(1500);
 
 /// An approval as the thread shows it.
@@ -38,6 +39,9 @@ pub struct Ask {
     pub placed: bool,
     /// When it came: shown long enough (`MESSAGE_GUARD`), a message the user sends answers it.
     pub came: Instant,
+    /// It showed `MESSAGE_GUARD` without a keystroke since it came: a message the user sends
+    /// answers it from then on, typed after a pause as their answer.
+    pub armed: bool,
 }
 
 /// A conversation's approvals, in the order they came.
@@ -72,6 +76,7 @@ impl Asks {
             after: last.map(|(i, _)| i),
             placed: last.is_some_and(|(_, kind)| kind == Some(Kind::Tool)),
             came: Instant::now(),
+            armed: false,
         });
         self.let_go();
     }
@@ -116,16 +121,86 @@ impl Asks {
     }
 
     /// Whether a message the user sends now answers a card (the engine declines it for them,
-    /// docs/CONNECTORS.md §6.3): one waits, shown long enough. Enter then sends rather than queue.
-    pub fn take_message(&self) -> bool {
+    /// docs/CONNECTORS.md §6.3): one waits that showed `MESSAGE_GUARD` without a keystroke since
+    /// it came (the last one at `typed_at`). Enter then sends rather than queue; else the
+    /// message waits in the queue and the card stays.
+    pub fn take_message(&self, typed_at: Option<Instant>) -> bool {
+        let now = Instant::now();
         self.list
             .iter()
-            .any(|a| a.answer.is_none() && a.came.elapsed() >= MESSAGE_GUARD)
+            .any(|a| a.answer.is_none() && (a.armed || quiet(a.came, typed_at, now)))
+    }
+
+    /// The cards a message the user sends now answers (`take_message`), named to the engine
+    /// (`Going::Answer`): a card that came since takes it not.
+    pub fn armed_cards(&self, typed_at: Option<Instant>) -> Vec<String> {
+        let now = Instant::now();
+        self.list
+            .iter()
+            .filter(|a| a.answer.is_none() && (a.armed || quiet(a.came, typed_at, now)))
+            // Copied: the ids travel with the message to the engine (a few short strings).
+            .map(|a| a.approval.id.clone())
+            .collect()
+    }
+
+    /// Whether a card waits that takes no message yet (`take_message`): a message sent now
+    /// leaves it waiting, in the queue.
+    pub fn waits_beside(&self, typed_at: Option<Instant>) -> bool {
+        self.waits() && !self.take_message(typed_at)
+    }
+
+    /// The conversation shows now (opened, its pane made the active one, the window back in
+    /// front): a card that waits and takes no message yet counts its 1.5 s from here, so that
+    /// one the user never saw does not take the first words they type.
+    pub fn shown(&mut self) {
+        let now = Instant::now();
+        for a in self
+            .list
+            .iter_mut()
+            .filter(|a| a.answer.is_none() && !a.armed)
+        {
+            a.came = now;
+        }
+    }
+
+    /// The user typed at `at`, the keystroke before at `before`: a card that showed
+    /// `MESSAGE_GUARD` without a keystroke up to this one takes their message from then on.
+    pub fn typed(&mut self, before: Option<Instant>, at: Instant) {
+        for a in self
+            .list
+            .iter_mut()
+            .filter(|a| a.answer.is_none() && !a.armed)
+        {
+            a.armed = quiet(a.came, before, at);
+        }
+    }
+
+    /// How long until a waiting card takes a message, the user typing no more (`take_message`);
+    /// None when one takes it already, or none waits.
+    pub fn takes_in(&self, typed_at: Option<Instant>) -> Option<Duration> {
+        if self.take_message(typed_at) {
+            return None;
+        }
+        let now = Instant::now();
+        self.list
+            .iter()
+            .filter(|a| a.answer.is_none())
+            .map(|a| {
+                let from = typed_at.map_or(a.came, |t| t.max(a.came));
+                MESSAGE_GUARD.saturating_sub(now.saturating_duration_since(from))
+            })
+            .min()
     }
 
     /// Nothing to show.
     pub fn is_empty(&self) -> bool {
         self.list.is_empty() && self.ran_in.is_none()
+    }
+
+    /// An approval waits on the user: what the list, the tabs and the track mark. The quiet
+    /// records of those answered are no wait.
+    pub fn waits(&self) -> bool {
+        self.first_waiting().is_some()
     }
 
     pub fn all(&self) -> &[Ask] {
@@ -152,6 +227,11 @@ impl Asks {
         self.list.iter().find(|a| a.answer.is_none())
     }
 
+    /// How many approvals still wait: all of them a message written now declines.
+    pub fn waiting(&self) -> usize {
+        self.list.iter().filter(|a| a.answer.is_none()).count()
+    }
+
     /// The approval Enter in the empty composer allows: the first waiting, if it took the Enter
     /// key, and the user is not typing now.
     pub fn on_enter(&self, typing: bool) -> Option<&str> {
@@ -173,6 +253,13 @@ impl Asks {
             a.open = !a.open;
         }
     }
+}
+
+/// Whether `MESSAGE_GUARD` went by without a keystroke from a card's coming at `came` (or the
+/// last keystroke after it, at `typed`) to `now`.
+fn quiet(came: Instant, typed: Option<Instant>, now: Instant) -> bool {
+    let from = typed.map_or(came, |t| t.max(came));
+    now.saturating_duration_since(from) >= MESSAGE_GUARD
 }
 
 /// Whether what shows after message `after` (None: at the end) falls in `from..until`.
@@ -292,6 +379,7 @@ mod tests {
             what: what.into(),
             why: None,
             input: Default::default(),
+            covers: Default::default(),
         }
     }
 
@@ -360,9 +448,12 @@ mod tests {
         let answers: Vec<_> = asks.all().iter().map(|a| a.answer).collect();
         assert_eq!(answers, [None, Some(Decision::Deny)]);
         // The keys move on to the next one waiting.
+        assert!(asks.waits());
         asks.resolved("p1", Some(Decision::AllowTurn));
         assert!(asks.first_waiting().is_none());
         assert_eq!(asks.all().len(), 2);
+        // Records alone: nothing waits on the user any more, though the thread shows them.
+        assert!(!asks.waits() && !asks.is_empty());
     }
 
     /// Each shows after the message it came after, with the item holding it: the reply written
@@ -475,6 +566,43 @@ mod tests {
         assert_eq!(asks.on_enter(true), None, "typing again");
         asks.resolved("p2", Some(Decision::Allow));
         assert_eq!(asks.on_enter(false), None, "nothing waits");
+    }
+
+    /// A card takes a message once it showed 1.5 s without a keystroke since it came: typing
+    /// through its coming keeps it from taking one; a pause arms it, and typing the answer after
+    /// the pause leaves it armed.
+    #[test]
+    fn a_card_takes_a_message_only_after_a_pause_in_typing() {
+        let step = Duration::from_millis(500);
+        let mut asks = Asks::default();
+        asks.asked(approval("p1", "git push"), true, None);
+        let came = asks.all()[0].came;
+        assert!(!asks.take_message(Some(came)), "it just came");
+        // Typed every half second through its coming: no pause, no answer.
+        let mut before = Some(came - step);
+        for k in 1..=6 {
+            let at = came + step * k;
+            asks.typed(before, at);
+            before = Some(at);
+        }
+        assert!(!asks.all()[0].armed, "no pause since it came");
+        assert!(asks.waits_beside(before.map(|t| t + step)));
+        // A pause of 1.5 s, then the answer typed: it takes the message.
+        let after_pause = came + step * 6 + MESSAGE_GUARD;
+        asks.typed(before, after_pause);
+        assert!(asks.all()[0].armed);
+        asks.typed(Some(after_pause), after_pause + step);
+        assert!(asks.take_message(Some(Instant::now())), "armed stays");
+        assert!(!asks.waits_beside(Some(Instant::now())));
+        // A second card that came since takes it not: only the armed one is named.
+        asks.asked(approval("p2", "git tag"), true, None);
+        assert_eq!(asks.armed_cards(Some(Instant::now())), ["p1"]);
+        // A card shown again (the conversation opened) counts its 1.5 s from then.
+        asks.resolved("p1", None);
+        asks.list[0].came = Instant::now() - MESSAGE_GUARD * 2;
+        assert!(asks.take_message(None));
+        asks.shown();
+        assert!(!asks.take_message(None));
     }
 
     #[test]

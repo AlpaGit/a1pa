@@ -25,8 +25,12 @@ pub(super) enum Does {
     Import,
     /// A setting's value, set at once.
     Change(Change),
+    /// The order the connectors that make images are asked in, set at once (empty: automatic).
+    ImageOrder(Vec<String>),
     /// The settings, opened on a setting's section.
     Reveal(Setting),
+    /// The settings, a ready-made agent opened in its card.
+    Ready(alpaa_engine::ready::Agent),
     /// A server of the user's own to add, from a preset (None: from nothing).
     Server(Option<&'static alpaa_engine::servers::Preset>),
     /// A coding agent of the user's own to add, from a preset.
@@ -41,8 +45,13 @@ pub(super) enum Does {
     /// or the files of the work shown put back (`alpaa_engine::optimize`).
     Optimize(Option<alpaa_core::Pick>),
     OptimizeUndo,
+    /// Rules a project keeps in one tool only, added to their shared files
+    /// (`alpaa_engine::tool_rules`).
+    AddRules(Vec<alpaa_engine::tool_rules::ToolRule>),
     /// A speed of the model shown (None: normal).
     Speed(Option<String>),
+    /// The plan of the conversation shown carried out in another mode its agent works in.
+    RunPlanIn(alpaa_core::Mode),
     /// A profile of the shown conversation's agent, by its id (`alpaa_engine::profile`).
     Profile(String),
     /// A preset applied, by its name; the conversation's choice saved as one
@@ -51,10 +60,17 @@ pub(super) enum Does {
     SavePreset,
     /// A wake-up of the conversation shown to stop, by its name (`alpaa_engine::wake`).
     StopWake(String),
+    /// A folder opened with the system's file manager (a working copy left behind).
+    Folder(std::path::PathBuf),
+    /// The shown conversation's folder opened in an editor installed (`alpaa_engine::editors`).
+    Editor(&'static alpaa_engine::editors::Editor),
     /// The background work of the conversation shown (`alpaa_engine::jobs`): a job's output to
     /// show, a job to stop, or every one (None).
     JobOutput(String),
     StopJobs(Option<String>),
+    /// A script of the shown conversation's project run, stopped, or its output shown in the git
+    /// panel (`alpaa_engine::scripts`).
+    Script(ScriptDoes),
     /// A scheduled task made, run now, paused or resumed, removed (`alpaa_engine::schedules`).
     Task(TaskDoes),
     /// One of a1pa's `/` commands (`alpaa_engine::slash`), listed for a query that starts with
@@ -88,6 +104,15 @@ pub enum WorklistDo {
     Export(String),
     /// A list imported from Markdown, through the panel's file dialog.
     Import,
+}
+
+/// What the palette does to a script, by its name. Cloned with the entry that holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScriptDoes {
+    Start(String),
+    Stop(String),
+    /// Its output, shown under its row in the git panel.
+    Output(String),
 }
 
 /// What the palette does to the scheduled tasks. Cloned with the entry that holds it.
@@ -207,7 +232,12 @@ fn moment(entries: &mut Vec<Entry>, model: &Model, undoable: bool, versions: (bo
     }
     // The git panel's repository in conflict: a model resolves them, or stops doing so.
     if let Some(repo) = model.repo() {
-        if repo.resolve.as_ref().is_some_and(crate::model::resolving) {
+        let syncing = repo.syncing.is_some();
+        let sync_resolves = matches!(
+            repo.syncing,
+            Some(alpaa_engine::git_sync::Syncing::Resolving { .. })
+        );
+        if repo.resolve.as_ref().is_some_and(crate::model::resolving) || sync_resolves {
             entries.push(action(
                 IconName::Square,
                 s::git_resolve_stop(),
@@ -218,6 +248,7 @@ fn moment(entries: &mut Vec<Entry>, model: &Model, undoable: bool, versions: (bo
             .busy
             .as_ref()
             .is_none_or(|op| *op == alpaa_engine::git::Op::Fetch)
+            && !syncing
             && matches!(&repo.probe, Some(alpaa_engine::git::Probe::Repo(st)) if st.conflicts() > 0)
         {
             entries.push(action(
@@ -225,6 +256,65 @@ fn moment(entries: &mut Vec<Entry>, model: &Model, undoable: bool, versions: (bo
                 s::git_resolve(),
                 None,
                 ResolveConflicts,
+            ));
+        }
+    }
+    // The sync after each commit in the git panel's repository (one that syncs by itself: not a
+    // working copy of a1pa's, nor the home folder): turned on or off; its last one taken back
+    // while its Undo holds, or its branch pushed over the remote's when held as rewritten.
+    if let Some(folder) = model.folder()
+        && let Some(repo) = model.repos.get(&folder)
+        && matches!(&repo.probe, Some(alpaa_engine::git::Probe::Repo(st))
+            if st.remote && !alpaa_engine::git_sync::is_home(&st.root))
+        && !model.in_copy()
+    {
+        use alpaa_engine::git_sync::{SyncSaid, said};
+        let label = match model.sync_on(&folder) {
+            true => said::stop_syncing(),
+            false => said::setting(),
+        };
+        entries.push(action(IconName::RefreshCw, label, None, ToggleGitSync));
+        let free = repo
+            .busy
+            .as_ref()
+            .is_none_or(|op| *op == alpaa_engine::git::Op::Fetch)
+            && repo.syncing.is_none();
+        if let Some(end) = repo.synced.as_deref().filter(|_| free) {
+            if end.undo.is_some() {
+                entries.push(action(IconName::Undo, said::undo(), None, UndoGitSync));
+            }
+            if end.said == SyncSaid::Rewritten && end.over.is_some() {
+                entries.push(action(
+                    IconName::ArrowUp,
+                    said::push_over(),
+                    None,
+                    PushOverGitSync,
+                ));
+            }
+        }
+    }
+    // What turns left heavy in the git panel's repository, and its last commit when unusual.
+    if let Some(repo) = model.repo()
+        && let Some(w) = repo.weighed.as_ref()
+    {
+        if !w.rows.is_empty() || w.kept > 0 {
+            entries.push(action(IconName::Trash, s::heavy_palette(), None, ShowHeavy));
+        }
+        // As its line offers it: not dismissed, nor while an action runs in the repository.
+        let free = repo
+            .busy
+            .as_ref()
+            .is_none_or(|op| *op == alpaa_engine::git::Op::Fetch);
+        let offered = w
+            .unusual
+            .as_ref()
+            .is_some_and(|u| !model.unusual_dismissed.contains(&u.oid));
+        if offered && free {
+            entries.push(action(
+                IconName::Undo,
+                s::unusual_undo(),
+                None,
+                UndoUnusualCommit,
             ));
         }
     }
@@ -318,6 +408,44 @@ fn moment(entries: &mut Vec<Entry>, model: &Model, undoable: bool, versions: (bo
         ));
     }
     optimize(entries, model);
+    tool_rules(entries, model);
+    // A copy of the repository for the conversation shown (`alpaa_engine::copies`), its setup
+    // held for the user's word, and the copies left behind with work in them.
+    if model.copy_offered(model.current.as_deref()) {
+        entries.push(action(
+            IconName::GitBranch,
+            alpaa_engine::copies::said::work_in_copy(),
+            None,
+            WorkInCopy,
+        ));
+    }
+    if model.copy_held(model.current.as_deref()) {
+        entries.push(action(
+            IconName::GitBranch,
+            alpaa_engine::copies::said::prepare(),
+            None,
+            PrepareCopy,
+        ));
+    }
+    // The conversation's folder in each editor installed, its project's first.
+    if let Some(first) = model.folders().first() {
+        for editor in model.editors_for(Some(model.projects.of(first)), false) {
+            entries.push(entry(
+                IconName::ExternalLink,
+                s::open_in().replace("{name}", editor.name),
+                None,
+                Does::Editor(editor),
+            ));
+        }
+    }
+    for left in model.engine.left_copies() {
+        entries.push(entry(
+            IconName::FolderOpen,
+            alpaa_engine::copies::said::left_line(&left),
+            None,
+            Does::Folder(left),
+        ));
+    }
 }
 
 /// "Optimize the instructions", where the conversation shown has some: on the agent offered
@@ -373,6 +501,36 @@ fn optimize(entries: &mut Vec<Entry>, model: &Model) {
     }
 }
 
+/// The rules the conversation's folders keep in one tool only, that their shared file does not
+/// say yet (`alpaa_engine::tool_rules`): all at once when there are several, and each, found by
+/// its words then.
+fn tool_rules(entries: &mut Vec<Entry>, model: &Model) {
+    use alpaa_engine::tool_rules::said;
+    let Some(rules) = model.instructions().map(|i| &i.rules) else {
+        return;
+    };
+    if rules.len() > 1 {
+        entries.push(entry(
+            IconName::FileText,
+            said::add_all(rules.len()),
+            None,
+            // Copied: the entry keeps the rules it adds.
+            Does::AddRules(rules.clone()),
+        ));
+    }
+    for r in rules {
+        let mut e = entry(
+            IconName::FileText,
+            said::add_one(r),
+            None,
+            // Copied: the entry keeps the rule it adds.
+            Does::AddRules(vec![r.clone()]),
+        );
+        e.found_only = rules.len() > 1;
+        entries.push(e);
+    }
+}
+
 /// The work lists' panel shown or hidden, a new list, and each list of the project shown
 /// (`alpaa_engine::worklists`), found by their words.
 fn worklists(entries: &mut Vec<Entry>, model: &Model) {
@@ -402,12 +560,13 @@ fn worklists(entries: &mut Vec<Entry>, model: &Model) {
             // Copied: the entry keeps the list it shows.
             Does::Worklist(Some(l.id.clone())),
         ));
-        // Run or pause it, as its panel's main button does; export it.
-        let (icon, words) = if l.running {
-            (IconName::Pause, said::palette_pause())
-        } else {
-            (IconName::Play, said::palette_run())
+        // Run, resume or pause it, as its panel's main button does; export it.
+        let (icon, words) = match (l.running, l.led()) {
+            (true, _) => (IconName::Pause, said::palette_pause()),
+            (false, true) => (IconName::Play, said::palette_resume()),
+            (false, false) => (IconName::Play, said::palette_run()),
         };
+        // Allocated: each entry's words, once per opening of the palette.
         entries.push(entry(
             icon,
             words.replace("{title}", &l.title),
@@ -443,6 +602,49 @@ fn action(
         shortcut,
         Does::Run(Box::new(action)),
     )
+}
+
+/// Starting fresh from the conversation shown, when it holds something and is no room; the
+/// conversations of a fresh start it links, each opened (`alpaa_engine::fresh`).
+fn fresh(entries: &mut Vec<Entry>, model: &Model) {
+    use alpaa_engine::fresh::said as w;
+    let Some(id) = model.current.as_deref() else {
+        return;
+    };
+    let count = model.threads.get(id).and_then(|t| t.count);
+    if model
+        .meta(id)
+        .is_some_and(|m| alpaa_engine::fresh::offered(m, count))
+    {
+        entries.push(action(
+            IconName::MessageSquarePlus,
+            w::fresh_action(),
+            None,
+            StartFresh,
+        ));
+    }
+    let from = model
+        .meta(id)
+        .and_then(|m| m.carries_on.as_deref())
+        .and_then(|from| model.meta(from))
+        .filter(|m| m.trashed.is_none());
+    for (to, words) in [
+        (from, w::fresh_open_from()),
+        (
+            alpaa_engine::fresh::next_of(&model.list, id),
+            w::fresh_open_next(),
+        ),
+    ] {
+        if let Some(m) = to {
+            // Allocated: the entry owns its label and the id it opens.
+            entries.push(entry(
+                IconName::MessageSquare,
+                words.to_string(),
+                None,
+                Does::Open(m.id.clone()),
+            ));
+        }
+    }
 }
 
 /// An entry found by more words than its label (both languages, without accents).
@@ -629,6 +831,24 @@ pub(super) fn entries(
             OpenMemory,
         ),
         action(IconName::Trash, s::trash(), None, OpenTrash),
+        found_by(
+            action(
+                IconName::Server,
+                alpaa_engine::machine::said::title(),
+                None,
+                OpenMachine,
+            ),
+            alpaa_engine::machine::said::FOUND_BY,
+        ),
+        found_by(
+            action(
+                IconName::Stop,
+                alpaa_engine::machine::said::end_shown(),
+                None,
+                EndProcesses,
+            ),
+            alpaa_engine::machine::said::FOUND_BY,
+        ),
         // Found by the file's name and the words people use for keys, in both languages.
         found_by(
             action(IconName::Settings, s::edit_keys(), None, EditKeys),
@@ -701,7 +921,28 @@ pub(super) fn entries(
             Some("secondary-s"),
             StashDraft,
         ),
+        action(
+            IconName::Clock,
+            alpaa_engine::history::said::recall_action(),
+            Some(RECALL_KEYS),
+            RecallMessage,
+        ),
     ];
+    if model.read(cx).current.is_some() {
+        entries.push(action(
+            IconName::Search,
+            alpaa_engine::goto::said::goto_action(),
+            Some(GOTO_KEYS),
+            GoToMessage,
+        ));
+        entries.push(action(
+            IconName::Download,
+            alpaa_engine::export::said::export_action(),
+            None,
+            ExportConversation,
+        ));
+    }
+    fresh(&mut entries, model.read(cx));
     moment(&mut entries, model.read(cx), undoable, versions);
     entries.extend(super::settings::setting_entries(
         &model.read(cx).engine.config(),

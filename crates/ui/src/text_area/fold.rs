@@ -26,6 +26,12 @@ impl TextArea {
         self.buffer.full_text()
     }
 
+    /// When the user's deletions just left the field blank: the text they began on, each piece
+    /// unfolded, taken (once). None otherwise, and after an undo that emptied it.
+    pub fn take_emptied(&mut self) -> Option<String> {
+        self.buffer.take_emptied()
+    }
+
     /// The field's text up to byte `at` of what it shows, each piece unfolded.
     pub fn full_before(&self, at: usize) -> Cow<'_, str> {
         self.buffer.full_of(0..at)

@@ -207,6 +207,26 @@ impl ThreadView {
             {
                 Self::quiet(line, cx)
             }
+            // The note that opens a fresh start: its head as a quiet line, in the interface's
+            // language, the brief under it.
+            (_, Some(Item::Other { first, kind, text }))
+                if kind == alpaa_core::Kind::Note
+                    && alpaa_engine::fresh::read_note(&text).is_some() =>
+            {
+                match alpaa_engine::fresh::read_note(&text) {
+                    Some((title, brief)) => div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::S2)
+                        .child(Self::quiet(alpaa_engine::fresh::note_head(title), cx))
+                        .child(self.markdown(first, brief, cx))
+                        .into_any_element(),
+                    // The guard read it: never here, drawn as any note all the same.
+                    None => div()
+                        .child(self.markdown(first, &text, cx))
+                        .into_any_element(),
+                }
+            }
             // A report or a message of another conversation: one quiet line that names who sent
             // it, its words under it (`reports`).
             (_, Some(Item::Other { first, kind, text }))
@@ -279,8 +299,13 @@ impl ThreadView {
         };
         let at_work = thread
             .is_some_and(|t| matches!(t.turn, Some(TurnState::Running | TurnState::Settling)));
+        // The agent's own list of the turn, under what it writes (`todos`).
+        let todos = self.render_todos(cx);
         if self.live_len > 0 {
-            return div().child(self.live.clone()).into_any_element();
+            return div()
+                .child(self.live.clone())
+                .children(todos)
+                .into_any_element();
         }
         // A wait with its reason says it; else the turn's verb, its mark turning and its letters
         // lit in turn (`waiting`), and how long the turn has run.
@@ -365,6 +390,7 @@ impl ThreadView {
                         .child(tail),
                 )
             })
+            .children(todos)
             .into_any_element()
     }
 

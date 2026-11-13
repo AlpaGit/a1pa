@@ -14,6 +14,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::INSET;
+use crate::markdown::Links;
 use crate::{theme, wrap};
 
 /// The calls' lines start under the folded line's text (past its mark), the changes' lines a
@@ -22,14 +23,15 @@ const CALLS: usize = INSET + 2;
 const CHANGES: usize = CALLS + 2;
 
 /// What the steps `first..=last` of `roots` did, call by call, and changed, at `width`; the
-/// paths from the conversation's `folders`.
+/// paths from the conversation's `folders`. The pages a web search read are links (`Links`).
 pub fn unfolded(
     roots: &BTreeMap<u64, Root>,
     (first, last): (u64, u64),
     live: bool,
     folders: &[PathBuf],
     width: usize,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, Links) {
+    let mut links = Links::default();
     let steps = || roots.range(first..=last).map(|(_, r)| r);
     // A few spaces a line: a span owns its text.
     let pad = |n: usize| Span::raw(" ".repeat(n));
@@ -37,12 +39,31 @@ pub fn unfolded(
     let mut out = Vec::new();
     for call in unfold::lines(steps(), live) {
         out.extend(wrap::wrap_plain(
-            &call,
+            &call.line,
             theme::faint(),
             width,
             &[pad(CALLS)],
             &[pad(CALLS + 2)],
         ));
+        // The pages its web search read, all of them (unfolded, they were asked for): each its
+        // title and its address, a link the terminal opens, Ctrl and a click, and "Ouvrir un
+        // lien".
+        for source in &call.sources {
+            // Owned: the line drawn, once per drawing of the turn.
+            let page = match &source.title {
+                Some(title) => format!("{title}  {}", source.url),
+                None => source.url.clone(),
+            };
+            let (lines, linked) = crate::markdown::plain_linked(
+                &page,
+                theme::faint(),
+                width,
+                &[pad(CALLS + 2)],
+                &[pad(CALLS + 4)],
+            );
+            links.put_below(linked, out.len(), 0);
+            out.extend(lines);
+        }
     }
     let room = width.saturating_sub(CHANGES);
     let on_code = |style: Style| {
@@ -102,5 +123,5 @@ pub fn unfolded(
             ]));
         }
     }
-    out
+    (out, links)
 }

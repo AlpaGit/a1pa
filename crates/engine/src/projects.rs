@@ -32,6 +32,20 @@ pub struct ProjectState {
     /// account of work in the repositories of work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The editor its folders and files open in (`editors::Editor::id`), last chosen there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
+    /// The icon the user picked for it, a file of the files store by its id (`project_icon`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// In development, as the user said it: nothing is in production yet, every change is a
+    /// hard cutover (`cutover`). Not written while in production (the careful default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dev: bool,
+    /// The sync after each commit turned off in its repository (`sync`): on by default, not
+    /// written then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync_off: bool,
 }
 
 impl ProjectState {
@@ -108,6 +122,12 @@ impl ProjectBook {
         self.now.lock().clone()
     }
 
+    /// What is in production for a conversation in `folders` (`cutover::of`), read under the
+    /// lock: nothing copied.
+    pub(crate) fn cutover(&self, folders: &[PathBuf], unreleased: bool) -> crate::skills::Cutover {
+        crate::cutover::of(&self.now.lock(), folders, unreleased)
+    }
+
     /// The account tied to the project of a conversation whose first folder is `folder`.
     pub(crate) fn account_of(&self, folder: &Path) -> Option<String> {
         let now = self.now.lock();
@@ -118,7 +138,7 @@ impl ProjectBook {
 
     /// Sets what the user says of project `key`; true when it changed. Written off the caller's
     /// thread, the file gone when nothing is left in it.
-    fn set(&self, key: &Path, state: ProjectState) -> bool {
+    pub(crate) fn set(&self, key: &Path, state: ProjectState) -> bool {
         let bytes = {
             let mut now = self.now.lock();
             let changed = match state.is_default() {
@@ -154,8 +174,10 @@ impl ProjectBook {
     }
 
     fn found(&self, keys: Vec<(PathBuf, PathBuf)>) {
-        let mut finding = self.finding.lock();
+        // In `to_find`'s order, the book then the folders being found: taken the other way, a
+        // list told while a search lands held each other's lock for good (seen in a test pass).
         let mut now = self.now.lock();
+        let mut finding = self.finding.lock();
         for (folder, key) in keys {
             finding.remove(&folder);
             now.keys.insert(folder, key);
@@ -164,14 +186,16 @@ impl ProjectBook {
 }
 
 impl Inner {
-    /// Finds, off the caller's thread, the projects of the conversations' first folders not
-    /// known yet, then tells the interfaces.
+    /// Finds, off the caller's thread, the projects of the conversations' folders not known yet,
+    /// then tells the interfaces.
     pub(crate) fn find_projects(&self, metas: &[crate::conversations::Meta]) {
+        // Every folder of a conversation, not its first alone: what is said of a second folder's
+        // project (in development) goes by its project too.
         let missing = self.projects.to_find(
             metas
                 .iter()
                 .filter(|m| m.trashed.is_none())
-                .filter_map(|m| m.folders.first().map(PathBuf::as_path)),
+                .flat_map(|m| m.folders.iter().map(PathBuf::as_path)),
         );
         if missing.is_empty() {
             return;
@@ -181,11 +205,21 @@ impl Inner {
         let Some(inner) = self.me.get().and_then(std::sync::Weak::upgrade) else {
             return;
         };
+        // A copy's folder goes with its repository's project, even while the copy is not there
+        // (made again at the start). Copied: a few paths, for the blocking task.
+        let in_copies: Vec<(PathBuf, PathBuf)> = metas
+            .iter()
+            .filter_map(|m| Some((m.folders.first()?.clone(), m.in_copy()?.repo.clone())))
+            .collect();
         self.rt.spawn_blocking(move || {
             let keys = missing
                 .into_iter()
                 .map(|folder| {
-                    let key = crate::sections::project_key(&folder);
+                    let at = in_copies
+                        .iter()
+                        .find(|(f, _)| *f == folder)
+                        .map_or(folder.as_path(), |(_, repo)| repo.as_path());
+                    let key = crate::sections::project_key(at);
                     (folder, key)
                 })
                 .collect();
@@ -290,6 +324,10 @@ mod tests {
             closed: true,
             pinned: None,
             account: None,
+            editor: Some("zed".into()),
+            icon: None,
+            dev: true,
+            sync_off: true,
         };
         assert!(book.set(key, named.clone()));
         assert!(
@@ -317,5 +355,32 @@ mod tests {
         book.found(vec![(a.to_path_buf(), PathBuf::from("/work/app"))]);
         assert_eq!(book.get().of(a), Path::new("/work/app"));
         assert!(book.to_find([a].into_iter()).is_empty(), "known");
+    }
+
+    /// Folders asked for while others are found, from two threads at once (a list told while a
+    /// search lands): neither waits on the other for good.
+    #[test]
+    fn folders_asked_while_others_land_never_hold_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = Arc::new(ProjectBook::load(dir.path(), Saver::inline()));
+        let (done, ended) = std::sync::mpsc::channel();
+        for asks in [true, false] {
+            let (book, done) = (Arc::clone(&book), done.clone());
+            std::thread::spawn(move || {
+                for k in 0..20_000 {
+                    let folder = PathBuf::from(format!("/work/{k}"));
+                    match asks {
+                        true => drop(book.to_find(std::iter::once(folder.as_path()))),
+                        false => book.found(vec![(folder.clone(), folder)]),
+                    }
+                }
+                let _ = done.send(());
+            });
+        }
+        for _ in 0..2 {
+            ended
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("both threads end");
+        }
     }
 }

@@ -46,6 +46,7 @@ impl ThreadView {
             .child(
                 Icon::new(match (body, open, report.said) {
                     (false, _, said::Said::Wake) => IconName::Bell,
+                    (false, _, said::Said::Shell) => IconName::Terminal,
                     (false, _, _) => IconName::MessageSquare,
                     (true, true, _) => IconName::ChevronDown,
                     (true, false, _) => IconName::ChevronRight,
@@ -91,7 +92,8 @@ impl ThreadView {
         if !open {
             return Some(head.into_any_element());
         }
-        let words = self.report_body(first, report.body, report.said, cx);
+        // A command's output cut in its message says where the whole of it is kept.
+        let words = self.report_body(first, &said::body(&report), report.said, cx);
         Some(
             div()
                 .flex()

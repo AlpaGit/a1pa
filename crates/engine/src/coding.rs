@@ -14,17 +14,7 @@ impl Engine {
     /// How freely the conversation's coding agent acts in its folders; None: as the settings say
     /// (`Config::default_mode`). From the next call on.
     pub fn set_mode(&self, id: &str, mode: Option<Mode>) {
-        let was_plan = self.inner.mode_of(id) == Mode::Plan;
-        self.inner.convs.lock().update(id, |m| {
-            // Plan turned on notes the mode it goes back to; turned off, its plan goes.
-            m.plan = crate::plus::plan::on_mode(m.plan, m.mode, mode);
-            m.mode = mode;
-        });
-        self.inner.emit_conversations();
-        // Out of Plan, a goal on goes back to work: its review was held there.
-        if was_plan && self.inner.mode_of(id) != Mode::Plan {
-            crate::goal::spawn_review(&self.inner, id);
-        }
+        self.inner.put_mode(id, mode);
     }
 
     /// The user's answer to approval `approval` of conversation `id`. Only the first answer
@@ -50,6 +40,32 @@ impl Engine {
 }
 
 impl Inner {
+    /// Conversation `id` works in `mode` from its next call on (`Engine::set_mode`).
+    pub(crate) fn put_mode(self: &Arc<Self>, id: &str, mode: Option<Mode>) {
+        let was_plan = self.mode_of(id) == Mode::Plan;
+        // Plan on while a turn works: that turn did not run in Plan (`plus::plan`).
+        let late = !was_plan && mode == Some(Mode::Plan) && self.at_work(id);
+        self.convs.lock().update(id, |m| {
+            // Plan turned on notes the mode it goes back to; turned off, its plan goes.
+            m.plan = crate::plus::plan::on_mode(m.plan, m.mode, mode);
+            m.mode = mode;
+        });
+        {
+            let mut plan_late = self.plan_late.lock();
+            if late {
+                // Owned: the set keeps the id until that turn ends.
+                plan_late.insert(id.to_string());
+            } else if mode != Some(Mode::Plan) {
+                plan_late.remove(id);
+            }
+        }
+        self.emit_conversations();
+        // Out of Plan, a goal on goes back to work: its review was held there.
+        if was_plan && self.mode_of(id) != Mode::Plan {
+            crate::goal::spawn_review(self, id);
+        }
+    }
+
     /// The mode conversation `id` works in now.
     pub(crate) fn mode_of(&self, id: &str) -> Mode {
         let mode = self.convs.lock().get(id).and_then(|m| m.mode);
@@ -58,9 +74,18 @@ impl Inner {
 
     /// Where conversation `id`'s coding agent works, and how freely; None: no folder, a chat.
     pub(crate) fn work_of(&self, id: &str) -> Option<Work> {
-        let folders = self.convs.lock().get(id).map(|m| m.folders.clone())?;
-        // Allocated: the store's path, which the agent is told to read files a message names.
-        Some(Work::new(folders, self.mode_of(id))?.reading(self.files.dir().to_path_buf()))
+        // Copied out of the list's lock: the folders, and whether they hold a stranger's code
+        // not let run yet (a pull request from a fork, its setup held).
+        let (folders, stranger) = self.convs.lock().get(id).map(|m| {
+            let held = m.in_copy().is_some_and(|c| c.held);
+            (m.folders.clone(), held)
+        })?;
+        // Allocated: the store's path, which the agent is told to read files a message names;
+        // the id, which its shell carries for a1pa's command line.
+        let work = Work::new(folders, self.mode_of(id))?
+            .reading(self.files.dir().to_path_buf())
+            .of_conversation(id.to_string());
+        Some(if stranger { work.from_stranger() } else { work })
     }
 
     /// The key a provider whose cache follows a session makes that session's: the conversation's
@@ -85,7 +110,11 @@ impl Inner {
         if self.mode_of(id) != asked {
             return;
         }
-        self.convs.lock().update(id, |m| m.mode = Some(mode));
+        self.convs.lock().update(id, |m| {
+            // Out of Plan, its plan goes with it.
+            m.plan = crate::plus::plan::on_mode(m.plan, m.mode, Some(mode));
+            m.mode = Some(mode);
+        });
         self.emit(EngineEvent::RanIn {
             id: id.to_string(),
             mode,
@@ -168,23 +197,39 @@ pub(crate) fn tell(inner: &Arc<Inner>) -> Tell {
     })
 }
 
-/// The turn's state, after the view: the time, and for a coding agent its folders and mode.
-pub(crate) fn state(work: Option<&alpaa_core::Work>) -> String {
+/// What the turn's state says of the call, where the system prompt tells turns from compactions
+/// (Smart-Compact on): a question written like a task ("first extract all the relevant
+/// information") was taken for a compaction. After the view, never in the system prompt
+/// (docs/MEMORY.md §7).
+const TURN: &str = "This is a turn, not a compaction.\n";
+
+/// The turn's state, after the view: the time, for a coding agent its folders and mode, and
+/// with Smart-Compact on (`smart`) that the call is a turn.
+pub(crate) fn state(work: Option<&alpaa_core::Work>, smart: bool) -> String {
+    use std::fmt::Write as _;
+    // Allocated: the state's block, owned by the call (a few hundred bytes, once per turn); each
+    // part below is written into it, never through a string of its own.
     let mut out = format!(
         "Now: {}\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M (%A)")
     );
     if let Some(w) = work {
-        let folders: Vec<String> = w
-            .folders()
-            .iter()
-            .map(|f| f.display().to_string())
-            .collect();
-        out.push_str(&format!(
-            "Folders: {} (the first is the working directory)\nMode: {}\n",
-            folders.join(", "),
+        out.push_str("Folders: ");
+        for (n, f) in w.folders().iter().enumerate() {
+            if n > 0 {
+                out.push_str(", ");
+            }
+            // Writing into a String cannot fail.
+            let _ = write!(out, "{}", f.display());
+        }
+        let _ = write!(
+            out,
+            " (the first is the working directory)\nMode: {}\n",
             mode_words(w.mode)
-        ));
+        );
+    }
+    if smart {
+        out.push_str(TURN);
     }
     out.push('\n');
     out

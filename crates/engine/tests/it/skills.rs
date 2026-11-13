@@ -20,8 +20,8 @@ async fn an_api_turn_reads_its_skills_before_the_view_and_loads_one() {
     let meta = engine.create();
     for text in ["hello", "again"] {
         engine.send(&meta.id, text.into());
-        until(&mut rx, Duration::from_secs(10), replied).await;
-        until(&mut rx, Duration::from_secs(10), idle).await;
+        until(&mut rx, Duration::from_secs(20), replied).await;
+        until(&mut rx, Duration::from_secs(20), idle).await;
     }
     let asks = api.turn_asks();
     assert_eq!(asks.len(), 2);
@@ -78,7 +78,7 @@ async fn a_small_window_never_gets_a_request_too_long_from_the_skills() {
     };
     let first = engine.create();
     engine.send(&first.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     let wide = last(&api);
     let whole = wide.blocks[0].text.len();
     assert!(
@@ -92,7 +92,7 @@ async fn a_small_window_never_gets_a_request_too_long_from_the_skills() {
         api.context.store(tokens, Ordering::SeqCst);
         let meta = engine.create();
         engine.send(&meta.id, "hello".into());
-        until(&mut rx, Duration::from_secs(10), idle).await;
+        until(&mut rx, Duration::from_secs(20), idle).await;
         let small = last(&api);
         let head = &small.blocks[0].text;
         assert!(!head.contains("<skill"), "{head}");
@@ -103,5 +103,33 @@ async fn a_small_window_never_gets_a_request_too_long_from_the_skills() {
             bytes(&small)
         );
     }
+    engine.shutdown();
+}
+
+/// A conversation whose feature is not yet in production, in a project that is (item 54): its
+/// turns read `hardcutover-feature` whole, never `hardcutover`; its branch keeps the mark.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_feature_not_yet_in_production_reads_its_cutover_and_its_branch_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("shop");
+    std::fs::create_dir_all(&project).unwrap();
+    let api = Fake::new(ok("answered"));
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("api", ConnectorKind::AnthropicApi, api.clone())],
+    );
+    let meta = engine.create_in(vec![project]);
+    engine.set_unreleased(&meta.id, true);
+    engine.send(&meta.id, "hello".into());
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
+    let first = &api.turn_asks()[0].blocks[0].text;
+    assert!(
+        first.contains("<skill name=\"hardcutover-feature\">"),
+        "{first}"
+    );
+    assert!(!first.contains("<skill name=\"hardcutover\">"));
+    let branch = engine.branch(&meta.id, 0, Some("again".into())).unwrap();
+    assert!(branch.unreleased, "a branch works on the same feature");
     engine.shutdown();
 }

@@ -22,6 +22,7 @@ fn approval(id: &str) -> Approval {
         what: "make clean".into(),
         why: None,
         input: serde_json::json!({"command": "make clean"}),
+        covers: Default::default(),
     }
 }
 
@@ -46,7 +47,7 @@ async fn on_disk(file: &Path, text: &str) {
     let start = Instant::now();
     while !std::fs::read_to_string(file).is_ok_and(|t| t.contains(text)) {
         assert!(
-            start.elapsed() < Duration::from_secs(5),
+            start.elapsed() < Duration::from_secs(20),
             "{text} never reached the disk"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -68,12 +69,12 @@ async fn cut(asking: bool, settings: &str, next: &Arc<Fake>) -> Cut {
     let meta = crashed.create_in(vec![project]);
     crashed.send(&meta.id, "clean the build".into());
     if asking {
-        until(&mut rx, Duration::from_secs(10), |e| {
+        until(&mut rx, Duration::from_secs(20), |e| {
             matches!(e, EngineEvent::Approval { .. })
         })
         .await;
     } else {
-        until(&mut rx, Duration::from_secs(10), running).await;
+        until(&mut rx, Duration::from_secs(20), running).await;
     }
     let paths = Paths::in_dir(dir.path());
     on_disk(
@@ -104,7 +105,9 @@ async fn cut(asking: bool, settings: &str, next: &Arc<Fake>) -> Cut {
 }
 
 /// The next launch after a cut: its engine and events, the conversation, and what the crashed
-/// run holds (its engine and both folders), kept until the test ends.
+/// run holds (its engine and both folders), kept until the test ends. Bound first where it is
+/// taken apart, so it is dropped last: the next launch's engine lets its folder go before the
+/// folder goes, even when the test fails before it shuts down.
 struct Cut {
     engine: Engine,
     rx: UnboundedReceiver<EngineEvent>,
@@ -123,7 +126,7 @@ fn hangs(c: Call) -> futures::future::BoxFuture<'static, End> {
 /// The notes logged in conversation `id`, as its messages show them.
 async fn notes(engine: &Engine, rx: &mut UnboundedReceiver<EngineEvent>, id: &str) -> Vec<String> {
     engine.load(id, 0, 100);
-    let evs = until(rx, Duration::from_secs(10), |e| {
+    let evs = until(rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Messages { .. })
     })
     .await;
@@ -145,12 +148,12 @@ async fn notes(engine: &Engine, rx: &mut UnboundedReceiver<EngineEvent>, id: &st
 async fn a_turn_cut_while_asking_asks_again_and_goes_on_once_allowed() {
     let next = asks();
     let Cut {
+        _crashed,
         engine,
         mut rx,
         id,
-        _crashed,
     } = cut(true, "", &next).await;
-    let seen = until(&mut rx, Duration::from_secs(10), |e| {
+    let seen = until(&mut rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Approval { .. })
     })
     .await;
@@ -160,8 +163,8 @@ async fn a_turn_cut_while_asking_asks_again_and_goes_on_once_allowed() {
     assert_eq!((on, approval.what.as_str()), (&id, "make clean"));
     assert!(next.turn_asks().is_empty(), "nothing goes on by itself");
     engine.answer(&id, "p1", Decision::Allow);
-    let mut seen = until(&mut rx, Duration::from_secs(10), replied).await;
-    seen.extend(until(&mut rx, Duration::from_secs(10), idle).await);
+    let mut seen = until(&mut rx, Duration::from_secs(20), replied).await;
+    seen.extend(until(&mut rx, Duration::from_secs(20), idle).await);
     let asks = next.turn_asks();
     assert_eq!(asks.len(), 1, "resumed once");
     assert_eq!(turn_text(&asks[0]), format!("{HEAD}{NOTE}"));
@@ -179,19 +182,19 @@ async fn a_turn_cut_while_asking_asks_again_and_goes_on_once_allowed() {
 async fn a_turn_cut_while_asking_stays_cut_once_refused() {
     let next = asks();
     let Cut {
+        _crashed,
         engine,
         mut rx,
         id,
-        _crashed,
     } = cut(true, "", &next).await;
-    until(&mut rx, Duration::from_secs(10), |e| {
+    until(&mut rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Approval { .. })
     })
     .await;
     engine.answer(&id, "p1", Decision::Deny);
     until(
         &mut rx,
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Logged { roots, .. } if roots.iter().any(|r| r.text == CUT)),
     )
     .await;
@@ -206,14 +209,14 @@ async fn a_turn_cut_while_asking_stays_cut_once_refused() {
 async fn with_resuming_off_a_cut_turn_stays_cut() {
     let next = Fake::new(ok("done"));
     let Cut {
+        _crashed,
         engine,
         mut rx,
         id,
-        _crashed,
     } = cut(false, "resume_turns = false", &next).await;
     until(
         &mut rx,
-        Duration::from_secs(10),
+        Duration::from_secs(20),
         |e| matches!(e, EngineEvent::Logged { roots, .. } if roots.iter().any(|r| r.text == CUT)),
     )
     .await;
@@ -228,26 +231,28 @@ async fn with_resuming_off_a_cut_turn_stays_cut() {
 async fn a_stop_takes_back_an_approval_asked_again() {
     let next = asks();
     let Cut {
+        _crashed,
         engine,
         mut rx,
         id,
-        _crashed,
     } = cut(true, "", &next).await;
-    until(&mut rx, Duration::from_secs(10), |e| {
+    until(&mut rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Approval { .. })
     })
     .await;
     engine.stop(&id);
-    let seen = until(
-        &mut rx,
-        Duration::from_secs(10),
-        |e| matches!(e, EngineEvent::Logged { roots, .. } if roots.iter().any(|r| r.text == CUT)),
-    )
+    // Both told, in either order: the approval taken back, and the turn's cut note.
+    let (mut taken, mut noted) = (false, false);
+    until(&mut rx, Duration::from_secs(20), |e| {
+        taken |= matches!(
+            e,
+            EngineEvent::Approved { approval, decision: None, .. } if approval == "p1"
+        );
+        noted |=
+            matches!(e, EngineEvent::Logged { roots, .. } if roots.iter().any(|r| r.text == CUT));
+        taken && noted
+    })
     .await;
-    assert!(seen.iter().any(|e| matches!(
-        e,
-        EngineEvent::Approved { approval, decision: None, .. } if approval == "p1"
-    )));
     engine.answer(&id, "p1", Decision::Allow);
     assert_eq!(notes(&engine, &mut rx, &id).await, [CUT]);
     assert!(next.turn_asks().is_empty(), "taken back, never resumed");

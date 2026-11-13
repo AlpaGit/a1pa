@@ -35,10 +35,27 @@ pub enum Msg {
         parent: String,
         ids: Vec<String>,
     },
+    /// The conversation a fresh start from `from` made, by its id (None: none was made).
+    Fresh {
+        from: String,
+        made: Option<String>,
+    },
     /// What a conversation took since it began (None: it can't be read).
     Used {
         id: String,
         used: Option<alpaa_engine::tally::Used>,
+    },
+    /// The rows of a conversation's CLI's own subagents kept beside it (`Port::cli_agents`);
+    /// None: the host did not answer.
+    CliAgents {
+        id: String,
+        rows: Option<Vec<alpaa_engine::cli_agents::CliAgent>>,
+    },
+    /// One subagent's thread (`Port::cli_agent`); None: it cannot be read.
+    CliAgent {
+        id: String,
+        call: String,
+        thread: Option<alpaa_engine::cli_agents::Thread>,
     },
     /// The end of a background job's output, as its CLI keeps it (None: it can't be read).
     JobOutput {
@@ -46,19 +63,81 @@ pub enum Msg {
         job: String,
         out: Option<String>,
     },
+    /// What conversation `id`'s project declares, answering the read of number `n`
+    /// (`Port::read_scripts`); None: no answer from the host.
+    Scripts {
+        n: u64,
+        id: String,
+        listed: Option<Result<alpaa_engine::scripts::Listed, alpaa_engine::scripts::Unoffered>>,
+    },
+    /// The end of a script's last output, its text when it changed (None: it never ran there,
+    /// or no answer).
+    ScriptOutput {
+        id: String,
+        name: String,
+        out: Option<alpaa_engine::scripts::Output>,
+    },
+    /// Why a script did not start, in a line.
+    ScriptRefused(String),
+    /// What did not open (an editor that did not start), in a line for the status line.
+    Said(String),
     /// The terminal's input closed: nothing more can be typed.
     InputGone,
+    /// A list's export written to a file (`Port::write_export`): where, or the system's words
+    /// for why not.
+    Exported {
+        file: std::path::PathBuf,
+        error: Option<String>,
+    },
     /// The terminal told its background and text colors (asked again, or late).
     Colors((crate::theme::Rgb, crate::theme::Rgb)),
     /// The system's appearance, read off the drawing thread: dark or not, if it says.
     SystemDark(Option<bool>),
     /// The account CLIs found on the machine (`Port::found_clis`).
     Clis(Vec<Cli>),
-    /// The folders a CLI last worked in on this machine (`Port::worked_in`).
-    Worked(Vec<std::path::PathBuf>),
     /// The skills and their states in the conversation shown, answering the read of that number
     /// (`Port::read_skills`).
     Skills(u64, alpaa_engine::skills::Skills),
+    /// The user's MCP servers for the conversation shown, answering the read of that number
+    /// (`Port::read_mcp`).
+    Mcp(u64, alpaa_engine::user_mcp::McpList),
+    /// The history's answer to the look of that number (`Port::recall`).
+    Recall(u64, alpaa_engine::history::Recall),
+    /// The messages sent in a conversation, the answer to the look of that number for those
+    /// words (`Port::sent_in`); a message's text, the answer to that number (`Port::sent_text`);
+    /// the branch an edit of message `first` of `from` asked for (None: no answer from the host;
+    /// Some(None): none made).
+    SentIn(u64, String, alpaa_engine::goto::Sents),
+    SentText(u64, Option<String>),
+    /// The files of conversation `id`'s folders that the words after an `@` find, for those
+    /// words (`Port::files_in`).
+    FilesIn {
+        id: String,
+        query: String,
+        offered: alpaa_engine::plus::files::Offered,
+    },
+    /// What the machine runs for the conversations (`Port::machine`); None: no answer.
+    Machine(Option<alpaa_engine::machine::Machine>),
+    /// The machine's memory in use (`Port::read_load`).
+    Load(Option<u8>),
+    Branched {
+        from: String,
+        first: u64,
+        made: Option<Option<Box<Meta>>>,
+    },
+    /// A conversation exported (`Port::export`): to copy, or to save. None: no answer from the
+    /// a1pa that is open; Some(None): the conversation did not open.
+    ConversationExport {
+        id: String,
+        format: alpaa_engine::export::Format,
+        save: bool,
+        text: Option<Option<String>>,
+    },
+    /// A conversation's export written (`Port::save_conversation`): where, or why not.
+    ConversationSaved {
+        file: std::path::PathBuf,
+        error: Option<String>,
+    },
     /// What the clipboard brought to a paste into conversation `id` (`Port::read_clipboard`).
     Clipboard {
         id: String,
@@ -105,10 +184,20 @@ pub enum Msg {
         id: String,
         started: Result<String, alpaa_engine::optimize::Refused>,
     },
+    /// What came of "Work in a copy" in conversation `id` (`Port::work_in_copy`), or of its
+    /// held setup (`Port::prepare_copy`), in the status line's words.
+    CopyMade {
+        id: String,
+        line: String,
+    },
     OptimizeUndone {
         id: String,
         done: Result<alpaa_engine::optimize::Undone, alpaa_engine::optimize::Refused>,
     },
+    /// What came of rules added to their shared files (`Port::add_tool_rules`), and of their
+    /// undo (`Port::tool_rules_undo`).
+    RulesAdded(Result<Vec<alpaa_engine::tool_rules::add::Added>, String>),
+    RulesUndone(alpaa_engine::optimize::Undone),
     /// The room to show (`Port::room_open`, `Port::room_new`); None: the conversation is in none.
     RoomOpened(Option<String>),
     /// What came of "Always" (`Port::always`).
@@ -135,10 +224,14 @@ pub trait Port {
     /// A new conversation tied to `folders` (none: none), shown at once (the engine makes it as
     /// soon as one is reached).
     fn create_in(&self, folders: Vec<std::path::PathBuf>) -> Option<Meta>;
+    /// The user's words, after the turn at work; they answer no card.
     fn send(&self, id: &str, text: String, files: Vec<Attachment>);
+    /// The user's words as the answer of the cards named, those shown here that take a message
+    /// (`alpaa_engine::Going::Answer`).
+    fn send_answer(&self, id: &str, text: String, files: Vec<Attachment>, cards: Vec<String>);
     fn send_now(&self, id: &str, text: String, files: Vec<Attachment>);
-    /// Carries out the plan a turn in Plan answered (`alpaa_engine::plus::plan`).
-    fn run_plan(&self, id: &str);
+    /// Carries out the plan a turn in Plan answered (`alpaa_engine::plus::plan`), in `words`.
+    fn run_plan(&self, id: &str, words: &str, mode: Option<alpaa_core::Mode>);
     /// Keeps what a paste or a drop joins, off the screen's thread; the attachments come back
     /// as `Msg::Joined`.
     fn join(&self, id: &str, clips: Vec<Clip>);
@@ -160,6 +253,12 @@ pub trait Port {
     /// Issue or pull request `number` of `folder`'s forge, read to join conversation `id`'s
     /// draft, off the screen's thread; it comes back as `Msg::ForgeItem`.
     fn forge_item(&self, id: &str, folder: std::path::PathBuf, number: u64);
+    /// The folders of conversation `id` looked at again for their TEMP markers (the host leaves
+    /// alone one it looked at lately); what changed comes as `EngineEvent::Unfinished`.
+    fn look_unfinished(&self, id: &str);
+    /// A file opened at a line in the editor its project `key` goes by, off the screen's thread;
+    /// what did not open comes back as `Msg::Said`.
+    fn open_at(&self, target: std::path::PathBuf, line: u32, key: Option<std::path::PathBuf>);
     /// The folders a conversation works in: one added, one untied, all at once.
     fn add_folder(&self, id: &str, folder: std::path::PathBuf);
     fn remove_folder(&self, id: &str, folder: std::path::PathBuf);
@@ -195,6 +294,17 @@ pub trait Port {
     /// (`alpaa_engine::presets`).
     fn apply_preset(&self, id: Option<&str>, name: &str);
     fn save_preset(&self, id: Option<&str>);
+    /// A preset renamed and its note set, removed, put back at its place (an undo).
+    fn edit_preset(&self, name: &str, new_name: String, when: String);
+    /// What it removed and where (None: nothing, or no answer).
+    fn remove_preset(&self, name: &str) -> Option<(usize, alpaa_engine::presets::Preset)>;
+    fn put_preset(&self, at: usize, preset: alpaa_engine::presets::Preset);
+    /// What the user changed of a ready-made agent (`alpaa_engine::ready`; changing nothing, its
+    /// line goes): what it was, as the host had it, for an undo.
+    fn set_ready_agent(
+        &self,
+        changed: alpaa_engine::ready::Changed,
+    ) -> Option<alpaa_engine::ready::Changed>;
     /// A connector's own settings (`alpaa_engine::instance`).
     fn edit_instance(&self, id: &str, edit: alpaa_engine::instance::InstanceEdit);
     /// The user's answer to one of the coding agent's approvals (the first answer counts).
@@ -220,6 +330,14 @@ pub trait Port {
     fn always_undo(&self, rule: alpaa_engine::questions::always::Rule);
     fn set_auto_answers(&self, id: &str, on: Option<bool>);
     fn auto_answers(&self) -> bool;
+    /// Working copies tidied once merged (`Config::tidy_copies`), read and set.
+    fn tidy_copies(&self) -> bool;
+    fn set_tidy_copies(&self, on: bool);
+    /// The API keys' cache kept an hour (`Config::long_cache`), read and set.
+    fn long_cache(&self) -> bool;
+    /// The data folder this terminal is a front end of: where a file a message names is.
+    fn data(&self) -> &std::path::Path;
+    fn set_long_cache(&self, on: bool);
     /// The mode a conversation that names none works in (the settings').
     fn default_mode(&self) -> Mode;
     /// Smart-Compact for the conversation; None: as the settings say.
@@ -232,6 +350,10 @@ pub trait Port {
     fn set_review_everywhere(&self, on: bool);
     /// The adversarial review for the conversation; None: as the settings say.
     fn set_review(&self, id: &str, on: Option<bool>);
+    /// The provider's own web search for the conversation; None: as it began.
+    fn set_web(&self, id: &str, on: Option<bool>);
+    /// A conversation's feature not yet in production (`alpaa_engine::cutover`).
+    fn set_unreleased(&self, id: &str, on: bool);
     /// Dark or light (the window's setting), and the terminal's own colors setting.
     fn look(&self) -> crate::look::Look;
     fn set_tui_theme(&self, theme: TuiTheme);
@@ -247,6 +369,11 @@ pub trait Port {
     /// The settings' `[tui] inline`: the terminal drawn in its own scrollback rather than on a
     /// screen of its own (`inline`).
     fn tui_inline(&self) -> bool {
+        false
+    }
+    /// The settings' notifications (`Config::notifications`, off unless the user turns them on):
+    /// whether a moment while the terminal is not in focus calls the user back (`tab`).
+    fn notifications(&self) -> bool {
         false
     }
     /// Keeps the terminal's layout in the settings (every terminal of the folder follows it,
@@ -271,6 +398,10 @@ pub trait Port {
     fn job_output(&self, id: &str, job: &str);
     /// What a conversation took since it began, told back as `Msg::Used`.
     fn used(&self, id: &str);
+    /// A conversation's CLI's own subagents (`alpaa_engine::cli_agents`): their rows, told back
+    /// as `Msg::CliAgents`, and one's thread, as `Msg::CliAgent`.
+    fn cli_agents(&self, id: &str);
+    fn cli_agent(&self, id: &str, call: &str);
     fn put_wake(&self, id: &str, at: usize, wake: alpaa_engine::wake::Wake);
     /// The scheduled tasks (`alpaa_engine::schedules`): one set in words (`/schedule`) from the
     /// conversation shown, one changed, run now, removed, and put back (an undo).
@@ -285,6 +416,12 @@ pub trait Port {
     fn worklist_add(&self, list: &str, item: alpaa_engine::worklists::NewItem) -> Option<u32>;
     fn worklist_edit(&self, list: &str, edit: alpaa_engine::worklists::Edit);
     fn worklist_run(&self, list: &str, on: bool, from: Option<&str>);
+    /// Writes a list's Markdown to `path` on this machine, off the screen's thread; the outcome
+    /// comes back as `Msg::Exported`.
+    fn write_export(&self, path: std::path::PathBuf, text: String);
+    /// Writes a conversation's export to `path` on this machine (never over a file there), off
+    /// the screen's thread; the outcome comes back as `Msg::ConversationSaved`.
+    fn save_conversation(&self, path: std::path::PathBuf, text: String);
     /// The user's limit on conversation `id`'s goal (None: no limit).
     fn goal_limit(&self, id: &str, limit: Option<alpaa_engine::goal::Limit>);
     /// A conversation snoozed until then (None: woken), settled or brought back.
@@ -292,6 +429,9 @@ pub trait Port {
     fn set_settled(&self, id: &str, settled: bool);
     /// What the user says of a project of the list (its name, closed, pinned).
     fn set_project(&self, key: &std::path::Path, state: alpaa_engine::projects::ProjectState);
+    /// A project in development, or in production, the rest of what was said of it as the engine
+    /// has it.
+    fn set_project_dev(&self, key: &std::path::Path, dev: bool);
     /// After how many days without activity a conversation is put away (0: never).
     fn put_away_days(&self) -> u32;
     /// How the list is laid out: by project, or flat.
@@ -300,7 +440,8 @@ pub trait Port {
     fn thread_view(&self) -> alpaa_engine::fold::ThreadView;
     fn set_thread_view(&self, view: alpaa_engine::fold::ThreadView);
     /// The settings as the picker orders the models (`alpaa_engine::picks::ordered`): the
-    /// starred and the hidden; none by default.
+    /// starred and the hidden; and what the ready-made agents take (`alpaa_engine::ready`). None
+    /// by default.
     fn model_order(&self) -> alpaa_engine::config::Config {
         alpaa_engine::config::Config::default()
     }
@@ -316,8 +457,8 @@ pub trait Port {
     fn set_agent_shell(&self, shell: AgentShell);
     /// Looks for the account CLIs on the machine; the answer comes back as `Msg::Clis`.
     fn found_clis(&self);
-    /// Reads the folders a CLI last worked in on this machine, off the screen's thread; the
-    /// answer comes back as `Msg::Worked`.
+    /// Asks the engine to read the folders a CLI last worked in on this machine (once for every
+    /// front end); they come back as `EngineEvent::Worked`.
     fn worked_in(&self);
     /// Adds an account of `kind`, picked if nothing is, and runs its login.
     fn add_account(&self, kind: ConnectorKind);
@@ -328,6 +469,9 @@ pub trait Port {
     /// The side chat of `id` (`alpaa_engine::side`): told as kept, asked, stopped, brought back
     /// to the conversation, cleared, put back.
     fn side(&self, id: &str, act: Side);
+    /// A fresh start from conversation `id` (`alpaa_engine::fresh`); a start's new conversation
+    /// comes back as `Msg::Fresh`.
+    fn fresh(&self, id: &str, act: Fresh);
     /// The Usage dialog opened: the accounts' windows read if they are not fresh.
     fn read_usage(&self);
     /// The model's panel or list opened on connector `connector` (`Engine::models_touched`).
@@ -336,10 +480,18 @@ pub trait Port {
     fn switch(&self) -> alpaa_engine::config::SwitchConfig {
         alpaa_engine::config::SwitchConfig::default()
     }
+    /// A setting set at once, as the settings page sets it (the terminal's settings).
+    fn apply_setting(&self, change: alpaa_engine::setting_list::Change);
     /// The automatic switch on or off, as the settings page turns it.
     fn set_switch(&self, on: bool);
     /// The automatic switch changed (its strategy, lines, rotation, order).
     fn switch_change(&self, change: alpaa_engine::setting_list::SwitchChange);
+    /// The order the connectors that make images are asked in; empty: automatic.
+    fn set_image_order(&self, order: Vec<String>);
+    /// The model that writes commit messages; None: automatic.
+    fn set_commit_model(&self, pick: Option<Pick>);
+    /// The interfaces' language as the settings say it.
+    fn language(&self) -> alpaa_engine::lang::LanguageChoice;
     /// The skills and their states in conversation `id` (empty: none), read on the host; the
     /// answer comes back as `Msg::Skills`, with number `n`.
     fn read_skills(&self, id: &str, n: u64);
@@ -347,6 +499,53 @@ pub trait Port {
     fn open_skills_folder(&self);
     /// How the user wants a skill.
     fn set_skill(&self, name: &str, mode: alpaa_engine::skills::Mode);
+    /// The user's MCP servers for conversation `id`, read on the host; the answer comes back
+    /// as `Msg::Mcp`, with number `n`.
+    fn read_mcp(&self, id: Option<&str>, n: u64);
+    /// What conversation `id`'s project declares (`alpaa_engine::scripts`), read on the host;
+    /// the answer comes back as `Msg::Scripts`, with number `n`.
+    fn read_scripts(&self, id: &str, n: u64);
+    /// Script `name` of conversation `id`'s project started (why not comes back as
+    /// `Msg::ScriptRefused`), or stopped; the end of its output read, its text only when it
+    /// changed since change `seen`, back as `Msg::ScriptOutput`.
+    fn start_script(&self, id: &str, name: &str);
+    fn stop_script(&self, id: &str, name: &str);
+    fn script_output(&self, id: &str, name: &str, seen: u64);
+    /// The messages sent and the texts cleared holding the words `query` (`history`), read on
+    /// the host; the answer comes back as `Msg::Recall`, with number `n`.
+    fn recall(&self, query: &str, n: u64);
+    /// A text the user emptied the field of, kept for the history.
+    fn keep_cleared(&self, text: String);
+    /// The messages the user sent in conversation `id` holding the words `query` (`goto`), read
+    /// on the host; the answer comes back as `Msg::SentIn`, with number `n`.
+    fn sent_in(&self, id: &str, query: &str, n: u64);
+    /// The text, as logged, of the message whose first page is `first` in conversation `id`,
+    /// read on the host; it comes back as `Msg::SentText`, with number `n`.
+    fn sent_text(&self, id: &str, first: u64, n: u64);
+    /// The files of conversation `id`'s folders that `query` (the words after an `@`) finds,
+    /// read on the host; they come back as `Msg::FilesIn`.
+    fn files_in(&self, id: &str, query: &str);
+    /// What the machine runs for the conversations (`alpaa_engine::machine`), read on the host;
+    /// it comes back as `Msg::Machine`.
+    fn machine(&self);
+    /// Every process conversation `id`'s agents started ended on the host, its turn first.
+    fn end_processes(&self, id: &str);
+    /// The machine's memory in use, read off the screen's thread (the host is on this
+    /// machine); it comes back as `Msg::Load`.
+    fn read_load(&self);
+    /// A file picked under the `@` (`alpaa_engine::plus::files`), told to the host, which notes
+    /// it and, when `join`, keeps it (its `lines` when a range names them) for conversation `id`'s
+    /// draft: it comes back as `Msg::Joined`.
+    fn file_picked(&self, id: &str, path: &str, lines: Option<(u32, u32)>, join: bool);
+    /// A branch of `id` cut before message `at`, `text` sent on it (an edited message), asked of
+    /// the host off the screen's thread; it comes back as `Msg::Branched`.
+    fn branch(&self, id: &str, at: u64, text: String);
+    /// Conversation `id` exported on the host (`alpaa_engine::export`); the text comes back as
+    /// `Msg::ConversationExport`, to copy or to save (`save`).
+    fn export(&self, id: &str, format: alpaa_engine::export::Format, steps: bool, save: bool);
+    /// Turns the user's MCP server `name` off, or on again (`id`: the conversation shown, whose
+    /// folders it was found with).
+    fn set_mcp_off(&self, id: Option<&str>, name: &str, off: bool);
     /// Spends one of a ChatGPT account's banked resets (its countdown ran out).
     fn use_reset(&self, connector: &str);
     /// The Analytics of `[from, to]` (`alpaa_engine::tally`); the answer comes back as
@@ -357,7 +556,17 @@ pub trait Port {
     /// the agent offered first), the files of work `id` put back; each comes back as a `Msg`.
     fn instructions(&self, id: &str);
     fn optimize(&self, id: &str, pick: Option<Pick>);
+    /// Conversation `id` works in a git working copy of its repository; what came of it comes
+    /// back as `Msg::CopyMade`.
+    fn work_in_copy(&self, id: &str, from: alpaa_engine::copies::CopyFrom);
+    /// The setup conversation `id`'s copy held runs now; what came of it as `Msg::CopyMade`.
+    fn prepare_copy(&self, id: &str);
     fn optimize_undo(&self, id: &str);
+    /// Rules a project keeps in one tool only, added to their shared files, off the screen's
+    /// thread (`alpaa_engine::tool_rules`); what came of it comes back as `Msg::RulesAdded`. Their
+    /// undo, as `Msg::RulesUndone`.
+    fn add_tool_rules(&self, rules: Vec<alpaa_engine::tool_rules::ToolRule>);
+    fn tool_rules_undo(&self, added: Vec<alpaa_engine::tool_rules::add::Added>);
     /// The ACP registry, read on the user's gesture: it comes back as `Msg::Registry`.
     fn registry(&self);
     /// An agent of the registry added (its program fetched first when it has one).
@@ -381,6 +590,16 @@ pub trait Port {
     fn tidy(&self, id: &str);
     fn untidy(&self, id: &str, ids: Vec<String>);
     fn stop_all(&self, id: &str);
+}
+
+/// What the terminal asks of a fresh start.
+#[derive(Debug, PartialEq)]
+pub enum Fresh {
+    /// Its brief written (again).
+    Brief,
+    Stop,
+    /// The new conversation, opened with this brief.
+    Start(String),
 }
 
 /// What the terminal asks of a side chat.

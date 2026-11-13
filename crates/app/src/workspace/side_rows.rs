@@ -1,14 +1,16 @@
 //! The list's rows, laid out by the engine's sections (`alpaa_engine::sections`, the same in the
-//! terminal and on the phone): by project (Pinned, the projects with their conversations, the
-//! conversations with no folder, then Snoozed and Settled, folded), or flat (Pinned, Active,
-//! Working, Snoozed, Settled). Without any project, the list is the one it always was: the
+//! terminal and on the phone): by project (Pinned, the projects with their conversations, those
+//! sharing a working copy under its line, "Show more" past the latest; the conversations with no
+//! folder, then Snoozed and Settled, folded), or by status (Needs you, Failed, To review,
+//! Working, Done, Snoozed, Settled). Without any project, the list is the one it always was: the
 //! pinned, then the others under their day headings, which the window puts in that stretch.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use alpaa_engine::projects::Projects;
-use alpaa_engine::sections::{self, Choices, Grouping, Placed, Row, Section};
+use alpaa_engine::sections::{self, Choices, Grouping, Placed, Row, Section, Urgent};
+use alpaa_engine::unseen::Unseen;
 
 use crate::family::Family;
 use crate::model::Model;
@@ -26,15 +28,26 @@ pub(super) enum SideRow {
         open: bool,
     },
     /// A project: its key and the name shown, how many conversations it holds, whether it is
-    /// open, and how many of them wait for the user; folded, the conversations it holds (each
-    /// family's members), for its mark.
+    /// open, and the most pressing of what it holds (its corner says it, folded).
     Project {
         key: PathBuf,
         name: String,
         count: usize,
         open: bool,
-        waiting: usize,
-        held: Vec<String>,
+        urgent: Option<Urgent>,
+    },
+    /// A working copy several conversations of a project share: its folder and branch, and how
+    /// many conversation rows follow under it.
+    Copy {
+        copy: PathBuf,
+        branch: String,
+        count: usize,
+    },
+    /// A project's "Show more": how many it hides, whether they show.
+    More {
+        key: PathBuf,
+        hidden: usize,
+        open: bool,
     },
     /// A conversation (its family of branches).
     Conversation(Box<Family>),
@@ -49,27 +62,34 @@ impl SideRow {
             SideRow::Conversation(f) => Some(f.root.clone()),
             SideRow::Section { section, .. } => Some(format!("section:{section:?}")),
             SideRow::Project { key, .. } => Some(format!("project:{}", key.display())),
-            SideRow::Heading(_) => None,
+            SideRow::More { key, .. } => Some(format!("more:{}", key.display())),
+            SideRow::Heading(_) | SideRow::Copy { .. } => None,
         }
     }
 }
 
 /// What lays the list out: its grouping, the days after which an inactive conversation is
-/// settled, the time now, the sections opened or closed by the user.
+/// settled, the time now, the sections opened or closed by the user, the projects whose "Show
+/// more" is open.
 pub(super) struct Layout<'a> {
     pub grouping: Grouping,
     pub days: u32,
     pub now: i64,
     pub open: &'a HashMap<Section, bool>,
+    pub more: &'a HashSet<PathBuf>,
 }
 
-/// Each family's project: the one of its latest member's first folder.
+/// Each family's project: the one of its latest member's first folder; in a working copy, the
+/// repository it was made from.
 pub(super) fn projects_of(families: &[Family], model: &Model) -> Vec<Option<PathBuf>> {
     families
         .iter()
         // Owned: the placings borrow them while the families move on (a short path each).
         .map(|f| {
-            let folder = f.latest.folders.first()?;
+            let folder = match f.latest.in_copy() {
+                Some(copy) => &copy.repo,
+                None => f.latest.folders.first()?,
+            };
             Some(model.projects.of(folder).to_path_buf())
         })
         .collect()
@@ -78,7 +98,7 @@ pub(super) fn projects_of(families: &[Family], model: &Model) -> Vec<Option<Path
 /// What the sections know of each family: its project (`projects`, in the same order), pin,
 /// activity, work, wait, snooze.
 pub(super) fn placed<'a>(
-    families: &[Family],
+    families: &'a [Family],
     projects: &'a [Option<PathBuf>],
     model: &Model,
 ) -> Vec<Placed<'a>> {
@@ -102,15 +122,17 @@ pub(super) fn risen(model: &Model) -> HashSet<&str> {
 }
 
 /// What the sections know of one family, its project aside: pin, activity, work, wait, snooze,
-/// settling (its menu asks where it shows). `risen`: what calls the user in the tracks.
-pub(super) fn place_of(f: &Family, model: &Model, risen: &HashSet<&str>) -> Placed<'static> {
+/// settling (its menu asks where it shows), a turn ended unseen, its working copy, whether it
+/// shows. `risen`: what calls the user in the tracks.
+pub(super) fn place_of<'a>(f: &'a Family, model: &Model, risen: &HashSet<&str>) -> Placed<'a> {
     let threads = || f.members.iter().filter_map(|m| model.threads.get(m));
+    let unseen = model.seen.worst(f.members.iter()).map(|(_, u)| u);
     Placed {
         project: None,
         pinned: f.pinned,
         updated: f.latest.updated,
         working: threads().any(|t| t.running()),
-        waiting: threads().any(|t| !t.asks.is_empty() || t.failure.is_some())
+        waiting: threads().any(|t| t.asks.waits() || t.failure.is_some())
             || alpaa_engine::goal::waits_for_user(f.latest.goal.as_ref())
             || alpaa_engine::questions::waits_for_user(&f.latest)
             // What waits for the user in a track, not in the list, rises here.
@@ -119,6 +141,13 @@ pub(super) fn place_of(f: &Family, model: &Model, risen: &HashSet<&str>) -> Plac
         settled: f.latest.settled,
         back: f.latest.back,
         room: f.latest.room.is_some(),
+        failed_unseen: unseen == Some(Unseen::Failed),
+        done_unseen: unseen == Some(Unseen::Finished),
+        copy: f.latest.in_copy().map(|c| c.path.as_path()),
+        shown: f
+            .members
+            .iter()
+            .any(|m| model.current.as_ref() == Some(m) || model.shown(m)),
     }
 }
 
@@ -144,6 +173,7 @@ pub(super) fn unfolded(
         section: &|_| Some(true),
         project: &|_| true,
         pinned: &pinned,
+        more: &|_| true,
     };
     let rows = sections::rows(placed, layout.grouping, layout.days, layout.now, &choices);
     // The section above, and how many of its rows are still to come (inside the projects, every
@@ -158,12 +188,12 @@ pub(super) fn unfolded(
                 under = Some(section);
                 None
             }
-            Row::Family(k) if in_projects || left > 0 => {
+            Row::Family(k) | Row::InCopy(k) if in_projects || left > 0 => {
                 left = left.saturating_sub(1);
                 Some((k, under))
             }
-            Row::Family(k) => Some((k, None)),
-            Row::Project { .. } => None,
+            Row::Family(k) | Row::InCopy(k) => Some((k, None)),
+            Row::Project { .. } | Row::Copy { .. } | Row::More { .. } => None,
         })
         .collect()
 }
@@ -179,10 +209,12 @@ pub(super) fn grouped(
     let section = |s: Section| layout.open.get(&s).copied();
     let project = |key: &std::path::Path| !projects.states.get(key).is_some_and(|s| s.closed);
     let pinned = pinned_projects(projects);
+    let more = |key: &std::path::Path| layout.more.contains(key);
     let choices = Choices {
         section: &section,
         project: &project,
         pinned: &pinned,
+        more: &more,
     };
     let rows = sections::rows(placed, layout.grouping, layout.days, layout.now, &choices);
     let today = chrono::Local::now().date_naive();
@@ -209,29 +241,36 @@ pub(super) fn grouped(
                 key,
                 count,
                 open,
-                waiting,
+                urgent,
+                ..
             } => {
                 left = if open { count } else { 0 };
-                // Folded: the ids of what it holds, for its mark (open, its rows show them).
-                let held = match open {
-                    true => Vec::new(),
-                    false => families
-                        .iter()
-                        .zip(placed)
-                        .filter(|(_, p)| sections::held_by(p, &key, layout.days, layout.now))
-                        .flat_map(|(f, _)| f.members.iter().cloned())
-                        .collect(),
-                };
                 out.push(SideRow::Project {
                     name: projects.name(&key),
                     key,
                     count,
                     open,
-                    waiting,
-                    held,
+                    urgent,
                 });
             }
-            Row::Family(k) => {
+            Row::Copy { copy, count } => {
+                // Its branch, as the first of its conversations' records says it (always found:
+                // the row comes from these records).
+                let branch = families
+                    .iter()
+                    .filter_map(|f| f.latest.in_copy())
+                    .find(|c| c.path == copy)
+                    // Owned: the row keeps it (a branch name, once per list made).
+                    .map(|c| c.branch.clone())
+                    .unwrap_or_default();
+                out.push(SideRow::Copy {
+                    copy,
+                    branch,
+                    count,
+                });
+            }
+            Row::More { key, hidden, open } => out.push(SideRow::More { key, hidden, open }),
+            Row::Family(k) | Row::InCopy(k) => {
                 let Some(f) = families.get(k) else {
                     continue;
                 };

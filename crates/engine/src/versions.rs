@@ -129,6 +129,18 @@ pub fn on_purpose(code: i32) -> i32 {
     }
 }
 
+/// Whether the version before this one is kept beside the program in use (an install by
+/// `tools/install.ps1`, which keeps it in `previous`): read on the disk, never on an interface's
+/// thread. A build run from `target/` keeps none.
+pub fn previous_kept() -> bool {
+    // The program itself in `previous`, as the way back needs it (a folder alone is nothing).
+    std::env::current_exe().ok().is_some_and(|exe| {
+        exe.parent()
+            .zip(exe.file_name())
+            .is_some_and(|(dir, name)| dir.join(PREVIOUS).join(name).is_file())
+    })
+}
+
 /// Whether this run is the version put back after one that did not start: said once.
 pub fn put_back() -> bool {
     PUT_BACK_RUN.swap(false, Ordering::Relaxed)

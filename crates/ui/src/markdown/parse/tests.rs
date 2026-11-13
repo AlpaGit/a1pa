@@ -365,3 +365,16 @@ fn formulas_in_their_places() {
         "{open:?}"
     );
 }
+
+/// A command a reply writes in inline code is read as one (its view draws it as a link where it
+/// knows it), in reading order; a path, words that are no command, code inside a link and a
+/// user's message are not.
+#[test]
+fn a_replys_commands_in_inline_code_are_found() {
+    let reply = Document::parse(
+        "Run `/review 12`, not `/usr/bin` nor `cargo test`.\n\n- then `/model`\n\n[`/x`](https://a.b)",
+    );
+    assert_eq!(commands_in(&reply.blocks), ["/review 12", "/model"]);
+    let message = Document::lines("Run `/review 12`.");
+    assert!(commands_in(&message.blocks).is_empty());
+}

@@ -286,6 +286,9 @@ pub(crate) fn keys(ask: &Ask, tools: &[ToolSpec]) -> Vec<u64> {
         h.write(t.schema.to_string().as_bytes());
         h.write_u8(0xff);
     }
+    // The provider's own web search is a tool of the request too: two calls apart by it never
+    // share a prefix.
+    h.write_u8(u8::from(ask.tools.as_ref().is_some_and(|t| t.web_search())));
     let mut key = h.finish();
     blocks[..=last]
         .iter()

@@ -36,6 +36,9 @@ pub struct MemoryTools {
     /// those that start, write to, read and stop other conversations (`subchats`). A CLI gets
     /// them from the local MCP server. None: not offered here.
     pub(crate) ours: Option<(std::sync::Arc<crate::Inner>, String)>,
+    /// The provider's own web search beside them (`ToolHost::web_search`), read once as the call
+    /// begins: a change of the setting takes the next call, never the middle of this one.
+    pub(crate) web: bool,
 }
 
 /// The tools of a turn: zoom and date with Smart-Compact on (`compacts`), recall with it off.
@@ -158,7 +161,7 @@ impl ToolHost for MemoryTools {
         }
         if let Some((inner, id)) = &self.ours {
             specs.push(crate::skills::turn::spec());
-            specs.extend(crate::subchats::prompt::specs());
+            specs.extend(crate::subchats::prompt::specs(inner.agent_param(id)));
             // Only for a conversation that began with them: one that began before keeps its tools.
             if inner.timed_tools(id) {
                 specs.extend(crate::wake::prompt::specs());
@@ -170,11 +173,18 @@ impl ToolHost for MemoryTools {
             if inner.room_tools_offered(id) {
                 specs.extend(crate::rooms::prompt::specs());
             }
+            let scoped = inner.scoped_tools(id);
             if inner.worklist_tools_offered(id) {
-                specs.extend(crate::worklists::prompt::specs());
+                specs.extend(crate::worklists::prompt::specs(scoped));
             }
             if inner.user_mcp_offered(id) {
                 specs.extend(crate::user_mcp::specs());
+            }
+            if inner.script_tools_offered(id) {
+                specs.extend(crate::scripts::prompt::specs());
+            }
+            if inner.image_tool_offered(id) {
+                specs.push(crate::image_gen::spec(inner.began(id)));
             }
         }
         specs
@@ -273,9 +283,32 @@ impl ToolHost for MemoryTools {
             // reviewer and the goal's judge read it.
             let read_only = inner.work_of(id).is_some_and(|w| w.mode == Mode::Plan);
             let seen = self.seen;
+            // Those of a machine the app pretends, never the user's (`Inner::mcp_places`).
+            let places = inner.mcp_places();
             return Box::pin(async move {
-                let here = crate::user_mcp::here(own, folders, read_only, seen).await;
+                let here = crate::user_mcp::here(own, folders, places, read_only, seen).await;
                 crate::user_mcp::run(here, &name, &input).await
+            });
+        }
+        if let Some((inner, id)) = &self.ours
+            && name == crate::image_gen::TOOL
+            && inner.image_tool_offered(id)
+        {
+            // Shared with the answer, which asks a provider for the image; the id copied for it.
+            let (inner, id, seen) = (std::sync::Arc::clone(inner), id.clone(), self.seen);
+            return Box::pin(async move { inner.image_tool(&id, &input, seen).await });
+        }
+        if let Some((inner, id)) = &self.ours
+            && crate::scripts::prompt::is_ours(&name)
+            && inner.script_tools_offered(id)
+        {
+            // Shared with the answer, which may start a script; the id copied for it.
+            let (inner, id) = (std::sync::Arc::clone(inner), id.clone());
+            return Box::pin(async move {
+                Say {
+                    text: inner.script_tool(&id, &name, &input).await,
+                    imgs: Vec::new(),
+                }
             });
         }
         if let Some((inner, id)) = &self.ours
@@ -301,6 +334,10 @@ impl ToolHost for MemoryTools {
 
     fn mcp_url(&self) -> Option<String> {
         self.mcp.clone()
+    }
+
+    fn web_search(&self) -> bool {
+        self.web
     }
 
     fn work(&self) -> Option<Work> {
@@ -371,6 +408,12 @@ impl ToolHost for MemoryTools {
     fn job_ended(&self, report: String) {
         if let Some(c) = &self.coding {
             c.inner.post_mail(&c.id, report);
+        }
+    }
+
+    fn subagent(&self, told: alpaa_core::Subagent) {
+        if let Some(c) = &self.coding {
+            c.inner.cli_agent_told(&c.id, told);
         }
     }
 }

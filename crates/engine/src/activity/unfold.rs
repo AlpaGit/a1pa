@@ -25,14 +25,94 @@ fn next_page(prev: Option<(Kind, bool)>, r: &Root) -> bool {
     prev.is_some_and(|(kind, more)| more && kind == r.kind)
 }
 
-/// One line per call of `roots` (a turn's steps, in order): what it did and on what; a call
+/// The pages of a web search shown under its line at first: the rest are counted, and shown on
+/// a gesture (`Step::pages`).
+pub const SOURCES_MOST: usize = 5;
+
+/// A page a web search read: its title when the provider gave one, and its address.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Source {
+    pub title: Option<String>,
+    pub url: String,
+}
+
+impl Source {
+    /// Where it is: the address's host, without `www.` (the part a reader tells pages apart by).
+    pub fn host(&self) -> &str {
+        let rest = self.url.split_once("://").map_or(&*self.url, |(_, r)| r);
+        let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+        host.strip_prefix("www.").unwrap_or(host)
+    }
+}
+
+/// One call unfolded: its line, and the pages it read when it searched the web with the
+/// provider's own tool.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Step {
+    pub line: String,
+    pub sources: Vec<Source>,
+}
+
+impl Step {
+    /// The pages shown under its line: the first `SOURCES_MOST`, or all of them (`all`, the
+    /// user asked); and the line that counts those left out, if any.
+    pub fn pages(&self, all: bool) -> (&[Source], Option<String>) {
+        let shown = match all {
+            true => self.sources.len(),
+            false => self.sources.len().min(SOURCES_MOST),
+        };
+        let more = match self.sources.len() - shown {
+            0 => None,
+            1 => Some(said::sources_more_one().to_string()),
+            n => Some(said::sources_more_many().replace("{n}", &n.to_string())),
+        };
+        (&self.sources[..shown], more)
+    }
+}
+
+/// The pages a result of the provider's web search names: one a line, as the connectors log it
+/// (`url title`, or the address alone; `title url` as the first logs of 2026-11-12 wrote it); a
+/// line with no web address at either end names none.
+fn sources(result: &str) -> Vec<Source> {
+    let web = |s: &str| s.starts_with("https://") || s.starts_with("http://");
+    let found = result.lines().filter_map(|line| {
+        let line = line.trim();
+        let first = line.split_once(char::is_whitespace);
+        let last = line.rsplit_once(char::is_whitespace);
+        let (url, title) = match (first, last) {
+            _ if web(line) && first.is_none() => (line, ""),
+            (Some((u, t)), _) if web(u) => (u, t.trim()),
+            (_, Some((t, u))) if web(u) => (u, t.trim()),
+            _ => return None,
+        };
+        // Owned: the step outlives the logged text.
+        Some(Source {
+            title: (!title.is_empty()).then(|| title.to_string()),
+            url: url.to_string(),
+        })
+    });
+    // Allocated: the pages, owned by the step (a search reads a few dozen at most).
+    found.collect()
+}
+
+/// Whether a logged call is the provider's own web search (`ToolHost::web_search`), whose result
+/// lists its pages.
+fn searches_the_web(call: &str) -> bool {
+    call.strip_prefix("web_search")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '{']))
+}
+
+/// One step per call of `roots` (a turn's steps, in order): what it did and on what; a call
 /// the user declined never ran, one that failed (any other `error:`) ran; one whose result has not come runs
 /// (`live`: the turn is at work), else it was cut short. The n-th result answers the n-th call.
-pub fn lines<'a>(roots: impl IntoIterator<Item = &'a Root>, live: bool) -> Vec<String> {
-    // One line each, drawn after this borrow of the messages.
-    let mut calls: Vec<String> = Vec::new();
-    // Each result in order: None when it went through, else how it did not: its words.
-    let mut ends: Vec<Option<&'static str>> = Vec::new();
+/// A web search of the provider's that went through shows the pages it read.
+pub fn lines<'a>(roots: impl IntoIterator<Item = &'a Root>, live: bool) -> Vec<Step> {
+    // One step each, drawn after this borrow of the messages, with whether it searched the web.
+    let mut calls: Vec<(Step, bool)> = Vec::new();
+    // Each result in order: None when it went through, else how it did not: its words; and the
+    // pages a search read.
+    let mut ends: Vec<(Option<&'static str>, &'a str)> = Vec::new();
     let mut prev = None;
     for r in roots {
         let page = next_page(prev, r);
@@ -42,8 +122,17 @@ pub fn lines<'a>(roots: impl IntoIterator<Item = &'a Root>, live: bool) -> Vec<S
         }
         // A call's name and target come first: its first page says them.
         match r.kind {
-            Kind::Tool => calls.push(said::act_line(&act(&r.text))),
-            Kind::Echo => ends.push((!changes::went_through(&r.text)).then(|| refusal(&r.text))),
+            Kind::Tool => calls.push((
+                Step {
+                    line: said::act_line(&act(&r.text)),
+                    sources: Vec::new(),
+                },
+                searches_the_web(&r.text),
+            )),
+            Kind::Echo => ends.push((
+                (!changes::went_through(&r.text)).then(|| refusal(&r.text)),
+                &r.text,
+            )),
             _ => {}
         }
     }
@@ -52,15 +141,19 @@ pub fn lines<'a>(roots: impl IntoIterator<Item = &'a Root>, live: bool) -> Vec<S
     } else {
         said::act_interrupted()
     };
-    for (n, line) in calls.iter_mut().enumerate() {
-        let state = match ends.get(n) {
-            Some(None) => continue,
-            Some(Some(words)) => words,
-            None => open,
-        };
-        *line = state.replace("{act}", line);
-    }
     calls
+        .into_iter()
+        .enumerate()
+        .map(|(n, (mut step, web))| {
+            match ends.get(n) {
+                Some((None, result)) if web => step.sources = sources(result),
+                Some((None, _)) => {}
+                Some((Some(words), _)) => step.line = words.replace("{act}", &step.line),
+                None => step.line = open.replace("{act}", &step.line),
+            }
+            step
+        })
+        .collect()
 }
 
 /// How a result that did not go through says so: declined by the user (by a message, or by its
@@ -216,8 +309,10 @@ mod tests {
             root(8, Kind::Echo, &answered, false),
             root(9, Kind::Tool, r#"Bash {"command":"cargo test"}"#, false),
         ];
+        let said =
+            |live| -> Vec<String> { lines(&roots, live).into_iter().map(|s| s.line).collect() };
         assert_eq!(
-            lines(&roots, true),
+            said(true),
             [
                 "Change: /w/src/a.rs",
                 "Change: /elsewhere/b.rs (declined)",
@@ -226,7 +321,7 @@ mod tests {
                 "Command: cargo test (running)"
             ]
         );
-        assert!(lines(&roots, false)[4].ends_with("(interrupted)"));
+        assert!(said(false)[4].ends_with("(interrupted)"));
         let files = changed(&roots, &[PathBuf::from("/w")]);
         assert_eq!(
             files.len(),
@@ -247,5 +342,53 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(cut.chars().count(), LINE_MOST + 1);
         assert!(cut.ends_with('\u{2026}'));
+    }
+
+    /// The provider's web search shows the pages it read, a title where it gave one, the host
+    /// read from the address; past the share, the others are counted. A failed search, or another
+    /// tool's result that ends in an address, shows none.
+    #[test]
+    fn a_web_search_unfolds_with_the_pages_it_read() {
+        let pages: String = (0..SOURCES_MOST + 2)
+            .map(|n| format!("https://www.site{n}.org/a?b Page {n}\n"))
+            .collect();
+        let roots = [
+            root(0, Kind::Tool, r#"web_search {"query":"rust 1.95"}"#, false),
+            root(1, Kind::Echo, &pages, false),
+            root(2, Kind::Tool, r#"web_search {"query":"x"}"#, false),
+            // An address alone; a page titled as an error; one as the first logs wrote it.
+            root(
+                3,
+                Kind::Echo,
+                "https://docs.rs/serde\nhttps://x.org/e error: linker not found\nOld https://o.org",
+                false,
+            ),
+            root(4, Kind::Tool, r#"web_search {"query":"y"}"#, false),
+            root(5, Kind::Echo, "error: max_uses_exceeded", false),
+            root(6, Kind::Tool, r#"WebFetch {"url":"https://a.org"}"#, false),
+            root(7, Kind::Echo, "see https://b.org", false),
+        ];
+        let steps = lines(&roots, false);
+        assert_eq!(steps[0].line, "Web: rust 1.95");
+        let (shown, more) = steps[0].pages(false);
+        assert_eq!(shown.len(), SOURCES_MOST);
+        assert_eq!(more.as_deref(), Some("and 2 more pages"));
+        assert_eq!(steps[0].pages(true), (&steps[0].sources[..], None));
+        assert_eq!(steps[0].sources[1].title.as_deref(), Some("Page 1"));
+        assert_eq!(steps[0].sources[1].host(), "site1.org");
+        let titles: Vec<Option<&str>> = steps[1]
+            .sources
+            .iter()
+            .map(|s| s.title.as_deref())
+            .collect();
+        assert_eq!(
+            titles,
+            [None, Some("error: linker not found"), Some("Old")],
+            "{:?}",
+            steps[1]
+        );
+        assert_eq!(steps[1].sources[2].url, "https://o.org");
+        assert!(steps[2].line.ends_with("(failed)") && steps[2].sources.is_empty());
+        assert!(steps[3].sources.is_empty());
     }
 }

@@ -34,6 +34,19 @@ impl Default for Scroll {
     }
 }
 
+/// A page asked of the engine under a window, or one that replaces what is loaded.
+// Copy: three numbers, read by value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// Its messages, `[from, to)`.
+    pub from: u64,
+    pub to: u64,
+    /// What it replaces what is loaded with, once it comes (what was loaded shows until then):
+    /// a window ending at this message (`Some(Some(end))`), or the end (`Some(None)`). None: a
+    /// page added to what is loaded.
+    pub replaces: Option<Option<u64>>,
+}
+
 /// A conversation as the terminal knows it.
 #[derive(Default)]
 pub struct Thread {
@@ -45,6 +58,21 @@ pub struct Thread {
     pub history: bool,
     pub loaded_from: u64,
     pub loading_older: bool,
+    /// A window around a far message (a search hit, "Go to a message"): the messages loaded end
+    /// before this one, and what is logged meanwhile does not come in (only the count follows).
+    /// None: loaded to the end, following what is logged. "Go to bottom", a message sent or the
+    /// way back from the scrollback load the last page again.
+    pub loaded_to: Option<u64>,
+    /// The page asked for a window, for its next page, or for the way back to the end: only its
+    /// answer is taken in (`takes`), never one asked before the window took the place.
+    pub asked: Option<Asked>,
+    /// Counts the times what was loaded was replaced (a window, its way back): the lines drawn
+    /// for the messages left go with them.
+    pub window: u64,
+    /// In the terminal's own scrollback, a message a search brings that is not loaded: asked
+    /// alone (the end stays loaded), by its index; then its messages, written once (`found`).
+    pub finding: Option<u64>,
+    pub found: Option<BTreeMap<u64, Root>>,
     pub items: Vec<Item>,
     /// The reply and thought being written.
     pub streaming: String,
@@ -77,6 +105,11 @@ pub struct Thread {
     pub reveal: Option<u64>,
     /// What its coding agent runs in the background now (`EngineEvent::Jobs`).
     pub jobs: Vec<alpaa_core::Job>,
+    /// The agent's own list in the turn at work (`EngineEvent::Todos`), gone once it ends.
+    pub todos: Vec<alpaa_core::Todo>,
+    /// Its CLI's own subagents (`subagents`): as told, and those kept beside it once read.
+    pub agents: Vec<alpaa_engine::cli_agents::CliAgent>,
+    pub agents_read: bool,
 }
 
 impl Thread {
@@ -88,12 +121,42 @@ impl Thread {
     /// The last steps are the turn at work while it runs: their calls without a result run,
     /// and once it ends, they were cut short.
     pub(super) fn mark_live(&mut self) {
-        let running = alpaa_engine::activity::live(self.turn.as_ref());
+        // Under a window, the turn at work is past what is loaded.
+        let running = alpaa_engine::activity::live(self.turn.as_ref()) && !self.detached();
         let last = self.items.len().saturating_sub(1);
         for (k, item) in self.items.iter_mut().enumerate() {
             if let items::Item::Steps { live, .. } = item {
                 *live = running && k == last;
             }
+        }
+    }
+
+    /// A window around a far message is loaded, not the end of the conversation.
+    pub fn detached(&self) -> bool {
+        self.loaded_to.is_some()
+    }
+
+    /// Held off the end: a window is loaded, or one is on its way to replace what is.
+    pub fn held(&self) -> bool {
+        self.detached()
+            || matches!(
+                self.asked,
+                Some(Asked {
+                    replaces: Some(Some(_)),
+                    ..
+                })
+            )
+    }
+
+    /// Whether a page of messages from `from` is taken in: the page asked; none other while one
+    /// replaces what is loaded or a window is loaded (it was for what they replaced); else any.
+    pub(super) fn takes(&self, from: u64) -> bool {
+        match self.asked {
+            Some(a) if a.from == from => true,
+            Some(Asked {
+                replaces: Some(_), ..
+            }) => false,
+            _ => !self.detached(),
         }
     }
 

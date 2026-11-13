@@ -34,11 +34,20 @@ pub enum Undoable {
         at: usize,
         schedule: Box<alpaa_engine::schedules::Schedule>,
     },
+    /// The keys file as it was before the Shortcuts section changed it (None: there was none),
+    /// and the action changed (by its name in the file), whose row says why if it cannot go back.
+    Keys {
+        action: &'static str,
+        before: Option<String>,
+    },
     /// A preset removed, and its place in the list. Boxed: larger than most actions.
     Preset {
         at: usize,
         preset: Box<alpaa_engine::presets::Preset>,
     },
+    /// A ready-made agent taken back to a1pa's: what the user had changed of it. Boxed: larger
+    /// than most actions.
+    Ready(Box<alpaa_engine::ready::Changed>),
     /// A model removed from a server, and its place in the server's list.
     ServerModel {
         connector: String,
@@ -79,7 +88,7 @@ pub enum Undoable {
         snoozed: Option<i64>,
         settled: bool,
     },
-    /// A project of the list unpinned: what was said of it before.
+    /// A project of the list unpinned, or its icon taken away: what was said of it before.
     Project {
         key: std::path::PathBuf,
         state: alpaa_engine::projects::ProjectState,
@@ -91,6 +100,8 @@ pub enum Undoable {
     Reset { connector: String },
     /// An optimizing work's files put back: the work back in them (`alpaa_engine::optimize`).
     Optimize { conversation: String },
+    /// Rules a project kept in one tool only, added to their shared files: taken back out.
+    Rules(Vec<alpaa_engine::tool_rules::add::Added>),
     /// An answer written as a rule in a folder's instructions file ("Always"): taken back out.
     /// Boxed: a path and a line, larger than most actions.
     Always(Box<alpaa_engine::questions::always::Rule>),
@@ -136,6 +147,8 @@ impl Undoable {
             Undoable::Connector { .. } => s::connectors_removed_many(),
             Undoable::ServerModel { .. } => s::server_models_removed_many(),
             Undoable::Preset { .. } => alpaa_engine::presets::presets_removed_many(),
+            Undoable::Ready(_) => alpaa_engine::ready::said::back_done_many(),
+            Undoable::Keys { .. } => s::shortcuts_changed_many(),
             Undoable::Schedule { .. } => alpaa_engine::schedules::said::schedules_removed_many(),
             Undoable::Wake { .. } => alpaa_engine::wake::said::wakes_stopped_many(),
             Undoable::Folder { .. } => s::folders_removed_many(),
@@ -144,7 +157,7 @@ impl Undoable {
             Undoable::Edit(_) => s::edit_left_many(),
             Undoable::Unpin { .. } => s::unpinned_many(),
             Undoable::Rest { .. } => s::rested_many(),
-            Undoable::Project { .. } => s::projects_unpinned_many(),
+            Undoable::Project { .. } => s::projects_changed_many(),
             Undoable::Hide { .. } => s::models_hidden_many(),
             Undoable::Phone(_) => s::phones_removed_many(),
             Undoable::File { .. } => s::files_removed_many(),
@@ -154,6 +167,7 @@ impl Undoable {
             Undoable::Pane(_) => s::panes_closed_many(),
             Undoable::Optimize { .. } => alpaa_engine::optimize::said::optimize_undone_many(),
             Undoable::Always(_) => alpaa_engine::questions::said::decisions_always_many(),
+            Undoable::Rules(_) => alpaa_engine::tool_rules::said::added_notices(),
             Undoable::Room(_) => alpaa_engine::rooms::said::room_changed_many(),
             Undoable::Goal { .. } => alpaa_engine::goal::said::goal_changed_many(),
             Undoable::Comment { .. } => s::comments_removed_many(),
@@ -173,6 +187,8 @@ impl Undoable {
             Undoable::Connector { .. } => IconName::LogOut,
             Undoable::ServerModel { .. } => IconName::Trash,
             Undoable::Preset { .. } => IconName::Trash,
+            Undoable::Ready(_) => IconName::Undo,
+            Undoable::Keys { .. } => IconName::Key,
             Undoable::Schedule { .. } => IconName::Trash,
             Undoable::Wake { .. } => IconName::Bell,
             Undoable::Folder { .. } => IconName::FolderMinus,
@@ -197,6 +213,7 @@ impl Undoable {
             Undoable::Pane(_) => IconName::Columns,
             Undoable::Optimize { .. } => IconName::FileText,
             Undoable::Always(_) => IconName::FileText,
+            Undoable::Rules(_) => IconName::FileText,
             Undoable::Room(_) => IconName::Users,
             Undoable::Tidied { .. } => IconName::Archive,
             Undoable::Detached { .. } => IconName::LogOut,

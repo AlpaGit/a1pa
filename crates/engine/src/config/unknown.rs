@@ -22,7 +22,9 @@ pub(super) const TOP: &[&str] = &[
     "resume_turns",
     "review",
     "notifications",
+    "long_cache",
     "auto_answers",
+    "tidy_copies",
     "agent_shell",
     "handoff",
     "rules",
@@ -38,6 +40,7 @@ pub(super) const TOP: &[&str] = &[
     "commit_model",
     "goal_judge",
     "review_model",
+    "image_order",
     "skills",
     "put_away_days",
     "list_grouping",
@@ -46,6 +49,7 @@ pub(super) const TOP: &[&str] = &[
     "phone",
     "dictation",
     "preset",
+    "agent",
     "mcp",
 ];
 pub(super) const SWITCH: &[&str] = &[

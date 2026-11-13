@@ -28,6 +28,11 @@ pub struct Job {
     pub what: String,
     /// When it began, in milliseconds since the epoch (when the CLI first told it).
     pub since: i64,
+    /// One of the CLI's own subagents that the conversation's track shows (`Subagent`): the call
+    /// that started it. The track shows it with its thread, the background work does not (the
+    /// engine still counts it as work that runs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// What a CLI's process lets the engine do with its background work, while it lives.
@@ -37,4 +42,42 @@ pub trait JobControl: Send + Sync {
     /// The end of job `id`'s output as the CLI keeps it (a few kilobytes, escape sequences
     /// removed). None: the CLI keeps none for it, or its process is gone.
     fn output(&self, id: &str) -> BoxFuture<'static, Option<String>>;
+}
+
+/// What a CLI's own subagent told (Claude Code's `Agent` tool, docs/CONNECTORS.md §6.21), by the
+/// tool call that started it (`call`, unique in its conversation): shown in the conversation's
+/// track and kept beside it, never logged in its journal nor read by a model.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Subagent {
+    /// It started (a call refused before its subagent ran never does): what it was asked to do in
+    /// a few words (`what`), its kind as the CLI names it (`general-purpose`, `Explore`…; empty
+    /// when the call names none), the task it was given whole, the subagent that started it
+    /// (`parent`; None: the turn did), whether it runs in the background, and its CLI's name as
+    /// the interfaces say it (`Claude Code`, `Codex`).
+    Started {
+        call: String,
+        what: String,
+        kind: String,
+        task: String,
+        parent: Option<String>,
+        background: bool,
+        cli: &'static str,
+    },
+    /// It went on in the background, the turn no longer waiting on it.
+    Background { call: String },
+    /// It ended, then was given more to do (`task`, the message that resumed it; empty when the
+    /// CLI says none): its thread goes on, in the background or not, as a start says it.
+    Resumed {
+        call: String,
+        task: String,
+        background: bool,
+    },
+    /// An entry of its thread: a reply (`Agent`), a tool call (`Tool`), a tool result (`Echo`).
+    Entry {
+        call: String,
+        kind: crate::Kind,
+        text: String,
+    },
+    /// It ended; `ok`: it did not fail.
+    Ended { call: String, ok: bool },
 }

@@ -43,7 +43,15 @@ impl Composer {
                         .update(cx, |m, cx| m.stop_in(this.draft_of.as_deref(), cx))
                 }));
         }
-        if writing && inverted && self.editing.is_none() {
+        // A card that takes no message yet: Cmd/Ctrl+Enter queues the message too, the button
+        // says so (never "send now" for what will wait).
+        let beside = {
+            let model = self.model.read(cx);
+            model
+                .asks_of(self.draft_of.as_deref())
+                .is_some_and(|a| a.waits_beside(model.typed_at))
+        };
+        if writing && inverted && self.editing.is_none() && !beside {
             return IconButton::new("send", IconName::ArrowUp, s::queue_send_now())
                 .shortcut("secondary-enter")
                 .variant(ButtonVariant::Primary)
@@ -53,14 +61,17 @@ impl Composer {
                 .on_click(cx.listener(|this, _, window, cx| this.send_now(window, cx)));
         }
         // A card waiting on the user takes the message as its answer: the button says so.
+        let model = self.model.read(cx);
         let answers = running
-            && self
-                .model
-                .read(cx)
+            && model
                 .asks_of(self.draft_of.as_deref())
-                .is_some_and(crate::model::Asks::take_message);
+                .is_some_and(|a| a.take_message(model.typed_at));
+        let command = self.command_hint(cx).is_some();
         let (icon, label) = if self.editing.is_some() {
             (IconName::ArrowUp, s::send_edit())
+        } else if command {
+            // A line that starts with `!` runs now, during a turn too (`alpaa_engine::bang`).
+            (IconName::ArrowUp, alpaa_engine::bang::said::run())
         } else if writing {
             (IconName::ListPlus, s::queue())
         } else if answers {

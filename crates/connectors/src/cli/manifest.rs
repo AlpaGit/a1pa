@@ -303,7 +303,8 @@ mod tests {
     /// the Finder has no Homebrew in it).
     #[test]
     fn the_manager_beside_the_cli_is_the_one_run() {
-        let root = std::env::temp_dir().join(format!("a1pa-manager-{}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
         let cli = root.join("Caskroom/claude-code/2.1.3/claude");
         std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
         std::fs::write(&cli, "").unwrap();
@@ -312,7 +313,6 @@ mod tests {
         std::fs::write(&brew, "").unwrap();
         let update = update_of(Cli::ClaudeCode, &cli).unwrap();
         let same = std::fs::canonicalize(&update.program).ok() == std::fs::canonicalize(&brew).ok();
-        let _ = std::fs::remove_dir_all(&root);
         assert!(same, "{:?}", update.program);
         assert_eq!(update.args, ["upgrade", "claude-code"]);
     }

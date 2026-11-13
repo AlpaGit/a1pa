@@ -1,11 +1,11 @@
-//! Which conversation shows: one opened from the list or a search hit, a new one, the older
-//! messages of the one shown.
+//! Which conversation shows: one opened from the list or a search hit (what it needs loads,
+//! `window`), a new one, the older messages of the one shown.
 
 use std::time::Instant;
 
 use alpaa_core::Pick;
 
-use super::{App, Focus, Overlay, PAGE, Thread};
+use super::{App, Asked, Focus, Overlay, PAGE, Thread};
 use crate::composer::Composer;
 use crate::port::Port;
 
@@ -24,15 +24,18 @@ impl<P: Port> App<P> {
         // a selection was of the thread left.
         self.choice = 0;
         self.selection = None;
-        // The side question was beside the conversation left: it closes (kept in the engine).
+        // The side question was beside the conversation left: it closes (kept in the engine);
+        // a fresh start's dialog too, its brief stopped.
         if matches!(self.overlay, Some(Overlay::Side(_))) {
             self.overlay = None;
         }
+        self.leave_fresh();
         self.current = Some(id.to_string());
         self.threads.entry(id.to_string()).or_default();
         self.port.open(id);
-        // What "Optimize the instructions" offers there.
+        // What "Optimize the instructions" offers there, and its folders' TEMP markers.
         self.look_instructions();
+        self.look_unfinished();
         self.note_card(Instant::now());
         if !self.drafts.contains_key(id) {
             let draft = self.meta(id).map(|m| m.draft.clone()).unwrap_or_default();
@@ -89,7 +92,8 @@ impl<P: Port> App<P> {
         }
     }
 
-    /// Opens a conversation on one of its messages (a search hit).
+    /// Opens a conversation on one of its messages (a search hit, "Go to a message"): what it
+    /// needs loads (`load_around`); not opened yet, its opening does.
     pub fn reveal(&mut self, id: &str, index: u64) {
         self.select(id);
         // The view goes to the message: a selection was of the lines left.
@@ -98,10 +102,8 @@ impl<P: Port> App<P> {
             return;
         };
         t.reveal = Some(index);
-        if !t.roots.is_empty() && index < t.loaded_from && !t.loading_older {
-            t.loading_older = true;
-            self.port
-                .load(id, index.saturating_sub(PAGE / 4), t.loaded_from);
+        if t.history {
+            self.load_around(id, index);
         }
     }
 
@@ -117,11 +119,20 @@ impl<P: Port> App<P> {
         let Some(t) = self.threads.get_mut(&id) else {
             return;
         };
-        if t.loaded_from == 0 || t.loading_older || t.roots.is_empty() {
+        if t.loaded_from == 0 || t.loading_older || t.roots.is_empty() || t.asked.is_some() {
             return;
         }
         t.loading_older = true;
         let to = t.loaded_from;
-        self.port.load(&id, to.saturating_sub(PAGE), to);
+        let from = to.saturating_sub(PAGE);
+        // Under a window, only the page asked is taken in.
+        if t.detached() {
+            t.asked = Some(Asked {
+                from,
+                to,
+                replaces: None,
+            });
+        }
+        self.port.load(&id, from, to);
     }
 }

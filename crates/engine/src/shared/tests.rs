@@ -72,6 +72,11 @@ impl Events {
         let start = Instant::now();
         let mut seen = Vec::new();
         loop {
+            // Each round, events or not: 20 s in all.
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "event never came; saw {seen:#?}"
+            );
             match self.0.try_recv() {
                 Ok(ev) => {
                     if let Some(t) = f(&ev) {
@@ -79,13 +84,7 @@ impl Events {
                     }
                     seen.push(format!("{ev:?}").chars().take(120).collect::<String>());
                 }
-                Err(_) => {
-                    assert!(
-                        start.elapsed() < Duration::from_secs(20),
-                        "event never came; saw {seen:#?}"
-                    );
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
             }
         }
     }

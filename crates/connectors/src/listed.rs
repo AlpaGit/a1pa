@@ -25,6 +25,8 @@ pub(crate) struct Told {
     pub vision: Option<bool>,
     pub reasoning: Option<bool>,
     pub pdf: Option<bool>,
+    /// Its API runs the provider's own web search for it.
+    pub web_search: Option<bool>,
     /// It takes effort levels (`Some(false)`: the list says it takes none).
     pub efforts: Option<bool>,
 }
@@ -33,6 +35,9 @@ pub(crate) struct Told {
 #[derive(Default)]
 pub(crate) struct Said {
     list: Mutex<Option<Arc<[ListedModel]>>>,
+    /// The models whose requests the provider refused for its own web search (an organization
+    /// that has it off, a model that lacks it): sent without it for the rest of the process.
+    no_web: Mutex<Vec<String>>,
 }
 
 /// Every key's list, for the whole process, as an account's windows are kept by its folder
@@ -59,8 +64,15 @@ impl Said {
 
     /// What it said of `model`: nothing when the model is not listed, or no read worked yet.
     pub(crate) fn told(&self, model: &str) -> Told {
+        let refused = self
+            .no_web
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|m| m == model);
         let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
-        list.iter()
+        let told = list
+            .iter()
             .flat_map(|l| l.iter())
             .find(|m| m.id == model)
             .map(|m| Told {
@@ -69,9 +81,37 @@ impl Said {
                 vision: m.vision,
                 reasoning: m.reasoning,
                 pdf: m.pdf,
+                web_search: m.web_search,
                 efforts: m.efforts.as_ref().map(|e| !e.is_empty()),
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        Told {
+            web_search: if refused {
+                Some(false)
+            } else {
+                told.web_search
+            },
+            ..told
+        }
+    }
+
+    /// A request on `model` refused for the provider's own web search (`why`, the provider's
+    /// words): whether the search is now left out of its requests, so the request can go again
+    /// at once without it (principle zero). False when the words name no web search, or it was
+    /// left out already.
+    pub(crate) fn refused_web(&self, model: &str, why: &str) -> bool {
+        let lower = why.to_ascii_lowercase();
+        if !(lower.contains("web_search") || lower.contains("web search")) {
+            return false;
+        }
+        let mut no = self.no_web.lock().unwrap_or_else(|p| p.into_inner());
+        if no.iter().any(|m| m == model) {
+            return false;
+        }
+        tracing::info!("{model}: the provider refuses its web search here: sent without it");
+        // Owned: the model's name outlives the request that taught it.
+        no.push(model.to_string());
+        true
     }
 
     fn keep(&self, list: Arc<[ListedModel]>) {

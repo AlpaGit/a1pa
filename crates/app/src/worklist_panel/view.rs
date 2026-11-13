@@ -157,9 +157,7 @@ impl WorklistPanel {
             (false, true) => said::paused(),
             (false, false) => "",
         };
-        // Resumed once a1pa led it, or once some item went to a chat.
-        let led = list.coordinator.is_some() || list.items.iter().any(|i| i.holder.is_some());
-        let label = match (list.running, led) {
+        let label = match (list.running, list.led()) {
             (true, _) => said::pause(),
             (false, true) => said::resume(),
             (false, false) => said::run(),

@@ -6,11 +6,12 @@
 // kept on the phone while no PC takes them.
 
 import * as store from "./store.js";
-import { build, debounce, setLanguage, setModels } from "./ui.js";
+import { build, debounce, setLanguage, setModels, t } from "./ui.js";
+import { asideLine, failure, madeLine, preparedLine } from "./copies.js";
 import { cancelSave, draft, givenBack, putBefore, saveDraftNow, saveDraftSoon, saveDrafts, takeDrafts } from "./drafts.js";
 import { follow, hosted, received, trust } from "./hosted.js";
 
-export { draft, saveDraftNow, typed } from "./drafts.js";
+export { draft, noteTyping, saveDraftNow, typed } from "./drafts.js";
 
 /** Messages loaded at a time. */
 export const PAGE = 100;
@@ -22,7 +23,9 @@ const KEPT_PAGES = 200;
 const KEPT_THREADS = 30;
 
 /** Commands whose effect lasts: kept on the phone until a PC answers them. */
-const LASTING = new Set(["create_as", "create_in", "set_snoozed", "set_settled", "set_project", "seen", "send", "send_now", "rename", "set_draft", "attach", "set_pick", "set_mode", "set_profile", "trash", "restore", "goal"]);
+const LASTING = new Set(["create_as", "create_in", "set_snoozed", "set_settled", "set_project", "set_project_dev", "set_unreleased", "seen", "send", "send_answer", "send_now", "rename", "set_draft", "attach", "set_pick", "set_mode", "set_profile", "set_ready_agent", "trash", "restore", "goal"]);
+/** The commands that send the user's message. */
+const SENDS = new Set(["send", "send_answer", "send_now"]);
 /** Commands that belong to their moment: a new engine is not asked them again. */
 const MOMENT = new Set(["open", "load", "search", "stop", "conversations", "connectors", "config", "check_accounts"]);
 
@@ -52,6 +55,11 @@ export const S = {
   connectors: [],
   /** The work lists, as the engine tells them (`worklists.js`). */
   worklists: [],
+  /** The projects' scripts as they run, as the engine tells them (`scripts.js`). */
+  scriptRuns: [],
+  /** What came of "Work in a copy" in a conversation, for the line under its composer
+   * (`copies.js`): `{ id, text }`. */
+  copyLine: null,
   list: new Map(),
   threads: new Map(),
   drafts: new Map(),
@@ -73,17 +81,21 @@ export const S = {
   joinFailed: null,
   /** The conversation where the context of another one asked last had nothing summarized yet. */
   contextEmpty: null,
-  /** The mode each conversation had before Plan, so the "+" sheet's Plan turned off goes back to
-   * it (the settings' when it was set elsewhere). */
-  beforePlan: new Map(),
   sendWhenJoined: null,
   /** Kept files' pictures, by file id, as addresses the page shows; those asked of the engine. */
   pictures: new Map(),
   asked: new Map(),
   /** The list's projects as the PC finds and names them: `{ keys, states }` (`projects.rs`). */
   projects: { keys: {}, states: {} },
+  /** This link told the projects: what is said of one may be set from here. */
+  projectsKnown: false,
+  /** The folders a CLI last worked in on the PC, newest first (`import::worked`): read once by the
+   * engine for every front end. */
+  worked: [],
   /** The list's sections opened or closed on this phone, by name (else as each starts). */
   sideOpen: {},
+  // The projects whose "Show more" is open, while the page lives (`sections::SHOWN`).
+  sideMore: new Set(),
 };
 
 let link = null;
@@ -140,6 +152,12 @@ export function thread(id) {
       /** Where the context of the last call of each kind went (`EngineEvent::Context`), in
        *  memory only (`context.js`). */
       spreads: [],
+      /** Its CLI's own subagents (`EngineEvent::CliAgent`), and those kept beside it once read
+       *  (`cli_agents`); in memory only. */
+      agents: [],
+      agentsRead: false,
+      /** Entries of a running subagent's thread, for its sheet (`track.js`). */
+      onAgentEntry: null,
     };
     S.threads.set(id, th);
   }
@@ -173,7 +191,7 @@ export function call(name, args, onReply) {
   S.waiting.set(w.n, w);
   if (LASTING.has(name)) store.put("outbox", w.n, { n: w.n, command: w.command });
   transmit(w);
-  if (name === "send" || name === "send_now") changed("thread:" + args.id, "list");
+  if (SENDS.has(name)) changed("thread:" + args.id, "list");
   return w.n;
 }
 
@@ -202,14 +220,23 @@ function replied(n, value) {
   S.waiting.delete(n);
   if (LASTING.has(w.name)) store.del("outbox", n);
   if (w.onReply) w.onReply(value);
-  if (w.name === "send" || w.name === "send_now") changed("thread:" + w.args.id, "list");
+  if (SENDS.has(w.name)) changed("thread:" + w.args.id, "list");
 }
 
 /** Messages this phone sent to `id` that no engine took yet: shown as waiting. */
+/** Whether a line sent is a command the PC runs (`bang::line`, after its leading blank lines as
+ * it is sent): one `!` then words; `!!` sends a line that starts with `!`. */
+export function isCommand(text) {
+  const s = String(text || "").replace(/^(?:[ \t\r]*\n)+/, "");
+  return s.startsWith("!") && !s.startsWith("!!") && s.slice(1).trim() !== "";
+}
+
 export function pendingSends(id) {
   const out = [];
   for (const w of S.waiting.values()) {
-    if ((w.name === "send" || w.name === "send_now") && w.args.id === id && !w.logged) out.push(w);
+    // A command the PC took runs there: its end comes as a line of the thread, not as a message.
+    const ran = w.sent && isCommand(w.args.text) && !(w.args.files || []).length;
+    if (SENDS.has(w.name) && w.args.id === id && !w.logged && !ran) out.push(w);
   }
   return out;
 }
@@ -400,6 +427,8 @@ function welcome(config, engine) {
   if (!sameRun) S.away.clear();
   S.engine = engine || null;
   S.welcomed = true;
+  // The projects as this link tells them come right after: until then, none is offered to set.
+  S.projectsKnown = false;
   S.asking = false;
   S.everLinked = true;
   // What the former engine streamed is void; its events follow. What was at work waits for the
@@ -414,6 +443,11 @@ function welcome(config, engine) {
     th.elsewhere = false;
     // The former engine's held processes went with it; the catch-up tells what runs.
     th.jobs = [];
+    th.todos = [];
+    // So did its word on the subagents at work: the catch-up tells those that still run, the
+    // next opening reads those that ended meanwhile.
+    th.agents = th.agents.filter((a) => a.ended != null);
+    th.agentsRead = false;
   }
   configured(config);
   // The drafts as this phone had them, for an engine that may be new; then what waited.
@@ -527,8 +561,24 @@ function event(ev) {
   switch (kind) {
     case "Projects":
       S.projects = { keys: e.keys || {}, states: e.states || {} };
-      changed("list");
+      S.projectsKnown = true;
+      changed("list", "composer");
       return;
+    case "Worked":
+      S.worked = Array.isArray(e) ? e : [];
+      return;
+    case "CopyAside": {
+      // A copy's work nobody asked for (Undo, the start): said in the line of the conversation
+      // shown among those in the copy, else of the first while the line says nothing (one line
+      // kept: another conversation's copy never takes its place).
+      const ids = e.ids || [];
+      const id = ids.includes(S.current) ? S.current : S.copyLine ? null : ids[0];
+      if (id) {
+        S.copyLine = { id, text: asideLine(e.aside) };
+        changed("composer");
+      }
+      return;
+    }
     case "Conversations": {
       const next = new Map();
       for (const meta of e) next.set(meta.id, unlisted([meta, (S.list.get(meta.id) || {}).queue?.map((q) => q.id)]));
@@ -580,6 +630,8 @@ function event(ev) {
       if (idle) {
         clearStream(th);
         th.asks = [];
+        // The agent's list is the turn's.
+        th.todos = [];
       }
       if (e.state === "Running") th.failure = null;
       if (e.state && e.state.Waiting && !e.state.Waiting.in_call) th.asks = [];
@@ -640,12 +692,34 @@ function event(ev) {
       th.asks = th.asks.filter((a) => a.id !== e.approval);
       return changed("thread:" + e.id, "composer", "list");
     }
-    case "Jobs":
-      thread(e.id).jobs = e.jobs;
+    case "Jobs": {
+      const th = thread(e.id);
+      th.jobs = e.jobs;
+      if (th.onAgentRow) th.onAgentRow();
       return changed("thread:" + e.id, "composer");
+    }
+    case "CliAgent": {
+      const th = thread(e.id);
+      const k = th.agents.findIndex((a) => a.call === e.agent.call);
+      if (k >= 0) th.agents[k] = e.agent;
+      else th.agents.push(e.agent);
+      if (th.onAgentRow) th.onAgentRow();
+      return changed("thread:" + e.id, "composer");
+    }
+    case "CliAgentEntry": {
+      const th = thread(e.id);
+      if (th.onAgentEntry) th.onAgentEntry(e.call, e.n, e.entry);
+      return;
+    }
+    case "Todos":
+      thread(e.id).todos = e.todos;
+      return changed("thread:" + e.id);
     case "Worklists":
       S.worklists = e;
       return changed("worklists");
+    case "Scripts":
+      S.scriptRuns = Array.isArray(e) ? e : [];
+      return changed("scripts");
     case "RanIn": {
       const th = thread(e.id);
       th.ranIn = { at: th.count || 0, mode: e.mode };
@@ -673,7 +747,7 @@ function clearStream(th) {
 /** A message the engine logged: the waiting copy of it goes. */
 function markLogged(id, text) {
   for (const w of S.waiting.values()) {
-    if ((w.name === "send" || w.name === "send_now") && w.args.id === id && w.args.text === text && !w.logged) {
+    if (SENDS.has(w.name) && w.args.id === id && w.args.text === text && !w.logged) {
       w.logged = true;
       return;
     }
@@ -701,6 +775,15 @@ export function openOnEngine(id) {
 function opened(id, count) {
   const th = thread(id);
   th.elsewhere = false;
+  // Its subagents kept beside it, once (those told since keep their place).
+  if (!th.agentsRead && id === S.current) {
+    th.agentsRead = true;
+    call("cli_agents", { id }, (rows) => {
+      if (!Array.isArray(rows)) return;
+      for (const r of rows) if (!th.agents.some((a) => a.call === r.call)) th.agents.push(r);
+      changed("thread:" + id, "composer");
+    });
+  }
   const known = Math.max(th.count || 0, th.roots.size ? Math.max(...th.roots.keys()) + 1 : 0);
   th.count = Math.max(count, th.count || 0);
   if (id !== S.current) return changed("thread:" + id);
@@ -812,6 +895,8 @@ export function ensureCreated(id) {
   if (m && m.mode) call("set_mode", { id, mode: m.mode });
   // A profile picked before the PC knew it: the first turn runs in it.
   if (m && m.profile) call("set_profile", { id, profile: m.profile[1] });
+  // Its feature marked not yet in production before the PC knew it: its first turn follows.
+  if (m && m.unreleased) call("set_unreleased", { id, on: true });
 }
 
 /** A conversation made here and left empty: forgotten. */
@@ -826,18 +911,22 @@ export function forgetIfEmpty(id) {
   changed("list");
 }
 
-/** A message: sent, or queued by the engine while a turn works; `now`: to the turn at work. */
-export function send(id, text, now) {
+/** A message: sent, or queued by the engine while a turn works; `now`: to the turn at work;
+ *  `decided`: the cards it answers, decided when a send held back for its files was asked. */
+export function send(id, text, now, decided) {
   const files = filesOf(id);
   const adding = S.joining.get(id) || 0;
   if (!text.trim() && !files.length && !adding) return;
   // Files still being added: it waits for them, the text in the field, and goes with them.
   if (adding) {
-    S.sendWhenJoined = { id, now };
+    // The cards it answers are decided now, as the button was pressed.
+    S.sendWhenJoined = { id, now, cards: armedCards(S.threads.get(id)) };
     changed("composer");
     return;
   }
   if (S.joinFailed === id) S.joinFailed = null;
+  // What the line said of a copy is done with once a message goes, as in the other interfaces.
+  if (S.copyLine && S.copyLine.id === id) S.copyLine = null;
   ensureCreated(id);
   const d = draft(id);
   d.field = "";
@@ -846,10 +935,17 @@ export function send(id, text, now) {
   // The draft's files go with it, and leave it (the engine takes them out of its own copy too).
   const m0 = S.list.get(id);
   if (m0) m0.files = [];
-  call(now ? "send_now" : "send", { id, text, files }, () => {
+  // A card that takes the message is named, the message its answer; one that takes no message
+  // yet stays, the message waiting behind it in the queue.
+  const th = S.threads.get(id);
+  const cards = decided || armedCards(th);
+  const beside = !!th && th.asks.length > 0;
+  const done = () => {
     d.base = "";
     saveDrafts();
-  });
+  };
+  if (cards.length) call("send_answer", { id, text, files, cards }, done);
+  else call(beside || !now ? "send" : "send_now", { id, text, files }, done);
   const m = S.list.get(id);
   if (m) m.updated = Date.now();
 }
@@ -943,7 +1039,7 @@ function joined(id) {
     S.sendWhenJoined = null;
     // A context it waited for that had nothing: the message stays in the field, the line says
     // why, and the user sends it as it is or not.
-    if (S.contextEmpty !== id) send(id, draft(id).field, held.now);
+    if (S.contextEmpty !== id) send(id, draft(id).field, held.now, held.cards);
   }
   changed("composer");
 }
@@ -979,7 +1075,7 @@ function toBase64(bytes) {
   return btoa(s);
 }
 
-function fromBase64(text) {
+export function fromBase64(text) {
   const s = atob(text);
   const out = new Uint8Array(s.length);
   for (let k = 0; k < s.length; k++) out[k] = s.charCodeAt(k);
@@ -1065,11 +1161,59 @@ export function joinContext(id, from, shape) {
   });
 }
 
+/**
+ * A file of conversation `id`'s folders picked under the `@` (`plus::files`), its `lines` when a
+ * range names them: told to the PC, which notes it and, when `join`, reads and keeps it for the
+ * draft as a text file named by its path (a send waits for it).
+ */
+export function joinPicked(id, path, lines, join) {
+  ensureCreated(id);
+  if (!join) {
+    call("file_picked", { id, path, lines, join });
+    return;
+  }
+  S.joinFailed = null;
+  S.joining.set(id, (S.joining.get(id) || 0) + 1);
+  changed("composer");
+  call("file_picked", { id, path, lines, join }, (a) => {
+    if (Array.isArray(a) && !filesOf(id).some((f) => f[0] === a[0])) {
+      const m = S.list.get(id);
+      if (m) m.files = [...filesOf(id), a];
+      call("add_files", { id, files: [a] });
+    } else if (!Array.isArray(a)) S.joinFailed = id;
+    joined(id);
+  });
+}
+
+/** Conversation `id` works in a copy of its repository from now on, made on the PC as `from`
+ * says (`copies::CopyFrom`); the line under its composer says what came of it. */
+export function workInCopy(id, from) {
+  ensureCreated(id);
+  S.copyLine = { id, text: t("copies.making") };
+  changed("composer");
+  call("work_in_copy", { id, from }, (r) => {
+    S.copyLine = { id, text: r && r.Ok ? madeLine(r.Ok) : failure(r && r.Err) };
+    changed("composer");
+  });
+}
+
+/** The setup conversation `id`'s copy held for the user's word runs now ("Prepare"). */
+export function prepareCopy(id) {
+  S.copyLine = { id, text: t("copies.preparing") };
+  changed("composer");
+  call("prepare_copy", { id }, (r) => {
+    S.copyLine = { id, text: preparedLine(r) };
+    changed("composer");
+  });
+}
+
 export function setMode(id, mode) {
   const m = S.list.get(id);
   const was = (m && m.mode) || null;
-  if (mode === "plan" && was !== "plan") S.beforePlan.set(id, was);
-  else if (mode !== "plan") S.beforePlan.delete(id);
+  // Plan's record follows on the list's copy, as the PC keeps it: [the mode it goes back to,
+  // the plan's message]; one the settings' Plan made (no mode of its own) stays the same Plan.
+  if (m && mode === "plan" && was !== "plan" && !(was === null && m.plan)) m.plan = [was, null];
+  else if (m && mode !== "plan") delete m.plan;
   if (m) m.mode = mode || undefined;
   if (!S.local.has(id)) call("set_mode", { id, mode: mode || null });
   changed("composer");
@@ -1119,18 +1263,74 @@ export function setSettled(id, settled) {
   changed("list");
 }
 
-/** What is said of a project (its name, closed, pinned, its account), shown at once; every
- * interface follows. */
+/** What is said of a project (its name, closed, pinned...), shown at once; every interface
+ * follows. The PC takes the state whole: every field said goes back as it is (none at its
+ * default), whatever a newer PC added. */
 export function setProject(key, state) {
   const clean = {};
-  if (state.name) clean.name = state.name;
-  if (state.closed) clean.closed = true;
-  if (state.pinned) clean.pinned = state.pinned;
-  if (state.account) clean.account = state.account;
+  for (const [k, v] of Object.entries(state)) if (v) clean[k] = v;
   if (Object.keys(clean).length) S.projects.states[key] = clean;
   else delete S.projects.states[key];
   call("set_project", { key, state: clean });
-  changed("list");
+  changed("list", "composer");
+}
+
+/** Project `key` in development (`dev`), or in production, shown at once; the PC keeps the rest
+ * of what was said of it as it has it (`cutover`). */
+export function setProjectDev(key, dev) {
+  const state = { ...(S.projects.states[key] || {}) };
+  if (dev) state.dev = true;
+  else delete state.dev;
+  if (Object.keys(state).length) S.projects.states[key] = state;
+  else delete S.projects.states[key];
+  call("set_project_dev", { key, dev });
+  changed("list", "composer");
+}
+
+/** Conversation `id`'s feature not yet in production (`on`), or as its project, shown at once. */
+export function setUnreleased(id, on) {
+  const m = S.list.get(id);
+  if (m) {
+    if (on) m.unreleased = true;
+    else delete m.unreleased;
+  }
+  if (!S.local.has(id)) call("set_unreleased", { id, on });
+  changed("composer");
+}
+
+/** Whether conversation `m` or one that launched it, up its chain, is marked as a feature not yet
+ * in production (`cutover::unreleased_in`, as the PC's skills go by it). */
+function unreleasedIn(m) {
+  // A few steps at most: a chain of launches is short, and a loop never runs forever.
+  for (let k = 0; k < 16 && m; k++) {
+    if (m.unreleased) return true;
+    m = m.launched_by ? S.list.get(m.launched_by) : null;
+  }
+  return false;
+}
+
+/** What is in production for conversation `m` (`cutover::production`): its distinct projects
+ * (`[key, dev]`), what holds ("project" when every folder's project is in development, "feature"
+ * when its feature, or that of one that launched it, is not yet in production, else null; nothing
+ * without a folder), its own mark, and whether a mark comes from one that launched it. */
+export function productionOf(m) {
+  const folders = (m && m.folders) || [];
+  const { projectOf } = self.A1paSections;
+  const projects = [];
+  for (const f of folders) {
+    const key = projectOf(S.projects, f);
+    if (!projects.some(([k]) => k === key)) projects.push([key, !!(S.projects.states[key] || {}).dev]);
+  }
+  const unreleased = !!m && unreleasedIn(m);
+  let cut = null;
+  if (folders.length) cut = projects.every(([, dev]) => dev) ? "project" : unreleased ? "feature" : null;
+  const own = !!(m && m.unreleased);
+  return { projects, cut, own, inherited: unreleased && !own };
+}
+
+/** What is in production for conversation `m`, as `productionOf` says it. */
+export function cutoverOf(m) {
+  return productionOf(m).cut;
 }
 
 export function rename(id, title) {
@@ -1195,12 +1395,61 @@ export function pickOf(id) {
   return (m && m.pick) || defaultPick();
 }
 
-/** Whether a turn is at work: a message typed then waits in the queue. */
-/** Whether a message sent now answers a card of the thread: one has shown a moment (the engine
- * declines it for the user, and the message goes to the same call). The main button sends then. */
+/** Whether a message sent now answers a card of the thread: one showed a moment without a
+ *  keystroke since it came (the engine declines it for the user, and the message goes to the same
+ *  call; AGENTS.md §3, "Focus"). The main button sends then; else the message waits in the queue
+ *  and the card stays. */
 export function answersByMessage(th) {
-  return !!th && th.asks.some((a) => Date.now() - a.came >= TYPING);
+  return armedCards(th).length > 0;
 }
+
+/** The cards a message sent now answers (`answersByMessage`), named to the PC: a card that came
+ *  since takes it not. */
+export function armedCards(th) {
+  const now = Date.now();
+  if (!th) return [];
+  // The card shown alone (the others wait behind "+N"): a message never declines one unseen.
+  return th.asks.slice(0, 1).filter((a) => a.armed || quiet(a.came, S.typedAt, now)).map((a) => a.id);
+}
+
+/** Conversation `id` shows now: a card that waits and takes no message yet counts its 1.5 s
+ *  from here, so that one the user never saw does not take the first words they type. */
+export function cardsShown(id) {
+  const th = S.threads.get(id);
+  if (!th) return;
+  const now = Date.now();
+  for (const a of th.asks) if (!a.armed) a.came = now;
+}
+
+/** Whether `TYPING` went by without a keystroke from a card's coming (or the last keystroke after
+ *  it, at `typedAt`) to `now`. */
+function quiet(came, typedAt, now) {
+  return now - Math.max(came, typedAt || 0) >= TYPING;
+}
+
+/** A keystroke at `now`: each card that showed `TYPING` without one up to now takes the user's
+ *  message from then on; one still waiting for that pause redraws the main button once it ends. */
+export function armCards(now) {
+  let waiting = false;
+  for (const th of S.threads.values()) {
+    for (const a of th.asks) {
+      if (!a.armed) a.armed = quiet(a.came, S.typedAt, now);
+      if (!a.armed) waiting = true;
+    }
+  }
+  // Typed since a send was held back: it decides anew when it goes.
+  if (S.sendWhenJoined) S.sendWhenJoined.cards = null;
+  if (waiting) redrawAfterPause();
+}
+
+const redrawAfterPause = debounce(() => changed("composer"), TYPING + 50);
+
+/** Tests: the redraw a pause waits for is not waited for. */
+export function stopRedrawForTests() {
+  redrawAfterPause.cancel();
+}
+
+/** Whether a turn is at work: a message typed then waits in the queue. */
 
 export function calling(th) {
   const s = th && th.turn;

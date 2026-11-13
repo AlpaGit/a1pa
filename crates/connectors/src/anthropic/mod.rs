@@ -32,11 +32,17 @@ use crate::{ApiConfig, Flights, models};
 
 const FAST: &str = "fast-mode-2026-02-01";
 
+/// The web search tool's version every model takes, called directly (the later ones run it
+/// through code execution unless asked otherwise).
+const WEB_SEARCH: &str = "web_search_20250305";
+
 /// An Anthropic API key's connector.
 pub struct AnthropicApi {
     api: Arc<Api<Anthropic>>,
     /// What the key's provider listed: a model the catalog does not know goes by it.
     said: Arc<Said>,
+    /// The cache kept an hour (`ApiConfig::long_cache`): the capabilities say so.
+    long: bool,
 }
 
 impl AnthropicApi {
@@ -50,8 +56,10 @@ impl AnthropicApi {
         // Shared: the wire reads the list for its requests, the connector for `caps`.
         let wire = Anthropic {
             said: Some(Arc::clone(&said)),
+            long: config.long_cache,
         };
         AnthropicApi {
+            long: config.long_cache,
             api: Arc::new(Api::new(wire, config, flights)),
             said,
         }
@@ -73,7 +81,11 @@ impl AnthropicApi {
 
 impl Provider for AnthropicApi {
     fn caps(&self, model: &str) -> Caps {
-        models::anthropic(model, self.said.told(model))
+        let mut caps = models::anthropic(model, self.said.told(model));
+        if self.long {
+            caps.cache.ttl_ms = 3_600_000;
+        }
+        caps
     }
 
     fn call(
@@ -94,6 +106,34 @@ pub(crate) struct Anthropic {
     /// output, thinking only if it takes it), else as the servers' safe values. None: a server's
     /// wire, whose settings say it (`server::tune`).
     said: Option<Arc<Said>>,
+    /// The cache kept an hour rather than five minutes (`ApiConfig::long_cache`): every mark
+    /// asks for it, so none of five minutes comes before one of an hour, as the API requires.
+    long: bool,
+}
+
+/// Every cache mark of a request asking for an hour (platform.claude.com, prompt caching:
+/// `"ttl": "1h"`, read 2026-11-12): the top-level one, the system prompt's and the messages'
+/// blocks', where `body` puts them; never a key of the same name inside a tool's input.
+fn kept_an_hour(body: &mut Value) {
+    // Allocated: one small mark per marked block, four at most a request.
+    let hour = || serde_json::json!({"type": "ephemeral", "ttl": "1h"});
+    let mark = |block: &mut Value| {
+        if let Some(m) = block.get_mut("cache_control") {
+            *m = hour();
+        }
+    };
+    // Read by `get_mut`, never indexed: an index would add the key it does not find.
+    mark(body);
+    if let Some(system) = body.get_mut("system").and_then(Value::as_array_mut) {
+        system.iter_mut().for_each(mark);
+    }
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages {
+            if let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) {
+                content.iter_mut().for_each(mark);
+            }
+        }
+    }
 }
 
 impl Wire for Anthropic {
@@ -107,6 +147,22 @@ impl Wire for Anthropic {
     const TTL: Duration = Duration::from_secs(300);
     const PATH: &'static str = "/messages";
     const BASE: &'static str = "https://api.anthropic.com/v1";
+
+    fn ttl(&self, _model: &str) -> Duration {
+        if self.long {
+            Duration::from_secs(3600)
+        } else {
+            Self::TTL
+        }
+    }
+
+    /// A request refused for the provider's own web search (an organization that turned it off
+    /// in its console): sent again at once without it.
+    fn repair(&self, model: &str, why: &str) -> bool {
+        self.said
+            .as_ref()
+            .is_some_and(|s| s.refused_web(model, why))
+    }
 
     fn headers(&self, key: &str, ask: &Ask) -> Vec<(&'static str, String)> {
         let mut out = vec![
@@ -151,6 +207,22 @@ impl Wire for Anthropic {
             {
                 map.remove("output_config");
             }
+            // The provider's own web search, when the conversation offers it and the list does
+            // not say the model lacks it (the API runs it for every model: platform.claude.com,
+            // web search tool, read 2026-11-12). Its results come back in the reply's blocks,
+            // which the tool loop sends back as they came.
+            let offered = ask.tools.as_ref().is_some_and(|t| t.web_search());
+            if offered && told.web_search != Some(false) {
+                // Allocated: the tool's definition, once per request that offers it.
+                let search = serde_json::json!({"type": WEB_SEARCH, "name": "web_search"});
+                match map.get_mut("tools").and_then(Value::as_array_mut) {
+                    Some(list) => list.push(search),
+                    None => drop(map.insert("tools".into(), Value::Array(vec![search]))),
+                }
+            }
+        }
+        if self.long {
+            kept_an_hour(&mut body);
         }
         Ok(body)
     }

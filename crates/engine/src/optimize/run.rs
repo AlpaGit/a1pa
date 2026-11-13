@@ -2,7 +2,7 @@
 //! thread): what it offers in a conversation, the work started in a conversation of its own, and
 //! the files put back.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use alpaa_core::Pick;
@@ -56,12 +56,20 @@ impl Engine {
         let (inner, id) = (Arc::clone(&self.inner), id.to_string());
         self.inner.rt.spawn(async move {
             // Its files no longer say how fast they grow.
-            inner.instruction_sizes.forget_in(&folders_of(&inner, &id));
+            let folders = folders_of(&inner, &id);
+            inner.instruction_sizes.forget_in(&folders);
             // The work's journal, for its last activity (opened if it is not).
             let chat = inner.chat(&id).await;
             let swapped = tokio::task::spawn_blocking(move || {
                 let since = last_activity(&inner, &id, chat.as_deref());
-                inner.optimized.swap(&id, since)
+                let swapped = inner.optimized.swap(&id, since);
+                // The files as the user keeps them now: offered again only once they grow.
+                if let Ok(Some(_)) = &swapped {
+                    inner
+                        .optimized_since
+                        .settle(&sized_in(&inner, &folders), true);
+                }
+                swapped
             })
             .await;
             let _ = tx.send(match swapped {
@@ -101,19 +109,76 @@ fn last_activity(
     Some(std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64))
 }
 
+impl Inner {
+    /// A call of conversation `id` ended: when it is an optimizing work, the files it optimized
+    /// are weighed in its folders as it leaves them (`since`; only one work writes there at a
+    /// time), so a retry after a failure, or the user's next ask in the work, sets the size it
+    /// leaves. Reads the disk: on the blocking pool.
+    pub(crate) fn optimizing_ended(self: &Arc<Self>, id: &str) {
+        if !self.optimized.has(id) {
+            return;
+        }
+        let folders = folders_of(self, id);
+        // Shared with the blocking read, which outlives this call.
+        let inner = Arc::clone(self);
+        // Detached: the sizes are written on their own, nothing waits for them.
+        drop(self.rt.spawn_blocking(move || {
+            inner
+                .optimized_since
+                .settle(&sized_in(&inner, &folders), false);
+        }));
+    }
+}
+
+/// Where `path` lies in its repository: a file of a working copy a conversation alive works in
+/// is its repository's (`since`), any other where it is. Owned: the record hashes it, a path
+/// per instruction file looked at, a few.
+fn place(inner: &Inner, path: &Path) -> PathBuf {
+    inner
+        .copy_at_folder(path)
+        .and_then(|c| crate::copies::in_repo(path, &c))
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// The instruction files in `folders`, each its place (`place`) and its bytes. Reads the disk:
+/// on the blocking pool. Allocated: one per file found, a few.
+fn sized_in(inner: &Inner, folders: &[PathBuf]) -> Vec<(PathBuf, u64)> {
+    found(folders)
+        .iter()
+        .map(|f| (place(inner, &f.path()), f.bytes))
+        .collect()
+}
+
 /// Whether an optimizing work whose folders meet `folders` is at work now (its agent writes).
 fn at_work_in(inner: &Inner, folders: &[PathBuf]) -> bool {
-    // Copied out of the conversations' lock: the works' ids, a few.
-    let works: Vec<String> = inner
+    at_work_where(inner, |theirs| theirs.iter().any(|f| folders.contains(f)))
+}
+
+/// The same, folders compared by their places (`place`): a work in a working copy writes the
+/// files the record keeps for its repository, whose sizes wait for it.
+fn at_work_at(inner: &Inner, folders: &[PathBuf]) -> bool {
+    // Allocated: the folders' places, a few, once per look.
+    let ours: Vec<PathBuf> = folders.iter().map(|f| place(inner, f)).collect();
+    at_work_where(inner, |theirs| {
+        theirs.iter().any(|f| ours.contains(&place(inner, f)))
+    })
+}
+
+/// Whether an optimizing work whose folders `meet` is at work now.
+fn at_work_where(inner: &Inner, meet: impl Fn(&[PathBuf]) -> bool) -> bool {
+    // Copied out of the conversations' lock: the works and their folders, a few, so a place
+    // (which reads the list) is never weighed under it.
+    let works: Vec<(String, Vec<PathBuf>)> = inner
         .convs
         .lock()
         .list()
         .into_iter()
         .filter(|m| inner.optimized.has(&m.id))
-        .filter(|m| m.folders.iter().any(|f| folders.contains(f)))
-        .map(|m| m.id)
+        .map(|m| (m.id, m.folders))
         .collect();
-    works.iter().any(|w| inner.at_work(w))
+    works
+        .iter()
+        .any(|(w, folders)| meet(folders) && inner.at_work(w))
 }
 
 /// The folders of conversation `id`. Copied: the disk is read with them off the meta's lock.
@@ -139,15 +204,45 @@ async fn files_in(folders: Vec<PathBuf>) -> Vec<Found> {
 }
 
 async fn look(inner: &Arc<Inner>, id: &str) -> Instructions {
-    let files = files_in(folders_of(inner, id)).await;
-    let growing = inner
-        .instruction_sizes
-        .growing(&files, crate::conversations::now_ms());
+    let folders = folders_of(inner, id);
+    // A file a work still writes keeps its size from before until the work ends.
+    let writing = at_work_at(inner, &folders);
+    let claude = inner.claude_dirs();
+    // Shared with the blocking read, which outlives this borrow.
+    let reading = Arc::clone(inner);
+    let read = tokio::task::spawn_blocking(move || {
+        let files = found(&folders);
+        let (settled, grown) = reading
+            .optimized_since
+            .check(&files, writing, |p| place(&reading, p));
+        let (rules, pending) = crate::tool_rules::rules_in(&folders, &claude, &reading.tool_rules);
+        (files, settled, grown, rules, pending)
+    })
+    .await;
+    let (files, settled, grown, rules, pending) = match read {
+        Ok(read) => read,
+        Err(e) => {
+            // A look that panicked finds nothing, and says so; the next look reads again.
+            tracing::warn!("optimize: looking for instruction files: {e}");
+            (Vec::new(), Vec::new(), None, Vec::new(), Vec::new())
+        }
+    };
+    // The rules not judged yet, judged in the background: the next look shows those missing.
+    inner.judge_rules(id, pending);
+    // An optimized file offers the action again only by its growth since; another, when it
+    // grows fast.
+    let growing = grown.or_else(|| {
+        inner
+            .instruction_sizes
+            .growing(&files, &settled, crate::conversations::now_ms())
+    });
     Instructions {
         files,
         agents: inner.optimize_agents(id),
         kept: inner.optimized.has(id),
         growing,
+        settled,
+        rules,
     }
 }
 
@@ -191,6 +286,8 @@ async fn start(inner: &Arc<Inner>, id: &str, pick: Option<Pick>) -> Result<Strin
     // Shared with the blocking work; the id, the files and their docs folders copied for it.
     let (keeping, at) = (Arc::clone(inner), meta.id.clone());
     let paths: Vec<PathBuf> = files.iter().map(Found::path).collect();
+    // Allocated: where the record finds them (`place`), a few.
+    let places: Vec<PathBuf> = paths.iter().map(|p| place(inner, p)).collect();
     let mut watch: Vec<PathBuf> = Vec::new();
     for f in &files {
         let docs = super::docs_of(f);
@@ -225,12 +322,14 @@ async fn start(inner: &Arc<Inner>, id: &str, pick: Option<Pick>) -> Result<Strin
         let written = split_large(&splits, &mut made);
         // The docs it wrote are named in the copy (as files that did not exist) either way.
         let named = k.made(&at, &made);
-        if written.is_ok() {
-            // A size measured before is no measure of growth now.
-            keeping.instruction_sizes.forget_in(&folders);
-        }
         match named.and(written) {
-            Ok(split) => Ok((split, kept_for_the_agent(&keeping.files, &paths, originals))),
+            Ok(split) => {
+                // A size measured before is no measure of growth now; the files' sizes once the
+                // work ends a call are.
+                keeping.instruction_sizes.forget_in(&folders);
+                keeping.optimized_since.mark(&places);
+                Ok((split, kept_for_the_agent(&keeping.files, &paths, originals)))
+            }
             Err(e) => {
                 // The folder as it was found, and no copy of a work that never began. Not put
                 // back, the copy stays, with the conversation that offers it.
@@ -267,7 +366,7 @@ async fn start(inner: &Arc<Inner>, id: &str, pick: Option<Pick>) -> Result<Strin
         own_repo,
         before: &before,
     });
-    inner.send_or_queue(&meta.id, Out::text(text), None, Vec::new());
+    inner.send_or_queue(&meta.id, Out::text(text), None, Vec::new(), Vec::new());
     Ok(meta.id)
 }
 

@@ -42,7 +42,13 @@ impl CompactorHost for Recorder {
         self.tasks.lock().push(head.clone());
         let pace = self.pace;
         Box::pin(async move {
-            tokio::time::sleep(pace).await;
+            // No pace: no timer either (a zero sleep still waits for the timer's next turn,
+            // a system tick on Windows).
+            if pace.is_zero() {
+                tokio::task::yield_now().await;
+            } else {
+                tokio::time::sleep(pace).await;
+            }
             End::ok(format!("{head:.<300}"))
         })
     }
@@ -66,11 +72,17 @@ fn long(k: u64) -> NewMsg {
 async fn idle(mem: &Memory, within: Duration) {
     let start = Instant::now();
     loop {
-        let s = mem.snapshot();
-        if s.building == 0 && s.waiting == 0 {
-            return;
+        // The cheap look first: a snapshot copies every line of the view, under the lock the
+        // builders take, and a look that spins on it slows them down.
+        if mem.idle() {
+            let s = mem.snapshot();
+            if s.building == 0 && s.waiting == 0 {
+                return;
+            }
         }
-        assert!(start.elapsed() < within, "still building: {s:?}");
+        if start.elapsed() >= within {
+            panic!("still building: {:?}", mem.snapshot());
+        }
         // A timer would round each look up to the system tick (about 16 ms on Windows).
         tokio::task::yield_now().await;
     }

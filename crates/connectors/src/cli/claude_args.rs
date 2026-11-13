@@ -13,7 +13,8 @@
 //!
 //! A conversation linked to folders runs Claude Code as a coding agent: its own tools, in the
 //! first folder (the working directory) and the others (`--add-dir`), with the user's own setup
-//! (settings, CLAUDE.md, hooks, MCP servers, claude.ai connectors), the mode's
+//! (settings, CLAUDE.md, hooks, MCP servers, claude.ai connectors), its task list on every
+//! model (a rule naming `TaskCreate`), the mode's
 //! `--permission-mode`, and every prompt sent to us (`--permission-prompt-tool stdio`,
 //! `claude_ask`), `AskUserQuestion` too: its questions show as the conversation's question cards,
 //! and their answers go back in its input.
@@ -33,6 +34,10 @@ use super::{AccountStatus, SERVER};
 
 /// Settings of our own, over whatever settings still load: no hook runs.
 const SETTINGS: &str = r#"{"disableAllHooks":true}"#;
+
+/// The task tool a coding call's rules name, which gives it Claude Code's task list on every
+/// model (`with_head`).
+const TASKS: &str = "TaskCreate";
 
 /// Claude Code's permission mode for a mode: `plan` reads and proposes, changing nothing (its
 /// plan mode, code.claude.com, Permission modes); Manual asks before edits,
@@ -211,14 +216,16 @@ fn with_head(mut out: Vec<String>, mcp: Option<&str>, work: Option<&Work>) -> Ve
     };
     // Its own tools (the default set), the user's MCP servers beside ours, the user's settings.
     out.extend(["--mcp-config".into(), servers.to_string()]);
+    // Its task list (docs/CONNECTORS.md §6.17): from 2.1.268 on, Claude Code leaves its task
+    // tools out on the models newer than those its docs list, unless a rule names one of them
+    // (code.claude.com/docs/en/tools-reference, "Task tool availability", read 2026-11-12). They
+    // never ask, so the rule changes no permission, and a deny rule of the user's still wins.
+    // Owned: the arguments the process is spawned with, two short words once per call.
+    out.extend(["--allowedTools".into(), TASKS.into()]);
     // Never asked about: ours only read the memory, and the files a message names are read
     // where a1pa keeps them, outside the conversation's folders.
-    let kept = work.kept().map(read_rule);
-    if mcp.is_some() || kept.is_some() {
-        out.push("--allowedTools".into());
-        out.extend(mcp.is_some().then_some(allowed));
-        out.extend(kept);
-    }
+    out.extend(mcp.is_some().then_some(allowed));
+    out.extend(work.kept().map(read_rule));
     // The server of a1pa's conversations, if the user tied Claude Code to it: none of its tools
     // in a1pa's own calls (they would read other conversations, and write in their own).
     out.extend([
@@ -237,6 +244,11 @@ fn with_head(mut out: Vec<String>, mcp: Option<&str>, work: Option<&Work>) -> Ve
     }
     for dir in work.extra() {
         out.extend(["--add-dir".into(), dir.display().to_string()]);
+    }
+    // A stranger's code not let run yet: the user's own settings only, never the hooks the
+    // folders' settings would run.
+    if work.stranger() {
+        out.extend(["--setting-sources".into(), "user".into()]);
     }
     out
 }
@@ -509,10 +521,11 @@ mod tests {
             Some(&kept),
         );
         let at = a.iter().position(|x| x == "--allowedTools").unwrap();
-        assert_eq!(a[at + 1], "mcp__a1pa__*");
-        assert_eq!(a[at + 2], "Read(//d/a1pa/files/**)");
+        assert_eq!(a[at + 1], TASKS);
+        assert_eq!(a[at + 2], "mcp__a1pa__*");
+        assert_eq!(a[at + 3], "Read(//d/a1pa/files/**)");
         assert!(
-            a[at + 3].starts_with("--"),
+            a[at + 4].starts_with("--"),
             "the rules end at the next flag"
         );
         assert_eq!(
@@ -547,7 +560,12 @@ mod tests {
             servers["mcpServers"]["a1pa"]["url"],
             "http://127.0.0.1:9/mcp"
         );
-        assert_eq!(at("--allowedTools"), "mcp__a1pa__*", "ours never ask");
+        let rules = a.iter().position(|x| x == "--allowedTools").unwrap();
+        assert_eq!(
+            a[rules + 1..rules + 3],
+            [TASKS, "mcp__a1pa__*"],
+            "its task list on every model, and ours never ask"
+        );
         assert_eq!(
             at("--disallowedTools"),
             format!("mcp__{}", super::super::OUTSIDE),
@@ -576,9 +594,11 @@ mod tests {
                     "stdio",
                     "every mode's prompts come to us"
                 );
-                assert!(
-                    !a.iter().any(|x| x == "--allowedTools"),
-                    "no server of ours, nothing to allow"
+                let rules = a.iter().position(|x| x == "--allowedTools").unwrap();
+                assert_eq!(
+                    a[rules + 1..rules + 3],
+                    [TASKS, "--disallowedTools"],
+                    "no server of ours: only the rule that gives it its task list"
                 );
                 let bypass = a
                     .iter()

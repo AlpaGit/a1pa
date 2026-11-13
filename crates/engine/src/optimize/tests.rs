@@ -39,51 +39,43 @@ fn instruction_files_are_found_at_the_root_and_below() {
     assert!(found(&[root.join("nowhere")]).is_empty());
 }
 
-/// A file too large is split: the decision log first (to `docs/DECISIONS.md`), then the longest
-/// sections, until it fits; each moved section leaves its heading and a pointer, and heads its
-/// own file one level up; a doc already there (whatever its case) is never written over; a
-/// file that fits, or has no section, is left.
+/// A file too large has its journals moved out, the decision log to `docs/DECISIONS.md`, each
+/// leaving its heading and a pointer and heading its own file one level up, never a rule every
+/// task needs, whatever the size left; a doc already there (whatever its case) is never written
+/// over; a file that fits, or has no journal, is left; a `## ` line in a fenced example is no
+/// heading.
 #[test]
-fn a_large_file_is_split_into_docs_until_it_fits() {
+fn a_large_file_has_its_journals_split_out_and_keeps_its_rules() {
     let line = "- a rule that matters for every task here\n";
     let text = format!(
-        "# Rules\n\nKeep it short.\n\n## Code\n\n{}\n## Décisions\n\n{}\n## Style\n\nShort.\n",
+        "# Rules\n\nKeep it short.\n\n## Code\n\n{}\n## Décisions\n\n{}\n## Changelog\n\n```sh\n## not a heading\n```\n\n## Style\n\nShort.\n",
         line.repeat(1_000),
         line.repeat(300)
     );
     assert!(text.len() as u64 > SPLIT_AT);
     let done = split(&text, &["docs/decisions.md".to_string()]).unwrap();
-    assert!(done.kept.len() as u64 <= SPLIT_AT, "{}", done.kept.len());
     let names: Vec<&str> = done.docs.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["docs/CODE.md", "docs/DECISIONS-2.md"]);
+    assert_eq!(names, ["docs/DECISIONS-2.md", "docs/CHANGELOG.md"]);
+    assert!(
+        done.kept.len() as u64 > SPLIT_AT,
+        "the rules stay, past the size"
+    );
+    assert!(done.kept.contains(&line.repeat(1_000)));
     assert!(
         done.kept
-            .contains("## Code\n\n[docs/CODE.md](docs/CODE.md)\n\n")
+            .contains("## Décisions\n\n[docs/DECISIONS-2.md](docs/DECISIONS-2.md)\n\n")
     );
-    assert!(
-        done.kept.contains("## Style\n\nShort.\n"),
-        "what fits stays"
-    );
-    assert!(done.docs[0].1.starts_with("# Code\n"));
+    assert!(done.kept.contains("## Style\n\nShort.\n"));
+    assert!(done.docs[0].1.starts_with("# Décisions\n"));
+    assert!(done.docs[1].1.contains("## not a heading\n"));
     // Without a doc in the way, the log goes to DECISIONS.md.
     let done = split(&text, &[]).unwrap();
-    assert!(
-        done.docs
-            .iter()
-            .any(|(n, b)| n == "docs/DECISIONS.md" && b.starts_with("# Décisions"))
-    );
+    assert_eq!(done.docs[0].0, "docs/DECISIONS.md");
     assert_eq!(split("## Small\n\nfits.\n", &[]), None);
-    assert_eq!(split(&"no heading\n".repeat(5_000), &[]), None);
-    // A `## ` line in a fenced example is no heading; a section never becomes a file an agent
-    // would load as its own instructions.
-    let text = format!(
-        "# Rules\n\n## Agents\n\n```sh\n## not a heading\n{}```\n",
-        line.repeat(1_200)
+    assert_eq!(
+        split(&format!("## Code\n\n{}", line.repeat(1_200)), &[]),
+        None
     );
-    let done = split(&text, &[]).unwrap();
-    let names: Vec<&str> = done.docs.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["docs/AGENTS-2.md"]);
-    assert!(done.docs[0].1.contains("## not a heading\n"));
 }
 
 /// The agent's message names the files, the docs split out, whether the folders are git
@@ -130,19 +122,19 @@ fn a_file_that_grows_fast_is_told() {
         bytes,
     };
     const H: i64 = 3_600_000;
-    assert_eq!(sizes.growing(&[f(20_000)], 0), None, "measured");
+    assert_eq!(sizes.growing(&[f(20_000)], &[], 0), None, "measured");
     assert_eq!(
-        sizes.growing(&[f(24_000)], H),
+        sizes.growing(&[f(24_000)], &[], H),
         None,
         "a fifth is 4 000 B; 4 KB at least"
     );
-    assert_eq!(sizes.growing(&[f(24_100)], 2 * H), Some(f(24_100)));
+    assert_eq!(sizes.growing(&[f(24_100)], &[], 2 * H), Some(f(24_100)));
     assert_eq!(
-        sizes.growing(&[f(30_000)], 25 * H),
+        sizes.growing(&[f(30_000)], &[], 25 * H),
         None,
         "a day later: measured again"
     );
-    assert_eq!(sizes.growing(&[f(36_000)], 26 * H), Some(f(36_000)));
+    assert_eq!(sizes.growing(&[f(36_000)], &[], 26 * H), Some(f(36_000)));
     let offered = Instructions {
         files: vec![f(36_000)],
         growing: Some(f(36_000)),
@@ -153,6 +145,71 @@ fn a_file_that_grows_fast_is_told() {
         said::offer(&offered, "Ctrl+K"),
         None,
         "no coding agent: nothing offered"
+    );
+}
+
+/// Once optimized, a file is offered again only when it has grown by a fifth since its size
+/// settled, however large, its place spelled any way, never while a work writes there; each call
+/// of its work that ends sets its size; the record lives on the disk, 12 bytes a file, and a new
+/// run reads it.
+#[test]
+fn an_optimized_file_is_offered_again_once_it_grew_by_a_fifth() {
+    let data = tempfile::tempdir().unwrap();
+    let f = |bytes| Found {
+        folder: "C:/work".into(),
+        rel: "AGENTS.md".into(),
+        bytes,
+    };
+    let here = |p: &Path| p.to_path_buf();
+    let since = Since::new(data.path());
+    since.mark(&[f(0).path()]);
+    let (settled, grown) = since.check(&[f(90_000)], true, here);
+    assert_eq!((settled, grown), (vec![f(0).path()], None), "still written");
+    // No call of the work ended (a crash): its size settles once no work writes there.
+    assert_eq!(since.check(&[f(60_000)], false, here).1, None);
+    let file = data.path().join("optimize").join("since.bin");
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), 12);
+    let since = Since::new(data.path());
+    // The same place spelled otherwise: a doubled separator, on Windows another case and `\`.
+    let spelled = |_: &Path| match cfg!(windows) {
+        true => std::path::PathBuf::from(r"c:\WORK\\agents.md"),
+        false => std::path::PathBuf::from("C:/work//AGENTS.md"),
+    };
+    assert_eq!(since.check(&[f(71_999)], false, spelled).1, None);
+    assert_eq!(since.check(&[f(72_000)], false, here).1, Some(f(72_000)));
+    assert_eq!(
+        since.check(&[f(72_000)], true, here).1,
+        None,
+        "a work writes"
+    );
+    // A call of its work ended: the size it leaves is the one to grow from.
+    since.settle(&[(f(0).path(), 72_000)], false);
+    assert_eq!(since.check(&[f(86_399)], false, here).1, None);
+    assert_eq!(since.check(&[f(86_400)], false, here).1, Some(f(86_400)));
+    // A file the work never optimized is not taken in by its calls.
+    let claude = Found {
+        rel: "CLAUDE.md".into(),
+        ..f(5)
+    };
+    since.settle(&[(claude.path(), 5)], false);
+    assert_eq!(
+        since.check(&[claude], false, here).0,
+        Vec::<std::path::PathBuf>::new()
+    );
+    let offered = Instructions {
+        files: vec![f(71_999)],
+        settled: vec![f(0).path()],
+        ..Instructions::default()
+    };
+    assert_eq!(offered.offered(), None, "large, but optimized");
+    let never = Instructions {
+        files: vec![f(71_999)],
+        ..Instructions::default()
+    };
+    assert_eq!(
+        never.offered(),
+        Some(&f(71_999)),
+        "never optimized: its size offers it"
     );
 }
 

@@ -83,6 +83,14 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
         st.compact_once = anyway;
         anyway
     };
+    // A command the user ran goes whole with this call (`bang`), in the journal's order.
+    {
+        let mut st = chat.st.lock();
+        for r in std::mem::take(&mut st.carry) {
+            let at = st.wait.partition_point(|w| w.0 < r.0);
+            st.wait.insert(at, r);
+        }
+    }
     // A change of Smart-Compact since the last turn is kept where it falls (`smart`).
     inner.smart_check(&id);
     let compacts = inner.compacts(&id);
@@ -220,6 +228,17 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
     inner.turn_state(&id, TurnState::Running);
     // A turn comes before a compaction at rest: its session changes.
     native::idle::disarm(&id);
+    // A list a former call told belongs to that call: a new agent starts without one.
+    if chat
+        .todos_told
+        .swap(false, std::sync::atomic::Ordering::Relaxed)
+    {
+        inner.emit(EngineEvent::Todos {
+            // Copied: the event owns the id.
+            id: id.clone(),
+            todos: Vec::new(),
+        });
+    }
     let fut = provider.call(ask, ev_tx, in_rx, halt.clone());
     tokio::pin!(fut);
     let mut seen = Seen::default();

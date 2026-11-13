@@ -83,6 +83,12 @@ impl Updates {
                     self.result(&step);
                 }
             }
+            // Its plan, as it now stands, for the card.
+            "plan" => {
+                if let Some(todos) = alpaa_core::todos::from_acp_plan(u) {
+                    self.live.send(Event::Todos(todos));
+                }
+            }
             _ => {}
         }
     }
@@ -266,6 +272,8 @@ pub(crate) fn usage_of(v: &Value) -> Option<Usage> {
         cache_read: read,
         cache_write: write,
         output: n("outputTokens").unwrap_or(0) + n("thoughtTokens").unwrap_or(0),
+        web_searches: 0,
+        cache_write_long: 0,
     })
 }
 
@@ -283,6 +291,21 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn its_plan_is_told_as_it_stands() {
+        let (tx, mut rx) = unbounded_channel();
+        let mut u = Updates::new(Live::new(tx));
+        u.note(&json!({"sessionUpdate": "plan", "entries": [
+            {"content": "Look", "priority": "high", "status": "completed"},
+            {"content": "Fix", "priority": "medium", "status": "pending"},
+        ]}));
+        let told: Vec<Event> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            matches!(&told[..], [Event::Todos(t)] if t.len() == 2 && t[0].state == alpaa_core::TodoState::Done),
+            "{told:?}"
+        );
     }
 
     /// A reply, a tool call and its result, then the rest of the reply: each step logged in its
@@ -351,7 +374,9 @@ mod tests {
                 input: 10,
                 cache_read: 90,
                 cache_write: 0,
-                output: 5
+                output: 5,
+                web_searches: 0,
+                cache_write_long: 0,
             })
         );
         assert_eq!(usage_of(&json!({"used": 5})), None);

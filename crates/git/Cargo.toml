@@ -15,5 +15,7 @@ thiserror = "2"
 tokio = { version = "1", features = ["process", "time", "io-util", "macros"] }
 
 [dev-dependencies]
-tempfile = "3"
+# The tests' folders, named for their process and swept once it ends (AGENTS.md §9):
+# `tempfile::tempdir()` and `TempDir` as before, under a1pa's rule (crates/testdir).
+tempfile = { package = "testdir", path = "../testdir" }
 tokio = { version = "1", features = ["process", "time", "io-util", "rt", "macros"] }

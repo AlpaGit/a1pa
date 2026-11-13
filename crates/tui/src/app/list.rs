@@ -18,7 +18,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 /// What can be undone a moment after it was done (copied out of its offer to be undone: a few
 /// bytes).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Undo {
     /// A family unpinned: its root, and when it had been pinned (its place among the pinned).
     Unpin { root: String, at: i64 },
@@ -75,11 +75,25 @@ pub enum Undo {
         at: usize,
         schedule: Box<alpaa_engine::schedules::Schedule>,
     },
+    /// Presets removed in a row, each with its place as the host told it: back, the last first.
+    Preset(Vec<(usize, alpaa_engine::presets::Preset)>),
+    /// A ready-made agent back to its defaults: as it was, and the words that say so. Boxed:
+    /// larger than most.
+    ReadyAgent {
+        was: Box<alpaa_engine::ready::Changed>,
+        said: String,
+    },
     /// A wake-up of conversation `id` stopped, at its place: back. Boxed: larger than most.
     Wake {
         id: String,
         at: usize,
         wake: Box<alpaa_engine::wake::Wake>,
+    },
+    /// Rules a project kept in one tool only, added to their shared files, and the words that say
+    /// so: taken back out.
+    Rules {
+        added: Vec<alpaa_engine::tool_rules::add::Added>,
+        said: String,
     },
     /// An answer written as a rule in a folder's instructions file ("Always"), and the words
     /// that say so: taken back out. Boxed: a path and a line, larger than most.
@@ -110,11 +124,19 @@ impl<P: Port> App<P> {
         let keys = items::projects_of(&families, &self.projects);
         // What the sections know of each family: read from the threads and the approvals.
         let risen = self.risen();
+        // Each family's working copy, owned: the families move into their rows below (a short
+        // path for each in a copy).
+        let copies: Vec<Option<std::path::PathBuf>> = families
+            .iter()
+            .map(|f| f.latest.in_copy().map(|c| c.path.clone()))
+            .collect();
         let placed: Vec<Placed> = families
             .iter()
             .zip(&keys)
-            .map(|(f, key)| Placed {
+            .zip(&copies)
+            .map(|((f, key), copy)| Placed {
                 project: key.as_deref(),
+                copy: copy.as_deref(),
                 ..self.placed_of(f, &risen)
             })
             .collect();
@@ -124,6 +146,7 @@ impl<P: Port> App<P> {
             days: self.put_away_days,
             now: self.now_ms,
             open: &self.side_open,
+            more: &self.side_more,
         };
         items::listed(families, &placed, &layout)
     }
@@ -137,6 +160,7 @@ impl<P: Port> App<P> {
         risen: &std::collections::HashSet<&str>,
     ) -> Placed<'static> {
         let threads = || f.members.iter().filter_map(|m| self.threads.get(m));
+        let unseen = self.seen.worst(f.members.iter()).map(|(_, u)| u);
         Placed {
             project: None,
             pinned: f.pinned,
@@ -152,6 +176,11 @@ impl<P: Port> App<P> {
             settled: f.latest.settled,
             back: f.latest.back,
             room: f.latest.room.is_some(),
+            failed_unseen: unseen == Some(alpaa_engine::unseen::Unseen::Failed),
+            done_unseen: unseen == Some(alpaa_engine::unseen::Unseen::Finished),
+            // Its working copy: set by who lays the list out (a borrow of the families).
+            copy: None,
+            shown: self.current.as_ref().is_some_and(|c| f.members.contains(c)),
         }
     }
 
@@ -202,6 +231,11 @@ impl<P: Port> App<P> {
                 let mut state = self.projects.state(&key);
                 state.closed = !state.closed;
                 self.set_project(key, state);
+            }
+            Listed::More { key, .. } => {
+                if !self.side_more.remove(&key) {
+                    self.side_more.insert(key);
+                }
             }
             Listed::Family(_) => {}
         }
@@ -286,7 +320,21 @@ impl<P: Port> App<P> {
             Undo::Detached { id, from } => self.port.reattach(&id, &from),
             Undo::Wake { id, at, wake } => self.port.put_wake(&id, at, *wake),
             Undo::Schedule { at, schedule } => self.port.put_schedule(at, *schedule),
+            Undo::Preset(kept) => {
+                for (at, preset) in kept.into_iter().rev() {
+                    // Shown at once at its place, as the host puts it back.
+                    let place = at.min(self.order.presets.len());
+                    // Copied: the one kept here until the settings are read again.
+                    self.order.presets.insert(place, preset.clone());
+                    if let Some(Overlay::Presets(d)) = &mut self.overlay {
+                        d.sel = place;
+                    }
+                    self.port.put_preset(at, preset);
+                }
+            }
+            Undo::ReadyAgent { was, .. } => _ = self.ready_put(*was),
             Undo::Always { rule, .. } => self.port.always_undo(*rule),
+            Undo::Rules { added, .. } => self.port.tool_rules_undo(added),
             Undo::Room { rooms, restore, .. } => self.room_undo(rooms, restore),
             Undo::Worklist { list, edits, .. } => {
                 for edit in edits {

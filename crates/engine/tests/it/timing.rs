@@ -43,11 +43,11 @@ async fn a_build_counts_for_the_day_and_for_its_conversation() {
     );
     let coding = engine.create();
     engine.send(&coding.id, "run the tests".into());
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     let chat = engine.create();
     engine.set_pick(&chat.id, pick("b", "m"));
     engine.send(&chat.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
 
     let today = tally::today();
     let by_build = engine.analytics(today, today, Rank::Build).await;

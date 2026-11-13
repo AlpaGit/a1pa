@@ -75,10 +75,11 @@ impl First {
 }
 
 /// The window quits: no terminal's command runs here from now on (each one is asked again of
-/// the terminal that takes the folder once this process lets it go).
-pub fn close() {
+/// the terminal that takes the folder once this process lets it go). `by_user`: the user quit
+/// a1pa on purpose, which its clients are told (a command that waits stops there).
+pub fn close(by_user: bool) {
     if let Some(serving) = SERVING.get() {
-        serving.close();
+        serving.close(by_user);
     }
 }
 
@@ -100,6 +101,9 @@ mod tests {
         };
         // Never the machine's home: nothing of the user's is scanned or imported.
         alpaa_engine::import::tests_home(&paths.data, None);
+        // A test's engine: its index closes at once when it shuts down (below), before the
+        // test's folder goes; it skips the flush to the disk itself.
+        alpaa_engine::tests_without_disk_flush();
         let options = Options {
             paths: paths.clone(),
             factory: demo::factory(Duration::from_millis(1), None),
@@ -107,12 +111,27 @@ mod tests {
             features: Default::default(),
         };
         let (engine, _events) = Engine::start(options).unwrap();
+        let engine = Arc::new(engine);
         let shown = Arc::new(AtomicUsize::new(0));
         let s = shown.clone();
-        first.serve(Arc::new(engine), move || {
+        first.serve(Arc::clone(&engine), move || {
             s.fetch_add(1, Ordering::SeqCst);
         });
-        assert!(matches!(claim(&paths.data), Claim::HandedOver));
+        let handed_over = match claim(&paths.data) {
+            Claim::HandedOver => true,
+            // A host slower than the window's patience (a loaded machine): the window shows its
+            // calm state and knocks on, as here, for the 5 s a host's answer is given.
+            Claim::Busy(knocking) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || tx.send(knocking.wait()));
+                matches!(
+                    rx.recv_timeout(Duration::from_secs(5)),
+                    Ok(host::Claim::Shown)
+                )
+            }
+            Claim::First(_) | Claim::Alone => false,
+        };
+        assert!(handed_over, "a second launch hands over");
         let start = Instant::now();
         while shown.load(Ordering::SeqCst) == 0 {
             assert!(
@@ -124,5 +143,7 @@ mod tests {
         // Another data folder (a throwaway A1PA_DATA): an instance of its own.
         let b = Paths::in_dir(&dir.path().join("b"));
         assert!(matches!(claim(&b.data), Claim::First(_)));
+        // The process keeps serving it (`SERVING`); its files let go before the folder goes.
+        engine.shutdown();
     }
 }

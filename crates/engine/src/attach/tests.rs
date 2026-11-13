@@ -23,6 +23,7 @@ const SEES: Reader = Reader {
     pdf_bytes: 0,
     pdf_pages: 0,
     tools: false,
+    paths: false,
 };
 
 #[test]
@@ -75,6 +76,23 @@ fn a_model_that_reads_no_image_gets_a_note_in_their_place() {
     let blind = model(&store, "hi".into(), &[id, id], Reader::default());
     assert!(blind.imgs.is_empty());
     assert_eq!(blind.text, format!("hi\n\n{}", unseen(2)));
+    // In a conversation begun with them, each image goes with where it is kept on this
+    // machine, for an agent to name it or open it; the journal's text stays as sent.
+    let noted = model(
+        &store,
+        "hi".into(),
+        &[id],
+        Reader {
+            paths: true,
+            ..SEES
+        },
+    );
+    let at = store.path(&files::hex(&id)).with_extension("png");
+    assert_eq!(
+        noted.text,
+        format!("hi\n\n[image kept at {}]", at.display())
+    );
+    assert_eq!(noted.imgs.len(), 1);
 }
 
 #[test]

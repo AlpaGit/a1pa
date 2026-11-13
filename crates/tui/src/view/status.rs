@@ -31,6 +31,8 @@ fn meter(levels: &[f32]) -> impl Iterator<Item = Span<'static>> + '_ {
 pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> {
     let t = app.thread();
     let mut left: Vec<Span<'static>> = Vec::new();
+    // The machine's memory said on the left (its Ctrl+K with it).
+    let mut pressed = false;
     match t.and_then(|t| t.turn.clone()) {
         // Dictation, while the user speaks here, the words are written or a model is offered:
         // while it listens, a few bars of how loud the sound comes, before its words.
@@ -47,6 +49,14 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
         _ if app.just_copied() => {
             left.push(Span::styled(
                 format!("{}{}", " ".repeat(INSET), texts::copied()),
+                theme::faint(),
+            ));
+        }
+        // A line that starts with `!`: where Enter runs it (`bang`), during a turn too, as it
+        // runs at once.
+        _ if let Some(line) = app.command_hint() => {
+            left.push(Span::styled(
+                format!("{}{line}", " ".repeat(INSET)),
                 theme::faint(),
             ));
         }
@@ -147,17 +157,27 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
         }
         // What was just done can be undone, a moment (AGENTS.md §3: undo rather than confirm).
         _ if app.undo_offered().is_some() => {
+            // Allocated: the count of presets removed in a row, said once per drawing.
+            let many;
             let what = match app.undo_offered() {
                 Some(
                     Undo::Folder { said, .. }
                     | Undo::Import { said, .. }
                     | Undo::Tidied { said, .. }
                     | Undo::Always { said, .. }
+                    | Undo::Rules { said, .. }
+                    | Undo::ReadyAgent { said, .. }
                     | Undo::Room { said, .. },
                 ) => said.as_str(),
                 Some(Undo::Detached { .. }) => alpaa_engine::subchats::track::track_detached(),
                 Some(Undo::Wake { .. }) => alpaa_engine::wake::said::wake_stopped(),
                 Some(Undo::Schedule { .. }) => alpaa_engine::schedules::said::schedule_removed(),
+                Some(Undo::Preset(kept)) if kept.len() > 1 => {
+                    many = alpaa_engine::presets::presets_removed_many()
+                        .replace("{n}", &kept.len().to_string());
+                    many.as_str()
+                }
+                Some(Undo::Preset(_)) => alpaa_engine::presets::preset_removed(),
                 Some(Undo::Side { .. }) => alpaa_engine::side::said::side_cleared(),
                 Some(Undo::File { .. }) => texts::file_removed(),
                 Some(
@@ -180,6 +200,17 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
                 theme::faint(),
             ));
         }
+        // A conversation's export on its way (`app::export`).
+        _ if app.exporting => {
+            left.push(Span::styled(
+                format!(
+                    "{}{}",
+                    " ".repeat(INSET),
+                    alpaa_engine::export::said::export_reading()
+                ),
+                theme::faint(),
+            ));
+        }
         // An item of a work list finished, a moment (`worklists`).
         _ if let Some(line) = app.worklist_note() => {
             left.push(Span::styled(
@@ -188,6 +219,25 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
             ));
         }
         _ if let Some(line) = app.editor_line() => {
+            left.push(Span::styled(
+                format!("{}{line}", " ".repeat(INSET)),
+                theme::faint(),
+            ));
+        }
+        // "Work in a copy": being made, made, or why it could not be.
+        _ if let Some(line) = app.copy_line() => {
+            left.push(Span::styled(
+                format!("{}{line}", " ".repeat(INSET)),
+                theme::faint(),
+            ));
+            // A held setup: where its Prepare is (the palette).
+            if app.copy_held() {
+                left.push(Span::raw("   "));
+                left.extend(hint("Ctrl+K", alpaa_engine::copies::said::prepare()));
+            }
+        }
+        // A sync with no gesture of the conversation's repository: what it came to.
+        _ if let Some(line) = app.sync_line() => {
             left.push(Span::styled(
                 format!("{}{line}", " ".repeat(INSET)),
                 theme::faint(),
@@ -222,6 +272,15 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
                 theme::faint(),
             ));
         }
+        // The machine's memory almost full: said, with where to see what the agents run.
+        _ if let Some(line) = alpaa_engine::machine::said::pressed_line(app.load.load) => {
+            pressed = true;
+            left.push(Span::styled(
+                format!("{}{line}   ", " ".repeat(INSET)),
+                theme::faint(),
+            ));
+            left.extend(hint("Ctrl+K", alpaa_engine::machine::said::title()));
+        }
         // The instructions offering themselves: a file too large, or one that grows fast.
         _ if let Some(line) = app.optimize_offer() => {
             left.push(Span::styled(
@@ -253,20 +312,27 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
     // A card that waits on the user takes a message as its answer: Enter sends it then, and
     // declines the card for it (docs/CONNECTORS.md §6.3).
     let answers = calling && typed && app.card_takes_message(app.now);
-    let right = if answers {
+    let right = if app.command_hint().is_some() {
+        // Enter runs the line at once, whatever the turn does (`bang`).
+        hint(texts::key_enter(), alpaa_engine::bang::said::run())
+    } else if answers {
         hint(texts::key_enter(), texts::hint_by_message())
     } else if calling && typed {
         let both = super::hints(&[
             (texts::key_enter(), texts::hint_queue()),
             ("Ctrl+S", texts::hint_send_now()),
         ]);
-        if spans_width(&left) + spans_width(&both) + 2 <= width {
+        // A card that takes no message yet: Ctrl+S queues too, so it is not said.
+        if app.approval().is_none() && spans_width(&left) + spans_width(&both) + 2 <= width {
             both
         } else {
             hint(texts::key_enter(), texts::hint_queue())
         }
     } else if waiting {
         hint("Ctrl+S", texts::hint_send_now())
+    } else if pressed {
+        // Ctrl+K is said on the left already, with where it leads.
+        Vec::new()
     } else {
         hint("Ctrl+K", texts::hint_commands())
     };

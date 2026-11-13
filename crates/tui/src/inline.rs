@@ -74,12 +74,22 @@ impl Inline {
         let same = !width_changed && !height_changed;
         let wipe =
             !first && (width_changed || height_changed && self.writer.at() >= h || resized && same);
+        // The scrollback follows the end, never a window (one the full screen left). Copied: the
+        // id, past the borrow of the thread.
+        let current = app.current.clone();
+        if let Some(id) = &current
+            && app.threads.get(id).is_some_and(|t| t.detached())
+        {
+            app.back_to_end(id);
+        }
         let (_, col) = view::inline::column(w);
         let plan = self.written.plan(app, cache, usize::from(col), wipe);
         if plan.revealed
-            && let Some(t) = app.current.clone().and_then(|id| app.threads.get_mut(&id))
+            && let Some(t) = current.and_then(|id| app.threads.get_mut(&id))
         {
+            // Written once for good.
             t.reveal = None;
+            t.found = None;
         }
         // The palette's "Open a link": what was written lately, and the foot's (no place on
         // screen: the terminal opens them itself, or the palette does).

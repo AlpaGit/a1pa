@@ -19,7 +19,10 @@ impl Workspace {
         // One dialog at a time: the side question closes (what it holds stays in the engine, what
         // is typed in it with the window), the import's too.
         self.close_side(cx);
+        self.close_fresh(cx);
+        self.close_export();
         self.close_import();
+        self.close_cli_agent();
         let undoable = self.notice.as_ref().is_some_and(|n| n.offers_undo());
         // Where "previous version" and "next version" would lead now, from the thread's cursor:
         // each entry is listed only when it leads somewhere.
@@ -34,8 +37,12 @@ impl Workspace {
         let palette =
             cx.new(|cx| Palette::new(self.model.clone(), undoable, versions, folded, window, cx));
         // What "Optimize the instructions" offers, looked at again for the next opening (the
-        // files may have changed since the conversation was shown).
-        self.model.update(cx, |m, cx| m.look_instructions(cx));
+        // files may have changed since the conversation was shown); the project's scripts too
+        // (its folders may have).
+        self.model.update(cx, |m, cx| {
+            m.look_instructions(cx);
+            m.look_for_scripts(false, cx);
+        });
         self._subs.push(cx.subscribe_in(
             &palette,
             window,
@@ -119,9 +126,18 @@ impl Workspace {
                             this.model.update(cx, |m, cx| m.optimize_undo(id, true, cx));
                         }
                     }
+                    PaletteEvent::AddRules(rules) => {
+                        // Copied: the engine takes the rules to write.
+                        let rules = rules.clone();
+                        this.model.update(cx, |m, cx| m.add_tool_rules(rules, cx));
+                    }
                     PaletteEvent::Speed(speed) => {
                         let speed = speed.clone();
                         this.composer.update(cx, |c, cx| c.set_speed(speed, cx));
+                    }
+                    PaletteEvent::RunPlanIn(mode) => {
+                        let mode = *mode;
+                        this.model.update(cx, |m, cx| m.run_plan(Some(mode), cx));
                     }
                     PaletteEvent::Rotation(gesture) => match gesture.clone() {
                         alpaa_engine::rotation::Gesture::Switch(change) => {
@@ -175,6 +191,31 @@ impl Workspace {
                             model.engine.stop_jobs(id, job.as_deref());
                         }
                     }
+                    PaletteEvent::Script(does) => {
+                        use crate::palette::ScriptDoes;
+                        match does {
+                            ScriptDoes::Start(name) => {
+                                this.model.update(cx, |m, cx| m.start_script(name, cx))
+                            }
+                            ScriptDoes::Stop(name) => {
+                                this.model.update(cx, |m, _| m.stop_script(name))
+                            }
+                            ScriptDoes::Output(name) => {
+                                // The git panel opens on the script's output.
+                                this.set_git(true, cx);
+                                this.git.update(cx, |g, cx| g.show_script(name, cx));
+                            }
+                        }
+                    }
+                    PaletteEvent::Folder(path) => cx.open_with_system(path),
+                    PaletteEvent::Editor(editor) => this.model.update(cx, |m, cx| {
+                        // Owned: the folder opened and the project that keeps the choice.
+                        let Some(first) = m.folders().into_iter().next() else {
+                            return;
+                        };
+                        let key = m.projects.of(&first).to_path_buf();
+                        m.open_in_editor(editor, first, None, Some(key), cx);
+                    }),
                     PaletteEvent::StopWake(name) => {
                         // Copied: the id, past the model's borrow.
                         if let Some(id) = this.model.read(cx).current.clone() {
@@ -204,8 +245,20 @@ impl Workspace {
                         this.model
                             .update(cx, |_, cx| cx.emit(crate::model::Change::List));
                     }
+                    PaletteEvent::ImageOrder(order) => {
+                        // Owned: the settings keep the order.
+                        this.model.read(cx).engine.set_image_order(order.clone());
+                    }
                     PaletteEvent::Reveal(setting) => {
                         this.show_setting(*setting, window, cx);
+                        return;
+                    }
+                    PaletteEvent::Ready(agent) => {
+                        let setting = alpaa_engine::setting_list::Setting::ReadyAgents;
+                        this.show_setting(setting, window, cx);
+                        let agent = *agent;
+                        this.settings
+                            .update(cx, |s, cx| s.show_ready(agent, window, cx));
                         return;
                     }
                     // Runs the action as its shortcut would, once the palette is gone.
@@ -222,20 +275,12 @@ impl Workspace {
                         if composing && this.page != Page::Thread {
                             this.show(Page::Thread, window, cx);
                         }
-                        if this.page == Page::Thread {
-                            this.composer.read(cx).focus(window, cx);
-                        } else {
-                            window.focus(&this.page_focus);
-                        }
+                        this.focus_page(window, cx);
                         window.dispatch_action(action.boxed_clone(), cx);
                         return;
                     }
                 }
-                if this.page == Page::Thread {
-                    this.composer.read(cx).focus(window, cx);
-                } else {
-                    window.focus(&this.page_focus);
-                }
+                this.focus_page(window, cx);
                 cx.notify();
             },
         ));
@@ -256,6 +301,9 @@ impl Workspace {
         };
         self.palette = None;
         self.close_import();
+        self.close_export();
+        self.close_fresh(cx);
+        self.close_cli_agent();
         // A share of the model for the dialog's own reads.
         let model = self.model.clone();
         let side = cx.new(|cx| SideChatView::new(model, id, window, cx));
@@ -314,16 +362,24 @@ impl Workspace {
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A first Escape stops a brief being written (what it wrote stays), a second closes. A
+        // share of the dialog, past the workspace's borrow.
+        if let Some(fresh) = self.fresh.as_ref().map(|(f, _)| f.clone())
+            && fresh.update(cx, |f, cx| f.escape(cx))
+        {
+            cx.notify();
+            return;
+        }
         if self.close_import() {
             self.focus_page(window, cx);
-        } else if self.close_side(cx) {
+        } else if self.close_side(cx)
+            || self.close_fresh(cx)
+            || self.close_export()
+            || self.close_cli_agent()
+        {
             self.composer.read(cx).focus(window, cx);
         } else if self.palette.take().is_some() {
-            if self.page == Page::Thread {
-                self.composer.read(cx).focus(window, cx);
-            } else {
-                window.focus(&self.page_focus);
-            }
+            self.focus_page(window, cx);
         } else if self.page == Page::Diff && self.diff.update(cx, |d, cx| d.drop_pick(cx)) {
             // The lines picked let go first: Escape again closes the page.
         } else if self.page != Page::Thread {
@@ -336,9 +392,17 @@ impl Workspace {
     /// focus): what is open closes, else the composer does what Escape does there (closes the
     /// picker, leaves an edit, else stops the generation).
     pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A row's card that shows goes with it; Escape still does what it does (it appeared on
+        // its own, it takes nothing from the key).
+        if self.card_drawn(window) {
+            self.close_card(cx);
+        }
         if alpaa_ui::markdown::held_selection(cx).is_some() {
             alpaa_ui::markdown::clear_selection(cx);
         } else if self.side.is_some()
+            || self.fresh.is_some()
+            || self.export.is_some()
+            || self.cli_agent.is_some()
             || self.palette.is_some()
             || self.import_pick.is_some()
             || self.page != Page::Thread
@@ -346,7 +410,7 @@ impl Workspace {
             self.dismiss(window, cx);
         } else if self.thread.read(cx).finding() {
             self.thread.update(cx, |t, cx| t.close_find(window, cx));
-        } else if self.git.read(cx).resolving(cx) {
+        } else if self.git.read(cx).any_resolving(cx) {
             self.git.update(cx, |g, cx| g.stop_resolving(cx));
         } else if self.git.read(cx).writing_message(cx) {
             self.git.update(cx, |g, cx| g.stop_message(cx));

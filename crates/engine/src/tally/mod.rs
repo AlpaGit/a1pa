@@ -1,8 +1,9 @@
 //! What every call consumed, day by day: its tokens (input, read from the cache, written to it,
 //! output) as its provider reported them, its cost where a price is known, its model, its
 //! connector, its conversation, its speed, and what it was for (a turn, a Smart-Compact summary,
-//! something else: a title, a side question, a commit message); and the agents' time that day,
-//! by part (`timing`). The Analytics page and the month's spending of a key read it (`query`).
+//! something else: a title, a side question, a commit message); the agents' time that day, by
+//! part (`timing`); and the reviews a1pa started (`reviews`). The Analytics page and the month's
+//! spending of a key read it (`query`).
 //!
 //! On disk (docs/STORAGE.md §8, "Relevé de la consommation"): `tally/day.bin` holds the day under
 //! way, rewritten a moment after calls come (a few hundred bytes); each day gone by is appended
@@ -14,6 +15,7 @@ mod count;
 mod days;
 mod disk;
 mod query;
+mod reviews;
 pub mod said;
 mod time;
 mod used;
@@ -38,7 +40,9 @@ pub use query::{
     Analytics, Cell, ConversationShare, DayTotal, Grouping, ModelShare, TOP, cells, first_shown,
     shade, span, steps,
 };
+pub use reviews::Reviews;
 pub use used::Used;
+pub(crate) use used::Whose;
 
 /// How long the day's file waits for more calls before it is written: a turn's requests in a
 /// burst cost one write.
@@ -364,6 +368,9 @@ impl Tally {
     /// Written for the last time: the data folder goes to another process, or a1pa quits.
     pub(crate) fn close(self: &Arc<Self>) {
         self.write();
+        // Under the disk's lock: a write under way ends first, and one that waits on it finds it
+        // closed (nothing written once this returns).
+        let _disk = self.disk.lock();
         self.st.lock().closed = true;
     }
 

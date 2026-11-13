@@ -134,9 +134,6 @@ impl MsgRecord {
     /// Its payload as message `i`.
     pub fn encode(&self, i: u64) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.text.len() + 20);
-        out.push(TAG_MSG);
-        put_varint(&mut out, i);
-        out.push(self.kind.code());
         let mut flags = 0;
         if self.imported {
             flags |= F_IMPORTED;
@@ -150,9 +147,7 @@ impl MsgRecord {
         if !self.images.is_empty() {
             flags |= F_IMAGES;
         }
-        out.push(flags);
-        put_varint(&mut out, self.date.max(0) as u64);
-        put_bytes(&mut out, self.text.as_bytes());
+        Self::put_head(&mut out, i, self.kind, flags, self.date, &self.text);
         if let Some(line) = &self.line {
             put_bytes(&mut out, line.as_bytes());
         }
@@ -163,6 +158,24 @@ impl MsgRecord {
             }
         }
         out
+    }
+
+    /// The payload of a message with no line, no images and no flags, as message `i`, written at
+    /// the end of `out`, its text borrowed: what `encode` makes of such a record (a subagent's
+    /// thread, `agents`, writes each entry so into one buffer it reuses).
+    pub fn plain_into(out: &mut Vec<u8>, i: u64, kind: Kind, date: i64, text: &str) {
+        Self::put_head(out, i, kind, 0, date, text);
+    }
+
+    /// What every message's record starts with: its tag, its id, its kind, its flags, its date
+    /// and its text.
+    fn put_head(out: &mut Vec<u8>, i: u64, kind: Kind, flags: u8, date: i64, text: &str) {
+        out.push(TAG_MSG);
+        put_varint(out, i);
+        out.push(kind.code());
+        out.push(flags);
+        put_varint(out, date.max(0) as u64);
+        put_bytes(out, text.as_bytes());
     }
 
     /// The message and its id.

@@ -188,6 +188,8 @@ fn the_dialog_says_what_the_conversation_took() {
                 turns: share(42_000, 1_180_000, 61_000, 38_000, 1_870_000),
                 summaries: share(9_000, 140_000, 12_000, 7_000, 160_000),
                 other: Taken::default(),
+                subchats: Taken::default(),
+                reviewers: Taken::default(),
                 priced: true,
                 unpriced: false,
             }),

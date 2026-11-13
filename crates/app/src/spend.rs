@@ -9,6 +9,7 @@ mod grid;
 mod lists;
 mod paint;
 mod rank;
+mod reviews;
 mod time;
 mod usage;
 

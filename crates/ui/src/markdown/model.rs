@@ -6,6 +6,51 @@ use std::rc::Rc;
 
 use super::{diagram, math};
 
+/// The address of a command a reply writes in inline code (`/review`): a link only where the
+/// reply's view knows the command (`Markdown::commands`), else code as written.
+pub const COMMAND_LINK: &str = "a1pa-command:";
+
+/// Whether inline code reads as a command at the start of a field: a `/`, a word without another
+/// `/` (not a path), and words after it on the same line (a field runs one line).
+pub(crate) fn command_like(code: &str) -> bool {
+    let Some(rest) = code.strip_prefix('/') else {
+        return false;
+    };
+    let word = rest.split(char::is_whitespace).next().unwrap_or("");
+    !word.is_empty() && !word.contains('/') && !code.contains('\n')
+}
+
+/// The commands written in `blocks`, in reading order (their text, without the address).
+pub(crate) fn commands_in(blocks: &[Block]) -> Vec<&str> {
+    fn inline<'a>(i: &'a Inline, out: &mut Vec<&'a str>) {
+        // Each link once, in the order its spans come.
+        for (_, link) in i.link_ranges() {
+            if let Some(cmd) = i.links.get(link).and_then(|u| u.strip_prefix(COMMAND_LINK)) {
+                out.push(cmd);
+            }
+        }
+    }
+    fn walk<'a>(blocks: &'a [Block], out: &mut Vec<&'a str>) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(i) | Block::Heading { content: i, .. } => inline(i, out),
+                Block::List { items, .. } => items.iter().for_each(|it| walk(&it.blocks, out)),
+                Block::Quote(inner) => walk(inner, out),
+                Block::Table(t) => t
+                    .head
+                    .iter()
+                    .chain(t.rows.iter().flatten())
+                    .for_each(|i| inline(i, out)),
+                _ => {}
+            }
+        }
+    }
+    // Allocated: a few borrowed words, once per change of the document or of the question.
+    let mut out = Vec::new();
+    walk(blocks, &mut out);
+    out
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     Paragraph(Inline),

@@ -202,3 +202,62 @@ fn a_second_owner_is_refused_and_a_dead_ones_lock_is_free() {
     // The owner gone (as a crash would make it), the lock is free again.
     assert!(Store::open(dir.path()).is_ok());
 }
+
+/// Messages read from the end with no lock, while the owner still holds the conversation:
+/// across a sealed segment and the raw one, the last first, a torn last record skipped, and not
+/// a byte of the folder written.
+#[test]
+fn messages_read_back_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let back = |n: usize| {
+        let mut read = Vec::new();
+        alpaa_memory::store::messages_back(dir.path(), |i, rec| {
+            read.push((i, rec));
+            read.len() < n
+        })
+        .unwrap();
+        read
+    };
+    let (mut s, _, _) = Store::open(dir.path()).unwrap();
+    s.append_messages(&(0..300).map(msg).collect::<Vec<_>>())
+        .unwrap();
+    s.roll(1).unwrap();
+    s.seal_all().unwrap();
+    s.append_messages(&(300..320).map(msg).collect::<Vec<_>>())
+        .unwrap();
+    // Read while the owner holds the folder and its lock.
+    let read = back(30);
+    let ids: Vec<u64> = read.iter().map(|(i, _)| *i).collect();
+    assert_eq!(ids, (290..320).rev().collect::<Vec<_>>());
+    assert_eq!(read[0].1, msg(319));
+    assert_eq!(read[29].1, msg(290), "from the sealed segment");
+    drop(s);
+    let files = || {
+        let mut all: Vec<(String, u64)> = fs::read_dir(dir.path().join("main"))
+            .unwrap()
+            .map(|e| e.unwrap())
+            .map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                (name, e.metadata().unwrap().len())
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    let before = files();
+    assert_eq!(back(320).len(), 320);
+    assert_eq!(files(), before, "nothing written");
+    // A write a crash left half done: the torn record is not read.
+    let raw = fs::read_dir(dir.path().join("main"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "seg"))
+        .unwrap();
+    OpenOptions::new()
+        .append(true)
+        .open(&raw)
+        .unwrap()
+        .write_all(&[0x40, 1, 2, 3])
+        .unwrap();
+    assert_eq!(back(1)[0].0, 319);
+}

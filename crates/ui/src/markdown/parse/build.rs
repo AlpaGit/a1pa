@@ -2,7 +2,9 @@
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Tag, TagEnd};
 
-use crate::markdown::model::{Align, Block, CODE_PAD, Inline, ListItem, SpanStyle, Table};
+use crate::markdown::model::{
+    Align, Block, CODE_PAD, COMMAND_LINK, Inline, ListItem, SpanStyle, Table, command_like,
+};
 
 pub(super) enum Container {
     Quote(Vec<Block>),
@@ -151,9 +153,23 @@ impl Builder {
                     code: true,
                     ..self.style
                 };
+                // A command a reply writes (`/review`): a link its view draws as one only where
+                // the registry knows it (`Markdown::commands`); a user's message stays as typed.
+                let command = !self.lines && style.link.is_none() && command_like(&code);
                 let inline = self.ensure_inline();
                 inline.push(CODE_PAD, style);
-                inline.push(&code, style);
+                let words = match command {
+                    true => {
+                        // Allocated: the link's address, once per command written.
+                        inline.links.push(format!("{COMMAND_LINK}{code}"));
+                        SpanStyle {
+                            link: Some(inline.links.len() - 1),
+                            ..style
+                        }
+                    }
+                    false => style,
+                };
+                inline.push(&code, words);
                 inline.push(CODE_PAD, style);
             }
             Event::Html(html) | Event::InlineHtml(html) => {

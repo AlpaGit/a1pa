@@ -224,7 +224,7 @@ impl<P: Port> App<P> {
                 }
                 _ => {
                     if edit_field(own, k, ctrl) {
-                        self.typed_at = Some(std::time::Instant::now());
+                        self.keystroke(std::time::Instant::now());
                     }
                 }
             }

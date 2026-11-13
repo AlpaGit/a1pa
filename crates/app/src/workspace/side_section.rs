@@ -4,6 +4,8 @@
 //! find what a folded section holds as any other conversation; one opened from there unfolds it,
 //! and a message written in a snoozed or settled one brings it back among the others.
 
+use std::path::{Path, PathBuf};
+
 use alpaa_engine::sections::Section;
 use alpaa_ui::{
     ActiveTheme, Icon, IconName, IconSize, OneLine, StyledExt, TextSize, focus::focus_ring,
@@ -59,6 +61,87 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Shows project `key`'s hidden conversations, or hides them again: kept while the app
+    /// runs (zero bytes).
+    pub(super) fn toggle_more(&mut self, key: &Path, cx: &mut Context<Self>) {
+        if !self.side_more.remove(key) {
+            // Owned: the set keeps it for the run.
+            self.side_more.insert(key.to_path_buf());
+        }
+        self.relist_now(cx);
+    }
+
+    /// The line of a working copy several conversations share, set in under its project: its
+    /// branch, quiet; its conversations follow, set in once more.
+    pub(super) fn render_copy(&self, branch: String, cx: &gpui::App) -> gpui::AnyElement {
+        let theme = cx.theme();
+        div()
+            .px(space::S2)
+            .pb(space::S1)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .h(size::SIDE_ROW)
+                    .pl(space::S3 + space::S4)
+                    .pr(space::S3)
+                    .text_scale(TextSize::Sm)
+                    .text_color(theme.text_faint)
+                    .child(
+                        Icon::new(IconName::GitBranch)
+                            .size(IconSize::Sm)
+                            .color(theme.text_faint),
+                    )
+                    .child(div().flex().flex_1().min_w_0().child(OneLine::new(branch))),
+            )
+            .into_any_element()
+    }
+
+    /// A project's "Show more (3)", or "Show less" once they show: a click, or Enter on the
+    /// keyboard's cursor.
+    pub(super) fn render_more(
+        &self,
+        key: PathBuf,
+        hidden: usize,
+        open: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        // The colors it uses, copied out of the theme (the hover's closure keeps its own).
+        let (faint, muted, hover) = {
+            let t = cx.theme();
+            (t.text_faint, t.text_muted, t.bg_hover)
+        };
+        // Owned: the cursor's key and the element's id keep it.
+        let stop = format!("more:{}", key.display());
+        let cursor = self.side_focused(window)
+            && focus_visible(cx)
+            && self.side_cursor.as_deref() == Some(stop.as_str());
+        div()
+            .px(space::S2)
+            .pb(space::S1)
+            .child(
+                div()
+                    .id(gpui::SharedString::from(stop))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .h(size::SIDE_ROW)
+                    .pl(space::S3 + space::S4)
+                    .pr(space::S3)
+                    .rounded(radius::MD)
+                    .cursor_pointer()
+                    .text_scale(TextSize::Sm)
+                    .text_color(faint)
+                    .hover(move |d| d.bg(hover).text_color(muted))
+                    .child(alpaa_engine::sections::said::more_label(hidden, open))
+                    .when(cursor, |d| d.child(focus_ring(radius::MD, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_more(&key, cx))),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_section(
         &mut self,
         ix: usize,
@@ -80,7 +163,8 @@ impl Workspace {
         };
         div()
             .px(space::S2)
-            .pt(if ix == 0 { space::S2 } else { space::S4 })
+            .pt(if ix == 0 { space::S2 } else { space::S3 })
+            .pb(space::S1)
             .child(
                 div()
                     .id(("side-section", section as usize))
@@ -88,7 +172,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(space::S2)
-                    .h(size::ROW)
+                    .h(size::SIDE_ROW)
                     .px(space::S3)
                     .rounded(radius::MD)
                     .cursor_pointer()

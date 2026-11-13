@@ -17,6 +17,8 @@ actions!(
         NextConversation,
         PreviousConversation,
         OpenSettings,
+        /// The settings opened, never closed (a link to them from a panel beside them).
+        ShowSettings,
         /// The Analytics page: what was consumed, day by day over the year.
         OpenAnalytics,
         /// The Analytics page, its conversations ranked by their agents' time in build and tests,
@@ -30,6 +32,10 @@ actions!(
         /// first so the line under its composer says how it goes.
         OptimizeInstructions,
         OpenTrash,
+        /// The processes the agents started, by conversation (`crate::machine`), and those of the
+        /// conversation shown stopped.
+        OpenMachine,
+        EndProcesses,
         /// The user's own keys: `keys.toml` written the first time, then opened.
         EditKeys,
         /// "Connect a phone": the pairing page and its QR code.
@@ -69,6 +75,8 @@ actions!(
         /// picker, an edit, then the generation, which stops).
         Stop,
         Quit,
+        /// The window shown again while a1pa works behind it (the Dock's menu on macOS).
+        OpenA1pa,
         /// In a list driven from a text field (palette, model picker): the next item, the
         /// previous one, and the highlighted one chosen.
         SelectNextItem,
@@ -132,6 +140,17 @@ actions!(
         StashDraft,
         /// Takes back a draft put aside (the palette): the only one, else their list.
         TakeBackDraft,
+        /// The history over the composer: a message sent, or a text cleared, back into it.
+        RecallMessage,
+        /// The messages sent in the conversation shown, over the composer: the thread opens on
+        /// the one chosen.
+        GoToMessage,
+        /// In a list driven from a text field: edits the highlighted item (a message sent, a
+        /// branch once sent again), or copies it.
+        EditItem,
+        CopyItem,
+        /// The conversation shown, exported as Markdown or JSON (its dialog).
+        ExportConversation,
         /// Unfolds the composer's folded paste beside the caret, or every one (the palette).
         UnfoldPastes,
         /// In the open model picker: the first model of the connector after, or before.
@@ -157,12 +176,27 @@ actions!(
         ModeAsSettings,
         /// Carries out the plan a turn in Plan mode answered, in the mode before Plan.
         RunPlan,
+        /// The conversation shown works in a git working copy of its repository
+        /// (`alpaa_engine::copies`).
+        WorkInCopy,
+        PrepareCopy,
         /// Smart-Compact for the conversation shown: flipped, or back to the settings'
         /// (docs/MEMORY.md §9 bis).
         SmartCompactFlip,
         SmartCompactAsSettings,
         ReviewFlip,
         ReviewAsSettings,
+        /// The provider's own web search for the conversation shown, flipped
+        /// (`alpaa_engine::web_search`).
+        WebSearchFlip,
+        /// What is in production for the conversation shown (`alpaa_engine::cutover`): its
+        /// project in development or in production, its feature not yet in production or as
+        /// its project.
+        ProjectDevFlip,
+        UnreleasedFlip,
+        /// What is left to do in the folder the git panel shows: the panel opened on its TEMP
+        /// markers, unfolded.
+        ShowUnfinished,
         /// The first of the coding agent's approvals waiting in the conversation shown: allowed
         /// once, allowed for this turn, or denied (docs/CONNECTORS.md §6.3).
         AllowApproval,
@@ -202,12 +236,24 @@ actions!(
         /// or it stops doing so (what is resolved stays).
         ResolveConflicts,
         StopResolving,
+        /// The sync after each commit turned on or off in the git panel's repository, its last
+        /// sync taken back, or the branch it held as rewritten pushed over the remote's.
+        ToggleGitSync,
+        UndoGitSync,
+        PushOverGitSync,
+        /// The git panel opens on what turns left heavy in its repository, unfolded.
+        ShowHeavy,
+        /// The git panel's last commit, unusual, taken back (its notice offers to put it back).
+        UndoUnusualCommit,
         /// The git panel opens on its pull request's field, where a quick model writes it.
         CreatePullRequest,
         /// A quick model gives the conversation shown a new title.
         RegenerateTitle,
         /// A side question beside the conversation shown, in its dialog (`side_chat`).
         OpenSideChat,
+        /// A new conversation that carries on from the one shown, opened by a brief of its key
+        /// points (`fresh`).
+        StartFresh,
         // The conversation's goal (`alpaa_engine::goal`): set, opened, paused, resumed, cleared.
         SetGoal,
         ShowGoal,
@@ -288,6 +334,10 @@ pub const DENY_KEYS: &str = "secondary-shift-n";
 /// The first of the agent's questions waiting in the conversation shown, focused: Enter then
 /// takes its recommended choice.
 pub const DECISIONS_KEYS: &str = "secondary-shift-r";
+/// The history of the messages sent and the texts cleared, over the composer.
+pub const RECALL_KEYS: &str = "secondary-r";
+/// The messages sent in the conversation shown, to go to one.
+pub const GOTO_KEYS: &str = "secondary-g";
 /// Files joined to the draft from the file picker; its button shows it.
 pub const ATTACH_KEYS: &str = "secondary-u";
 /// The editor's selection joined to the draft (the palette shows it).
@@ -300,6 +350,12 @@ pub const QUOTE_KEYS: &str = "alt-q";
 pub const QUOTE_KEYS: &str = "ctrl-q";
 /// The active pane closes.
 pub const CLOSE_PANE_KEYS: &str = "secondary-w";
+/// An entry moved to the trash, as each system's file manager does it (Cmd+Backspace on macOS,
+/// whose laptops have no forward Delete key).
+#[cfg(not(target_os = "macos"))]
+const TRASH_KEYS: &str = "delete";
+#[cfg(target_os = "macos")]
+const TRASH_KEYS: &str = "cmd-backspace";
 /// The N-th pane: Alt and its digit, since Cmd/Ctrl and a digit open the N-th conversation of
 /// the list; Ctrl on macOS, where Option and a digit type a character. And the same on a French
 /// keyboard's digit row.
@@ -332,11 +388,12 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-shift-m", OpenMemory, w),
         KeyBinding::new("f2", RenameConversation, w),
         KeyBinding::new("secondary-shift-backspace", TrashConversation, w),
-        KeyBinding::new("secondary-shift-z", Undo, w),
         // Right after an undoable action, until the user types: even in a field, whose own undo
-        // is bound at the same depth, before.
+        // is bound at the same depth, before. First: its main key, as the Shortcuts list and the
+        // hints show it.
         KeyBinding::new("secondary-z", Undo, Some("Undoable")),
         KeyBinding::new("secondary-z", Undo, Some("Undoable > TextArea")),
+        KeyBinding::new("secondary-shift-z", Undo, w),
         KeyBinding::new("secondary-shift-c", CopyLastReply, w),
         KeyBinding::new("secondary-shift-g", ToggleGit, w),
         KeyBinding::new(crate::worklist_panel::TOGGLE_KEYS, ToggleWorklist, w),
@@ -354,6 +411,17 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("down", SelectNextItem, Some("Picking > TextArea")),
         KeyBinding::new("up", SelectPreviousItem, Some("Picking > TextArea")),
         KeyBinding::new("enter", ConfirmItem, Some("Picking > TextArea")),
+        // In the history's filter: its arrows and Enter drive its list.
+        KeyBinding::new("down", SelectNextItem, Some("Recalling > TextArea")),
+        KeyBinding::new("up", SelectPreviousItem, Some("Recalling > TextArea")),
+        KeyBinding::new("enter", ConfirmItem, Some("Recalling > TextArea")),
+        // In the filter of the messages to go to: its arrows and Enter drive its list; its keys
+        // copy and edit the message highlighted (a selection in the filter copies first).
+        KeyBinding::new("down", SelectNextItem, Some("GoingTo > TextArea")),
+        KeyBinding::new("up", SelectPreviousItem, Some("GoingTo > TextArea")),
+        KeyBinding::new("enter", ConfirmItem, Some("GoingTo > TextArea")),
+        KeyBinding::new(crate::composer::GOTO_COPY_KEYS, CopyItem, Some("GoingTo")),
+        KeyBinding::new(crate::composer::GOTO_EDIT_KEYS, EditItem, Some("GoingTo")),
         // The highlighted model gets the next message too, or no longer (Shift and a click).
         KeyBinding::new("shift-enter", ToggleItem, Some("Picking > TextArea")),
         KeyBinding::new(
@@ -401,6 +469,15 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("enter", ConfirmItem, Some("AnalyticsRank")),
         // The git panel's changed files, once their list has the focus (Tab): its cursor, a
         // file opened, its menu.
+        // What is left to do in the git panel's folder: its rows and head, a row's place copied.
+        KeyBinding::new("down", SelectNextItem, Some("GitUnfinished")),
+        KeyBinding::new("up", SelectPreviousItem, Some("GitUnfinished")),
+        KeyBinding::new("enter", ConfirmItem, Some("GitUnfinished")),
+        KeyBinding::new("secondary-c", CopyItem, Some("GitUnfinished")),
+        KeyBinding::new("down", SelectNextItem, Some("GitHeavy")),
+        KeyBinding::new("up", SelectPreviousItem, Some("GitHeavy")),
+        KeyBinding::new("enter", ConfirmItem, Some("GitHeavy")),
+        KeyBinding::new(TRASH_KEYS, DropItem, Some("GitHeavy")),
         KeyBinding::new("down", SelectNextItem, Some("GitChanges")),
         KeyBinding::new("up", SelectPreviousItem, Some("GitChanges")),
         KeyBinding::new("enter", ConfirmItem, Some("GitChanges")),
@@ -447,6 +524,8 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-d", FavoriteItem, Some("Picking > TextArea")),
         KeyBinding::new("shift-delete", DropItem, Some("Picking > TextArea")),
         KeyBinding::new("secondary-f", FindInThread, w),
+        KeyBinding::new(RECALL_KEYS, RecallMessage, w),
+        KeyBinding::new(GOTO_KEYS, GoToMessage, w),
         KeyBinding::new("secondary-shift-p", PinConversation, w),
         KeyBinding::new(crate::composer::EFFORT_KEYS, CycleEffort, w),
         KeyBinding::new(crate::composer::NEXT_MODEL_KEYS, NextRecentModel, w),
@@ -510,6 +589,9 @@ pub fn keymap() -> Vec<KeyBinding> {
         // A question's card, focused by Tab or by its keys.
         KeyBinding::new("enter", TakeRecommended, Some("Decision")),
         KeyBinding::new("secondary-enter", AcceptAllDecisions, Some("Decision")),
+        // The export's dialog: its main action, Save.
+        KeyBinding::new("secondary-enter", ConfirmItem, Some("Export")),
+        KeyBinding::new("enter", ConfirmItem, Some("Export")),
         KeyBinding::new("escape", LeaveDecision, Some("Decision")),
     ];
     keys.extend([
@@ -546,6 +628,8 @@ pub fn keymap() -> Vec<KeyBinding> {
     ]);
     keys
 }
+
+pub(crate) mod listed;
 
 #[cfg(test)]
 mod tests;

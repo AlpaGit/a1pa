@@ -37,6 +37,7 @@ fn moment(model: &Model) -> Moment {
         big_instructions: model
             .instructions()
             .is_some_and(|i| alpaa_engine::optimize::said::offer(i, "").is_some()),
+        rules: model.instructions().is_some_and(|i| !i.rules.is_empty()),
         plan: current.is_some_and(|id| model.plan_offered(id)),
     }
 }
@@ -122,6 +123,8 @@ fn does(s: Suggestion) -> (Does, IconName, &'static str, Option<&'static str>) {
             alpaa_engine::optimize::said::optimize(),
             None,
         ),
+        // The list's own entry: every rule at once, or the one.
+        Suggestion::AddRules => (Does::AddRules(Vec::new()), IconName::FileText, "", None),
         Suggestion::RunPlan => (
             run(Box::new(RunPlan)),
             IconName::Play,
@@ -138,6 +141,8 @@ fn same(a: &Does, b: &Does) -> bool {
         (Does::Reveal(x), Does::Reveal(y)) => x == y,
         // The suggestion stands for the list's first entry, on the agent offered first.
         (Does::Optimize(_), Does::Optimize(None)) => true,
+        // The suggestion stands for the list's first entry of the rules: all of them, or the one.
+        (Does::AddRules(rules), Does::AddRules(_)) => !rules.is_empty(),
         _ => false,
     }
 }

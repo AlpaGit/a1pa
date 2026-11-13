@@ -28,7 +28,8 @@ fn ended(id: &str, status: &str) -> Value {
 
 /// A notification that comes after the set that no longer has its job still knows the job's
 /// words; one of work never told in the background is the turn's own; a stop by Claude Code
-/// itself is reported, one by the user never.
+/// itself is reported, one by the user never; a stop's output file is kept to end what it left
+/// running.
 #[test]
 fn an_end_is_reported_in_either_order_and_never_for_the_users_stop() {
     let mut jobs = held(&[
@@ -43,8 +44,18 @@ fn an_end_is_reported_in_either_order_and_never_for_the_users_stop() {
     jobs.read(&ended("b2", "completed"), 2_000);
     assert!(jobs.unsaid.is_empty());
     lock(&jobs.stopped).insert("b1".into());
-    jobs.read(&ended("b1", "stopped"), 2_000);
-    jobs.read(&ended("b3", "stopped"), 2_000);
+    let mut stopped = ended("b1", "stopped");
+    stopped["output_file"] = json!("C:/tmp/b1.output");
+    jobs.read(&stopped, 2_000);
+    let mut by_itself = ended("b3", "stopped");
+    by_itself["output_file"] = json!("C:/tmp/b3.output");
+    jobs.read(&by_itself, 2_000);
+    let mut done = ended("b4", "completed");
+    done["output_file"] = json!("C:/tmp/b4.output");
+    jobs.read(&done, 2_000);
+    // What a stop left running (the user's, Claude Code's own) is looked for in its output file,
+    // never in that of work that ended by itself.
+    assert_eq!(jobs.left, ["C:/tmp/b1.output", "C:/tmp/b3.output"]);
     jobs.read(&ended("t9", "completed"), 2_000);
     let said: Vec<(&str, &str, Ending)> = jobs
         .ended

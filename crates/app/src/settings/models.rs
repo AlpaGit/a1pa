@@ -1,211 +1,204 @@
-//! The models hidden from the picker (`alpaa_engine::picks`): each one with its connector, and
-//! the button that shows it again; the section is there only while one is hidden. And the model
-//! that writes commit messages: automatic (a middle model), or one the user picks.
+//! The models of the background tasks, one row each in their card: the model that writes commit
+//! messages, the one that reviews goals and the one that reviews a turn's work, each automatic
+//! or one the user picks in a dropdown grouped by connector; and who makes images (`images`).
+//! Then the models hidden from the picker (`alpaa_engine::picks`): each one with its connector,
+//! and the button that shows it again; the card is there only while one is hidden.
 
 use alpaa_core::Pick;
+use alpaa_engine::config::Config;
 use alpaa_engine::picks::{ordered, split_key};
-use alpaa_ui::{
-    ActiveTheme, Button, ButtonVariant, OneLine, StyledExt, TextSize, radius, size, space,
-};
-use gpui::{Context, Div, ParentElement, SharedString, Styled, div};
+use alpaa_engine::setting_list::Setting;
+use alpaa_ui::{Button, Dropdown, MenuEntry, MenuItem, size};
+use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, SharedString};
 
-use super::Settings;
+use super::{Settings, rows};
 use crate::connect::model_label;
 use crate::strings as s;
 
+/// A background task's model: its words (title, hint, automatic choice), the dropdown's id, the
+/// choice now, and how the settings keep one.
+struct Task {
+    /// The setting it is, for the palette that brings its row into view.
+    setting: Setting,
+    words: [&'static str; 3],
+    id: &'static str,
+    chosen: Option<Pick>,
+    set: fn(&mut alpaa_engine::config::Config, Option<Pick>),
+}
+
 impl Settings {
-    /// The model of commit messages: automatic first, then each connector's models.
-    pub(super) fn render_commit_model(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let chosen = self.model.read(cx).engine.config().commit_model;
-        self.render_model_choice(
-            [
-                s::commit_model(),
-                s::commit_model_body(),
-                s::commit_model_auto(),
-            ],
-            "commit-model",
-            chosen,
-            |c, pick| c.commit_model = pick,
-            cx,
-        )
-    }
-
-    /// The model that reviews goals: automatic first (a middle model), then each connector's.
-    pub(super) fn render_goal_judge(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let chosen = self.model.read(cx).engine.config().goal_judge;
-        self.render_model_choice(
-            [s::goal_judge(), s::goal_judge_body(), s::goal_judge_auto()],
-            "goal-judge",
-            chosen,
-            |c, pick| c.goal_judge = pick,
-            cx,
-        )
-    }
-
-    /// The model that reviews a turn's work: automatic first (the conversation's own), then each
-    /// connector's.
-    pub(super) fn render_review_model(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let chosen = self.model.read(cx).engine.config().review_model;
-        self.render_model_choice(
-            [
-                s::review_model(),
-                s::review_model_body(),
-                s::review_model_auto(),
-            ],
-            "review-model",
-            chosen,
-            |c, pick| c.review_model = pick,
-            cx,
-        )
-    }
-
-    /// A section that picks one model for a side task: its title, what it says and its
-    /// automatic choice (`words`), the ids' head (`key`), the choice now, and how to keep one.
-    fn render_model_choice(
+    /// The background tasks' card: commit messages, goals, reviews, images. None without a
+    /// connector (no model to pick, nothing that runs).
+    pub(super) fn render_background_models(
         &self,
-        words: [&'static str; 3],
-        key: &'static str,
-        chosen: Option<Pick>,
-        set: fn(&mut alpaa_engine::config::Config, Option<Pick>),
+        cfg: &Config,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let theme = cx.theme().clone();
-        let model = self.model.read(cx);
-        if model.connectors.is_empty() {
+        if self.model.read(cx).connectors.is_empty() {
             return None;
         }
-        let cfg = model.engine.config();
-        let [title, body, auto] = words;
-        let choice = |id: SharedString, label: String, pick: Option<Pick>| {
-            let on = chosen == pick;
-            Button::new(id, label)
-                .variant(if on {
-                    ButtonVariant::Secondary
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .small()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let engine = this.model.read(cx).engine.clone();
-                    // Cloned: each click hands the config its own pick.
-                    let pick = pick.clone();
-                    engine.set_config(move |c| set(c, pick));
-                    cx.notify();
-                }))
-        };
-        let mut section = Self::section(title, cx)
-            .child(
-                super::wrapping(body)
-                    .text_scale(TextSize::Md)
-                    .text_color(theme.text_muted),
-            )
-            .child(div().flex().child(choice(
-                // Allocated: the button's id, once per drawing.
-                SharedString::from(format!("{key}-auto")),
-                auto.to_string(),
-                None,
-            )));
-        for c in &model.connectors {
-            let id = c.config.id.clone();
-            // Every model its account told it offers, as the picker lists them.
-            let o = alpaa_engine::connect::Offering::of(c);
-            let models = o.models();
-            let row = ordered(&id, &models, &cfg).into_iter().map(|m| {
-                let pick = Pick {
-                    connector: id.clone(),
-                    model: m.to_string(),
-                    effort: None,
-                    speed: None,
-                };
-                choice(
-                    SharedString::from(format!("{key}-{id}/{m}")),
-                    o.label(m, s::demo()),
-                    Some(pick),
-                )
-            });
-            section = section.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::S1)
-                    .child(
-                        div()
-                            .text_scale(TextSize::Xs)
-                            .text_color(theme.text_faint)
-                            .child(c.config.name.clone()),
-                    )
-                    .child(div().flex().flex_wrap().gap(space::S2).children(row)),
-            );
-        }
-        Some(section)
+        // Cloned, each task's choice: its menu's closure keeps it past the frame's copy of the
+        // settings (a pick, a few words; the settings whole are no longer copied for it).
+        let tasks = [
+            Task {
+                setting: Setting::CommitModel,
+                words: [
+                    s::commit_model(),
+                    s::commit_model_body(),
+                    s::commit_model_auto(),
+                ],
+                id: "commit-model",
+                chosen: cfg.commit_model.clone(),
+                set: |c, pick| c.commit_model = pick,
+            },
+            Task {
+                setting: Setting::GoalJudge,
+                words: [s::goal_judge(), s::goal_judge_body(), s::goal_judge_auto()],
+                id: "goal-judge",
+                chosen: cfg.goal_judge.clone(),
+                set: |c, pick| c.goal_judge = pick,
+            },
+            Task {
+                setting: Setting::ReviewModel,
+                words: [
+                    s::review_model(),
+                    s::review_model_body(),
+                    s::review_model_auto(),
+                ],
+                id: "review-model",
+                chosen: cfg.review_model.clone(),
+                set: |c, pick| c.review_model = pick,
+            },
+        ];
+        // Allocated: the card's rows, a handful per frame.
+        let mut parts: Vec<AnyElement> = tasks
+            .into_iter()
+            .map(|t| self.background_row(t, cx).into_any_element())
+            .collect();
+        parts.extend(self.render_image_model(cfg, cx));
+        Some(rows::card(Some(s::background_models()), parts, cx))
     }
 
-    pub(super) fn render_hidden(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let theme = cx.theme().clone();
+    /// A background task's row: its words, and the dropdown of its model.
+    fn background_row(&self, task: Task, cx: &mut Context<Self>) -> Div {
         let model = self.model.read(cx);
-        let hidden = model.engine.config().hidden_models;
-        if hidden.is_empty() {
-            return None;
-        }
+        let [title, hint, auto] = task.words;
+        // The model and the account that runs it; a connector gone since: automatic, as the
+        // task then runs.
+        let value: SharedString = match &task.chosen {
+            None => auto.into(),
+            Some(pick) => match model
+                .connectors
+                .iter()
+                .find(|c| c.config.id == pick.connector)
+            {
+                // Allocated: the value's words, once per drawing.
+                Some(c) => format!(
+                    "{}, {}",
+                    alpaa_engine::connect::Offering::of(c).label(&pick.model, s::demo()),
+                    alpaa_engine::providers::titled(&c.config)
+                )
+                .into(),
+                None => auto.into(),
+            },
+        };
+        let weak = cx.entity().downgrade();
+        // Moved out: the menu's closure owns the choice and the setter.
+        let (chosen, set) = (task.chosen, task.set);
+        let dropdown = Dropdown::new(task.id, value)
+            // At most half the row: its title keeps the rest, the value is cut first.
+            .max_width(rows::column() / 2.)
+            .menu_width(size::PICKER_WIDTH)
+            .menu_height(size::PALETTE_HEIGHT)
+            .entries(move |_, cx| {
+                let Some(this) = weak.upgrade() else {
+                    return Vec::new();
+                };
+                let model = this.read(cx).model.read(cx);
+                let cfg = model.engine.config();
+                // Allocated: the menu's entries, once each time it opens.
+                let mut entries = Vec::new();
+                let item = |label: SharedString, pick: Option<Pick>| {
+                    // A weak handle per item (a count): each item's handler owns one.
+                    let weak = weak.clone();
+                    let on = chosen == pick;
+                    MenuEntry::Item(MenuItem::new(label).checked(on).on_select(move |_, cx| {
+                        // Cloned: each choice hands the settings its own pick.
+                        let pick = pick.clone();
+                        let _ = weak.update(cx, |this, cx| {
+                            this.model.read(cx).engine.set_config(move |c| set(c, pick));
+                            cx.notify();
+                        });
+                    }))
+                };
+                entries.push(item(auto.into(), None));
+                for c in &model.connectors {
+                    // Every model its account told it offers, as the picker lists them.
+                    let o = alpaa_engine::connect::Offering::of(c);
+                    let models = o.models();
+                    let names = ordered(&c.config.id, &models, &cfg);
+                    if names.is_empty() {
+                        continue;
+                    }
+                    // Owned: the header's words, once each time the menu opens.
+                    let header = alpaa_engine::providers::titled(&c.config).into_owned();
+                    entries.push(MenuEntry::Header(header.into()));
+                    for m in names {
+                        // Owned: each item keeps the pick it sets.
+                        let pick = Pick {
+                            connector: c.config.id.clone(),
+                            model: m.to_string(),
+                            effort: None,
+                            speed: None,
+                        };
+                        entries.push(item(o.label(m, s::demo()).into(), Some(pick)));
+                    }
+                }
+                entries
+            });
+        self.tagged(task.setting, rows::row(title, Some(hint), dropdown, cx))
+    }
+
+    pub(super) fn render_hidden(&self, cfg: &Config, cx: &mut Context<Self>) -> Option<Div> {
+        let model = self.model.read(cx);
+        let hidden = &cfg.hidden_models;
+        // The connector named with its provider, as everywhere on the page; a model of a connector
+        // removed since hides nothing, and shows no row.
         let name_of = |id: &str| {
             model
                 .connectors
                 .iter()
                 .find(|c| c.config.id == id)
-                .map(|c| c.config.name.clone())
-                .unwrap_or_else(|| id.to_string())
+                .map(|c| alpaa_engine::providers::titled(&c.config).into_owned())
         };
-        let rows: Vec<(String, String, String)> = hidden
+        // Owned: each row's connector, model and account outlive the settings read.
+        let found: Vec<(String, String, String)> = hidden
             .iter()
             .filter_map(|k| split_key(k))
-            .map(|(c, m)| (c.to_string(), m.to_string(), name_of(c)))
+            .filter_map(|(c, m)| Some((c.to_string(), m.to_string(), name_of(c)?)))
             .collect();
-        let mut section = Self::section(s::hidden_models(), cx).child(
-            super::wrapping(s::hidden_models_body())
-                .text_scale(TextSize::Md)
-                .text_color(theme.text_muted),
-        );
-        for (connector, m, account) in rows {
-            let id = SharedString::from(format!("show-model-{connector}/{m}"));
-            section =
-                section.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::S3)
-                        .min_h(size::CONTROL_MD)
-                        .px(space::S4)
-                        .py(space::S2)
-                        .rounded(radius::MD)
-                        .bg(theme.bg_surface)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_scale(TextSize::Md)
-                                        .text_color(theme.text)
-                                        .child(OneLine::new(model_label(&m))),
-                                )
-                                .child(
-                                    div()
-                                        .text_scale(TextSize::Xs)
-                                        .text_color(theme.text_faint)
-                                        .child(OneLine::new(account)),
-                                ),
-                        )
-                        .child(Button::new(id, s::show_model()).ghost().small().on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                let engine = this.model.read(cx).engine.clone();
-                                engine.hide_model(&connector, &m, false);
-                                cx.notify();
-                            }),
-                        )),
-                );
+        if found.is_empty() {
+            return None;
         }
-        Some(section)
+        let mut parts = Vec::with_capacity(found.len());
+        for (connector, m, account) in found {
+            // Allocated: the button's id and the row's words, once per drawing.
+            let id = SharedString::from(format!("show-model-{connector}/{m}"));
+            let label = model_label(&m);
+            let show = Button::new(id, s::show_model())
+                .ghost()
+                .small()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // A share of the engine (a count), past the model's borrow.
+                    let engine = std::sync::Arc::clone(&this.model.read(cx).engine);
+                    engine.hide_model(&connector, &m, false);
+                    cx.notify();
+                }));
+            parts.push(
+                rows::row_owned(label.into(), Some(account.into()), show, cx).into_any_element(),
+            );
+        }
+        let note = rows::note(s::hidden_models_body(), cx);
+        Some(rows::card(Some(s::hidden_models()), parts, cx).child(note))
     }
 }

@@ -95,6 +95,8 @@ pub struct TextArea {
     pub(crate) scroll_y: Pixels,
     /// Scroll the caret into view at the next layout.
     autoscroll: bool,
+    /// The view was at the end of the text at the last layout: text carried on follows it.
+    at_end: bool,
     /// Horizontal position kept while moving up and down through short lines.
     goal_x: Option<Pixels>,
     selecting: Option<Selecting>,
@@ -161,6 +163,7 @@ impl TextArea {
             submit_on_enter: true,
             scroll_y: px(0.),
             autoscroll: false,
+            at_end: true,
             goal_x: None,
             selecting: None,
             last_layout: None,
@@ -224,6 +227,17 @@ impl TextArea {
         self
     }
 
+    /// Its height in lines from now on, `lines` exactly: a field that fills the room its dialog
+    /// gives it, which follows the window's height.
+    pub fn set_lines(&mut self, lines: usize, cx: &mut Context<Self>) {
+        let lines = lines.max(1);
+        if (self.min_lines, self.max_lines) != (lines, lines) {
+            self.min_lines = lines;
+            self.max_lines = lines;
+            cx.notify();
+        }
+    }
+
     /// Measured, in a layout pass that offers more room than it gets (a flex column's item whose
     /// width is capped, as the composer's card), at the width it was painted at: its height then
     /// counts the rows it shows.
@@ -274,8 +288,35 @@ impl TextArea {
         cx.notify();
     }
 
+    /// Replaces the text with `text` that carries it on (a reply being written into the field),
+    /// emitting nothing: a caret at the end follows the text while the view shows the end; one
+    /// the user put elsewhere, a selection and a scroll up stay where they are.
+    pub fn set_text_following(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        let end = self.buffer.len();
+        let (anchor, head) = (self.buffer.anchor(), self.buffer.head());
+        self.buffer.set_text(text);
+        if (anchor, head) == (end, end) {
+            self.autoscroll = self.at_end;
+        } else {
+            let (anchor, head) = (self.buffer.clamp(anchor), self.buffer.clamp(head));
+            self.buffer.set_selection(anchor, head);
+        }
+        self.goal_x = None;
+        cx.notify();
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.set_text(String::new(), cx);
+    }
+
+    /// The caret at byte `offset` (kept inside the text), nothing selected, the text unchanged:
+    /// emits nothing and records no step to undo.
+    pub fn move_caret(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let at = self.buffer.clamp(offset);
+        self.buffer.move_to(at);
+        self.goal_x = None;
+        self.autoscroll = true;
+        cx.notify();
     }
 
     /// Selects everything, so what is typed next replaces it (renaming, for example).
@@ -443,6 +484,7 @@ impl TextArea {
             }
         }
         self.scroll_y = self.scroll_y.clamp(px(0.), max);
+        self.at_end = self.scroll_y >= max - px(1.);
     }
 
     /// Follows the window's focus, and tells the owner when the field takes it or loses it.

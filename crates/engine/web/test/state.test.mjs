@@ -8,7 +8,7 @@ globalThis.self = globalThis;
 globalThis.location = { pathname: "/" };
 globalThis.requestAnimationFrame = (f) => setTimeout(f, 0);
 
-const { call, line, linkState, setLink } = await import("../state.js");
+const { S, answersByMessage, armCards, armedCards, call, cardsShown, cutoverOf, line, productionOf, setProject, linkState, setLink, stopRedrawForTests, thread } = await import("../state.js");
 
 const welcome = () => line(JSON.stringify({ Welcome: { config: null } }));
 
@@ -98,4 +98,85 @@ test("a turn that ends while the link is down is marked at the next link's catch
   line(JSON.stringify("CaughtUp"));
   assert.equal(S.unseen.has("cut"), false, "cut by the host that went");
   turn("still", "Idle");
+});
+
+test("a card takes a message only after it showed 1.5 s without a keystroke", () => {
+  const now = Date.now();
+  const th = thread("cards");
+  th.asks = [{ id: "p1", came: now - 5000 }];
+  // Typed through its coming, the last key a moment ago: no pause, no answer.
+  S.typedAt = now - 4000;
+  for (const at of [now - 3500, now - 2500, now - 1500, now - 500]) {
+    armCards(at);
+    S.typedAt = at;
+  }
+  assert.equal(answersByMessage(th), false);
+  // A pause of 1.5 s, then the answer typed: it takes the message from then on.
+  armCards(now + 1000);
+  S.typedAt = now + 1000;
+  assert.equal(th.asks[0].armed, true);
+  assert.equal(answersByMessage(th), true);
+  // A card that came since takes it not: only the armed one is named.
+  th.asks.push({ id: "p2", came: Date.now() });
+  assert.deepEqual(armedCards(th), ["p1"]);
+  // Armed behind the one shown, never seen: it is not named either.
+  th.asks = [{ id: "p4", came: now }, { id: "p1", came: now - 5000, armed: true }];
+  assert.deepEqual(armedCards(th), []);
+  // Shown again (the conversation opened): a waiting card counts its 1.5 s from then.
+  th.asks = [{ id: "p3", came: now - 5000 }];
+  S.typedAt = now - 5000;
+  assert.equal(answersByMessage(th), true);
+  cardsShown("cards");
+  assert.equal(answersByMessage(th), false);
+  stopRedrawForTests();
+  th.asks = [];
+});
+
+// What is in production, against the engine's own cases (`crates/engine/src/cutover.rs`), one for one.
+test("the conversation speaks over a project in production", async () => {
+  const { createRequire } = await import("node:module");
+  globalThis.A1paSections = createRequire(import.meta.url)("../sections.js");
+  const shop = "D:/work/shop";
+  S.projects = { keys: {}, states: {} };
+  assert.equal(cutoverOf({ folders: [shop] }), null, "in production at first");
+  assert.equal(cutoverOf({ folders: [shop], unreleased: true }), "feature");
+  assert.equal(cutoverOf({ folders: [], unreleased: true }), null, "no project, no cutover");
+  S.projects.states[shop] = { dev: true };
+  assert.equal(cutoverOf({ folders: [shop] }), "project");
+  assert.equal(cutoverOf({ folders: [shop], unreleased: true }), "project", "all of it");
+  // Another folder whose project is in production keeps its compatibility.
+  assert.equal(cutoverOf({ folders: [shop, "D:/work/api"] }), null);
+  assert.equal(cutoverOf({ folders: [shop, "D:/work/api"], unreleased: true }), "feature");
+});
+
+// A launched conversation follows the mark of the one that launched it, and each project of its
+// folders says its own word (`a_launched_conversation_follows_and_each_project_says_its_own`).
+test("a launched conversation follows and each project says its own", () => {
+  S.projects = { keys: {}, states: { "D:/w/api": { dev: true } } };
+  const parent = { id: "p", folders: ["D:/w/shop"], unreleased: true };
+  const child = { id: "k", folders: ["D:/w/shop", "D:/w/api"], launched_by: "p" };
+  S.list.set("p", parent);
+  S.list.set("k", child);
+  assert.deepEqual(productionOf(child), {
+    projects: [
+      ["D:/w/shop", false],
+      ["D:/w/api", true],
+    ],
+    cut: "feature",
+    own: false,
+    inherited: true,
+  });
+  assert.equal(productionOf(parent).inherited, false);
+  S.list.delete("p");
+  S.list.delete("k");
+});
+
+// The PC takes a project's state whole: what the phone sends keeps every field said of it.
+test("a project's state goes whole, its icon, editor and development kept", () => {
+  const lines = [];
+  setLink({ send: (text) => lines.push(JSON.parse(text)) > 0 });
+  welcome();
+  setProject("D:/w/shop", { name: "Boutique", icon: "f1", editor: "zed", dev: true, pinned: null });
+  assert.deepEqual(lines.at(-1).command.set_project, { key: "D:/w/shop", state: { name: "Boutique", icon: "f1", editor: "zed", dev: true } });
+  stopRedrawForTests();
 });

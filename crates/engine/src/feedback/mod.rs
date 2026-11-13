@@ -313,7 +313,7 @@ impl Engine {
                 // The message's one file.
                 files: vec![Attachment { id, name }],
             };
-            inner.send_or_queue(&to, out, None, Vec::new());
+            inner.send_or_queue(&to, out, None, Vec::new(), Vec::new());
             Engine::keep(&inner, &from, &rest);
             (comments, Ok(()))
         });

@@ -116,15 +116,19 @@ impl Serving {
     }
 
     /// The host quits: no command runs here after this returns, and every client is let go
-    /// (one of them takes its place, once this process lets the folder go).
-    pub fn close(&self) {
-        self.srv.shut(Hub::Close);
+    /// (one of them takes its place, once this process lets the folder go). `by_user`: the user
+    /// quit it on purpose, which every client is told first (`Out::QuitByUser`).
+    pub fn close(&self, by_user: bool) {
+        self.srv.shut(match by_user {
+            true => Hub::QuitByUser,
+            false => Hub::Close,
+        });
     }
 }
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        self.close();
+        self.close(false);
     }
 }
 

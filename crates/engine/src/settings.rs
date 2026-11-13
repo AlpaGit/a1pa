@@ -15,10 +15,38 @@ impl Engine {
         self.inner.config.read().clone()
     }
 
+    /// The connector of the default pick, and whether Smart-Compact is on by default, read in
+    /// place: asked at each change of the list (the commands a reply offers).
+    pub fn default_connector(&self) -> Option<String> {
+        // Copied: the one id, out of the lock.
+        self.inner
+            .config
+            .read()
+            .default_pick
+            .as_ref()
+            .map(|p| p.connector.clone())
+    }
+    pub fn smart_compact_setting(&self) -> bool {
+        self.inner.config.read().smart_compact()
+    }
+
     /// Whether the agents' questions take their recommended choice on their own, as the
     /// settings say (`questions`): read without copying the settings, once per frame drawn.
     pub fn auto_answers_setting(&self) -> bool {
         self.inner.config.read().auto_answers()
+    }
+
+    /// The interfaces' theme, one's own colors and the language, read in place: the window asks
+    /// at each change of the connectors (which follows usage too), for what a terminal chose.
+    pub fn look_setting(
+        &self,
+    ) -> (
+        crate::config::ThemeChoice,
+        Option<(u32, u32)>,
+        crate::lang::LanguageChoice,
+    ) {
+        let config = self.inner.config.read();
+        (config.theme, config.custom_theme(), config.language)
     }
 
     /// How a thread shows its turns (`fold`), read in place: a thread asks at each change it
@@ -42,6 +70,12 @@ impl Engine {
     /// copied for one flag).
     pub fn notifications(&self) -> bool {
         self.inner.config.read().notifications()
+    }
+
+    /// Whether Anthropic keys keep their cache an hour, read in place (the settings page asks at
+    /// each frame: the whole settings would be copied for one flag).
+    pub fn long_cache_setting(&self) -> bool {
+        self.inner.config.read().long_cache()
     }
 
     /// Hides the foot row `entry`, or shows it again.
@@ -105,6 +139,8 @@ impl Engine {
             s.paid.retain(|x| x != id);
             s.window.remove(id);
             s.daily_micros.remove(id);
+            // Nor its place in who makes images: an order left with none is automatic again.
+            cfg.image_order.retain(|x| x != id);
         });
         // Nor a project tied to it.
         self.untie_projects(id);
@@ -126,17 +162,27 @@ impl Engine {
 
 impl Inner {
     pub(crate) fn set_config(self: &Arc<Self>, f: impl FnOnce(&mut Config)) {
-        let (before, phone, after) = {
+        let (before, phone, mode, long, after) = {
             let mut c = self.config.write();
             let before = c.connectors.clone();
             // Compared after the change: the phones' routes follow their settings.
             let phone = c.phone.clone();
+            let mode = c.default_mode;
+            let long = c.long_cache;
             f(&mut c);
-            (before, phone, c.clone())
+            (before, phone, mode, long, c.clone())
         };
         self.save_config(&after);
+        // The keys keep their cache as long as the settings now say (`Config::long_cache`).
+        if long != after.long_cache && before == after.connectors {
+            self.rebuild_providers();
+        }
         if phone != after.phone {
             crate::phone::settings_changed(self);
+        }
+        // Whatever page or command changed it: the plans of those that follow it follow.
+        if mode != after.default_mode {
+            self.plans_follow_settings(after.default_mode);
         }
         if before != after.connectors {
             {
@@ -232,6 +278,7 @@ impl Inner {
                     .map(|o| o.commands.clone())
                     .unwrap_or_default(),
                 in_folders: folders.of(&c.id),
+                images: crate::image_gen::makes(c, &usage),
             })
             .collect()
     }

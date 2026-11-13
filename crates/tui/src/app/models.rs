@@ -156,6 +156,8 @@ impl<P: Port> App<P> {
         }
         // Its background work, read or stopped in a line (`jobs`).
         self.job_entries(&mut out);
+        // Its project's scripts, run, stopped or read in a line (`scripts`).
+        self.script_entries(&mut out);
         // The rooms' gestures for the conversation shown (`rooms`).
         for (g, words) in self.room_gestures() {
             out.push(Entry::Room(g, words));
@@ -174,6 +176,7 @@ impl<P: Port> App<P> {
         ));
         // The instructions optimized on another agent than the first.
         self.optimize_entries(&mut out);
+        self.rules_entries(&mut out);
         // Each account's and agent's own settings, with or without a pick (a first agent that
         // could not be read is set up here).
         for v in &self.connectors {
@@ -185,6 +188,10 @@ impl<P: Port> App<P> {
                 ));
             }
         }
+        // Who makes images, automatic or one first (`alpaa_engine::image_gen`); who writes the
+        // commit messages.
+        self.image_entries(&mut out);
+        self.commit_entries(&mut out);
         // The switch's rotation and the project's account (`alpaa_engine::rotation`).
         let folder = self
             .current

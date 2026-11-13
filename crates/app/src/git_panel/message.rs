@@ -90,7 +90,7 @@ impl GitPanel {
     /// The field's own events: typing stops the message being written (what the user typed
     /// stays), so does Escape; and conflicts being resolved (what is resolved stays).
     pub(super) fn on_field(&mut self, ev: &TextAreaEvent, cx: &mut Context<Self>) {
-        if matches!(ev, TextAreaEvent::Changed | TextAreaEvent::Cancel) {
+        if matches!(ev, TextAreaEvent::Changed | TextAreaEvent::Cancel) && self.resolving(cx) {
             self.stop_resolving(cx);
         }
         match ev {
@@ -217,7 +217,7 @@ impl GitPanel {
                             .link()
                             .small()
                             .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::actions::OpenSettings), cx)
+                                window.dispatch_action(Box::new(crate::actions::ShowSettings), cx)
                             }),
                     )
                 })

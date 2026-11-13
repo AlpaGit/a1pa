@@ -10,6 +10,7 @@ mod dictation;
 mod diff;
 mod files;
 mod git;
+mod heavy;
 mod instance;
 mod marks;
 mod menus;
@@ -20,6 +21,8 @@ mod prefs;
 mod providers;
 mod resolve;
 mod servers;
+mod settings_page;
+mod shortcuts;
 mod smart;
 mod texts;
 mod welcome;
@@ -38,10 +41,13 @@ pub use alpaa_engine::phone::said::*;
 /// The list's words, the same in every interface.
 pub use alpaa_engine::rotation::said::*;
 pub use alpaa_engine::sections::said::*;
+/// The settings' titles and values, the same in the window and the terminal.
+pub use alpaa_engine::setting_list::words::*;
 pub use dictation::*;
 pub use diff::*;
 pub use files::*;
 pub use git::*;
+pub use heavy::*;
 pub use instance::*;
 pub use marks::*;
 pub use menus::*;
@@ -52,6 +58,8 @@ pub use prefs::*;
 pub use providers::*;
 pub use resolve::*;
 pub use servers::*;
+pub use settings_page::*;
+pub use shortcuts::*;
 pub use smart::*;
 pub use texts::*;
 pub use welcome::*;
@@ -219,6 +227,29 @@ fn bytes_in(l: Lang, n: u64) -> String {
         1_000_000..1_000_000_000 => format!("{} {}", decimal_in(l, n as f64 / 1e6, 1), units[2]),
         _ => format!("{} {}", decimal_in(l, n as f64 / 1e9, 1), units[3]),
     }
+}
+
+/// A whole number with the language's grouping of thousands: `188 233` in French (a space that
+/// never breaks), `188,233` in English.
+pub fn count(n: u64) -> String {
+    count_in(lang::current(), n)
+}
+
+fn count_in(l: Lang, n: u64) -> String {
+    let sep = match l {
+        Lang::Fr => '\u{a0}',
+        Lang::En => ',',
+    };
+    let digits = n.to_string();
+    // Built once per number: its digits and a separator every three from the right.
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 * 2);
+    for (k, c) in digits.chars().enumerate() {
+        if k > 0 && (digits.len() - k).is_multiple_of(3) {
+            out.push(sep);
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A count of tokens, as people read it: `840`, `12,5 k`, `3,1 M`.

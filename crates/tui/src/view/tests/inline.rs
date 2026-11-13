@@ -317,3 +317,43 @@ fn the_palette_switches_the_terminal_to_its_scrollback_and_back() {
         assert!(a.layout.inline());
     });
 }
+
+/// In the scrollback, a message a search brings from far above the end is asked alone and
+/// written once, said as such: the end stays loaded, no window.
+#[test]
+fn a_far_message_found_in_the_scrollback_is_written_and_the_end_stays() {
+    let page = |a: &mut App<FakePort>, from: u64, to: u64| {
+        let roots = (from..to)
+            .map(|i| root(i, Kind::User, &format!("message {i}")))
+            .collect();
+        a.apply(EngineEvent::Messages {
+            id: "b".into(),
+            from,
+            roots,
+        });
+    };
+    in_lang(Lang::En, || {
+        let mut a = app();
+        a.layout.launched = Some(true);
+        let (mut screen, mut cache) = (Inline::new(), Cache::default());
+        let mut vt = Vt::new(80, 24);
+        a.select("b");
+        a.apply(EngineEvent::Opened {
+            id: "b".into(),
+            count: 1000,
+        });
+        page(&mut a, 800, 1000);
+        frame(&mut screen, &mut vt, &mut a, &mut cache);
+        a.reveal("b", 100);
+        assert!(a.port.took("load b 100..101"), "the message alone");
+        page(&mut a, 100, 101);
+        frame(&mut screen, &mut vt, &mut a, &mut cache);
+        frame(&mut screen, &mut vt, &mut a, &mut cache);
+        let all = vt.all();
+        assert_eq!(count(&all, "Found by the search"), 1);
+        assert_eq!(count(&all, "message 100"), 1);
+        let t = a.thread().unwrap();
+        assert!(!t.detached() && t.found.is_none() && t.reveal.is_none());
+        assert_eq!(t.roots.len(), 200, "the end as it was");
+    });
+}

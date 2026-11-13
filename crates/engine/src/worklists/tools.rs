@@ -20,10 +20,11 @@ impl Inner {
         name: &str,
         input: &Value,
     ) -> String {
-        // Built once for the process: the schemas each call is mended against.
+        // Built once for the process: the schemas each call is mended against (the same in both
+        // words, `scoped` only changes the descriptions).
         static SPECS: OnceLock<Vec<ToolSpec>> = OnceLock::new();
         let input = match SPECS
-            .get_or_init(prompt::specs)
+            .get_or_init(|| prompt::specs(true))
             .iter()
             .find(|s| s.name == name)
         {

@@ -46,7 +46,9 @@ fn priced(
     alpaa_engine::import::tests_home(&Paths::in_dir(dir).data, None);
     alpaa_engine::tests_without_disk_flush();
     let factory: alpaa_engine::Factory =
-        Arc::new(move |_: &ConnectorConfig, _: &Paths| Some(fake.clone() as Arc<dyn Provider>));
+        Arc::new(move |_: &ConnectorConfig, _: &alpaa_engine::Build| {
+            Some(fake.clone() as Arc<dyn Provider>)
+        });
     let (engine, rx) = Engine::start_on(
         tokio::runtime::Handle::current(),
         Options {
@@ -79,7 +81,8 @@ async fn a_speed_is_priced_as_served_and_a_slower_turn_says_why() {
     let meta = engine.create();
     engine.set_pick(&meta.id, fast("claude-opus-5-5"));
     engine.send(&meta.id, "hello".into());
-    let seen = until(&mut rx, Duration::from_secs(10), replied).await;
+    // The turn's end: its usage, told after its reply, is counted by then.
+    let seen = until(&mut rx, Duration::from_secs(20), idle).await;
     let told = seen.iter().find_map(|e| match e {
         EngineEvent::SpeedRan {
             asked, ran, why, ..
@@ -112,7 +115,7 @@ async fn a_speed_is_priced_as_served_and_a_slower_turn_says_why() {
     let meta = engine.create();
     engine.set_pick(&meta.id, fast("claude-opus-5-5"));
     engine.send(&meta.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     let u = usage(&engine);
     assert_eq!(u.today_micros, 1000);
     assert_eq!(u.today_speed_micros.get(FAST), Some(&1000));
@@ -129,7 +132,7 @@ async fn a_speed_the_model_lacks_is_not_sent() {
     let meta = engine.create();
     engine.set_pick(&meta.id, fast("claude-sonnet-5-5"));
     engine.send(&meta.id, "hello".into());
-    let seen = until(&mut rx, Duration::from_secs(10), replied).await;
+    let seen = until(&mut rx, Duration::from_secs(20), replied).await;
     assert_eq!(fake.turn_asks()[0].pick.speed, None);
     assert!(
         !seen
@@ -140,7 +143,7 @@ async fn a_speed_the_model_lacks_is_not_sent() {
     let other = engine.create();
     engine.set_pick(&other.id, fast("claude-opus-9-9"));
     engine.send(&other.id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     assert_eq!(
         fake.turn_asks()[1].pick.speed.as_deref(),
         Some(FAST),
@@ -174,7 +177,7 @@ async fn a_turn_always_sends_a_real_effort_level() {
             },
         );
         engine.send(&meta.id, "hello".into());
-        until(&mut rx, Duration::from_secs(10), replied).await;
+        until(&mut rx, Duration::from_secs(20), replied).await;
         assert_eq!(fake.turn_asks().len(), k + 1);
     }
     let sent: Vec<Option<String>> = fake

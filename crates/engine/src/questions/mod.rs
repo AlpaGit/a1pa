@@ -434,7 +434,7 @@ impl Inner {
         if let Some(text) = message {
             // The user answered: reports held after a Stop flow again, as after any message.
             self.subchats.unhold(id);
-            self.send_or_queue(id, Out::text(text), None, Vec::new());
+            self.send_or_queue(id, Out::text(text), None, Vec::new(), Vec::new());
         }
     }
 
@@ -487,7 +487,7 @@ impl Inner {
             self.worklist_answered(&from, n, &words);
             // The user answered: what reached the asker after a Stop flows again.
             self.subchats.unhold(&from.chat);
-            self.send_or_queue(&from.chat, Out::text(text), None, Vec::new());
+            self.send_or_queue(&from.chat, Out::text(text), None, Vec::new(), Vec::new());
         }
     }
 
@@ -516,8 +516,12 @@ impl Inner {
         }
         for (n, answers) in answered {
             // Owned: the key names the conversation.
-            let tx = self.questions.0.lock().remove(&(id.to_string(), n));
-            if matches!(tx.map(|tx| tx.send(answers)), Some(Ok(()))) {
+            let Some(tx) = self.questions.0.lock().remove(&(id.to_string(), n)) else {
+                continue;
+            };
+            // Told before they go: the call may end on them at once, and its turn's end must
+            // not find them untold with no call waiting, and send them again by message.
+            let told = |told: bool| {
                 self.convs.lock().update(id, |m| {
                     if let Some(s) = m.questions.iter_mut().find(|s| s.n == n) {
                         for q in &mut s.questions {
@@ -529,11 +533,16 @@ impl Inner {
                                     Some(Answer::Own(_))
                                 );
                             if let Some(t) = q.answer.as_mut() {
-                                t.told = !kept_back;
+                                t.told = told && !kept_back;
                             }
                         }
                     }
-                });
+                })
+            };
+            told(true);
+            // The call stopped waiting at that very moment: untold, they go by message.
+            if tx.send(answers).is_err() {
+                told(false);
             }
         }
     }

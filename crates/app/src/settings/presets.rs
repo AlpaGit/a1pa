@@ -1,19 +1,20 @@
-//! The user's presets in the settings (`alpaa_engine::presets`): each one with its name and its
-//! note on when to use it, both edited in place and kept as typed, what it sets in one line,
-//! and removing it (the notice can put it back). With none, one sentence says what they are and
-//! one button saves the current choice.
+//! The user's presets in the settings (`alpaa_engine::presets`), a card under their title: each
+//! one a row with its name and its note on when to use it, both edited in place and kept as
+//! typed, what it sets in one line, and removing it (the notice can put it back). With none, one
+//! row says what they are and saves the current choice.
 
+use alpaa_engine::config::Config;
 use alpaa_engine::presets::{self, Preset};
 use alpaa_ui::{
     ActiveTheme, Button, IconButton, IconName, OneLine, StyledExt, TextArea, TextAreaEvent,
-    TextSize, radius, space,
+    TextSize, space,
 };
 use gpui::{
-    AppContext, Context, Div, Entity, InteractiveElement, ParentElement, SharedString, Styled,
-    Subscription, Task, Window, div, prelude::FluentBuilder,
+    AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 
-use super::{Settings, SettingsEvent};
+use super::{Settings, SettingsEvent, rows};
 use crate::strings as s;
 
 /// How long typing rests before a preset's fields are kept, as for the instructions.
@@ -167,99 +168,89 @@ impl Settings {
         cx.notify();
     }
 
-    /// The presets' section: each one's fields and what it sets, or one sentence and the button
-    /// that saves the current choice while there is none.
-    pub(super) fn render_presets(&self, cx: &mut Context<Self>) -> Div {
-        // Cloned: the theme's colors, read past `cx`, lent to the listeners.
-        let theme = cx.theme().clone();
+    /// The presets' card, under its title: a row per preset (its name's field and its removal,
+    /// what it sets, its note's field), or one row that says what they are and saves the current
+    /// choice while there is none.
+    pub(super) fn render_presets(&self, cfg: &Config, cx: &mut Context<Self>) -> Div {
+        // Copied: the one color the rows need (`Hsla` is `Copy`).
+        let muted = cx.theme().text_muted;
         let model = self.model.read(cx);
-        // Copied: the settings, read once for the section.
-        let cfg = model.engine.config();
-        let mut section = Self::section(presets::presets_title(), cx);
         if cfg.presets.is_empty() {
-            return section
-                .child(
-                    super::wrapping(presets::presets_empty())
-                        .text_scale(TextSize::Md)
-                        .text_color(theme.text_muted),
-                )
-                .child(
-                    div().flex().child(
-                        Button::new("preset-save-current", presets::preset_save_current())
-                            .ghost()
-                            .small()
-                            .icon(IconName::ListPlus)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let model = this.model.read(cx);
-                                model.engine.save_preset(model.current.as_deref());
-                                cx.notify();
-                            })),
-                    ),
-                );
+            let save = Button::new("preset-save-current", presets::preset_save_current())
+                .small()
+                .icon(IconName::ListPlus)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let model = this.model.read(cx);
+                    model.engine.save_preset(model.current.as_deref());
+                    cx.notify();
+                }));
+            let row = rows::row(s::presets_none(), Some(presets::presets_empty()), save, cx);
+            // Allocated: the card's one row, once per frame.
+            return rows::card(
+                Some(presets::presets_title()),
+                vec![row.into_any_element()],
+                cx,
+            );
         }
-        let mut first = true;
-        for (row, p) in self.presets.rows.iter().zip(&cfg.presets) {
+        // Allocated: a row per preset, once per frame.
+        let mut parts: Vec<AnyElement> = Vec::with_capacity(cfg.presets.len());
+        for p in &cfg.presets {
+            // Its fields by its name: between a change and the rows' follow-up, places may
+            // differ.
+            let Some(row) = self.presets.rows.iter().find(|r| r.saved == p.name) else {
+                continue;
+            };
             let line = presets::summary(p, &model.connectors, s::mode_label);
             // Allocated: the ids of its group and its button, once per drawing.
             let group = SharedString::from(format!("preset-{}", p.name));
             let id = SharedString::from(format!("preset-remove-{}", p.name));
             // Owned: the click names the preset it removes.
             let name = p.name.clone();
-            // Apart from the one before by room alone.
-            section = section.child(
-                // The name in a box that is a flex row (in a block, the field took the width of
-                // its words), its removal after it on hover and on the keyboard's focus.
+            let remove = IconButton::new(id, IconName::Trash, presets::preset_remove())
+                .reveal_on_hover(group.clone())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    // Cloned: each click hands the event its own name.
+                    cx.emit(SettingsEvent::RemovePreset(name.clone()));
+                }));
+            parts.push(
                 div()
+                    // A shared string: the group's id and its name for the hover (counts).
                     .id(group.clone())
-                    .group(group.clone())
+                    .group(group)
+                    .px(space::S4)
+                    .py(space::S3)
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap(space::S2)
-                    .when(!first, |d| d.mt(space::S4))
                     .child(
+                        // The name's field and its removal, on hover and on the keyboard's
+                        // focus, on one line.
                         div()
                             .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .px(space::S3)
-                            .py(space::S2)
-                            .rounded(radius::SM)
-                            .bg(theme.bg_surface)
-                            .child(row.name.clone()),
+                            .items_center()
+                            .gap(space::S2)
+                            // A handle on the field (a count), drawn where it is placed.
+                            .child(rows::field(row.name.clone(), cx).flex_1().min_w_0())
+                            .child(remove),
                     )
-                    .child(
-                        IconButton::new(id, IconName::Trash, presets::preset_remove())
-                            .reveal_on_hover(group)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                // Cloned: each click hands the event its own name.
-                                cx.emit(SettingsEvent::RemovePreset(name.clone()));
-                            })),
-                    ),
+                    // What it sets, when its name does not say it all.
+                    .when(!line.is_empty(), |d| {
+                        d.child(
+                            // Flex: a line in a block is laid out at no width (`OneLine`).
+                            div()
+                                .flex()
+                                .min_w_0()
+                                .px(space::S3)
+                                .text_scale(TextSize::Sm)
+                                .text_color(muted)
+                                .child(OneLine::new(line)),
+                        )
+                    })
+                    // A handle on the field, as above.
+                    .child(rows::field(row.when.clone(), cx))
+                    .into_any_element(),
             );
-            // What it sets, when its name does not say it all.
-            if !line.is_empty() {
-                section = section.child(
-                    // Flex: a line in a block is laid out at no width (`OneLine`).
-                    div()
-                        .flex()
-                        .min_w_0()
-                        .px(space::S3)
-                        .text_scale(TextSize::Sm)
-                        .text_color(theme.text_muted)
-                        .child(OneLine::new(line)),
-                );
-            }
-            section = section.child(
-                div()
-                    .flex()
-                    .px(space::S3)
-                    .py(space::S2)
-                    .rounded(radius::SM)
-                    .bg(theme.bg_surface)
-                    .child(row.when.clone()),
-            );
-            first = false;
         }
-        section
+        rows::card(Some(presets::presets_title()), parts, cx)
     }
 }

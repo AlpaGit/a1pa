@@ -46,6 +46,7 @@ pub(super) fn asked_again(engine: &Engine) {
         what: "make clean".into(),
         why: None,
         input: serde_json::Value::Null,
+        covers: Default::default(),
     };
     // Shared with the task that waits for the conversation to open, as a start opens it.
     let (inner, id) = (std::sync::Arc::clone(&engine.inner), meta.id);

@@ -20,12 +20,14 @@ use crate::cli::codex_app_stream::{AppStream, Outcome, key};
 use crate::cli::codex_args::Policy;
 use crate::cli::codex_limits;
 use crate::cli::plan::Windows;
+use thread::has_turns;
 
 /// How long the thread waits for Codex to take a1pa's skills' root: a version that never
 /// answers works on without them.
 const ROOTS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 mod requests;
+mod thread;
 
 /// A call's state, from the first request to the end.
 pub(super) struct Call<'a> {
@@ -74,6 +76,8 @@ pub(super) struct Call<'a> {
     /// The thread waits for Codex to take the skills' root, until then at most, for Codex of
     /// that version (its rollouts record it): an answer or the time opens it.
     pub(super) roots: Option<(Instant, String)>,
+    /// Codex's own sub-agents, told to the engine as they go (`agents`).
+    agents: super::agents::Agents,
 }
 
 impl<'a> Call<'a> {
@@ -117,6 +121,7 @@ impl<'a> Call<'a> {
             done: false,
             skills: None,
             roots: None,
+            agents: Default::default(),
         }
     }
 }
@@ -222,85 +227,6 @@ impl Call<'_> {
         }
     }
 
-    /// The call's thread: this conversation's, resumed from a rollout of its opening only
-    /// (`session`), else a fresh one.
-    /// The skills' root taken, refused or waited for long enough: the thread opens, once.
-    pub(super) async fn roots_done(&mut self) {
-        if let Some((_, version)) = self.roots.take() {
-            self.thread_for(version).await;
-        }
-    }
-
-    async fn thread_for(&mut self, version: String) {
-        // Cloned: a few bytes (the thread to resume), read while `own` borrows the call.
-        if let Some(native) = self.native.clone() {
-            return self.own(native);
-        }
-        let Some(id) = self.key.clone() else {
-            return self.fresh();
-        };
-        let cwd = &self.cwd;
-        match session::rollout(&self.dir, &id, cwd, &self.ask.system, &version).await {
-            Ok(path) => {
-                let p = &self.policy;
-                let params = json!({
-                    "threadId": id,
-                    "path": path.display().to_string(),
-                    "cwd": cwd.display().to_string(),
-                    "model": self.ask.pick.model,
-                    "approvalPolicy": p.approval,
-                    "approvalsReviewer": p.reviewer,
-                    "sandbox": p.sandbox,
-                });
-                self.rpc.request("thread/resume", params, Sent::Resume);
-            }
-            Err(e) => {
-                tracing::debug!("codex: could not write the thread's opening ({e}): a fresh one");
-                self.fresh();
-            }
-        }
-    }
-
-    /// Smart-Compact off: the conversation's own thread, resumed with its turns, or a new one
-    /// kept by Codex, with the user's instructions after its own prompt.
-    fn own(&mut self, native: Native) {
-        let p = &self.policy;
-        let mut params = json!({
-            "cwd": self.cwd.display().to_string(),
-            "model": self.ask.pick.model,
-            "approvalPolicy": p.approval,
-            "approvalsReviewer": p.reviewer,
-            "sandbox": p.sandbox,
-        });
-        match native.resume {
-            Some(id) => {
-                params["threadId"] = json!(id);
-                self.rpc.request("thread/resume", params, Sent::Resume);
-            }
-            None => {
-                params["ephemeral"] = json!(false);
-                if !self.ask.system.trim().is_empty() {
-                    params["developerInstructions"] = json!(&*self.ask.system);
-                }
-                self.rpc.request("thread/start", params, Sent::Thread);
-            }
-        }
-    }
-
-    /// A fresh thread, ephemeral: nothing of it is saved.
-    fn fresh(&mut self) {
-        let p = &self.policy;
-        let params = json!({
-            "cwd": self.cwd.display().to_string(),
-            "model": self.ask.pick.model,
-            "ephemeral": true,
-            "approvalPolicy": p.approval,
-            "approvalsReviewer": p.reviewer,
-            "sandbox": p.sandbox,
-        });
-        self.rpc.request("thread/start", params, Sent::Thread);
-    }
-
     /// The thread is there (`result` of its start or resume): the call's first turn, with the
     /// call's blocks as its input, laid out as the engine laid them.
     async fn begin(&mut self, result: &Value) {
@@ -396,6 +322,9 @@ impl Call<'_> {
             // Every thread's requests use the account: a subagent's too.
             "thread/tokenUsage/updated" => self.stream.usage(p),
             _ => {
+                // Codex's own sub-agents: told on the turn's thread, their steps on their own.
+                self.agents.note(method, p);
+                self.tell_agents();
                 // Another thread's (a subagent of its own): its steps are not the call's.
                 if let (Some(of), Some(ours)) = (p["threadId"].as_str(), self.thread.as_deref())
                     && of != ours
@@ -438,8 +367,31 @@ impl Call<'_> {
         self.end(out);
     }
 
+    /// The sub-agents' threads the call saw (`tidy`).
+    pub(super) fn agents_threads(&mut self) -> Vec<String> {
+        self.agents.threads()
+    }
+
+    /// The call ends, whichever way: its sub-agents still at work end unfinished, told once.
+    pub(super) fn agents_end(&mut self) {
+        self.agents.finish();
+        self.tell_agents();
+    }
+
+    /// What the sub-agents told, handed to the engine (a compaction has none to tell).
+    fn tell_agents(&mut self) {
+        let told = self.agents.take();
+        if let Some(tools) = &self.tools {
+            for t in told {
+                tools.subagent(t);
+            }
+        }
+    }
+
     /// The call's end: then the plan's windows, unless they came with it.
     fn end(&mut self, out: Outcome) {
+        // A sub-agent still at work goes with the call's process.
+        self.agents_end();
         self.outcome = Some(out);
         if self.told {
             self.done = true;
@@ -498,15 +450,6 @@ fn joined(says: &[Say]) -> (String, Vec<Img>) {
         .join("\n\n");
     let imgs = says.iter().flat_map(|s| s.imgs.iter().cloned()).collect();
     (text, imgs)
-}
-
-/// Whether a resumed thread holds turns: the rollout we wrote holds none, so these would be
-/// another's (a thread of that id Codex already knew), and the view must stay the only thing a
-/// call carries (docs/MEMORY.md §7).
-fn has_turns(result: &Value) -> bool {
-    result["thread"]["turns"]
-        .as_array()
-        .is_some_and(|turns| !turns.is_empty())
 }
 
 /// The tier a speed is asked of Codex under (`turn/start`'s `serviceTier`, Codex 0.166): its Fast

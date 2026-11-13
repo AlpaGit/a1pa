@@ -36,7 +36,9 @@ macro_rules! words {
 
 pub(crate) mod mail;
 pub mod prompt;
+mod reads;
 pub mod said;
+pub(crate) use reads::turn_start;
 mod tools;
 pub mod track;
 
@@ -50,7 +52,7 @@ use parking_lot::Mutex;
 use crate::chat::Chat;
 use crate::{Engine, FailureKind, Inner, TurnState};
 
-pub use mail::{tests_deliver, tests_quiet};
+pub use mail::{tests_deliver, tests_delivering, tests_quiet};
 
 /// What the engine holds of conversations that launch conversations, in memory only.
 #[derive(Default)]
@@ -58,8 +60,10 @@ pub(crate) struct Book {
     /// Per conversation, the last arming of its mail's quiet: only the last one delivers.
     quiet: Mutex<HashMap<String, u64>>,
     next: AtomicU64,
-    /// The conversations whose mail is being logged now: one delivery at a time each.
-    delivering: Mutex<HashSet<String>>,
+    /// The conversations whose mail is being logged now: one delivery at a time each; true when
+    /// the conversation opened meanwhile (`mail::recover`): what an earlier run left is looked at
+    /// once that delivery ends, under the same lock, never in the middle of it.
+    delivering: Mutex<HashMap<String, bool>>,
     /// The failure each conversation's last call told: its report says it.
     failed: Mutex<HashMap<String, (FailureKind, String)>>,
     /// Per conversation stopped by another one's agent (`stop_chat`), that one: it is not told
@@ -169,6 +173,11 @@ impl Inner {
                     let findings = (!reply.trim().is_empty())
                         .then(|| crate::review::findings(&reply))
                         .flatten();
+                    // Counted for the Analytics (a reply that numbers none adds none).
+                    self.tally.add_reviews(crate::tally::Reviews {
+                        findings: findings.unwrap_or(0) as u64,
+                        ..Default::default()
+                    });
                     crate::worklists::foreman::reviewed(self, id, findings);
                     if reply.trim().is_empty() {
                         Some(prompt::finished(&title, id, ""))
@@ -303,11 +312,11 @@ fn what_of(approval: &alpaa_core::Approval) -> String {
     format!("{}: {what}", approval.tool)
 }
 
-/// The last reply of the turn that began at `from`: its last `a1pa` message, whole. Empty: it
-/// wrote none.
 /// Whether the turn from `from` holds the conversation's first reply: none of a1pa's before it.
+/// A turn resumed after a restart opens on a1pa's note: it is read from the turn it goes on with
+/// (the reply it wrote before the restart is its own).
 fn first_answer(chat: &Chat, from: Option<u64>) -> bool {
-    let from = from.unwrap_or(0);
+    let from = crate::review::turn::opener(&chat.mem, from.unwrap_or(0));
     !(0..from).any(|i| {
         chat.mem
             .message(i)
@@ -315,7 +324,9 @@ fn first_answer(chat: &Chat, from: Option<u64>) -> bool {
     })
 }
 
-fn last_reply(chat: &Chat, from: Option<u64>) -> String {
+/// The last reply of the turn that began at `from`: its last `a1pa` message, whole. Empty: it
+/// wrote none.
+pub(crate) fn last_reply(chat: &Chat, from: Option<u64>) -> String {
     let mem = &chat.mem;
     let from = from.unwrap_or(0);
     let mut end = mem.count();

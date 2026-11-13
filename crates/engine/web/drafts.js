@@ -5,7 +5,7 @@
 // holds nothing more than this phone saved.
 
 import * as store from "./store.js";
-import { S, TYPING, call, changed, ensureCreated } from "./state.js";
+import { S, TYPING, armCards, call, changed, ensureCreated } from "./state.js";
 import { debounce } from "./ui.js";
 
 export function draft(id) {
@@ -22,9 +22,18 @@ export function draft(id) {
 export function typed(id, text) {
   const d = draft(id);
   d.field = text;
-  S.typedAt = Date.now();
+  noteTyping();
   saveDrafts();
   saveDraftSoon(id);
+}
+
+/** A keystroke anywhere on the page (the composer, a sheet's field, the search): a card that
+ *  comes meanwhile takes no message until the user pauses (AGENTS.md §3, "Focus"). */
+export function noteTyping() {
+  const now = Date.now();
+  if (S.typedAt === now) return;
+  armCards(now);
+  S.typedAt = now;
 }
 
 const draftTimers = new Map();

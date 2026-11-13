@@ -187,7 +187,7 @@ pub(crate) fn images(store: &Store, ids: &[ImageId]) -> Vec<Img> {
         .collect()
 }
 
-/// What the model of a call reads of a message's files. Copied: four plain values.
+/// What the model of a call reads of a message's files. Copied: five plain values.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Reader {
     /// It reads images.
@@ -201,6 +201,10 @@ pub(crate) struct Reader {
     /// It reads the files a1pa keeps with its own tools: a coding agent at work in the
     /// conversation's folders.
     pub tools: bool,
+    /// Each image of a message goes with a note of where it is kept (`[image kept at <path>]`):
+    /// an agent names it to `generate_image` to start from it, or opens it with its tools. For
+    /// the conversations begun with it (`IMAGE_FROM`): one begun before reads what it read.
+    pub paths: bool,
 }
 
 impl Reader {
@@ -217,6 +221,7 @@ impl Reader {
                 0
             },
             tools: !provider.modes(model).is_empty() && inner.work_of(id).is_some(),
+            paths: inner.began(id) >= crate::conversations::IMAGE_FROM,
         }
     }
 
@@ -247,6 +252,26 @@ pub(crate) fn for_model(store: &Store, text: String, ids: &[ImageId], reader: &m
     } else {
         Vec::new()
     };
+    // Where its images are kept, named as the journal names a file (made a path below); never
+    // written to the journal, whose message stays as the user sent it.
+    if reader.paths {
+        for id in ids {
+            let hex = files::hex(id);
+            let ext = match store
+                .head(&hex, files::SNIFF)
+                .map(|(head, _)| files::sort(&head))
+            {
+                Some(Sort::Image(mime)) => files::ext_of_mime(mime),
+                _ => continue,
+            };
+            let _ = write!(
+                text,
+                "\n\n[image {} {}]",
+                files::KEPT_AT,
+                store.link(&hex, Some(ext))
+            );
+        }
+    }
     // The files it names, where they are on this machine.
     if let Cow::Owned(expanded) = store.expand(&text) {
         text = expanded;

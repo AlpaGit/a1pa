@@ -4,6 +4,7 @@
 //! (Claude Code asking through its control protocol, Codex's app server): `work`.
 
 pub mod acp;
+pub mod image;
 pub mod native;
 pub mod pi;
 pub mod work;
@@ -23,21 +24,32 @@ pub const SYSTEM: &str = "You are a1pa.";
 pub const LOGIN_WORDS: &str =
     "Your refresh_token expired? Run /login, or claude auth login: you are not logged in.";
 
-/// How long a child the fake CLI leaves behind holds its error output: well past what a call
-/// waits for it, not much longer (on Windows nothing kills it, and it outlives the tests).
-pub const GRANDCHILD: Duration = Duration::from_secs(10);
+/// How long a child the fake CLI leaves behind holds its error output when the test never
+/// releases it: past a call's own bound (`call`), so a call that waited on it fails there.
+const GRANDCHILD: Duration = Duration::from_secs(40);
 
 /// Runs as the fake CLI `args` call for; its exit code.
 pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
-        Some("sleep") => {
-            std::thread::sleep(GRANDCHILD);
+        Some("hold") => {
+            hold(args.get(1).map(PathBuf::from).unwrap_or_default());
             0
         }
         Some("acp") => acp::run(args.get(1).is_some_and(|a| a == "modern")),
         Some("--mode") => pi::run(args),
         Some("login" | "app-server") => codex(args),
         _ => claude(args),
+    }
+}
+
+/// Holds on (its error output with it) until `release` exists or its folder is gone (the bench
+/// sweeps it at its end), `GRANDCHILD` at most; says so in its folder (`holding`).
+fn hold(release: PathBuf) {
+    let start = std::time::Instant::now();
+    let folder = release.parent().map(PathBuf::from).unwrap_or_default();
+    let _ = std::fs::write(folder.join("holding"), "");
+    while !release.exists() && folder.exists() && start.elapsed() < GRANDCHILD {
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -102,6 +114,8 @@ fn claude(args: &[String]) -> i32 {
         let _ = std::fs::write(dir.join("launched"), "");
         return 6;
     }
+    // Running: a test stops it only now (`Stopped::once_running`).
+    let _ = std::fs::write(dir.join("running"), "");
     if dir.join("deaf").exists() {
         // Stuck before reading its input: nothing written to it may hold the call.
         std::thread::sleep(Duration::from_secs(600));
@@ -142,6 +156,13 @@ fn claude(args: &[String]) -> i32 {
                 continue;
             }
             "limit" => {
+                // A subagent at work when the limit comes: the process ends without its result.
+                out(
+                    json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_cut", "name": "Agent", "input": {"description": "Rewrite the parser", "subagent_type": "general-purpose", "prompt": "Rewrite it."}}]}, "parent_tool_use_id": null}),
+                );
+                out(
+                    json!({"type": "system", "subtype": "task_started", "task_id": "t_cut", "tool_use_id": "toolu_cut", "task_type": "local_agent"}),
+                );
                 out(
                     json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 4102444800u64, "rateLimitType": "five_hour", "utilization": 1.0}}),
                 );
@@ -167,10 +188,12 @@ fn claude(args: &[String]) -> i32 {
                 continue;
             }
             "grandchild" => {
-                // A child of the CLI that outlives it and holds its error output.
+                // A child of the CLI that outlives it and holds its error output, until the test
+                // releases it.
                 let me = std::env::current_exe().unwrap_or_default();
                 let _ = std::process::Command::new(me)
-                    .arg("sleep")
+                    .arg("hold")
+                    .arg(dir.join("release"))
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::inherit())
@@ -373,6 +396,7 @@ fn codex(args: &[String]) -> i32 {
             let _ = std::fs::write(dir.join("launched"), "");
             6
         }
+        Some("app-server") if image::wanted(args) => image::app_server(&dir),
         Some("app-server") => work::app_server(args, &dir),
         _ => 2,
     }

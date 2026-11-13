@@ -68,8 +68,11 @@ struct Head {
     removed: Option<SharedString>,
     /// "Renamed from ...".
     from: Option<SharedString>,
-    /// The file on the disk, to open with the system's app (none for a deleted one).
-    open: Option<PathBuf>,
+    /// The file on the disk and its repository's root, to open in the project's editor at the
+    /// first line it changes, else with the system's app (none for a deleted one); the button's
+    /// words, which name that editor.
+    open: Option<(PathBuf, PathBuf)>,
+    open_label: SharedString,
 }
 
 /// What shows under the head.
@@ -294,6 +297,7 @@ impl DiffView {
             return;
         };
         self.read_at = Some(repo.looks);
+        let opens_in = m.file_opens_in(m.project_key().as_deref());
         // Owned: the file's place, kept with its rows once they come (its comments').
         let file = (status.root.clone(), asked.path.clone());
         // A file read against the side it was resolved from is in conflict again (the
@@ -304,9 +308,13 @@ impl DiffView {
             .any(|c| c.path == asked.path && c.kind == ChangeKind::Conflicted);
         let against = asked.against.as_ref().filter(|_| !conflicted);
         let (head, read, kind) = if let Some(rev) = against {
-            let mut head = head(&asked.path, None, &status.root);
+            let mut head = head(&asked.path, None, &status.root, opens_in);
             head.kind = Some(s::diff_kind_resolved());
-            head.open = Some(status.root.join(asked.path.trim_end_matches('/')));
+            // Owned: the head keeps the file and its repository.
+            head.open = Some((
+                status.root.join(asked.path.trim_end_matches('/')),
+                status.root.clone(),
+            ));
             // Owned: the engine's task reads them after this borrow (a path, a commit, a file).
             let read =
                 m.engine
@@ -314,7 +322,7 @@ impl DiffView {
             (head, Box::pin(read) as Reading, ChangeKind::Modified)
         } else {
             let change = status.changes.iter().find(|c| c.path == asked.path);
-            let head = head(&asked.path, change, &status.root);
+            let head = head(&asked.path, change, &status.root, opens_in);
             let Some(change) = change else {
                 // Committed or put back meanwhile: nothing left to read, said at once.
                 self.pending = None;
@@ -393,7 +401,12 @@ impl DiffView {
 
 /// The head of a file's page: its name, its folder, its counts in their colors, how it changed.
 /// `change` is None once it left the list.
-fn head(path: &str, change: Option<&FileChange>, root: &Path) -> Head {
+fn head(
+    path: &str,
+    change: Option<&FileChange>,
+    root: &Path,
+    opens_in: Option<&'static alpaa_engine::editors::Editor>,
+) -> Head {
     let trimmed = path.trim_end_matches('/');
     let (dir, name) = match trimmed.rsplit_once('/') {
         Some((d, n)) => (d, n),
@@ -426,6 +439,11 @@ fn head(path: &str, change: Option<&FileChange>, root: &Path) -> Head {
         from: change
             .and_then(|c| c.from.as_deref())
             .map(|from| s::diff_renamed().replace("{from}", from).into()),
-        open: (change.is_some() && !deleted).then(|| root.join(trimmed)),
+        // Owned: the head keeps the file and its repository (two paths, once per read).
+        open: (change.is_some() && !deleted).then(|| (root.join(trimmed), root.to_path_buf())),
+        open_label: match opens_in {
+            Some(e) => s::open_in().replace("{name}", e.name).into(),
+            None => s::diff_open().into(),
+        },
     }
 }

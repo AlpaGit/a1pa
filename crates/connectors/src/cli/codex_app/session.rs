@@ -219,9 +219,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_rollout_holds_the_opening_only() {
-        let dir = std::env::temp_dir().join(format!("a1pa-rollout-test-{}", std::process::id()));
-        tokio::fs::create_dir_all(&dir).await.unwrap();
-        let path = rollout(&dir, "id-1", Path::new("D:/p"), "SYSTEM", "0.166.0")
+        let dir = tempfile::tempdir().unwrap();
+        let path = rollout(dir.path(), "id-1", Path::new("D:/p"), "SYSTEM", "0.166.0")
             .await
             .unwrap();
         let text = tokio::fs::read_to_string(&path).await.unwrap();
@@ -232,6 +231,5 @@ mod tests {
         assert_eq!(v["payload"]["session_id"], "id-1");
         assert_eq!(v["payload"]["base_instructions"]["text"], "SYSTEM");
         assert_eq!(v["payload"]["cli_version"], "0.166.0");
-        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }

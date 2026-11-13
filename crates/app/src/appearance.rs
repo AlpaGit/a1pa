@@ -48,6 +48,41 @@ pub fn set_theme(mode: ThemeMode, model: &Entity<Model>, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// The theme and the language a terminal chose, in every window as soon as the settings say
+/// them (each change of the settings comes with the connectors); what this window chose itself
+/// is the settings' already, and changes nothing.
+pub fn follow_look(model: &Entity<Model>, cx: &mut App) {
+    let mut last = model.read(cx).engine.look_setting();
+    cx.subscribe(model, move |model, change: &crate::model::Change, cx| {
+        if *change != crate::model::Change::Connectors {
+            return;
+        }
+        let now = model.read(cx).engine.look_setting();
+        if now == last {
+            return;
+        }
+        // A capture's theme stays the one it asked for, as its language.
+        if (now.0, now.1) != (last.0, last.1) && std::env::var_os("A1PA_THEME").is_none() {
+            // Copied: the settings the theme is drawn from, once per change of the theme.
+            let config = model.read(cx).engine.config();
+            alpaa_ui::theme::set_mode(theme_mode(None, &config), cx);
+            let made_from = cx.theme().made_from;
+            alpaa_ui::theme::set_signature(
+                settings::signature::signature_colors(&config.signature(), made_from),
+                cx,
+            );
+        }
+        // A capture's language stays the one it asked for.
+        if now.2 != last.2 && std::env::var_os("A1PA_LANG").is_none() {
+            alpaa_engine::lang::set(alpaa_engine::lang::resolve(now.2));
+        }
+        last = now;
+        cx.refresh_windows();
+    })
+    // For the app's whole life, as the window's model.
+    .detach();
+}
+
 /// Dark, then light, then system, then one's own (once its colors are given), then dark again.
 pub fn cycle_theme(model: &Entity<Model>, cx: &mut App) {
     let config = model.read(cx).engine.config();

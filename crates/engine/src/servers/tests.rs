@@ -220,14 +220,22 @@ async fn a_model_list_is_read_into_the_settings_and_a_failure_is_shown() {
     c.id = "local".into();
     engine.add_connector(c);
     let read = || engine.config().connector("local").cloned().unwrap();
-    // The engine says when its connectors change: each one is looked at, no clock involved.
-    let mut until = async |done: &dyn Fn() -> bool| {
+    // The engine says when its connectors change: each one is looked at, 20 s at most in all
+    // (other events keep coming meanwhile).
+    let mut until = async |what: &str, done: &dyn Fn() -> bool| {
+        let end = tokio::time::Instant::now() + Duration::from_secs(20);
         while !done() {
-            let next = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
-            assert!(matches!(next, Ok(Some(_))), "the engine went quiet");
+            match tokio::time::timeout_at(end, rx.recv()).await {
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("the engine stopped before: {what}"),
+                Err(_) => panic!("never came: {what}"),
+            }
         }
     };
-    until(&|| !read().server.unwrap().models.is_empty()).await;
+    until("the server's models", &|| {
+        !read().server.unwrap().models.is_empty()
+    })
+    .await;
     let models = read().server.unwrap().models;
     assert_eq!(models.len(), 1, "read on its own once the server was added");
     assert_eq!(
@@ -246,7 +254,10 @@ async fn a_model_list_is_read_into_the_settings_and_a_failure_is_shown() {
             .find(|v| v.config.id == "local")
             .and_then(|v| v.listing)
     };
-    until(&|| matches!(listing(), Some(Listing::Failed(_)))).await;
+    until("the failed read", &|| {
+        matches!(listing(), Some(Listing::Failed(_)))
+    })
+    .await;
     match listing() {
         Some(Listing::Failed(why)) => assert!(why.contains("Invalid API key"), "{why}"),
         other => panic!("{other:?}"),

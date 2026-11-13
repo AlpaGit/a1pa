@@ -46,6 +46,10 @@ pub struct Model {
     pub default_effort: Option<&'static str>,
     /// Its context window, in tokens.
     pub context: u64,
+    /// The least effort at which it was seen to look into a conversation's memory on its own (a
+    /// zoom, docs/MEMORY.md §5) where a lower one was seen not to: below it, the model's panel
+    /// says so. None: never seen to need one.
+    pub recalls_from: Option<&'static str>,
 }
 
 /// The efforts every model here takes, least first.
@@ -67,6 +71,7 @@ pub const ANTHROPIC: &[Model] = &[
         speeds: FAST,
         default_effort: Some("medium"),
         context: 1_000_000,
+        recalls_from: None,
     },
     Model {
         id: "claude-sonnet-5-5",
@@ -76,6 +81,7 @@ pub const ANTHROPIC: &[Model] = &[
         speeds: NORMAL,
         default_effort: Some("high"),
         context: 1_000_000,
+        recalls_from: None,
     },
     Model {
         id: "claude-haiku-5-5",
@@ -85,6 +91,7 @@ pub const ANTHROPIC: &[Model] = &[
         speeds: NORMAL,
         default_effort: Some("medium"),
         context: 1_000_000,
+        recalls_from: None,
     },
 ];
 
@@ -100,6 +107,7 @@ pub const OPENAI: &[Model] = &[
         speeds: FASTEST,
         default_effort: Some("medium"),
         context: 500_000,
+        recalls_from: None,
     },
     Model {
         id: "gpt-6.1-terra",
@@ -109,6 +117,7 @@ pub const OPENAI: &[Model] = &[
         speeds: FAST,
         default_effort: None,
         context: 500_000,
+        recalls_from: None,
     },
     Model {
         id: "gpt-6-astra",
@@ -118,6 +127,7 @@ pub const OPENAI: &[Model] = &[
         speeds: FASTEST,
         default_effort: None,
         context: 272_000,
+        recalls_from: None,
     },
     Model {
         id: "gpt-6-luna",
@@ -127,6 +137,7 @@ pub const OPENAI: &[Model] = &[
         speeds: FAST,
         default_effort: Some("medium"),
         context: 272_000,
+        recalls_from: None,
     },
 ];
 
@@ -140,6 +151,7 @@ pub const CLAUDE_CODE: &[Model] = &[
         speeds: FAST,
         default_effort: Some("medium"),
         context: 1_000_000,
+        recalls_from: None,
     },
     Model {
         id: "sonnet",
@@ -149,6 +161,7 @@ pub const CLAUDE_CODE: &[Model] = &[
         speeds: NORMAL,
         default_effort: Some("medium"),
         context: 1_000_000,
+        recalls_from: None,
     },
     Model {
         id: "haiku",
@@ -158,10 +171,15 @@ pub const CLAUDE_CODE: &[Model] = &[
         speeds: NORMAL,
         default_effort: Some("medium"),
         context: 1_000_000,
+        recalls_from: None,
     },
 ];
 
-/// Codex's models for a ChatGPT account, as its model catalog lists them.
+/// Codex's models for a ChatGPT account, as its model catalog lists them. GPT-6 Luna looks into
+/// a chat's memory on its own from the high effort only (live chats of 322 messages whose first
+/// one ended past what its view line keeps, 2026-11-12: never at medium, three times out of
+/// three, always at high, two out of two); GPT-6.1 Terra did at its default, low (2026-11-13,
+/// three out of three).
 pub const CODEX: &[Model] = &[
     Model {
         id: "gpt-6.1-sol",
@@ -171,6 +189,7 @@ pub const CODEX: &[Model] = &[
         speeds: FAST,
         default_effort: Some("medium"),
         context: 500_000,
+        recalls_from: None,
     },
     Model {
         id: "gpt-6.1-terra",
@@ -180,6 +199,7 @@ pub const CODEX: &[Model] = &[
         speeds: FAST,
         default_effort: None,
         context: 500_000,
+        recalls_from: None,
     },
     Model {
         id: "gpt-6-astra",
@@ -189,6 +209,7 @@ pub const CODEX: &[Model] = &[
         speeds: FAST,
         default_effort: None,
         context: 272_000,
+        recalls_from: None,
     },
     Model {
         id: "gpt-6-sol",
@@ -198,6 +219,7 @@ pub const CODEX: &[Model] = &[
         speeds: FAST,
         default_effort: Some("medium"),
         context: 272_000,
+        recalls_from: None,
     },
     Model {
         id: "gpt-6-luna",
@@ -207,6 +229,7 @@ pub const CODEX: &[Model] = &[
         speeds: FAST,
         default_effort: Some("medium"),
         context: 272_000,
+        recalls_from: Some("high"),
     },
 ];
 

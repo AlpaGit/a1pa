@@ -48,6 +48,7 @@ pub mod size {
     /// Height of regular controls.
     pub const CONTROL_MD: Pixels = px(32.);
     pub const HIT_MIN: Pixels = CONTROL_SM;
+    pub const ICON_XS: Pixels = px(10.);
     pub const ICON_SM: Pixels = px(14.);
     pub const ICON_MD: Pixels = px(16.);
     pub const ICON_LG: Pixels = px(20.);
@@ -57,6 +58,12 @@ pub mod size {
     pub const SLIDER_TRACK: Pixels = px(24.);
     pub const SLIDER_DOT: Pixels = px(4.);
     pub const SLIDER_KNOB: Pixels = px(28.);
+    /// A switch: its pill track, and the round knob inside it, smaller while off (inside the
+    /// track's outline).
+    pub const SWITCH_W: Pixels = px(36.);
+    pub const SWITCH_H: Pixels = px(20.);
+    pub const SWITCH_KNOB: Pixels = px(16.);
+    pub const SWITCH_KNOB_OFF: Pixels = px(12.);
     /// Width of the focus ring and of the text caret.
     pub const RING: Pixels = px(2.);
     pub const CARET: Pixels = px(2.);
@@ -86,8 +93,13 @@ pub mod size {
     pub const SIDEBAR_FOOT: Pixels = px(52.);
     /// A window button (minimize, maximize, close): the platform's own width on Windows.
     pub const WINDOW_BUTTON: Pixels = px(46.);
-    /// A row of a list: conversations, palette entries, picker models.
+    /// A row of a list: palette entries, picker models.
     pub const ROW: Pixels = px(36.);
+    /// A row of the conversation list, denser: its projects, conversations, sections (still a
+    /// target above 28 px, AGENTS.md §4).
+    pub const SIDE_ROW: Pixels = px(32.);
+    /// The hover card of a conversation of the list.
+    pub const SIDE_CARD: Pixels = px(288.);
     /// Widest user message bubble, so a long one still reads as a reply-sized block.
     pub const BUBBLE: Pixels = px(560.);
     /// Floating surfaces: the model picker, the command palette and its distance from the top.
@@ -122,21 +134,22 @@ pub mod size {
     pub const ROW_MARK: Pixels = px(16.);
     /// A panel beside the conversation: the git panel.
     pub const SIDE_PANEL: Pixels = px(320.);
+    /// A list unfolded in a side panel (what is left to do) at most: past it, it scrolls, and
+    /// what is under it stays in view.
+    pub const UNFOLDED_LIST: Pixels = px(240.);
     /// The least a pane of the conversations side by side keeps: its composer's row whole, its
     /// thread readable. Below, the panes become tabs.
     pub const PANE_MIN_W: Pixels = px(360.);
     pub const PANE_MIN_H: Pixels = px(320.);
+    /// A composer's card narrower than this (a narrow window with its list open) leaves the
+    /// model's effort out of its button and the mode's button out of its row (its keys and the
+    /// palette still open its menu): the model's name keeps the room.
+    pub const COMPOSER_NARROW: Pixels = px(400.);
     /// The pairing screen's QR code, its quiet margin included: large enough for a phone's
     /// camera at arm's length, small enough for the smallest window.
     pub const QR_CODE: Pixels = px(240.);
-    /// The same code at the foot of the conversation list, until a phone is paired: small, still
-    /// read by a camera held close to the screen.
-    pub const QR_SMALL: Pixels = px(104.);
     /// Below this window width the conversation list folds away by itself.
     pub const NARROW_WINDOW: Pixels = px(760.);
-    /// Below this window height the foot of the list keeps to one line per row: the phone's
-    /// code waits on its page, and the conversations keep their room.
-    pub const SHORT_WINDOW: Pixels = px(640.);
     /// The smallest window that still holds a conversation and its composer.
     pub const WINDOW_MIN_W: Pixels = px(560.);
     pub const WINDOW_MIN_H: Pixels = px(420.);

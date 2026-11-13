@@ -34,6 +34,13 @@ impl Use {
         self.read as f64 / (self.read + self.write + self.input).max(1) as f64
     }
 
+    /// What the prefix cost, in units of an uncached byte: a read at `read` (0.05 or 0.1 of the
+    /// input, as each model prices it), a write at `write` (1.25 for five minutes, 2 for an hour
+    /// on Anthropic; 1.25 for thirty minutes, 2.5 for twelve hours on OpenAI), the rest at 1.
+    pub fn cost(&self, read: f64, write: f64) -> f64 {
+        self.read as f64 * read + self.write as f64 * write + self.input as f64
+    }
+
     fn add(&mut self, read: u64, write: u64, input: u64) {
         self.read += read;
         self.write += write;
@@ -115,10 +122,14 @@ pub struct Anthropic {
     seed: RandomState,
     /// Simulated time per real time: 1 on a paused clock, more on a real one compressed.
     scale: u32,
+    /// How long an entry lives past its last read: `TTL`, or another life (an hour, thirty
+    /// minutes, twelve hours) for the longer caches it is measured against.
+    ttl: Duration,
 }
 
 impl Anthropic {
-    pub fn new(scale: u32) -> Arc<Anthropic> {
+    /// Its entries living `ttl` past their last read (docs/CONNECTORS.md §6.20).
+    pub fn lasting(scale: u32, ttl: Duration) -> Arc<Anthropic> {
         Arc::new(Anthropic {
             rounds: AtomicUsize::new(0),
             unplanned: AtomicUsize::new(0),
@@ -127,6 +138,7 @@ impl Anthropic {
             plans: Mutex::new(VecDeque::new()),
             seed: RandomState::new(),
             scale,
+            ttl,
         })
     }
 
@@ -154,7 +166,7 @@ impl Anthropic {
         let upto = |k: usize| -> u64 { units[..=k].iter().map(|u| u.size).sum() };
         let total = upto(units.len() - 1);
         let now = Instant::now();
-        let (first, ttl) = (self.time(FIRST), self.time(TTL));
+        let (first, ttl) = (self.time(FIRST), self.time(self.ttl));
         let mut c = self.cache.lock();
         let served = |e: Option<&(Instant, Instant)>| {
             e.is_some_and(|&(from, until)| from <= now && now < until)
@@ -193,7 +205,7 @@ impl Anthropic {
     /// The request's place in single flight, counting how long it was held behind a leader.
     async fn enter(&self, prefix: &Prefix) -> alpaa_connectors::Flight {
         let asked = Instant::now();
-        let flight = self.flights.enter(prefix, self.time(TTL)).await;
+        let flight = self.flights.enter(prefix, self.time(self.ttl)).await;
         let held = asked.elapsed();
         if !held.is_zero() {
             let mut c = self.cache.lock();
@@ -369,7 +381,7 @@ impl Provider for Fake {
                 explicit: true,
                 marks: 4,
                 lookback: LOOKBACK as u32,
-                ttl_ms: self.0.time(TTL).as_millis() as u64,
+                ttl_ms: self.0.time(self.0.ttl).as_millis() as u64,
             },
             concurrency: 64,
             images: alpaa_core::ImageCaps::ANY,

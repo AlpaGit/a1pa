@@ -5,7 +5,7 @@
 use alpaa_ui::{
     ActiveTheme, IconButton, IconName, OneLine, StyledExt, TextSize, radius, size, space,
 };
-use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, div};
+use gpui::{App, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, div};
 
 use super::Composer;
 use crate::strings as s;
@@ -45,6 +45,18 @@ impl Composer {
         self.save_draft(cx);
         self.focus(window, cx);
         cx.notify();
+    }
+
+    /// The id of the message queued first; None while nothing waits.
+    pub(super) fn first_queued(&self, cx: &App) -> Option<u64> {
+        let queue = self.model.read(cx).queue_of(self.draft_of.as_deref());
+        queue.first().map(|q| q.id)
+    }
+
+    /// The id of the message queued last; None while nothing waits.
+    pub(super) fn last_queued(&self, cx: &App) -> Option<u64> {
+        let queue = self.model.read(cx).queue_of(self.draft_of.as_deref());
+        queue.last().map(|q| q.id)
     }
 
     /// A queued message, now: the running call takes it between two tool calls.

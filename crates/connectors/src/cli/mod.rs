@@ -17,14 +17,18 @@ mod claude_args;
 mod claude_ask;
 mod claude_env;
 mod claude_jobs;
+pub use claude_jobs::plain as plain_output;
 mod claude_limits;
+mod claude_run;
 mod claude_session;
 mod claude_stream;
+mod claude_subagents;
 pub(crate) mod codex;
 mod codex_app;
 mod codex_app_stream;
 mod codex_args;
 mod codex_home;
+mod codex_image;
 pub(crate) mod codex_limits;
 mod elicit;
 pub mod manifest;
@@ -33,12 +37,14 @@ pub(crate) mod plan;
 mod probe;
 pub(crate) mod process;
 mod question;
+mod scratch;
+pub(crate) use scratch::{Scratch, ScratchFor, steady};
+pub use scratch::{scratch_settled, tidy_scratch};
 pub(crate) mod words;
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use alpaa_core::Work;
@@ -286,73 +292,6 @@ pub(crate) fn env_from(
     out
 }
 
-/// A scratch directory for one call, removed with it.
-pub(crate) struct Scratch {
-    pub path: PathBuf,
-}
-
-impl Scratch {
-    pub(crate) async fn new(kind: &str) -> std::io::Result<Scratch> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("a1pa-{kind}-{}-{n}", std::process::id()));
-        tokio::fs::create_dir_all(&path).await?;
-        Ok(Scratch { path })
-    }
-}
-
-/// The folder a chat of `kind` works in, the same for every call and kept: empty, outside any
-/// project (no project's settings reach it), and steady, as the CLI may name its working
-/// directory in what it puts before our text (a folder per call would change every prefix).
-pub(crate) async fn steady(kind: &str) -> std::io::Result<PathBuf> {
-    let path = std::env::temp_dir().join(format!("a1pa-{kind}-chat"));
-    tokio::fs::create_dir_all(&path).await?;
-    Ok(path)
-}
-
-/// How often, and how far apart, a scratch directory still held is tried again (a tenth as far
-/// apart in tests, where the process holding it ends at once, as long in all).
-const SCRATCH_TRIES: u32 = if cfg!(test) { 200 } else { 20 };
-const SCRATCH_PAUSE: Duration = if cfg!(test) {
-    Duration::from_millis(25)
-} else {
-    Duration::from_millis(250)
-};
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        // A few small files; the CLI that used them has exited or been killed. On Windows a
-        // process of its tree can hold the directory a moment longer (seen live after a Codex
-        // probe): it is tried again for a while, apart, so no directory stays behind.
-        if gone(&self.path) {
-            return;
-        }
-        let path = std::mem::take(&mut self.path);
-        let tried = std::thread::Builder::new()
-            .name("a1pa-scratch".into())
-            .spawn(move || {
-                for _ in 0..SCRATCH_TRIES {
-                    std::thread::sleep(SCRATCH_PAUSE);
-                    if gone(&path) {
-                        return;
-                    }
-                }
-                tracing::debug!("could not remove {}", path.display());
-            });
-        if let Err(e) = tried {
-            tracing::debug!("could not try a scratch directory again: {e}");
-        }
-    }
-}
-
-/// Removes `path`; whether it is gone.
-fn gone(path: &Path) -> bool {
-    match std::fs::remove_dir_all(path) {
-        Ok(()) => true,
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    }
-}
-
 /// A tool result's content (a string, or MCP parts) as text.
 pub(crate) fn show(content: &Value) -> String {
     match content {
@@ -510,46 +449,5 @@ mod tests {
             show(&serde_json::json!([{"type": "text", "text": "a"}, {"type": "image"}])),
             "a\n[image]"
         );
-    }
-
-    #[tokio::test]
-    async fn a_scratch_directory_goes_even_while_a_process_holds_it() {
-        let scratch = Scratch::new("test").await.unwrap();
-        let path = scratch.path.clone();
-        std::fs::write(path.join("instructions.md"), "x").unwrap();
-        // A process still working in it as its scratch is dropped (Windows refuses the removal
-        // then): it says it runs, then waits on its input until it is ended.
-        #[cfg(windows)]
-        let mut held = std::process::Command::new("cmd");
-        #[cfg(windows)]
-        held.args(["/Q", "/C", "echo ready& pause >NUL"]);
-        #[cfg(not(windows))]
-        let mut held = std::process::Command::new("sh");
-        #[cfg(not(windows))]
-        held.args(["-c", "echo ready; exec cat"]);
-        let mut held = held
-            .current_dir(&path)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut ready = String::new();
-        std::io::BufRead::read_line(
-            &mut std::io::BufReader::new(held.stdout.take().unwrap()),
-            &mut ready,
-        )
-        .unwrap();
-        assert_eq!(ready.trim(), "ready");
-        drop(scratch);
-        #[cfg(windows)]
-        assert!(path.exists(), "the process held the directory");
-        let _ = held.kill();
-        let _ = held.wait();
-        let mut waited = Duration::ZERO;
-        while path.exists() && waited < SCRATCH_PAUSE * SCRATCH_TRIES {
-            tokio::time::sleep(SCRATCH_PAUSE).await;
-            waited += SCRATCH_PAUSE;
-        }
-        assert!(!path.exists(), "the scratch directory stayed behind");
     }
 }

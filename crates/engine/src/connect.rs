@@ -22,8 +22,10 @@ mod build;
 mod efforts;
 mod label;
 pub mod offering;
+
 pub use build::{
-    CommandReader, PlanReader, command_reader, factory, plan_reader, pricer, reset_spender,
+    CommandReader, ImageMaker, PlanReader, command_reader, factory, image_maker, plan_reader,
+    pricer, reset_spender,
 };
 pub use efforts::{efforts, takes_effort, takes_efforts};
 pub use label::model_label;
@@ -43,6 +45,7 @@ const DEMO: &[Model] = &[
         speeds: &[alpaa_core::FAST, alpaa_core::ULTRAFAST],
         default_effort: Some("medium"),
         context: 200_000,
+        recalls_from: None,
     },
     Model {
         id: demo::REFUSING,
@@ -52,6 +55,7 @@ const DEMO: &[Model] = &[
         speeds: &[],
         default_effort: Some("medium"),
         context: 200_000,
+        recalls_from: None,
     },
     Model {
         id: demo::LIMITED,
@@ -61,6 +65,7 @@ const DEMO: &[Model] = &[
         speeds: &[],
         default_effort: Some("medium"),
         context: 200_000,
+        recalls_from: None,
     },
 ];
 

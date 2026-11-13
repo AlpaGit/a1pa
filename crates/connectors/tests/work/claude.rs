@@ -164,10 +164,24 @@ pub async fn answered() {
         entries(&events)[1..],
         [
             (Kind::Echo, format!("error: {ANSWERED}")),
-            (Kind::Agent, "reply 1".to_string()),
             (Kind::Agent, "reply 2".to_string()),
         ]
     );
+    assert_eq!(recorded(&cfg.config_dir, "interrupted.json"), true);
+    clean(&dirs, &cfg);
+}
+
+/// The card declined by a message that the call could not take (it waits for the next call):
+/// the turn still stops at once, and ends as the user asked, never as a failure.
+pub async fn answered_with_nothing_held() {
+    let cfg = config("claude-work-answered-alone");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-answered-alone");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Supervised, Some(Decision::Answered));
+    let (end, _) = call(&p, ask_in("opus", "approve", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(recorded(&cfg.config_dir, "interrupted.json"), true);
     clean(&dirs, &cfg);
 }
 
@@ -190,15 +204,16 @@ pub async fn stop() {
     let dirs = folders("claude-stop");
     let p = ClaudeCodeCli::new(cfg.clone());
     let tools = Coding::new(&dirs, Mode::Supervised, None);
-    let started = std::time::Instant::now();
     // The approvals' record, shared with the task that stops the call.
     let asking = Arc::clone(&tools);
+    let stopped = crate::Stopped::default();
+    let stopping = stopped.clone();
     let (end, _) = call(&p, ask_in("opus", "approve-hang", &tools), |_, stop| {
-        stop_once_asked(stop, asking)
+        stop_once_asked(stop, asking, stopping)
     })
     .await;
     assert_eq!(end.stop, Some(Stop::Lost), "{end:?}");
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(stopped.at_once(), Ok(()));
     assert_eq!(tools.asked().len(), 1);
     assert!(tools.gone(), "the approval is withdrawn");
     clean(&dirs, &cfg);
@@ -397,11 +412,11 @@ pub async fn question() {
     clean(&dirs, &cfg);
 }
 
-/// Waits until `done` holds (10 s at most: a machine under load).
+/// Waits until `done` holds (20 s at most: a machine under load).
 async fn until(what: &str, done: impl Fn() -> bool) {
     let start = std::time::Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(10), "never: {what}");
+        assert!(start.elapsed() < Duration::from_secs(20), "never: {what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -415,14 +430,11 @@ pub async fn background_stopped() {
     let dirs = folders("claude-bg");
     let p = ClaudeCodeCli::new(cfg.clone());
     let tools = Coding::new(&dirs, Mode::Full, None);
-    let start = std::time::Instant::now();
+    // Its work never ends by itself (it is stopped below): a turn that waited on it would never
+    // end (`call` bounds it), whatever the machine's load.
     let (end, _) = call(&p, ask_in("opus", "background", &tools), |_, _| {}).await;
     assert!(end.ok, "{end:?}");
     assert_eq!(end.text, "started");
-    assert!(
-        start.elapsed() < Duration::from_secs(5),
-        "the turn waited on its work"
-    );
     let (sets, control) = tools.jobs();
     let live = sets.last().expect("the work told");
     let shown: Vec<(&str, JobKind, &str)> = live
@@ -511,5 +523,55 @@ pub async fn background_two() {
     })
     .await;
     assert_eq!(tools.reports().len(), 1, "a stop is no report");
+    clean(&dirs, &cfg);
+}
+
+/// A subagent left running in the background when the turn ends: the turn ends at once, the held
+/// process hands its messages to its thread (never taken for a turn of Claude Code's own, never
+/// interrupted), its work is tied to it for the track, and its end is reported once.
+pub async fn background_agent() {
+    let cfg = config("claude-work-bg-agent");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-bg-agent");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Full, None);
+    let (end, _) = call(&p, ask_in("opus", "background agent", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(end.text, "started");
+    until("its report", || !tools.reports().is_empty()).await;
+    let r = &tools.reports()[0];
+    assert!(
+        r.starts_with(
+            "[Background] A subagent you left running in the background when your turn ended \
+             finished: Run the tests."
+        ),
+        "{r}"
+    );
+    assert_eq!(
+        tools.subagents(),
+        [
+            "start a1 true",
+            "entry a1: Running cargo test.",
+            "entry a1: Bash {\"command\":\"cargo test\"}",
+            "entry a1: test result: ok",
+            "entry a1: All tests pass.",
+            "ended a1 true",
+        ]
+    );
+    let (sets, _) = tools.jobs();
+    assert!(
+        sets.iter()
+            .flatten()
+            .all(|j| j.agent.as_deref() == Some("a1")),
+        "{sets:?}"
+    );
+    until("its process gone", || {
+        tools.jobs().0.last().is_some_and(|s| s.is_empty())
+    })
+    .await;
+    assert!(
+        !cfg.config_dir.join("interrupted.json").exists(),
+        "a subagent's words are no turn of its own"
+    );
     clean(&dirs, &cfg);
 }

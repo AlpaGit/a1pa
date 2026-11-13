@@ -210,6 +210,8 @@ impl Composer {
         self.close_mode_menu(window, cx);
         self.close_stash(cx);
         self.close_adds(window, cx);
+        self.close_recall(window, cx);
+        self.close_goto(window, cx);
     }
 
     /// The "+" menu, the folder menu and the conversation picker, closed.
@@ -286,11 +288,13 @@ impl Composer {
         let gone = adds.plus.as_ref().is_some_and(|o| stale(&o.conv))
             || adds.folder.as_ref().is_some_and(|o| stale(&o.conv))
             || adds.track.as_ref().is_some_and(|o| {
-                // Its last child detached or tidied elsewhere: the menu goes with the track.
+                // Its last child detached or tidied elsewhere, and no subagent of its CLI to
+                // show: the menu goes with the track.
                 stale(&o.conv)
                     || current.is_none_or(|id| {
-                        alpaa_engine::subchats::track::children(&self.model.read(cx).list, id)
-                            .is_empty()
+                        let model = self.model.read(cx);
+                        alpaa_engine::subchats::track::children(&model.list, id).is_empty()
+                            && model.agents_shown(id).is_empty()
                     })
             })
             || adds.context.as_ref().is_some_and(|p| stale(p.conv()));

@@ -76,3 +76,11 @@ test("a turn counts from when the engine began it", () => {
   roots.set(...root(7, "a1pa", 5400000));
   assert.equal(kept(roots, 7, true, []), null);
 });
+
+test("the images a result names are read by their id, as the engine reads them", async () => {
+  const { madeIn } = await import("../waiting.js");
+  const id = "0123456789abcdef0123456789abcdef";
+  assert.deepEqual(madeIn(`Made the image (m, on "k"), kept at /home/a b/data/files/${id}.png. It shows.`), [id]);
+  assert.deepEqual(madeIn("kept at a photo.png of mine"), []);
+  assert.deepEqual(madeIn(`Made the image (m, on "k"), kept at /srv/x.png_old/files/${id}.jpg.`), [id]);
+});

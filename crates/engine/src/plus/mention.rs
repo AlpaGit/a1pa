@@ -15,7 +15,8 @@ use super::context::{Shape, eligible, name, others};
 use crate::conversations::Meta;
 use crate::search::fold;
 
-/// Conversations the list offers at most: what is typed after the `@` finds the others.
+/// The lines of each kind the list offers at most (files, conversations): what is typed after
+/// the `@` finds them.
 pub const ROWS: usize = 8;
 
 /// What may follow an `@` and still be looked up, in bytes: past it, the words are a sentence.

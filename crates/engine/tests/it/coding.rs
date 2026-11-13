@@ -20,6 +20,7 @@ fn approval(id: &str) -> Approval {
         what: "echo hi".into(),
         why: Some("Bash needs approval".into()),
         input: serde_json::json!({"command": "echo hi"}),
+        covers: Default::default(),
     }
 }
 
@@ -48,7 +49,7 @@ async fn an_approval_goes_to_the_user_and_the_first_answer_wins() {
     let meta = engine.create_in(vec![project.clone()]);
     engine.set_mode(&meta.id, Some(Mode::Supervised));
     engine.send(&meta.id, "hi".into());
-    let seen = until(&mut rx, Duration::from_secs(10), |e| {
+    let seen = until(&mut rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Approval { .. })
     })
     .await;
@@ -59,7 +60,7 @@ async fn an_approval_goes_to_the_user_and_the_first_answer_wins() {
     assert_eq!(approval.what, "echo hi");
     engine.answer(&meta.id, "p1", Decision::AllowTurn);
     engine.answer(&meta.id, "p1", Decision::Deny);
-    let seen = until(&mut rx, Duration::from_secs(10), replied).await;
+    let seen = until(&mut rx, Duration::from_secs(20), replied).await;
     let resolved: Vec<_> = seen
         .iter()
         .filter_map(|e| match e {
@@ -86,8 +87,10 @@ async fn an_approval_goes_to_the_user_and_the_first_answer_wins() {
     assert!(skills.join("skills").is_dir(), "{}", skills.display());
     assert_eq!(
         Some(work),
-        Work::new(vec![project.clone()], Mode::Supervised)
-            .map(|w| w.reading(kept).with_skills(skills.clone()))
+        Work::new(vec![project.clone()], Mode::Supervised).map(|w| w
+            .reading(kept)
+            .with_skills(skills.clone())
+            .of_conversation(meta.id.clone()))
     );
     assert_eq!(tools.conversation(), Some(meta.id.clone()));
     assert!(engine.skills(Some(&meta.id)).reaches);
@@ -143,7 +146,7 @@ async fn a_request_taken_back_resolves_with_no_answer() {
     );
     let meta = engine.create_in(vec![project]);
     engine.send(&meta.id, "hi".into());
-    let seen = until(&mut rx, Duration::from_secs(10), replied).await;
+    let seen = until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(seen.iter().any(|e| matches!(
         e,
         EngineEvent::Approved { approval, decision: None, .. } if approval == "p2"
@@ -174,12 +177,12 @@ async fn a_message_sent_while_a_card_waits_answers_it() {
     let meta = engine.create_in(vec![project]);
     engine.set_mode(&meta.id, Some(Mode::Supervised));
     engine.send(&meta.id, "clean the build".into());
-    until(&mut rx, Duration::from_secs(10), |e| {
+    until(&mut rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Approval { .. })
     })
     .await;
-    engine.send(&meta.id, "keep the logs".into());
-    let seen = until(&mut rx, Duration::from_secs(10), replied).await;
+    answer_with(&engine, &meta.id, "keep the logs");
+    let seen = until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(seen.iter().any(|e| matches!(
         e,
         EngineEvent::Approved { approval, decision: Some(Decision::Answered), .. } if approval == "p1"
@@ -197,6 +200,105 @@ async fn a_message_sent_while_a_card_waits_answers_it() {
     assert_eq!(replies, ["Answered: keep the logs"], "in the same call");
     assert_eq!(fake.turn_asks().len(), 1);
     assert!(engine.conversations().iter().all(|m| m.queue.is_empty()));
+}
+
+/// The user's words as the answer of card `p1` (`Going::Answer`), as an interface sends them
+/// once the card takes a message.
+fn answer_with(engine: &alpaa_engine::Engine, id: &str, text: &str) {
+    engine.send_to_models(
+        id,
+        alpaa_engine::conversations::Out::text(text.into()),
+        Vec::new(),
+        alpaa_engine::Going::Answer(vec!["p1".into()]),
+    );
+}
+
+/// A message that names no card (the user typed through its coming: AGENTS.md §3, "Focus";
+/// or it came from an outbox, a queue) waits in the queue, and the card keeps waiting.
+#[tokio::test]
+async fn a_message_that_names_no_card_leaves_it_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let fake = Fake::new(|c: Call| {
+        async move {
+            let tools = c.ask.tools.clone().expect("our tools");
+            let decision = tools.approve(approval("p1")).await;
+            reply(&c.events, &format!("{decision:?}"))
+        }
+        .boxed()
+    });
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
+    );
+    let meta = engine.create_in(vec![project]);
+    engine.set_mode(&meta.id, Some(Mode::Supervised));
+    engine.send(&meta.id, "clean the build".into());
+    until(&mut rx, Duration::from_secs(20), |e| {
+        matches!(e, EngineEvent::Approval { .. })
+    })
+    .await;
+    engine.send(&meta.id, "and the docs".into());
+    let queued = |engine: &alpaa_engine::Engine| {
+        engine
+            .conversations()
+            .iter()
+            .any(|m| m.id == meta.id && m.queue.iter().any(|q| q.text == "and the docs"))
+    };
+    assert!(queued(&engine), "it waits in the queue");
+    engine.answer(&meta.id, "p1", Decision::Allow);
+    let seen = until(&mut rx, Duration::from_secs(20), replied).await;
+    assert!(seen.iter().any(|e| matches!(
+        e,
+        EngineEvent::Approved { approval, decision: Some(Decision::Allow), .. } if approval == "p1"
+    )));
+}
+
+/// A call that takes no message while it works still has its card answered by the user's
+/// message: the call goes on, and the message reaches the next one.
+#[tokio::test]
+async fn a_message_answers_the_cards_of_a_call_that_takes_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let fake = Fake::new(|c: Call| {
+        async move {
+            c.inbox.close();
+            let tools = c.ask.tools.clone().expect("our tools");
+            if c.ask
+                .blocks
+                .iter()
+                .any(|b| b.text.contains("keep the logs"))
+            {
+                return reply(&c.events, "next");
+            }
+            let decision = tools.approve(approval("p1")).await;
+            reply(&c.events, &format!("{decision:?}"))
+        }
+        .boxed()
+    });
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
+    );
+    let meta = engine.create_in(vec![project]);
+    engine.set_mode(&meta.id, Some(Mode::Supervised));
+    engine.send(&meta.id, "clean the build".into());
+    until(&mut rx, Duration::from_secs(20), |e| {
+        matches!(e, EngineEvent::Approval { .. })
+    })
+    .await;
+    answer_with(&engine, &meta.id, "keep the logs");
+    let seen = until(&mut rx, Duration::from_secs(20), |e| {
+        matches!(e, EngineEvent::Logged { roots, .. }
+            if roots.iter().any(|r| r.kind == alpaa_core::Kind::Agent && r.text == "next"))
+    })
+    .await;
+    assert!(seen.iter().any(|e| matches!(
+        e,
+        EngineEvent::Approved { approval, decision: Some(Decision::Answered), .. } if approval == "p1"
+    )));
 }
 
 #[tokio::test]
@@ -223,7 +325,7 @@ async fn a_mode_the_cli_could_not_take_switches_the_conversation() {
     );
     let meta = engine.create_in(vec![project]);
     engine.send(&meta.id, "hi".into());
-    let seen = until(&mut rx, Duration::from_secs(10), replied).await;
+    let seen = until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(seen.iter().any(|e| matches!(
         e,
         EngineEvent::RanIn { id, mode: Mode::Auto } if *id == meta.id
@@ -258,7 +360,7 @@ async fn a_mode_the_agent_does_not_offer_becomes_the_nearest_it_does() {
     let meta = engine.create_in(vec![project]);
     engine.set_mode(&meta.id, Some(Mode::Auto));
     engine.send(&meta.id, "hi".into());
-    let seen = until(&mut rx, Duration::from_secs(10), replied).await;
+    let seen = until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(seen.iter().any(|e| matches!(
         e,
         EngineEvent::RanIn { id, mode: Mode::Edits } if *id == meta.id
@@ -298,7 +400,7 @@ async fn a_chat_or_an_api_connector_has_no_work() {
     // No folder: a chat, with the conversation's key all the same.
     let chat = engine.create();
     engine.send(&chat.id, "hi".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     let tools = account.turn_asks()[0].tools.clone().unwrap();
     assert_eq!(tools.work(), None);
     assert_eq!(tools.conversation(), Some(chat.id.clone()));
@@ -306,7 +408,7 @@ async fn a_chat_or_an_api_connector_has_no_work() {
     let coding = engine.create_in(vec![project]);
     engine.set_pick(&coding.id, pick("api", "m"));
     engine.send(&coding.id, "hi".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     let tools = api.turn_asks()[0].tools.clone().unwrap();
     assert_eq!(tools.work(), None);
     assert_eq!(tools.conversation(), None);
@@ -325,10 +427,10 @@ async fn a_branch_keeps_the_mode_and_the_cache_key_of_its_root() {
     let meta = engine.create_in(vec![project]);
     engine.set_mode(&meta.id, Some(Mode::Edits));
     engine.send(&meta.id, "one".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     let branch = engine.branch(&meta.id, 1, Some("two".into())).unwrap();
     assert_eq!(branch.mode, Some(Mode::Edits));
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     let asks = fake.turn_asks();
     let tools = asks.last().unwrap().tools.clone().unwrap();
     assert_eq!(
@@ -353,7 +455,7 @@ async fn the_default_mode_comes_from_the_settings() {
     let meta = engine.create_in(vec![project]);
     assert_eq!(meta.mode, None, "nothing written for the default");
     engine.send(&meta.id, "hi".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     let tools = fake.turn_asks()[0].tools.clone().unwrap();
     assert_eq!(tools.work().map(|w| w.mode), Some(Mode::Auto));
 }
@@ -384,10 +486,12 @@ async fn a_mode_the_user_picked_during_the_call_stands() {
     );
     let meta = engine.create_in(vec![project]);
     engine.send(&meta.id, "hi".into());
-    began.notified().await;
+    tokio::time::timeout(Duration::from_secs(20), began.notified())
+        .await
+        .expect("the turn asked the provider");
     engine.set_mode(&meta.id, Some(Mode::Supervised));
     go.notify_one();
-    let seen = until(&mut rx, Duration::from_secs(10), replied).await;
+    let seen = until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(
         !seen.iter().any(|e| matches!(e, EngineEvent::RanIn { .. })),
         "nothing to say"

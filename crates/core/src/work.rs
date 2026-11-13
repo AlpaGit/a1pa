@@ -71,7 +71,16 @@ pub struct Work {
     /// a1pa's skills for this conversation, as a plugin folder its CLI loads (`skills`). None:
     /// none.
     skills: Option<PathBuf>,
+    /// The folders hold a stranger's code the user has not let run yet (a pull request from a
+    /// fork, its setup held): the agent loads none of the settings or hooks they carry.
+    stranger: bool,
+    /// The conversation the work is for, by its id: its CLI's shell carries it
+    /// (`CONVERSATION_VAR`), so a1pa's command line typed there knows whose child it starts.
+    conversation: Option<String>,
 }
+
+/// The variable a CLI's environment carries for a1pa's command line: the conversation's id.
+pub const CONVERSATION_VAR: &str = "A1PA_CONVERSATION";
 
 impl Work {
     /// The first folder is the working directory, the others are reachable beside it. None: no
@@ -82,7 +91,23 @@ impl Work {
             mode,
             kept: None,
             skills: None,
+            stranger: false,
+            conversation: None,
         })
+    }
+
+    /// The same work, in folders that hold a stranger's code not let run yet.
+    pub fn from_stranger(self) -> Work {
+        Work {
+            stranger: true,
+            ..self
+        }
+    }
+
+    /// Whether the folders hold a stranger's code not let run yet: their settings and hooks stay
+    /// unread.
+    pub fn stranger(&self) -> bool {
+        self.stranger
     }
 
     /// The same work, told where a1pa keeps the files of the user's messages (`kept`).
@@ -96,6 +121,21 @@ impl Work {
     /// Where a1pa keeps the files of the user's messages, for the agent to read.
     pub fn kept(&self) -> Option<&Path> {
         self.kept.as_deref()
+    }
+
+    /// The same work, for conversation `id` (its CLI's shell carries it).
+    pub fn of_conversation(self, id: String) -> Work {
+        Work {
+            conversation: Some(id),
+            ..self
+        }
+    }
+
+    /// The variable a CLI's environment carries for the conversation the work is for, if any.
+    pub fn conversation_env(&self) -> Option<(&'static str, &str)> {
+        self.conversation
+            .as_deref()
+            .map(|id| (CONVERSATION_VAR, id))
     }
 
     /// The same work, with a1pa's skills in plugin folder `dir`: a folder of skills (`skills/<name>/SKILL.md`) its CLI loads for the call.
@@ -156,6 +196,27 @@ pub struct Approval {
     pub why: Option<String>,
     /// The action's input as the CLI gave it, for a closer look.
     pub input: serde_json::Value,
+    /// What allowing it for the turn covers, shown on its card before that is chosen.
+    #[serde(default)]
+    pub covers: Covers,
+}
+
+/// What "allow for this turn" covers until the call ends, as the connector answers it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Covers {
+    /// Not known to a1pa (a mode or folders the agent grants, a form's server, an access that
+    /// both answers grant alike, a value missing): the card claims nothing rather than too much.
+    #[default]
+    Unknown,
+    /// Every request of the same need (every command, every file change): what a1pa answers
+    /// itself for the rest of the call.
+    Need,
+    /// Every request of the same tool, as the approval names it.
+    Tool,
+    /// The patterns the agent adds for the rest of the call, in its own words (`git tag *`,
+    /// `Read(//d/work/**)`).
+    Patterns(Vec<String>),
 }
 
 /// The user's answer to an approval.
@@ -169,7 +230,8 @@ pub enum Decision {
     /// Not this action: the agent is told the user declined it, and goes on.
     Deny,
     /// Not this action: the user wrote a message instead of answering, which goes to the same
-    /// call. The agent is told so in `ANSWERED`, its message after it. The engine's own answer
+    /// call when it can take it (else to the next one). The agent is told so in `ANSWERED`, its
+    /// message after it. The engine's own answer
     /// (a front end answers with the three others).
     Answered,
 }

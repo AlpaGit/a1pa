@@ -156,6 +156,24 @@ impl FrontPort {
         });
     }
 
+    /// `Port::open_at`: asked off the screen's thread (the host watches the editor's launcher a
+    /// moment); an editor that did not start is said in its words.
+    pub(super) fn open_at_of(
+        &self,
+        target: std::path::PathBuf,
+        line: u32,
+        key: Option<std::path::PathBuf>,
+    ) {
+        // Shared with the thread that asks the host; the sender cloned for it.
+        let (front, tx) = (Arc::clone(&self.front), self.tx.clone());
+        self.asked("a1pa-open-at", move || {
+            if let Some((name, why)) = front.open_at(target, line, key).flatten() {
+                let line = alpaa_engine::unfinished::said::not_opened_line(&name, &why);
+                let _ = tx.send(Msg::Said(line));
+            }
+        });
+    }
+
     /// `Port::forge_item`.
     pub(super) fn forge_item_of(&self, id: &str, folder: std::path::PathBuf, number: u64) {
         // Shared with the thread that asks the host; the id copied for it, and once more, so a
@@ -304,17 +322,32 @@ impl FrontPort {
         }
     }
 
-    /// `Port::worked_in`: read on this machine, where the terminal runs.
-    pub(super) fn worked_read(&self) {
-        // Shared with the thread that reads them.
+    /// `Port::write_export`: a few kilobytes, maybe on a slow disk, written on a thread of its
+    /// own.
+    /// Writes `text` to `file` off the screen's thread; `conversation`: a conversation's export
+    /// (`Msg::ConversationSaved`), else a work list's (`Msg::Exported`).
+    pub(super) fn export_written(
+        &self,
+        file: std::path::PathBuf,
+        text: String,
+        conversation: bool,
+    ) {
+        // Shared with the thread that writes the file.
         let tx = self.tx.clone();
         let spawned = std::thread::Builder::new()
-            .name("a1pa-worked".into())
+            .name("a1pa-export".into())
             .spawn(move || {
-                let _ = tx.send(Msg::Worked(alpaa_engine::import::worked::worked_here()));
+                // A file already there is never written over (a list named "README" beside the
+                // project's own): the next free name, "name (2).md" and on.
+                let file = free(file);
+                let error = std::fs::write(&file, text).err().map(|e| e.to_string());
+                let _ = tx.send(match conversation {
+                    true => Msg::ConversationSaved { file, error },
+                    false => Msg::Exported { file, error },
+                });
             });
         if let Err(e) = spawned {
-            tracing::warn!("worked in: {e}");
+            tracing::warn!("work list export: {e}");
         }
     }
 
@@ -332,6 +365,200 @@ impl FrontPort {
             });
         if let Err(e) = spawned {
             tracing::warn!("skills: {e}");
+        }
+    }
+
+    /// `Port::recall`: asked of the host off the screen's thread.
+    pub(super) fn recall_for(&self, query: &str, n: u64) {
+        // Shared with the thread that waits for the answer, off the screen's thread; the words
+        // copied for it.
+        let (front, tx, query) = (Arc::clone(&self.front), self.tx.clone(), query.to_string());
+        let spawned = std::thread::Builder::new()
+            .name("a1pa-recall".into())
+            .spawn(move || {
+                let limit = alpaa_engine::history::LIMIT;
+                // No answer (the host gone meanwhile): said partial, never "Reading…" for good.
+                let found =
+                    front
+                        .recall_read(query, limit)
+                        .unwrap_or(alpaa_engine::history::Recall {
+                            items: Vec::new(),
+                            partial: true,
+                        });
+                let _ = tx.send(Msg::Recall(n, found));
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("history: {e}");
+        }
+    }
+
+    /// `Port::sent_in`: asked of the host off the screen's thread.
+    pub(super) fn sent_in_for(&self, id: &str, query: &str, n: u64) {
+        // Shared with the thread that waits for the answer, off the screen's thread; the id and
+        // the words copied for it.
+        let (front, tx) = (Arc::clone(&self.front), self.tx.clone());
+        let (id, query) = (id.to_string(), query.to_string());
+        self.asked("a1pa-goto", move || {
+            let limit = alpaa_engine::goto::LIMIT;
+            // No answer (the host gone meanwhile): said partial, so it is asked again.
+            // Copied: the answer says the words it is for.
+            let found =
+                front
+                    .sent_in_read(id, query.clone(), limit)
+                    .unwrap_or(alpaa_engine::goto::Sents {
+                        partial: true,
+                        ..Default::default()
+                    });
+            let _ = tx.send(Msg::SentIn(n, query, found));
+        });
+    }
+
+    /// `Port::machine`: asked of the host off the screen's thread.
+    pub(super) fn machine_for(&self) {
+        // Shared with the thread that waits for the answer.
+        let (front, tx) = (Arc::clone(&self.front), self.tx.clone());
+        self.asked("a1pa-machine", move || {
+            let _ = tx.send(Msg::Machine(front.machine_read()));
+        });
+    }
+
+    /// `Port::read_load`: read on this machine (the host's), off the screen's thread.
+    pub(super) fn read_load_for(&self) {
+        // Shared with the thread that reads.
+        let tx = self.tx.clone();
+        self.asked("a1pa-load", move || {
+            let _ = tx.send(Msg::Load(alpaa_engine::machine::load()));
+        });
+    }
+
+    /// `Port::files_in`: asked of the host off the screen's thread.
+    pub(super) fn files_in_for(&self, id: &str, query: &str) {
+        // Shared with the thread that waits for the answer; the id and the words copied for it.
+        let (front, tx) = (Arc::clone(&self.front), self.tx.clone());
+        let (id, query) = (id.to_string(), query.to_string());
+        self.asked("a1pa-files", move || {
+            let most = alpaa_engine::plus::mention::ROWS;
+            // Copied: the answer says the conversation and the words it is for. No answer (the
+            // host gone meanwhile): no file, the conversations still offered.
+            let offered = front
+                .files_in_read(id.clone(), query.clone(), most)
+                .unwrap_or_default();
+            let _ = tx.send(Msg::FilesIn { id, query, offered });
+        });
+    }
+
+    /// `Port::file_picked`: told to the host off the screen's thread; a file joined comes back
+    /// as kept files do.
+    pub(super) fn file_picked_for(
+        &self,
+        id: &str,
+        path: &str,
+        lines: Option<(u32, u32)>,
+        join: bool,
+    ) {
+        // Shared with the thread that waits for the answer; the id and the path copied for it,
+        // and the sender and the id once more, so a thread that does not start still says the
+        // file did not join.
+        let (front, tx) = (Arc::clone(&self.front), self.tx.clone());
+        let (id, path) = (id.to_string(), path.to_string());
+        let (failed, failed_id) = (self.tx.clone(), id.clone());
+        let spawned = std::thread::Builder::new()
+            .name("a1pa-file-picked".into())
+            .spawn(move || {
+                let kept = front
+                    .file_picked_read(id.clone(), path, lines, join)
+                    .flatten();
+                if join {
+                    let failed = usize::from(kept.is_none());
+                    // Allocated: the list of one that kept files come back as.
+                    let files = kept.into_iter().collect();
+                    let _ = tx.send(Msg::Joined { id, files, failed });
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("file picked: {e}");
+            if join {
+                let _ = failed.send(Msg::Joined {
+                    id: failed_id,
+                    files: Vec::new(),
+                    failed: 1,
+                });
+            }
+        }
+    }
+
+    /// `Port::sent_text`: asked of the host off the screen's thread.
+    pub(super) fn sent_text_for(&self, id: &str, first: u64, n: u64) {
+        // Shared with the thread that waits for the answer; the id copied for it.
+        let (front, tx, id) = (Arc::clone(&self.front), self.tx.clone(), id.to_string());
+        self.asked("a1pa-goto-text", move || {
+            let _ = tx.send(Msg::SentText(n, front.sent_text_read(id, first)));
+        });
+    }
+
+    /// `Port::branch`: asked of the host off the screen's thread, which may wait for a moment.
+    pub(super) fn branch_for(&self, id: &str, at: u64, text: String) {
+        // Shared with the thread that waits for the answer; the id copied for it and the answer.
+        let (front, tx, id) = (Arc::clone(&self.front), self.tx.clone(), id.to_string());
+        self.asked("a1pa-branch", move || {
+            // Boxed: a conversation's meta is large beside the other messages.
+            let made = front
+                .branch(id.clone(), at, Some(text))
+                .map(|m| m.map(Box::new));
+            let _ = tx.send(Msg::Branched {
+                from: id,
+                first: at,
+                made,
+            });
+        });
+    }
+
+    /// `Port::export`: asked of the host off the screen's thread.
+    pub(super) fn export_for(
+        &self,
+        id: &str,
+        format: alpaa_engine::export::Format,
+        steps: bool,
+        save: bool,
+    ) {
+        // Shared with the thread that waits for the answer, off the screen's thread; the id
+        // copied for it.
+        let (front, tx, id) = (Arc::clone(&self.front), self.tx.clone(), id.to_string());
+        let spawned = std::thread::Builder::new()
+            .name("a1pa-export".into())
+            .spawn(move || {
+                // Copied: the answer names the conversation (a short id).
+                let text = front.export_read(id.clone(), format, steps);
+                let _ = tx.send(Msg::ConversationExport {
+                    id,
+                    format,
+                    save,
+                    text,
+                });
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("export: {e}");
+        }
+    }
+
+    /// `Port::read_mcp`: asked of the host off the screen's thread.
+    pub(super) fn mcp_read(&self, id: Option<&str>, n: u64) {
+        // Shared with the thread that waits for the answer, off the screen's thread; the id
+        // owned by it.
+        let (front, tx, id) = (
+            Arc::clone(&self.front),
+            self.tx.clone(),
+            id.map(str::to_string),
+        );
+        let spawned = std::thread::Builder::new()
+            .name("a1pa-mcp".into())
+            .spawn(move || {
+                if let Some(list) = front.mcp_servers(id) {
+                    let _ = tx.send(Msg::Mcp(n, list));
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("MCP servers: {e}");
         }
     }
 
@@ -359,6 +586,38 @@ impl FrontPort {
         });
     }
 
+    /// `Port::work_in_copy`.
+    pub(super) fn copy_of(&self, id: &str, from: alpaa_engine::copies::CopyFrom) {
+        use alpaa_engine::copies::{CopyFailed, said};
+        // Shared with the thread that waits for the answer; the id copied for it.
+        let (front, tx, id) = (Arc::clone(&self.front), self.tx.clone(), id.to_string());
+        self.asked("a1pa-copy", move || {
+            // No answer (the host went): said as git's silence; the gesture asks anew.
+            let made = front
+                .copy_read(id.clone(), from)
+                .unwrap_or(Err(CopyFailed::Git(String::new())));
+            let line = match made {
+                Ok(made) => said::made_line(&made),
+                Err(why) => said::failure(&why),
+            };
+            let _ = tx.send(Msg::CopyMade { id, line });
+        });
+    }
+
+    /// `Port::prepare_copy`.
+    pub(super) fn copy_prepared(&self, id: &str) {
+        use alpaa_engine::copies::{CopyFailed, said};
+        // Shared with the thread that waits for the answer; the id copied for it.
+        let (front, tx, id) = (Arc::clone(&self.front), self.tx.clone(), id.to_string());
+        self.asked("a1pa-copy", move || {
+            let ran = front
+                .copy_prepare_read(id.clone())
+                .unwrap_or(Err(CopyFailed::Git(String::new())));
+            let line = said::prepared_line(&ran);
+            let _ = tx.send(Msg::CopyMade { id, line });
+        });
+    }
+
     /// `Port::optimize`.
     pub(super) fn optimize_on(&self, id: &str, pick: Option<Pick>) {
         // Shared with the thread that waits for the answer; the id copied for it.
@@ -381,6 +640,27 @@ impl FrontPort {
                 .optimize_undo(id.clone())
                 .unwrap_or(Err(alpaa_engine::optimize::Refused::Again));
             let _ = tx.send(Msg::OptimizeUndone { id, done });
+        });
+    }
+
+    /// `Port::add_tool_rules`.
+    pub(super) fn rules_added(&self, rules: Vec<alpaa_engine::tool_rules::ToolRule>) {
+        // Shared with the thread that waits for the answer.
+        let (front, tx) = (Arc::clone(&self.front), self.tx.clone());
+        self.asked("a1pa-rules", move || {
+            // No answer (the host went): nothing written that this end knows of.
+            let added = front.add_tool_rules(rules).unwrap_or(Ok(Vec::new()));
+            let _ = tx.send(Msg::RulesAdded(added));
+        });
+    }
+
+    /// `Port::tool_rules_undo`.
+    pub(super) fn rules_taken_back(&self, added: Vec<alpaa_engine::tool_rules::add::Added>) {
+        // Shared with the thread that waits for the answer.
+        let (front, tx) = (Arc::clone(&self.front), self.tx.clone());
+        self.asked("a1pa-rules", move || {
+            let undone = front.tool_rules_undo(added).unwrap_or_default();
+            let _ = tx.send(Msg::RulesUndone(undone));
         });
     }
 
@@ -461,5 +741,43 @@ impl FrontPort {
         if let Err(e) = spawned {
             tracing::warn!("registry: {e}");
         }
+    }
+}
+
+/// `file`, or the first of "name (2).ext", "name (3).ext" and on that is not there yet.
+fn free(file: std::path::PathBuf) -> std::path::PathBuf {
+    if !file.exists() {
+        return file;
+    }
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = file
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    // Allocated: a name tried, a few at most once per export.
+    let mut n = 2;
+    loop {
+        let next = file.with_file_name(format!("{stem} ({n}){ext}"));
+        if !next.exists() {
+            return next;
+        }
+        n += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// An export never writes over a file there: the next free name.
+    #[test]
+    fn an_export_takes_the_next_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("README.md");
+        assert_eq!(super::free(file.clone()), file);
+        std::fs::write(&file, "mine").unwrap();
+        std::fs::write(dir.path().join("README (2).md"), "mine too").unwrap();
+        assert_eq!(super::free(file), dir.path().join("README (3).md"));
     }
 }

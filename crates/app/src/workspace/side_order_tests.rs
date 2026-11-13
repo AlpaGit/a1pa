@@ -33,6 +33,8 @@ fn family(id: &str, updated: i64) -> Family {
             mode: None,
             smart: Default::default(),
             review: None,
+            web: None,
+            unreleased: false,
             to_project: false,
             by_hand: false,
             sending: Vec::new(),
@@ -40,9 +42,11 @@ fn family(id: &str, updated: i64) -> Family {
             goal: None,
             launched_by: None,
             reviewer: false,
+            copy: None,
             answer_to: Vec::new(),
             run: None,
             mail: Vec::new(),
+            ran: Vec::new(),
             wakes: Vec::new(),
             prompt: 0,
             questions: Vec::new(),
@@ -67,6 +71,8 @@ fn names(rows: &[SideRow]) -> Vec<String> {
             SideRow::Project {
                 name, count, open, ..
             } => format!("<{name} {count}{}>", if *open { "+" } else { "" }),
+            SideRow::Copy { branch, .. } => format!("({branch})"),
+            SideRow::More { hidden, .. } => format!("...{hidden}"),
             SideRow::Conversation(f) => f.root.clone(),
         })
         .collect()
@@ -90,13 +96,14 @@ fn rows(families: &[Family], projects: &[Option<PathBuf>], grouping: Grouping) -
         days: 7,
         now: chrono::Utc::now().timestamp_millis(),
         open: &open,
+        more: &Default::default(),
     };
     grouped(families, &placed, &Projects::default(), &layout)
 }
 
 /// With no project, the list is the one it always was: the pinned under their section, then
 /// the others under their day headings; with projects, those go under their project, the others
-/// under Conversations, with no day heading; flat, under Active.
+/// under Conversations, with no day heading; by status, the pinned first among the rest.
 #[test]
 fn the_list_takes_its_sections_and_its_days_where_no_section_heads() {
     let _lang = crate::strings::tests::in_lang(alpaa_engine::lang::Lang::En);
@@ -126,8 +133,8 @@ fn the_list_takes_its_sections_and_its_days_where_no_section_heads() {
         ]
     );
     assert_eq!(
-        names(&rows(&list, &with, Grouping::Flat)),
-        ["[Pinned 1+]", "p", "[Active 2+]", "a", "b"]
+        names(&rows(&list, &with, Grouping::Status)),
+        ["[Done 3+]", "p", "a", "b"]
     );
     // An inactive one goes in Settled, folded, its count said.
     let old = vec![family("a", now), family("z", now - 30 * 86_400_000)];
@@ -222,12 +229,11 @@ fn a_held_list_keeps_a_folded_section_folded() {
 }
 
 /// Every section and project open, the list's order with the section each family is under (the
-/// key to the next turn ended unseen goes into folded ones); a folded project holds the ids of
-/// its own conversations, for its mark, and never a settled one of its folder.
+/// key to the next turn ended unseen goes into folded ones).
 #[test]
-fn the_unfolded_order_reaches_folded_sections_and_a_folded_project_holds_its_own() {
+fn the_unfolded_order_reaches_folded_sections() {
     let now = chrono::Utc::now().timestamp_millis();
-    let list = vec![
+    let list = [
         family("a", now),
         family("b", now - 1),
         family("z", now - 30 * 86_400_000),
@@ -250,6 +256,7 @@ fn the_unfolded_order_reaches_folded_sections_and_a_folded_project_holds_its_own
         days: 7,
         now,
         open: &open,
+        more: &Default::default(),
     };
     assert_eq!(
         unfolded(&placed, &Projects::default(), &layout),
@@ -259,25 +266,4 @@ fn the_unfolded_order_reaches_folded_sections_and_a_folded_project_holds_its_own
             (2, Some(Section::Settled))
         ]
     );
-    let open = HashMap::new();
-    let mut closed = Projects::default();
-    closed.states.insert(
-        PathBuf::from("/work/app"),
-        alpaa_engine::projects::ProjectState {
-            closed: true,
-            ..Default::default()
-        },
-    );
-    let layout = Layout {
-        grouping: Grouping::Projects,
-        days: 7,
-        now,
-        open: &open,
-    };
-    let rows = grouped(&list, &placed, &closed, &layout);
-    let held = rows.iter().find_map(|r| match r {
-        SideRow::Project { held, .. } => Some(held.clone()),
-        _ => None,
-    });
-    assert_eq!(held, Some(vec!["a".to_string(), "b".to_string()]));
 }

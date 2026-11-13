@@ -1,7 +1,7 @@
 # Windows: link with the LLD that ships with Rust (rust-lld) instead of link.exe; it still uses the
 # MSVC and Windows SDK libraries that tools/cargo.ps1 puts in the environment. A one-line change
 # relinks every test binary above it, and LLD does that a third faster. Scoped to the MSVC target:
-# macOS and Linux keep their default linker. Measured in AGENTS.md (Décisions).
+# macOS and Linux keep their default linker. Measured in docs/DECISIONS.md.
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
 

@@ -13,8 +13,12 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 mod always;
 mod asks;
+mod cli_agents;
 mod context;
+mod copies;
+mod cutover;
 mod edit_files;
+mod editors;
 mod events;
 pub mod feedback;
 mod files;
@@ -28,16 +32,19 @@ mod modes;
 mod optimize;
 mod panes;
 pub mod rooms;
+mod scripts;
 mod send;
 mod smart;
+mod templates;
 mod thread;
+mod unfinished;
 mod unseen;
 mod window;
 mod worked;
 
 pub use alpaa_engine::unseen::Unseen;
 
-pub use asks::{Ask, Asks};
+pub use asks::Ask;
 pub use files::{Pic, TextPreview};
 pub use folders::Pick as FolderPick;
 pub use git::{Repo, resolving, writing};
@@ -76,6 +83,8 @@ pub enum Change {
     Panes,
     /// A split between the panes moved: only the window lays them out again.
     Split,
+    /// The machine's memory in use (`Model::load`): the line under the composer follows.
+    Load,
     Connectors,
     Memory(String),
     /// Where a call's context went (`EngineEvent::Context`): only the inspector's head follows.
@@ -100,6 +109,10 @@ pub enum Change {
     Pics,
     /// A conversation's side chat (`alpaa_engine::side`).
     Side(String),
+    /// The brief of a fresh start from a conversation (`alpaa_engine::fresh`).
+    Brief(String),
+    /// The user's prompt templates read for a conversation (`Model::templates_of`).
+    Templates(String),
     /// The review comments of a conversation's draft, or their send (`feedback`).
     Feedback(String),
     /// A review comment taken out of conversation `id`'s draft, at `at`: offered back. Boxed:
@@ -127,6 +140,11 @@ pub enum Change {
     Tidy {
         parent: String,
     },
+    /// Conversation `id` is to open, from a link in a view (above the composer): the workspace
+    /// does it, its history with it.
+    Open {
+        id: String,
+    },
     /// Child `id` is to be detached from its track, from its own line: the workspace does it,
     /// with its Undo.
     Detach {
@@ -152,6 +170,9 @@ pub enum Change {
         gone: PathBuf,
         by: Option<PathBuf>,
     },
+    /// A gesture that did not go through, in a line that only tells (an editor that did not
+    /// start, a script that could not): the workspace's notice says it, on every page.
+    Told(String),
     /// A gesture on the rooms: said, and offered back when it changed one.
     Room {
         said: String,
@@ -167,6 +188,24 @@ pub enum Change {
         id: String,
         undone: alpaa_engine::optimize::Undone,
     },
+    /// Rules a project kept in one tool only went into their shared files: offered back.
+    RulesAdded {
+        added: Vec<alpaa_engine::tool_rules::add::Added>,
+    },
+    /// Subagent `call` of conversation `id` is to show its thread, read only, from the track's
+    /// menu: the workspace opens it.
+    OpenCliAgent {
+        id: String,
+        call: String,
+    },
+    /// Entry `n` of a running subagent's thread (`alpaa_engine::cli_agents`): the thread that
+    /// shows it takes it. Boxed: an entry carries its text.
+    CliAgentEntry {
+        id: String,
+        call: String,
+        n: usize,
+        entry: Box<alpaa_engine::cli_agents::ThreadEntry>,
+    },
     /// Conversation `id`'s goal was cleared, or `replaced` by another: offered back.
     GoalGone {
         id: String,
@@ -180,6 +219,9 @@ pub struct Model {
     pub list: Vec<Meta>,
     /// Counts the changes of `list`: what is derived from it is derived again only then.
     pub list_rev: u64,
+    /// The share of the machine's memory in use, read while the window is active
+    /// (`alpaa_engine::machine::load`); said under the composer from `PRESSED` up.
+    pub load: Option<u8>,
     /// A profile chosen on the empty screen, with its connector: the conversation its first
     /// message opens takes it (`new_conversation_in`).
     pub pending_profile: Option<(String, String)>,
@@ -207,6 +249,10 @@ pub struct Model {
     pub threads: HashMap<String, Thread>,
     pub connectors: Vec<ConnectorView>,
     pub repos: HashMap<PathBuf, Repo>,
+    /// The unusual commits whose line the user dismissed or took back (their ids), in any
+    /// repository shown while the window runs: said no more, by the git panel nor the palette
+    /// (kept in memory only).
+    pub unusual_dismissed: std::collections::HashSet<String>,
     /// The folder the git panel shows, by conversation (the first one until another is picked).
     pub git_focus: HashMap<String, PathBuf>,
     /// What the user typed and has not sent, by conversation: the UI's own copy, current to the
@@ -222,6 +268,10 @@ pub struct Model {
     /// the system's notifications call back for their turns only, a turn driven from another
     /// interface being that interface's (`workspace::call_back`).
     pub sent_here: std::collections::HashSet<String>,
+    /// The cards a send held back (files being added, words being written) answers, decided
+    /// when the user pressed Enter, by conversation (`decide_answer`); a keystroke since
+    /// forgets them, and the send decides anew.
+    decided: HashMap<String, Vec<String>>,
     /// The conversations shown, the least recent first: those past `THREADS_KEPT` give their
     /// pages back.
     recent: VecDeque<String>,
@@ -231,6 +281,8 @@ pub struct Model {
     pub phones: alpaa_engine::phone::PhonesView,
     /// The side chats as the engine told them, by conversation (`alpaa_engine::side`).
     pub sides: HashMap<String, alpaa_engine::side::SideChat>,
+    /// The briefs of a fresh start as the engine told them, by conversation (`fresh`).
+    pub briefs: HashMap<String, alpaa_engine::fresh::Brief>,
     /// The review comments of each conversation's draft read so far (`feedback`), the
     /// conversations whose comments were asked for, and what each one's last send came to.
     feedback: HashMap<String, Vec<alpaa_engine::feedback::Comment>>,
@@ -266,12 +318,38 @@ pub struct Model {
     /// What `/issue` says under the composer of a conversation (its id): an issue or a pull
     /// request being read, or why it could not be (`forge_item`).
     pub forge_said: Option<(String, String)>,
+    /// What "Work in a copy" says under the composer of each conversation (by its id): the copy
+    /// being made, made, or why it could not be (`copies`), until a send. One per conversation:
+    /// the panes each show their own.
+    pub copy_said: std::collections::HashMap<String, String>,
+    /// What the last sync with no gesture of a conversation's repository came to (`git_sync`),
+    /// under its composer, until a send. One per conversation.
+    pub sync_said: std::collections::HashMap<String, String>,
     /// The folders the user last worked in with a CLI, offered on an empty conversation
     /// without a folder (`worked`): empty until read, or when there are none.
     pub worked_in: Vec<std::path::PathBuf>,
-    worked_task: Option<gpui::Task<()>>,
-    /// The mode each conversation had before Plan, for the "+" menu's Plan turned off.
-    before_plan: alpaa_engine::plus::BeforePlan,
+    /// The user's prompt templates of each conversation shown (`templates`).
+    templates: templates::Templates,
+    /// The editors installed (`editors`): empty until looked for; the look under way.
+    editors_look: Option<gpui::Task<()>>,
+    editors: Vec<(
+        &'static alpaa_engine::editors::Editor,
+        alpaa_engine::editors::Start,
+    )>,
+    /// The editor chosen last in this run, offered first in a project with no choice of its own.
+    last_editor: Option<&'static str>,
+    /// What the conversation shown declares of scripts (`scripts`), by the conversation it was
+    /// looked for, and when; the look under way; the runs as the engine told them.
+    scripts: Option<(
+        String,
+        Result<alpaa_engine::scripts::Listed, alpaa_engine::scripts::Unoffered>,
+    )>,
+    scripts_looked: Option<(String, std::time::Instant, Vec<std::path::PathBuf>)>,
+    scripts_look: Option<gpui::Task<()>>,
+    pub script_runs: Vec<alpaa_engine::scripts::Run>,
+    /// Each linked folder's TEMP markers as the engine told them (`unfinished`), none kept for a
+    /// folder that has none.
+    pub unfinished: std::collections::HashMap<std::path::PathBuf, alpaa_engine::unfinished::Marks>,
     /// The turns that ended while the user looked elsewhere (`unseen`), and whether the user
     /// looks at the conversation shown (the window active, on it).
     pub seen: alpaa_engine::unseen::Seen,
@@ -350,6 +428,7 @@ impl Model {
                 engine,
                 list,
                 list_rev: 0,
+                load: None,
                 pending_profile: None,
                 projects,
                 schedules,
@@ -363,16 +442,19 @@ impl Model {
                 threads: HashMap::new(),
                 connectors,
                 repos: HashMap::new(),
+                unusual_dismissed: std::collections::HashSet::new(),
                 git_focus: HashMap::new(),
                 drafts: HashMap::new(),
                 reveal: None,
                 typed_at: None,
                 sent: HashMap::new(),
                 sent_here: Default::default(),
+                decided: HashMap::new(),
                 recent: VecDeque::new(),
                 import,
                 phones,
                 sides: HashMap::new(),
+                briefs: HashMap::new(),
                 feedback: HashMap::new(),
                 feedback_read: std::collections::HashSet::new(),
                 feedback_loaded: std::collections::HashSet::new(),
@@ -389,9 +471,18 @@ impl Model {
                 instructions: None,
                 optimize_said: None,
                 forge_said: None,
+                copy_said: Default::default(),
+                sync_said: Default::default(),
                 worked_in: Vec::new(),
-                worked_task: None,
-                before_plan: Default::default(),
+                templates: Default::default(),
+                editors: Vec::new(),
+                editors_look: None,
+                last_editor: None,
+                scripts: None,
+                scripts_looked: None,
+                scripts_look: None,
+                script_runs: Vec::new(),
+                unfinished: Default::default(),
                 seen: Default::default(),
                 looking: false,
                 pics: Default::default(),
@@ -469,6 +560,8 @@ impl Model {
             self.seen.looked(id);
         }
         let t = self.threads.entry(id.to_string()).or_default();
+        // Shown from here: a card that waited unseen counts its 1.5 s from now.
+        t.asks.shown();
         if !t.opened || t.elsewhere {
             self.engine.open(id);
         }
@@ -595,6 +688,46 @@ impl Model {
     /// takes neither the focus nor the Enter key (AGENTS.md §3, "Focus").
     pub fn typing(&self) -> bool {
         crate::guard::typing_for(self.typed_at, Instant::now()).is_some()
+    }
+
+    /// A keystroke at `at`: the cards waiting that showed 1.5 s without one take the user's
+    /// message from then on (`Asks::typed`).
+    pub fn typed(&mut self, at: Instant) {
+        let before = self.typed_at;
+        if before.is_some_and(|b| b >= at) {
+            return;
+        }
+        for t in self.threads.values_mut() {
+            t.asks.typed(before, at);
+        }
+        self.typed_at = Some(at);
+        self.decided.clear();
+    }
+
+    /// A send to conversation `id` is held back (files being added, words being written): the
+    /// cards it answers are those that take a message now, as the user pressed Enter, not when
+    /// it goes.
+    pub fn decide_answer(&mut self, id: &str) {
+        let cards = self
+            .threads
+            .get(id)
+            .map(|t| t.asks.armed_cards(self.typed_at))
+            .unwrap_or_default();
+        // Owned: kept until the held send goes.
+        self.decided.insert(id.to_string(), cards);
+    }
+
+    /// The cards a message sent now to conversation `id` answers: those decided when a held
+    /// send was asked, else those that take a message now.
+    fn cards_for(&mut self, id: &str) -> Vec<String> {
+        match self.decided.remove(id) {
+            Some(cards) => cards,
+            None => self
+                .threads
+                .get(id)
+                .map(|t| t.asks.armed_cards(self.typed_at))
+                .unwrap_or_default(),
+        }
     }
 
     /// Whether the user sent a message to conversation `id` a moment ago (not a queued one

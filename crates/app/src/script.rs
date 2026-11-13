@@ -232,8 +232,8 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                         told(&log, &format!("syskey {key}: {}", whose(!kept)));
                     }
                 }
-                Step::Close => crate::background::ask_close(window),
-                Step::Reopen => crate::background::reopen(window),
+                Step::Close => crate::background::ask_close(window, cx),
+                Step::Reopen => crate::background::reopen(window, cx),
                 Step::Wheel(x, y, n) => {
                     pointer::wheel(*x * window.scale_factor(), *y * window.scale_factor(), *n)
                 }

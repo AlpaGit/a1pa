@@ -1,17 +1,19 @@
 // The list of conversations, calm: one row per family of branches, laid out by the same sections
 // as the window's and the terminal's (sections.js): the pinned, the projects with their
-// conversations set in under them, the conversations with no folder, then snoozed and settled,
-// folded; without any project, newest first under quiet date groups. The trash is left out; a
-// conversation at work, or whose agent waits on the user, says so at its row's end. And search:
+// conversations set in under them (their latest, "Show more" for the rest, those sharing a working
+// copy under its branch), the conversations with no folder, then snoozed and settled, folded;
+// without any project, newest first under quiet date groups; or by status. The trash is left out;
+// a conversation at work, or whose agent waits on the user, says so at its row's end, else when it
+// was last active. A project shows its icon (the PC reads it), else its initial. And search:
 // titles at once, the messages as the engine finds them (the index on the PC), each opening its
 // conversation at the message.
 
-import { S, changed, hasPending, search, setProject } from "./state.js";
+import { S, call, changed, fromBase64, hasPending, search, setProject } from "./state.js";
 import { openActions, openProjectActions } from "./sheet.js";
-import { el, fill, fold, icon, iconButton, t } from "./ui.js";
+import { el, fill, fold, icon, iconButton, inCopy, rowTime, t } from "./ui.js";
 import { risen, tracks } from "./track.js";
 
-const { rows: sectionRows, heldBy, projectName, projectOf } = self.A1paSections;
+const { rows: sectionRows, projectName, projectOf } = self.A1paSections;
 /** The settings' days before an inactive conversation is settled, when they say none
  * (`config::DEFAULT_PUT_AWAY_DAYS`). */
 const PUT_AWAY_DAYS = 7;
@@ -20,11 +22,41 @@ const SECTION_WORDS = {
   Rooms: "rooms_group",
   Projects: "projects_group",
   Conversations: "conversations_group",
-  Active: "active_group",
+  Yours: "yours_group",
+  Failed: "failed_group",
+  Review: "review_group",
   Working: "working_group",
+  Done: "done_group",
   Snoozed: "snoozed_group",
   Settled: "settled_group",
 };
+
+/** The projects' icons as the PC gave them (`project_icon`), by project: `{ pick, url }`, the
+ * user's pick it was asked for (another pick asks again) and an object URL, or null for none. */
+const ICONS = new Map();
+/** Draws the list again when a row's time changes its words (`sections::said::row_time`). */
+let timesTimer = null;
+const ICON_TYPES = { Png: "image/png", Svg: "image/svg+xml", Jpeg: "image/jpeg", Gif: "image/gif", Webp: "image/webp" };
+
+/** A project's icon, 16 px: the PC's image once it came, else its initial on a neutral box. */
+function projectIcon(key, name) {
+  const pick = (S.projects.states[key] && S.projects.states[key].icon) || null;
+  const had = ICONS.get(key);
+  if (!had || had.pick !== pick) {
+    if (had && had.url) URL.revokeObjectURL(had.url);
+    ICONS.set(key, { pick, url: null });
+    call("project_icon", { key }, (icon) => {
+      const now = ICONS.get(key);
+      if (!icon || !ICON_TYPES[icon.format] || !now || now.pick !== pick) return;
+      now.url = URL.createObjectURL(new Blob([fromBase64(icon.data)], { type: ICON_TYPES[icon.format] }));
+      changed("list");
+    });
+  }
+  const url = ICONS.get(key).url;
+  if (url) return el("img.proj-icon", { src: url, alt: "" });
+  const initial = (name.match(/[\p{L}\p{N}]/u) || [name.charAt(0)])[0].toUpperCase();
+  return el("span.proj-icon.initial", { text: initial, "aria-hidden": "true" });
+}
 
 /** Conversations shown at most by search, before the messages. */
 const TITLES = 6;
@@ -79,10 +111,13 @@ export function titleOf(m) {
 
 function marker(f, up) {
   const ths = f.members.map((id) => S.threads.get(id)).filter(Boolean);
-  if (ths.some((th) => th.asks.length)) return el("span.row-mark.warning", { title: t("waiting_you"), "aria-label": t("waiting_you") }, icon("alert-circle"));
-  if (goalWaits(f.latest)) return el("span.row-mark.warning", { title: t("goal_waits_you"), "aria-label": t("goal_waits_you") }, icon("alert-circle"));
+  const waits = (label) => el("span.row-mark.warning", { title: t(label), "aria-label": t(label) }, icon("alert-triangle"));
+  if (ths.some((th) => th.asks.length)) return waits("waiting_you");
+  if (goalWaits(f.latest)) return waits("goal_waits_you");
+  // A failure the user acts on waits for the user too.
+  if (ths.some((th) => th.failure)) return waits("mark_failure");
   // What calls the user in its track, risen to its row (`track.js`).
-  if (f.members.some((id) => up.has(id))) return el("span.row-mark.warning", { title: t("track_row_waits"), "aria-label": t("track_row_waits") }, icon("alert-circle"));
+  if (f.members.some((id) => up.has(id))) return waits("track_row_waits");
   if (ths.some(atWork)) return working();
   if (f.members.some((id) => hasPending(id))) return el("span.row-mark.faint", { title: t("row_waiting"), "aria-label": t("row_waiting") }, icon("clock"));
   return unseenMark(f.members);
@@ -115,12 +150,17 @@ function unseenMark(ids) {
   return el("span.row-mark.faint", { title: label, "aria-label": label, role: "img" }, icon(failed ? "alert-triangle" : "check"));
 }
 
-/** A folded project's mark: a turn of the conversations it holds that failed unseen first, else
- * one at work, else one that finished unseen. */
-function projectMark(ids) {
-  const failed = ids.some((id) => S.unseen.get(id) === "failed");
-  if (!failed && ids.some((id) => S.threads.has(id) && atWork(S.threads.get(id)))) return working();
-  return unseenMark(ids);
+/** A folded project's badge: the most pressing of what it holds (`sections::Urgent`), small, on
+ * its icon's corner; never a dot. */
+function projectBadge(urgent) {
+  if (!urgent) return null;
+  const [name, cls, label] = {
+    Waiting: ["alert-triangle", ".warning", "mark_waiting"],
+    Failed: ["alert-triangle", "", "unseen_failed"],
+    Working: ["asterisk", "", "mark_working"],
+    Unseen: ["check", "", "unseen_finished"],
+  }[urgent];
+  return el("span.proj-badge" + cls, { title: t(label), "aria-label": t(label), role: "img" }, icon(name));
 }
 
 /** A row that opens on a tap and shows its actions on a long press (`onActions`, else the
@@ -195,9 +235,26 @@ export function makeList({ onOpen, onNew, onSearch, onUsage }) {
       return;
     }
     fill(column, laidOut(fams, onOpen));
+    timesAgain(fams);
   }
 
   return { header, body, update };
+}
+
+/** The list drawn again at the next minute, hour or day a row's time changes (none past a week,
+ * a date never changes): one timer. */
+function timesAgain(fams) {
+  clearTimeout(timesTimer);
+  const now = Date.now();
+  const steps = fams
+    .map((f) => {
+      const age = Math.max(0, now - f.latest.updated);
+      const step = age < 3600000 ? 60000 : age < 86400000 ? 3600000 : age < 604800000 ? 86400000 : 0;
+      return step ? step - (age % step) : Infinity;
+    })
+    .filter(Number.isFinite);
+  if (!steps.length) return;
+  timesTimer = setTimeout(() => changed("list"), Math.min(...steps) + 50);
 }
 
 function pinOf(f) {
@@ -212,9 +269,15 @@ function laidOut(fams, onOpen) {
   const placed = fams.map((f) => {
     const m = f.latest;
     const ths = f.members.map((id) => S.threads.get(id)).filter(Boolean);
-    const folder = m.folders && m.folders[0];
+    const copy = inCopy(m);
+    const folder = copy ? copy.repo : m.folders && m.folders[0];
+    const unseen = f.members.map((id) => S.unseen.get(id)).filter(Boolean);
     return {
       project: folder ? projectOf(S.projects, folder) : null,
+      failedUnseen: unseen.includes("failed"),
+      doneUnseen: !unseen.includes("failed") && unseen.length > 0,
+      copy: copy ? copy.path : null,
+      shown: f.members.includes(S.current),
       pinned: pinOf(f) || null,
       updated: m.updated,
       // A turn of it under way, waiting for a limit's end included (as the window's and the
@@ -237,6 +300,7 @@ function laidOut(fams, onOpen) {
     section: (s) => S.sideOpen[s],
     project: (key) => !(S.projects.states[key] && S.projects.states[key].closed),
     pinned: pinnedProjects,
+    more: (key) => S.sideMore.has(key),
   });
   const kids = [];
   // Rows still to come under the last section's heading; under a project, every one is set in.
@@ -250,11 +314,28 @@ function laidOut(fams, onOpen) {
       kids.push(sectionRow(r));
     } else if (r.project) {
       nested = true;
-      // Folded, what it holds, for its mark (open, its rows show them).
-      const held = r.open ? [] : fams.flatMap((f, k) => (heldBy(placed[k], r.project, days, now) ? f.members : []));
-      kids.push(projectRow(r, held));
+      kids.push(projectRow(r));
+    } else if (r.copy) {
+      // A working copy several conversations share: its branch, its rows set in under it.
+      const m = fams.find((f) => inCopy(f.latest) && inCopy(f.latest).path === r.copy);
+      kids.push(el("div.row.copy-line", null, icon("git-branch"), el("span.row-title", { text: m ? inCopy(m.latest).branch : "" })));
+    } else if (r.more) {
+      kids.push(
+        el(
+          "button.row.more.nested",
+          {
+            type: "button",
+            onclick: () => {
+              if (!S.sideMore.delete(r.more)) S.sideMore.add(r.more);
+              changed("list");
+            },
+          },
+          el("span.row-title", { text: r.open ? t("show_less") : t("show_more").replace("{n}", r.hidden) }),
+        ),
+      );
     } else {
-      const f = fams[r.family];
+      const under = r.inCopy !== undefined;
+      const f = fams[under ? r.inCopy : r.family];
       if (left > 0 || nested) left = Math.max(0, left - 1);
       else {
         // The stretch by recency, with no section above it: its date groups.
@@ -268,7 +349,11 @@ function laidOut(fams, onOpen) {
       // A tap opens the branch marked, so it is seen; else the newest (its actions stay the
       // newest's).
       const opens = f.members.find((id) => S.unseen.get(id) === "failed") || f.members.find((id) => S.unseen.has(id)) || m.id;
-      kids.push(row(m.id, [el("span.row-title", { text: titleOf(m) }), marker(f, up)], () => onOpen(opens), openActions, nested ? "button.row.nested" : "button.row"));
+      const mark = marker(f, up);
+      const ago = mark ? "" : rowTime(m.updated, now);
+      const when = ago ? el("span.row-aside", { text: ago }) : null;
+      const cls = under ? "button.row.nested.in-copy" : nested ? "button.row.nested" : "button.row";
+      kids.push(row(m.id, [el("span.row-title", { text: titleOf(m) }), mark, when], () => onOpen(opens), openActions, cls));
     }
   }
   return kids;
@@ -293,13 +378,13 @@ function sectionRow(r) {
 }
 
 /** A project: a tap opens or closes it (for every interface), a long press shows its actions.
- * When conversations inside wait for the user, its name is in bold with a short text; folded,
- * the mark of the conversations it holds (`held`). */
-function projectRow(r, held) {
-  const waiting = r.waiting === 1 ? t("project_waiting_one") : r.waiting > 1 ? t("project_waiting_many").replace("{n}", r.waiting) : "";
-  const aside = waiting || (!r.open && r.count ? String(r.count) : "");
+ * Its icon first (the chevron in its place under the keyboard's focus and the pointer); folded,
+ * how many it holds and the badge of the most pressing of what it holds. */
+function projectRow(r) {
+  const aside = !r.open && r.count ? String(r.count) : "";
   const idle = r.count === 0;
-  const cls = "button.row.project" + (r.waiting ? ".waits" : "") + (idle ? ".idle" : "");
+  const cls = "button.row.project" + (idle ? ".idle" : "");
+  const name = projectName(S.projects, r.project);
   const toggle = () => {
     const state = { ...(S.projects.states[r.project] || {}) };
     state.closed = !state.closed;
@@ -308,9 +393,8 @@ function projectRow(r, held) {
   const node = row(
     r.project,
     [
-      icon(r.open && !idle ? "chevron-down" : "chevron-right"),
-      el("span.row-title", { text: projectName(S.projects, r.project) }),
-      !r.open && !r.waiting ? projectMark(held) : null,
+      el("span.proj-lead", null, projectIcon(r.project, name), icon(r.open && !idle ? "chevron-down" : "chevron-right", "chev"), r.open ? null : projectBadge(r.urgent)),
+      el("span.row-title", { text: name }),
       aside ? el("span.row-aside", { text: aside }) : null,
     ],
     toggle,

@@ -187,6 +187,8 @@ impl Call<'_> {
                         cache_read: u["cacheRead"].as_u64().unwrap_or(0),
                         cache_write: u["cacheWrite"].as_u64().unwrap_or(0),
                         output: u["output"].as_u64().unwrap_or(0),
+                        web_searches: 0,
+                        cache_write_long: 0,
                     }));
                 }
                 self.error = match m["stopReason"].as_str() {

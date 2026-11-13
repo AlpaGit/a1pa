@@ -111,7 +111,7 @@ fn until(
 ) -> Vec<SideUpdate> {
     rt.block_on(async {
         let mut out = Vec::new();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
             if let EngineEvent::Side { id: of, update } = ev
                 && of == id
@@ -134,7 +134,7 @@ fn logged(
     id: &str,
 ) -> String {
     rt.block_on(async {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
             if let EngineEvent::Logged { id: of, roots } = ev
                 && of == id
@@ -206,6 +206,12 @@ fn a_side_question_reads_the_conversation_and_changes_nothing_until_brought_back
         );
         let last = texts.last().copied().unwrap_or_default();
         assert!(last.starts_with(crate::chat::HEAD) && last.ends_with("Which day again?"));
+        // Its state, after the view, says it is a turn, as a turn's does.
+        let state = texts[texts.len() - 2];
+        assert!(
+            state.ends_with("This is a turn, not a compaction.\n\n"),
+            "{state:?}"
+        );
     }
     assert_eq!(e.snapshot(&id).map(|s| s.count), Some(2), "nothing logged");
 
@@ -258,6 +264,35 @@ fn a_side_question_reads_the_conversation_and_changes_nothing_until_brought_back
     assert!(!got.is_empty());
     e.inner.saver.flush();
     assert!(!file.exists(), "an empty side chat has no file");
+
+    // Smart-Compact off, no prompt tells turns from compactions: the state says nothing of them.
+    e.set_compact(&id, Some(false));
+    e.side_ask(&id, "Which day, off?".into());
+    until(&rt, &mut rx, &id, answered);
+    let state = asks
+        .lock()
+        .iter()
+        .rev()
+        .find(|(a, _)| side(a))
+        .map(|(a, _)| a.blocks[a.blocks.len() - 2].text.clone())
+        .unwrap_or_default();
+    assert!(
+        state.starts_with("Now: ") && !state.contains("compaction"),
+        "{state:?}"
+    );
+}
+
+/// A fresh start's brief, with Smart-Compact off, reads as much history as half the model's
+/// window holds, up to the handoff's largest, never less than the settings say.
+#[test]
+fn a_brief_reads_the_widest_history_the_window_holds() {
+    assert_eq!(ask::widest(16_000, 200_000), 64_000);
+    assert_eq!(
+        ask::widest(16_000, 0),
+        49_152,
+        "a window not told is a small one"
+    );
+    assert_eq!(ask::widest(16_000, 8_192), 16_000, "the settings' at least");
 }
 
 /// An exchange brought back reads as the user's question, then the answer quoted.

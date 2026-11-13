@@ -30,6 +30,7 @@ fn job(id: &str, kind: JobKind) -> Job {
         kind,
         what: format!("npm run {id}"),
         since: 1_000,
+        agent: None,
     }
 }
 
@@ -104,6 +105,14 @@ fn the_line_says_one_job_whole_and_counts_more() {
         "VITE ready\n\nLocal: x"
     );
     assert_eq!(tail("a\nb\nc\nd", 2), "c\nd");
+    // The next turn reads, after the view, what still runs, a job a line; nothing when none does.
+    assert_eq!(still_running(&[]), None);
+    let told = still_running(&[job("dev", JobKind::Command), job("w", JobKind::Monitor)]);
+    assert!(
+        told.as_deref()
+            .is_some_and(|t| t.ends_with("\n- command: npm run dev\n- watch: npm run w\n\n")),
+        "{told:?}"
+    );
     for (name, fr, en) in said::WORDS {
         let holes = |s: &'static str| -> Vec<&'static str> {
             s.split('{')

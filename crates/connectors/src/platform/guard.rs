@@ -4,25 +4,74 @@
 //! the app's end takes it.
 //!
 //! On Windows every CLI goes into one job object of the app's, which kills every process still
-//! in it once its only handle closes: when the system closes the app's handles, however the app
-//! ends. Elsewhere, one watchdog shell, in a group of its own, is told each CLI's process group
-//! and reads a pipe only the app writes to: the pipe closes when the app ends, and the watchdog
-//! then kills every group it was told.
+//! in it once its last handle closes: when the system closes the app's handles, however the app
+//! ends. A watchdog, a1pa's own binary started beside it (`serve`, `watchdog`), holds the job's
+//! other handle: once the app has ended, it ends what has no window, takes the job's kill away,
+//! and exits, so that a browser or an editor an agent's command opened outlives the app
+//! (`spare`); a watchdog that cannot run, or dies too, leaves the job to kill everything as
+//! before. That job lets nothing break away: Git Bash (MSYS2) starts each command with
+//! `CREATE_BREAKAWAY_FROM_JOB` whenever its job allows it, so a job that allowed breakaway let
+//! every command of Claude Code's shell out (seen live: a `sleep` outlived the app). Each CLI also
+//! gets a job of its own, nested in the app's, with no limits: a stop ends what is in it but
+//! what shows a window, even what Git Bash left with no live parent (its `exec` starts the program
+//! from a forked shell that exits at once, so a walk of the process tree never reaches it).
+//! Elsewhere, one watchdog shell, in a group of its own, is told each CLI's process group and
+//! reads a pipe only the app writes to: the pipe closes when the app ends, and the watchdog then
+//! kills every group it was told.
 
 use std::sync::{Mutex, OnceLock};
 
 use tokio::process::Child;
+
+/// The first argument that makes a1pa's binary the watchdog of its CLIs (Windows).
+pub const ARG: &str = "--a1pa-guard";
+
+/// How the watchdog starts: set by a binary that serves it (`serve`); unset (tests, other
+/// binaries), no watchdog runs and the job kills everything when the app ends.
+#[cfg(windows)]
+type Starts = Box<dyn Fn() -> Option<std::process::Command> + Send + Sync>;
+#[cfg(windows)]
+static WATCHDOG: OnceLock<Starts> = OnceLock::new();
+
+/// Called early by a binary that runs `watchdog` when started with `ARG`, with where that binary
+/// is now (an install may have renamed it aside): the CLIs it starts get a watchdog (Windows).
+pub fn serve(exe: fn() -> std::io::Result<std::path::PathBuf>) {
+    // Boxed: set once per process, how the watchdog starts; the command is built when it does.
+    #[cfg(windows)]
+    let _ = WATCHDOG.set(Box::new(move || {
+        let mut cmd = std::process::Command::new(exe().ok()?);
+        cmd.arg(ARG);
+        Some(cmd)
+    }));
+    #[cfg(not(windows))]
+    let _ = exe;
+}
+
+/// Runs the watchdog (`ARG`): reads the app's job and the app itself from the app, waits for the
+/// app to end, then ends what has no window in the job and lets the rest run. Elsewhere than on
+/// Windows, nothing to do.
+pub fn watchdog() -> i32 {
+    #[cfg(windows)]
+    imp::watch();
+    0
+}
 
 /// Puts `child`'s tree under the app's guard: call it right after the spawn, before the CLI
 /// starts anything (a child it starts in between is not caught). A guard that cannot be set up
 /// (a system refusing jobs, no shell) only logs: the CLI still runs, killed with its call as
 /// before.
 pub(crate) fn guard(child: &Child) {
+    guard_for(child, None);
+}
+
+/// The same for a CLI working for a conversation (`Work::conversation`): what it starts is told
+/// as that conversation's (`machine`), for the user only.
+pub(crate) fn guard_for(child: &Child, conversation: Option<&str>) {
     #[cfg(windows)]
     let process = child.raw_handle();
     #[cfg(unix)]
     let process = child.id();
-    add(process);
+    add(process, conversation);
 }
 
 /// The same for a process the app starts with the standard library (dictation's worker, which
@@ -32,7 +81,7 @@ pub fn guard_process(child: &std::process::Child) {
     let process = Some(std::os::windows::io::AsRawHandle::as_raw_handle(child));
     #[cfg(unix)]
     let process = Some(child.id());
-    add(process);
+    add(process, None);
 }
 
 /// A process guarded with `guard_process` that has ended: elsewhere than on Windows, the
@@ -50,17 +99,67 @@ pub fn release_process(child: &std::process::Child) {
     let _ = child;
 }
 
+/// Ends at once everything the guarded process `pid` started (Windows): the job of its own,
+/// whatever its tree looks like, and though it has exited first (a stop that closes its input,
+/// which it exits on). `pid` is the caller's live child: never reused meanwhile.
+#[cfg(windows)]
+pub(super) fn end(pid: u32) {
+    let Some(guard) = GUARD.get().and_then(Option::as_ref) else {
+        return;
+    };
+    // Taken under the lock, ended outside it: another CLI enters the job meanwhile.
+    let call = guard.lock().unwrap_or_else(|p| p.into_inner()).take(pid);
+    if let Some(call) = call {
+        call.end();
+    }
+}
+
+/// Puts process groups a CLI's commands started in sessions of their own under the guard
+/// (elsewhere than on Windows, where the job holds them already): once their CLI is gone, they
+/// are in no group the guard knows.
+/// They are the conversation's whose CLI (`cli`, the group it leads) started them.
+#[cfg(unix)]
+pub(super) fn adopt(cli: u32, groups: &[u32]) {
+    let of = GUARD.get().and_then(Option::as_ref).and_then(|g| {
+        g.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .conversation_of(cli)
+    });
+    for &group in groups {
+        add(Some(group), of.as_deref());
+    }
+}
+
+/// Runs `f` on the guard, under its lock; None: no guard was set up (nothing guarded yet).
+pub(super) fn with<T>(f: impl FnOnce(&mut imp::Guard) -> T) -> Option<T> {
+    let guard = GUARD.get().and_then(Option::as_ref)?;
+    Some(f(&mut guard.lock().unwrap_or_else(|p| p.into_inner())))
+}
+
+/// Whether `process` is one of those the guarded process `cli` started (Windows): in its job of
+/// its own, else, when it has none, in the app's job. No guard: never.
+#[cfg(windows)]
+pub(super) fn started_by(cli: Option<u32>, process: RawHandle) -> bool {
+    let Some(guard) = GUARD.get().and_then(Option::as_ref) else {
+        return false;
+    };
+    let guard = guard.lock().unwrap_or_else(|p| p.into_inner());
+    guard.started_by(cli, process)
+}
+
 /// The app's guard: set up at the first process guarded.
 static GUARD: OnceLock<Option<Mutex<imp::Guard>>> = OnceLock::new();
 
 /// A process to guard: its handle on Windows, the group it leads elsewhere. None: it has
 /// already exited.
 #[cfg(windows)]
-type Process = Option<std::os::windows::io::RawHandle>;
+type Process = Option<RawHandle>;
+#[cfg(windows)]
+type RawHandle = std::os::windows::io::RawHandle;
 #[cfg(unix)]
 type Process = Option<u32>;
 
-fn add(process: Process) {
+fn add(process: Process, conversation: Option<&str>) {
     let Some(guard) = GUARD.get_or_init(|| {
         imp::Guard::new()
             .inspect_err(|e| tracing::debug!("the CLIs' guard could not be set up: {e}"))
@@ -70,249 +169,22 @@ fn add(process: Process) {
         return;
     };
     let mut guard = guard.lock().unwrap_or_else(|p| p.into_inner());
-    if let Err(e) = guard.add(process) {
+    if let Err(e) = guard.add(process, conversation) {
         tracing::debug!("a process tree could not be guarded: {e}");
     }
 }
 
 #[cfg(windows)]
-mod imp {
-    use std::ffi::c_void;
-    use std::io;
-
-    type Handle = *mut c_void;
-
-    /// `JobObjectExtendedLimitInformation`.
-    const EXTENDED_LIMITS: i32 = 9;
-    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: the job's last handle closed, its processes die.
-    const KILL_ON_CLOSE: u32 = 0x2000;
-    /// `JOB_OBJECT_LIMIT_BREAKAWAY_OK`: a process a CLI starts with `CREATE_BREAKAWAY_FROM_JOB`
-    /// (a sandbox of its own) may still start; without it, that start would fail.
-    const BREAKAWAY_OK: u32 = 0x0800;
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct BasicLimits {
-        per_process_user_time: i64,
-        per_job_user_time: i64,
-        limit_flags: u32,
-        minimum_working_set: usize,
-        maximum_working_set: usize,
-        active_process_limit: u32,
-        affinity: usize,
-        priority_class: u32,
-        scheduling_class: u32,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct IoCounters {
-        counts: [u64; 6],
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct ExtendedLimits {
-        basic: BasicLimits,
-        io: IoCounters,
-        process_memory: usize,
-        job_memory: usize,
-        peak_process_memory: usize,
-        peak_job_memory: usize,
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> Handle;
-        fn SetInformationJobObject(job: Handle, class: i32, info: *const c_void, len: u32) -> i32;
-        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
-    }
-
-    /// The app's job; its handle is never closed by the app: the system closes it when the app
-    /// ends, and that is what kills the CLIs.
-    pub(super) struct Guard(Handle);
-
-    // SAFETY: a job handle is a kernel object handle, usable from any thread; it is only passed
-    // to `AssignProcessToJobObject`, under the guard's lock.
-    unsafe impl Send for Guard {}
-
-    impl Guard {
-        pub(super) fn new() -> io::Result<Guard> {
-            // SAFETY: no security attributes and no name: both may be null.
-            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-            if handle.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let limits = ExtendedLimits {
-                basic: BasicLimits {
-                    limit_flags: KILL_ON_CLOSE | BREAKAWAY_OK,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            // SAFETY: `handle` is the live job just created; `limits` has the layout of
-            // JOBOBJECT_EXTENDED_LIMIT_INFORMATION (repr(C), same fields in the same order),
-            // outlives the call, and its size is given.
-            let set = unsafe {
-                SetInformationJobObject(
-                    handle,
-                    EXTENDED_LIMITS,
-                    &limits as *const ExtendedLimits as *const c_void,
-                    size_of::<ExtendedLimits>() as u32,
-                )
-            };
-            if set == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Guard(handle))
-        }
-
-        pub(super) fn add(&mut self, process: super::Process) -> io::Result<()> {
-            let process =
-                process.ok_or_else(|| io::Error::other("the process has already exited"))?;
-            // SAFETY: both handles are live: the job is never closed by the app, and `process`
-            // is the child's handle, kept open by its owner, borrowed for this call.
-            if unsafe { AssignProcessToJobObject(self.0, process as Handle) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        }
-    }
-}
+mod win;
+#[cfg(windows)]
+use win as imp;
 
 #[cfg(unix)]
-mod imp {
-    use std::io::{self, Write};
-    use std::process::{Child, ChildStdin, Command, Stdio};
-
-    /// The watchdog and the pipe it reads: each line a process group to kill when it closes, or
-    /// one to forget (`-` before it).
-    pub(super) struct Guard {
-        pipe: ChildStdin,
-        /// Never waited for nor killed: it outlives the app to do its work.
-        _shell: Child,
-    }
-
-    impl Guard {
-        pub(super) fn new() -> io::Result<Guard> {
-            use std::os::unix::process::CommandExt;
-            // In a group of its own, so a signal to the app's group (Ctrl+C in a terminal) does
-            // not end it first.
-            let mut shell = Command::new("/bin/sh")
-                .args([
-                    "-c",
-                    "gs=' '; while read -r g; do case \"$g\" in \
-                     -*) gs=$(printf '%s' \"$gs\" | sed \"s/ ${g#-} / /\") ;; \
-                     *) gs=\"$gs$g \" ;; esac; done; \
-                     for g in $gs; do kill -s KILL -- \"-$g\" 2>/dev/null; done",
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .process_group(0)
-                .spawn()?;
-            let pipe = shell
-                .stdin
-                .take()
-                .ok_or_else(|| io::Error::other("the watchdog started without its pipe"))?;
-            Ok(Guard {
-                pipe,
-                _shell: shell,
-            })
-        }
-
-        pub(super) fn add(&mut self, process: super::Process) -> io::Result<()> {
-            let group =
-                process.ok_or_else(|| io::Error::other("the process has already exited"))?;
-            // One short line per process: its group (it leads one, `platform::command`).
-            writeln!(self.pipe, "{group}")?;
-            self.pipe.flush()
-        }
-
-        pub(super) fn forget(&mut self, group: u32) -> io::Result<()> {
-            writeln!(self.pipe, "-{group}")?;
-            self.pipe.flush()
-        }
-    }
-}
+mod unix;
+#[cfg(unix)]
+use unix as imp;
 
 #[cfg(test)]
-mod tests {
-    use std::process::Stdio;
-    use std::time::Duration;
-
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-
-    use super::*;
-    use crate::platform;
-
-    /// Set in the process this test starts to play an app holding a CLI's tree.
-    const HELPER: &str = "A1PA_GUARD_HELPER";
-
-    /// A process that starts a child of its own, which says it started; both keep the inherited
-    /// output open for 30 s.
-    fn tree() -> tokio::process::Command {
-        #[cfg(windows)]
-        {
-            let mut cmd = platform::command(std::path::Path::new("cmd.exe"));
-            // As typed: cmd reads its own quoting.
-            cmd.raw_arg("/C cmd /C \"echo grandchild & ping -n 30 127.0.0.1 >NUL\"");
-            cmd
-        }
-        #[cfg(not(windows))]
-        {
-            let mut cmd = platform::command(std::path::Path::new("/bin/sh"));
-            cmd.args(["-c", "sh -c 'echo grandchild; sleep 30'; true"]);
-            cmd
-        }
-    }
-
-    #[tokio::test]
-    async fn a_tree_dies_with_the_app_that_holds_it() {
-        if std::env::var_os(HELPER).is_some() {
-            // The app: a tree on its own output, guarded, then it hangs until killed.
-            let child = tree().stdout(Stdio::inherit()).spawn().unwrap();
-            guard(&child);
-            println!("guard-helper-ready");
-            std::future::pending::<()>().await;
-        }
-        let exe = std::env::current_exe().unwrap();
-        let mut app = tokio::process::Command::new(exe)
-            .args([
-                "--exact",
-                "platform::guard::tests::a_tree_dies_with_the_app_that_holds_it",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(HELPER, "1")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let mut lines = BufReader::new(app.stdout.take().unwrap());
-        let (mut ready, mut started) = (false, false);
-        let mut line = String::new();
-        // The bounds are only reached if something is broken.
-        while !(ready && started) {
-            line.clear();
-            let read = tokio::time::timeout(Duration::from_secs(20), lines.read_line(&mut line))
-                .await
-                .expect("the helper and its tree say when they are ready")
-                .unwrap();
-            assert!(read > 0, "the helper ended before it was ready");
-            ready |= line.contains("guard-helper-ready");
-            started |= line.contains("grandchild");
-        }
-        // As a crash: no chance to clean anything up.
-        app.start_kill().unwrap();
-        let _ = app.wait().await;
-        let mut rest = Vec::new();
-        assert!(
-            tokio::time::timeout(Duration::from_secs(10), lines.read_to_end(&mut rest))
-                .await
-                .is_ok(),
-            "a process the dead app started still runs"
-        );
-    }
-}
+pub(in crate::platform) mod tests;
+#[cfg(all(test, windows))]
+mod windows;

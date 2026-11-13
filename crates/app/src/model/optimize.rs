@@ -72,6 +72,56 @@ impl Model {
         .detach();
     }
 
+    /// Adds `rules` to their folders' shared files (`alpaa_engine::tool_rules`), off the window's
+    /// thread: offered back in the window's notice, or why not; what the action offers is looked
+    /// at again.
+    pub fn add_tool_rules(
+        &mut self,
+        rules: Vec<alpaa_engine::tool_rules::ToolRule>,
+        cx: &mut Context<Model>,
+    ) {
+        use alpaa_engine::tool_rules::said;
+        let added = self.engine.add_tool_rules(rules);
+        cx.spawn(async move |this, cx| {
+            let added = added.await;
+            this.update(cx, |m, cx| {
+                match added {
+                    Ok(added) if !added.is_empty() => cx.emit(Change::RulesAdded { added }),
+                    Ok(_) => {}
+                    // Owned: the notice keeps its words.
+                    Err(why) => cx.emit(Change::Told(
+                        said::add_failed().replace("{why}", &alpaa_engine::words::plain(&why)),
+                    )),
+                }
+                m.look_instructions(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Takes rules added back (the notice's Undo); a file changed since is left, and said.
+    pub fn tool_rules_undo(
+        &mut self,
+        added: Vec<alpaa_engine::tool_rules::add::Added>,
+        cx: &mut Context<Model>,
+    ) {
+        use alpaa_engine::tool_rules::said;
+        let undone = self.engine.tool_rules_undo(added);
+        cx.spawn(async move |this, cx| {
+            let undone = undone.await;
+            this.update(cx, |m, cx| {
+                if undone.left > 0 {
+                    // Owned: the notice keeps its words.
+                    cx.emit(Change::Told(said::undo_left().to_string()));
+                }
+                m.look_instructions(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Puts back the files work `id` changed; `notice`: offered back in the window's notice
     /// (its own Undo puts the work back, and offers nothing more).
     pub fn optimize_undo(&mut self, id: String, notice: bool, cx: &mut Context<Model>) {

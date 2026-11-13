@@ -3,7 +3,7 @@
 // the screens are the list, a conversation, search, and the calm states when the PC can't be
 // reached or does not know this phone.
 
-import { S, changed, forgetIfEmpty, line, linkState, linked, look, newConversation, onChange, openOnEngine, restoreKept, saveDraftNow, seen, setLink, thread, tryingOffer } from "./state.js";
+import { S, cardsShown, changed, forgetIfEmpty, line, noteTyping, linkState, linked, look, newConversation, onChange, openOnEngine, restoreKept, saveDraftNow, seen, setLink, thread, tryingOffer } from "./state.js";
 import * as store from "./store.js";
 import { el, fill, icon, language, setLanguage, t } from "./ui.js";
 import { makeList, makeSearch } from "./list.js";
@@ -210,6 +210,7 @@ function openFromSheet(id) {
 function openConversation(id, at, fromSearch) {
   S.current = id;
   seen(id);
+  cardsShown(id);
   S.screen = "thread";
   const th = thread(id);
   th.reveal = at === null || at === undefined ? null : at;
@@ -315,10 +316,15 @@ async function main() {
     if (!document.hidden) {
       link.kick();
       // Back on the phone: the conversation shown is seen.
-      if (S.screen === "thread" && S.current) seen(S.current);
+      if (S.screen === "thread" && S.current) {
+        seen(S.current);
+        cardsShown(S.current);
+      }
     } else if (S.current) saveDraftNow(S.current);
   });
   addEventListener("online", () => link.kick());
+  // Typing in any field counts, not only in the composer (which notes its own).
+  document.addEventListener("input", noteTyping, true);
   addEventListener("pagehide", () => S.current && saveDraftNow(S.current));
   // Durations said in the composer ("back in 3 min") follow the clock.
   setInterval(() => changed("composer", "connectors"), 30000);

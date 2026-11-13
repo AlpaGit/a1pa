@@ -32,6 +32,15 @@ struct Pc {
     _dir: tempfile::TempDir,
 }
 
+impl Drop for Pc {
+    /// The engine lets its folder go before the folder goes (`Inner::let_go`): the host's
+    /// threads, which hold the engine too, drop it after (a late write made the folder again,
+    /// the index still open kept it).
+    fn drop(&mut self) {
+        self.engine.inner.let_go();
+    }
+}
+
 /// An engine on the test's runtime, hosting a throwaway folder, its local route on loopback.
 fn pc(settings: impl FnOnce(&mut Config)) -> Pc {
     let dir = tempfile::tempdir().unwrap();
@@ -143,24 +152,53 @@ impl Lines {
     }
 
     async fn next(&mut self) -> Result<serde_json::Value, ChannelError> {
+        self.within(WAIT).await.expect("a line in time")
+    }
+
+    /// The next line, `wait` at most: None when none came in time.
+    async fn within(&mut self, wait: Duration) -> Option<Result<serde_json::Value, ChannelError>> {
+        let end = tokio::time::Instant::now() + wait;
         loop {
             if let Some(at) = self.buf.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = self.buf.drain(..=at).collect();
-                return Ok(serde_json::from_slice(&line).unwrap());
+                return Some(Ok(serde_json::from_slice(&line).unwrap()));
             }
-            let more = timeout(WAIT, self.channel.recv())
-                .await
-                .expect("a line in time")?;
-            self.buf.extend_from_slice(&more);
+            match tokio::time::timeout_at(end, self.channel.recv()).await {
+                Ok(Ok(more)) => self.buf.extend_from_slice(&more),
+                Ok(Err(e)) => return Some(Err(e)),
+                Err(_) => return None,
+            }
         }
     }
 
-    /// The next line that `f` accepts.
-    async fn until(&mut self, f: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    /// The next line that `f` accepts, `WAIT` at most in all: the lines the bridge says on its
+    /// own (a beat, "Asking" every 2 s) never keep it waiting.
+    async fn until(
+        &mut self,
+        what: &str,
+        f: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        let end = tokio::time::Instant::now() + WAIT;
         loop {
-            let line = self.next().await.unwrap();
-            if f(&line) {
-                return line;
+            let left = end.saturating_duration_since(tokio::time::Instant::now());
+            match self.within(left).await {
+                Some(Ok(line)) if f(&line) => return line,
+                Some(Ok(_)) => {}
+                Some(Err(e)) => panic!("the link ended ({e:?}) before: {what}"),
+                None => panic!("never came: {what}"),
+            }
+        }
+    }
+
+    /// How the channel ends, `WAIT` at most in all; `each` sees every line before.
+    async fn end(&mut self, what: &str, mut each: impl FnMut(serde_json::Value)) -> ChannelError {
+        let end = tokio::time::Instant::now() + WAIT;
+        loop {
+            let left = end.saturating_duration_since(tokio::time::Instant::now());
+            match self.within(left).await {
+                Some(Ok(line)) => each(line),
+                Some(Err(e)) => return e,
+                None => panic!("never ended: {what}"),
             }
         }
     }
@@ -207,10 +245,9 @@ async fn asked(pc: &mut Pc, channel: Channel, phone: &KeyPair, accept: bool) -> 
 
 /// After the user's answer, past the lines that said it waited: the routes, then the welcome.
 async fn welcomed(mut lines: Lines) -> Lines {
-    let mut routes = lines.next().await.unwrap();
-    while routes == serde_json::json!("Asking") {
-        routes = lines.next().await.unwrap();
-    }
+    let routes = lines
+        .until("the routes", |l| *l != serde_json::json!("Asking"))
+        .await;
     assert!(routes["Phone"]["lan"].is_array(), "{routes}");
     // This build's app, and the user's signature color (the default one here).
     assert_eq!(routes["Phone"]["bundle"], web::bundle().id.as_str());
@@ -238,9 +275,11 @@ async fn a_phone_pairs_on_the_local_route_and_speaks_the_protocol() {
     assert_eq!(view.phones.len(), 1);
     // A call answers to the phone alone; a beat is answered by the bridge.
     lines.say(r#"{"n":7,"command":{"conversations":{}}}"#).await;
-    lines.until(|l| l["Reply"]["n"] == 7).await;
+    lines.until("the reply", |l| l["Reply"]["n"] == 7).await;
     lines.say(r#""Beat""#).await;
-    lines.until(|l| *l == serde_json::json!("Beat")).await;
+    lines
+        .until("the beat", |l| *l == serde_json::json!("Beat"))
+        .await;
     // Back later, without the token: it is known.
     drop(lines);
     let again = direct(&lan, &offer, &phone, false).await.unwrap();
@@ -284,15 +323,12 @@ async fn a_phone_refused_on_the_pc_is_let_go_and_stays_out() {
     let phone = KeyPair::generate().unwrap();
     let channel = direct(&lan, &offer, &phone, true).await.unwrap();
     let mut lines = asked(&mut pc, channel, &phone, false).await;
-    loop {
-        match lines.next().await {
-            Ok(line) => assert_eq!(line, serde_json::json!("Asking"), "nothing else"),
-            Err(end) => {
-                assert_eq!(end, ChannelError::Refused, "told it was refused");
-                break;
-            }
-        }
-    }
+    let end = lines
+        .end("the refusal", |line| {
+            assert_eq!(line, serde_json::json!("Asking"), "nothing else")
+        })
+        .await;
+    assert_eq!(end, ChannelError::Refused, "told it was refused");
     let view = pc
         .view("a new code", |v| v.asking.is_none() && v.pairing.is_some())
         .await;
@@ -354,30 +390,16 @@ async fn a_removed_phone_is_cut_off_until_undone_and_a_newer_link_replaces_the_o
     let channel = direct(&lan, &offer, &phone, true).await.unwrap();
     let mut older = welcomed(asked(&mut pc, channel, &phone, true).await).await;
     let mut newer = joined(direct(&lan, &offer, &phone, false).await.unwrap()).await;
-    loop {
-        match older.next().await {
-            Ok(_) => {}
-            Err(end) => {
-                assert_eq!(end, ChannelError::Closed, "replaced");
-                break;
-            }
-        }
-    }
+    let end = older.end("the older link", drop).await;
+    assert_eq!(end, ChannelError::Closed, "replaced");
     let key = phone.public().to_base64();
     pc.view("online", |v| {
         v.phones.iter().any(|p| p.key == key && p.online)
     })
     .await;
     let removed = pc.engine.remove_phone(&key).expect("it was paired");
-    loop {
-        match newer.next().await {
-            Ok(_) => {}
-            Err(end) => {
-                assert_eq!(end, ChannelError::Refused, "told it was removed");
-                break;
-            }
-        }
-    }
+    let end = newer.end("the removed phone's link", drop).await;
+    assert_eq!(end, ChannelError::Refused, "told it was removed");
     let refused = direct(&lan, &offer, &phone, false).await.err();
     assert_eq!(refused, Some(ConnectError::Refused));
     pc.engine.restore_phone(removed);
@@ -397,7 +419,10 @@ async fn the_local_route_serves_the_web_app() {
             let req = format!("GET {path} HTTP/1.1\r\nHost: {lan}\r\n{extra}\r\n");
             s.write_all(req.as_bytes()).await.unwrap();
             let mut out = Vec::new();
-            s.read_to_end(&mut out).await.unwrap();
+            timeout(WAIT, s.read_to_end(&mut out))
+                .await
+                .expect("the page whole in time")
+                .unwrap();
             String::from_utf8_lossy(&out).into_owned()
         }
     };
@@ -449,7 +474,7 @@ async fn a_phone_joins_through_a_relay() {
     .unwrap();
     let mut lines = welcomed(asked(&mut pc, channel, &phone, true).await).await;
     lines.say(r#"{"n":1,"command":{"config":{}}}"#).await;
-    let reply = lines.until(|l| l["Reply"]["n"] == 1).await;
+    let reply = lines.until("the reply", |l| l["Reply"]["n"] == 1).await;
     assert_eq!(reply["Reply"]["value"]["phone"]["relay"], true);
     // The screen closed and the local route off by the settings: the relay stays, a phone is
     // paired.
@@ -462,15 +487,8 @@ async fn a_phone_joins_through_a_relay() {
     assert_ne!(view.relay, RouteState::Off);
     // Switched off means off: the phone connected through the relay is let go.
     pc.engine.set_config(|c| c.phone.relay = false);
-    loop {
-        match lines.next().await {
-            Ok(_) => {}
-            Err(end) => {
-                assert_eq!(end, ChannelError::Closed);
-                break;
-            }
-        }
-    }
+    let end = lines.end("the relay's link", drop).await;
+    assert_eq!(end, ChannelError::Closed);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -19,29 +19,49 @@ pub fn is_ours(name: &str) -> bool {
     matches!(name, START | MESSAGE | LIST | READ | STOP | MODELS)
 }
 
-/// The tools, in a fixed order: the same bytes in every prefix (docs/MEMORY.md §6).
-pub fn specs() -> Vec<ToolSpec> {
+/// `start_chat` as a conversation that began before `agent` reads it (`AGENT_PARAM`), byte for
+/// byte.
+const START_ABOUT: &str = "Start another chat on a task, working in the background: a whole chat of its own, with its own memory and tools, in your folders unless you pass others. Returns its id at once. When that chat's turn ends, fails, is stopped or waits for the user's approval, its report reaches you as a message starting \"[title]\": never wait or poll for it; go on with your work, or end your turn and tell the user what runs. Leave connector, model, effort and mode out to run as you do; list_models gives the others.";
+
+/// `start_chat` with `agent`: a ready-made agent or a preset by its name.
+const START_AGENT_ABOUT: &str = "Start another chat on a task, working in the background: a whole chat of its own, with its own memory and tools, in your folders unless you pass others. Returns its id at once. When that chat's turn ends, fails, is stopped or waits for the user's approval, its report reaches you as a message starting \"[title]\": never wait or poll for it; go on with your work, or end your turn and tell the user what runs. Pass agent to start it as a ready-made agent or a preset, or leave agent, connector, model, effort and mode out to run as you do.";
+
+/// The tools, in a fixed order: the same bytes in every prefix (docs/MEMORY.md §6). `agents`:
+/// `start_chat` takes `agent` (a conversation that began with it, `AGENT_PARAM`).
+pub fn specs(agents: bool) -> Vec<ToolSpec> {
     let id = json!({ "type": "string", "description": "A chat's id." });
+    let mut start = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "title": { "type": "string", "description": "A few words naming the task, shown to the user." },
+            "task": { "type": "string", "description": "Everything the chat needs: it knows nothing of this chat but what you write here." },
+            "connector": { "type": "string", "description": "A connector's id, from list_models." },
+            "model": { "type": "string", "description": "A model's id on that connector." },
+            "effort": { "type": "string", "description": "A reasoning effort the model takes." },
+            "mode": { "type": "string", "enum": ["plan", "supervised", "edits", "auto", "full"], "description": "How freely it acts in its folders: never more freely than you (a freer mode runs as yours)." },
+            "folders": { "type": "array", "items": { "type": "string" }, "description": "Absolute paths it works in, the first its working directory." },
+            "context": { "type": "boolean", "description": "Also hand it this chat's key points, from its memory." }
+        },
+        "required": ["title", "task"]
+    });
+    if agents && let Some(props) = start.get_mut("properties").and_then(|p| p.as_object_mut()) {
+        // Owned: the schema keeps its words, once per call that lists the tools.
+        props.insert(
+            "agent".into(),
+            json!({ "type": "string", "description": "A ready-made agent to start it as: \"explorer\" finds and reads things fast, changing nothing; \"planner\" designs a plan or finds a cause, changing nothing; \"reviewer\" reviews with fresh eyes, on another provider when there is one; \"worker\" carries out a bounded piece of work. Or a preset's name. list_models gives what each runs on and the user's notes; what you pass beside it wins." }),
+        );
+    }
     // Allocated: the list, once per call that lists the tools.
     vec![
         ToolSpec {
             name: START.into(),
-            description: "Start another chat on a task, working in the background: a whole chat of its own, with its own memory and tools, in your folders unless you pass others. Returns its id at once. When that chat's turn ends, fails, is stopped or waits for the user's approval, its report reaches you as a message starting \"[title]\": never wait or poll for it; go on with your work, or end your turn and tell the user what runs. Leave connector, model, effort and mode out to run as you do; list_models gives the others.".into(),
-            schema: json!({
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "title": { "type": "string", "description": "A few words naming the task, shown to the user." },
-                    "task": { "type": "string", "description": "Everything the chat needs: it knows nothing of this chat but what you write here." },
-                    "connector": { "type": "string", "description": "A connector's id, from list_models." },
-                    "model": { "type": "string", "description": "A model's id on that connector." },
-                    "effort": { "type": "string", "description": "A reasoning effort the model takes." },
-                    "mode": { "type": "string", "enum": ["plan", "supervised", "edits", "auto", "full"], "description": "How freely it acts in its folders: never more freely than you (a freer mode runs as yours)." },
-                    "folders": { "type": "array", "items": { "type": "string" }, "description": "Absolute paths it works in, the first its working directory." },
-                    "context": { "type": "boolean", "description": "Also hand it this chat's key points, from its memory." }
-                },
-                "required": ["title", "task"]
-            }),
+            description: match agents {
+                true => START_AGENT_ABOUT,
+                false => START_ABOUT,
+            }
+            .into(),
+            schema: start,
         },
         ToolSpec {
             name: MESSAGE.into(),
@@ -117,6 +137,11 @@ pub fn no_chat(id: &str) -> String {
     format!("No chat {id}: list_chats gives the ids.")
 }
 
+pub fn a_room(id: &str) -> String {
+    // Allocated: the answer, once per call.
+    format!("Chat {id} is a room: its members post in it with room_post.")
+}
+
 pub const NOT_SELF: &str = "That is this chat's own id: write in your reply instead.";
 pub const NEEDS: &str = "start_chat takes a title and a task.";
 pub const NEEDS_ID: &str = "This tool takes a chat's id, from list_chats.";
@@ -128,6 +153,11 @@ pub const NO_CONNECTOR: &str = "No connector can run a chat: the user adds one i
 pub fn unknown_connector(connector: &str) -> String {
     // Allocated: the answer, once per call.
     format!("No connector {connector}: list_models gives the connectors.")
+}
+
+pub fn unknown_agent(agent: &str) -> String {
+    // Allocated: the answer, once per call.
+    format!("No agent {agent}: list_models gives the agents and the presets.")
 }
 
 pub fn unknown_model(connector: &str, model: &str) -> String {

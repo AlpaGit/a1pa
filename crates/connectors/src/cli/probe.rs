@@ -1,5 +1,6 @@
 //! A short exchange with a CLI over JSON lines on stdio (Codex's app server, Claude Code's
-//! control protocol), to read state without a model call.
+//! control protocol): to read state without a model call, or for one short turn of its own (an
+//! image a ChatGPT account makes, `codex_image`).
 //!
 //! It runs in a scratch directory of its own, so no project's settings around the app's own
 //! folder reach it, unless it is to read a folder's (`start_in`). Once answered, its input is closed and it ends on its own: a CLI killed
@@ -15,7 +16,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
-use super::Scratch;
+use super::{Scratch, ScratchFor};
 use crate::platform;
 
 /// How long a CLI whose input closed may take to end.
@@ -54,10 +55,10 @@ impl Probe {
         let (scratch, dir) = match cwd {
             Some(dir) => (None, dir.to_path_buf()),
             None => {
-                let s = Scratch::new("probe")
+                let s = Scratch::new(ScratchFor::Probe)
                     .await
                     .map_err(|e| format!("Could not prepare {name}: {e}"))?;
-                let dir = s.path.clone();
+                let dir = s.path().to_path_buf();
                 (Some(s), dir)
             }
         };
@@ -120,7 +121,8 @@ impl Probe {
             .is_err()
         {
             tracing::debug!("a CLI did not end once its input closed: killed");
-            platform::kill(&mut self.child).await;
+            // A look leaves nothing behind it (AGENTS.md §8): all it started ends with it.
+            platform::stop(&mut self.child).await;
         }
     }
 }

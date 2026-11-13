@@ -12,12 +12,19 @@ crate::texts! {
     /// Changes refused or failed: no file changed by them.
     refused_one { fr: "1 modification non faite", en: "1 change not made" }
     refused_many { fr: "{n} modifications non faites", en: "{n} changes not made" }
+    /// Commands the user declined: they never ran.
+    not_run_one { fr: "1 commande non lancée", en: "1 command not run" }
+    not_run_many { fr: "{n} commandes non lancées", en: "{n} commands not run" }
     commands_one { fr: "1 commande", en: "1 command" }
     commands_many { fr: "{n} commandes", en: "{n} commands" }
     searches_one { fr: "1 recherche", en: "1 search" }
     searches_many { fr: "{n} recherches", en: "{n} searches" }
     web_one { fr: "1 recherche web", en: "1 web search" }
     web_many { fr: "{n} recherches web", en: "{n} web searches" }
+    images_one { fr: "1 image", en: "1 image" }
+    images_many { fr: "{n} images", en: "{n} images" }
+    unmade_one { fr: "1 image non faite", en: "1 image not made" }
+    unmade_many { fr: "{n} images non faites", en: "{n} images not made" }
     agents_one { fr: "1 sous-agent", en: "1 subagent" }
     agents_many { fr: "{n} sous-agents", en: "{n} subagents" }
     started_one { fr: "1 conversation lancée", en: "1 chat started" }
@@ -27,6 +34,7 @@ crate::texts! {
     posted_one { fr: "1 message dans le salon", en: "1 message in the room" }
     posted_many { fr: "{n} messages dans le salon", en: "{n} messages in the room" }
     memory_seen { fr: "mémoire consultée", en: "memory looked up" }
+    list_kept { fr: "liste de tâches tenue à jour", en: "task list kept" }
     memory_once { fr: "Mémoire consultée", en: "Memory looked up" }
     memory_steps { fr: "Mémoire consultée en {n} étapes", en: "Memory looked up in {n} steps" }
     others_one { fr: "1 autre outil", en: "1 other tool" }
@@ -41,7 +49,11 @@ crate::texts! {
     act_command { fr: "Commande", en: "Command" }
     act_search { fr: "Recherche", en: "Search" }
     act_web { fr: "Web", en: "Web" }
+    act_image { fr: "Image", en: "Image" }
+    /// Before the path of an image a call made, under the steps' line.
+    image_kept { fr: "Image : ", en: "Image: " }
     act_memory { fr: "Mémoire", en: "Memory" }
+    act_list { fr: "Liste de tâches", en: "Task list" }
     act_agent { fr: "Sous-agent", en: "Subagent" }
     act_started { fr: "Conversation lancée", en: "Chat started" }
     act_wrote { fr: "Message à une conversation", en: "Message to a chat" }
@@ -55,6 +67,9 @@ crate::texts! {
     act_answered { fr: "{act} (refus : tu as répondu par un message)", en: "{act} (declined: you answered with a message)" }
     act_failed { fr: "{act} (échec)", en: "{act} (failed)" }
     changes_more { fr: "… {n} lignes de plus", en: "… {n} more lines" }
+    /// The pages a web search read past those shown under its line.
+    sources_more_one { fr: "et 1 autre page", en: "and 1 more page" }
+    sources_more_many { fr: "et {n} autres pages", en: "and {n} more pages" }
     /// A turn cut when a1pa closed, resumed after its note (`resume`).
     resumed { fr: RESUMED_FR, en: RESUMED_EN }
     /// A turn cut when a1pa closed, left as it was (`resume::CUT`).
@@ -94,15 +109,19 @@ pub fn activity_line(a: &Activity, live: bool) -> String {
         count(a.files_read(), files_read_one, files_read_many),
         count(a.files_changed(), files_changed_one, files_changed_many),
         count(a.refused, refused_one, refused_many),
+        count(a.not_run, not_run_one, not_run_many),
         count(a.commands, commands_one, commands_many),
         count(a.searches, searches_one, searches_many),
         count(a.web, web_one, web_many),
+        count(a.images, images_one, images_many),
+        count(a.unmade, unmade_one, unmade_many),
         count(a.agents, agents_one, agents_many),
         count(a.started, started_one, started_many),
         count(a.wrote, wrote_one, wrote_many),
         count(a.posted, posted_one, posted_many),
         (a.memory > 0).then(|| memory_seen().to_string()),
         count(a.other, others_one, others_many),
+        (a.lists > 0).then(|| list_kept().to_string()),
         if live {
             count(a.running(), running_one, running_many)
         } else {
@@ -123,7 +142,9 @@ pub fn act_line(act: &Act) -> String {
         Act::Command(command) => (act_command(), command.clone()),
         Act::Search(pattern) => (act_search(), pattern.clone()),
         Act::Web(query) => (act_web(), query.clone()),
+        Act::Image(prompt) => (act_image(), prompt.clone()),
         Act::Memory => return act_memory().to_string(),
+        Act::List => return act_list().to_string(),
         Act::Agent(task) => (act_agent(), task.clone()),
         Act::Chat(super::Chats::Start, title) => (act_started(), title.clone()),
         // A message's first line: what it asks, without its whole length.

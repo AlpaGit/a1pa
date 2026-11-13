@@ -105,6 +105,10 @@ impl Composer {
         if current == self.draft_of {
             return;
         }
+        // The messages to go to were the conversation left's.
+        if self.goto.take().is_some() {
+            cx.notify();
+        }
         // An edit in progress waits aside with its conversation, and comes back with it, in
         // whichever pane shows it next (AGENTS.md §3: what was typed is never lost).
         if let (Some(left), Some((first, _))) = (self.draft_of.clone(), self.editing.take()) {

@@ -147,6 +147,11 @@ fn analytics_show_the_year_the_period_and_the_ranking() {
                 turns: s,
                 saved_micros: 2_850_000,
                 time: Times([1_500_000, 900_000, 300_000, 60_000, 400_000]),
+                reviews: alpaa_engine::tally::Reviews {
+                    started: 4,
+                    findings: 6,
+                    addressed: 5,
+                },
                 ..Analytics::default()
             };
             // What the cache saved, under the period's total and on the model's row.
@@ -164,6 +169,9 @@ fn analytics_show_the_year_the_period_and_the_ranking() {
                 if w == 120 {
                     assert!(has(&lines, &saved), "{lines:?}");
                     assert!(has(&lines, &on_row), "{lines:?}");
+                    // a1pa's reviews of the period, after the agents' time.
+                    let reviews = alpaa_engine::tally::said::reviews_title();
+                    assert!(has(&lines, reviews), "{lines:?}");
                 }
             }
             // The period's agents' time, and the highlighted conversation's part by part.

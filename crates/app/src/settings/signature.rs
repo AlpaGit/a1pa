@@ -1,9 +1,12 @@
-//! The signature color ("Accent color", the user's words): a decorative touch, red by default
+//! The signature color ("Accent color", the user's words): a decorative touch, pink by default
 //! (AGENTS.md §4). The settings show the presets and none as swatches, then a field for a color
 //! of one's own; each applies at once, fading in. The window's values come from the engine's
 //! presets and fitting (`alpaa_engine::palette::signature`), so the window and the terminal draw
 //! the same colors, and a choice made in a terminal shows here as well.
 
+use std::sync::Arc;
+
+use alpaa_engine::config::Config;
 use alpaa_engine::palette::{Preset, Rgba, Signature, signature};
 use alpaa_ui::theme::SignatureColors;
 use alpaa_ui::{ActiveTheme, Swatch, TextArea, TextAreaEvent, TextSize, radius, size, space};
@@ -129,9 +132,10 @@ fn show_own(field: &Entity<TextArea>, model: &Entity<Model>, cx: &mut App) {
 }
 
 impl Settings {
-    pub(super) fn render_signature(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme().clone();
-        let chosen = match self.model.read(cx).engine.config().signature() {
+    pub(super) fn render_signature(&self, config: &Config, cx: &mut Context<Self>) -> Div {
+        // A share of the theme (a count), read while `cx` is lent to the listeners.
+        let theme = Arc::clone(cx.theme());
+        let chosen = match config.signature() {
             // What a newer version wrote is drawn as the default: shown as it.
             Signature::Other(_) => Signature::default(),
             other => other,
@@ -142,6 +146,7 @@ impl Settings {
             .map(Signature::Preset)
             .chain([Signature::Off]);
         let swatches = choices.map(|choice| {
+            // Shares of the model and the field (counts): each swatch's handler owns its own.
             let model = self.model.clone();
             let field = self.own.clone();
             Swatch::new(
@@ -161,36 +166,41 @@ impl Settings {
                 set_signature(choice.clone(), &model, cx);
             })
         });
-        Self::section(signature::names::title(), cx).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(space::S1)
-                .children(swatches)
-                .child(
-                    // A color of one's own, as it is drawn (fitted to the theme) beside it.
-                    div()
-                        .ml(space::S2)
-                        .w(size::COLOR_FIELD)
-                        .h(size::CONTROL_SM)
-                        .flex()
-                        .items_center()
-                        .gap(space::S2)
-                        .px(space::S2)
-                        .rounded(radius::SM)
-                        .bg(theme.bg_surface)
-                        .when(own, |d| {
-                            d.child(
-                                div()
-                                    .size(size::DOT)
-                                    .flex_none()
-                                    .rounded(radius::FULL)
-                                    .bg(theme.signature),
-                            )
-                        })
-                        .child(div().flex_1().min_w_0().child(self.own.clone())),
-                ),
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::S1)
+            .children(swatches)
+            .child(
+                // A color of one's own, as it is drawn (fitted to the theme) beside it.
+                div()
+                    .ml(space::S2)
+                    .w(size::COLOR_FIELD)
+                    .h(size::CONTROL_SM)
+                    .flex()
+                    .items_center()
+                    .gap(space::S2)
+                    .px(space::S2)
+                    .rounded(radius::SM)
+                    // On the card's surface, the field on the page's background.
+                    .bg(theme.bg_app)
+                    .when(own, |d| {
+                        d.child(
+                            div()
+                                .size(size::DOT)
+                                .flex_none()
+                                .rounded(radius::FULL)
+                                .bg(theme.signature),
+                        )
+                    })
+                    .child(div().flex_1().min_w_0().child(self.own.clone())),
+            );
+        super::rows::block(
+            signature::names::title(),
+            Some(crate::strings::signature_hint()),
+            row,
+            cx,
         )
     }
 }

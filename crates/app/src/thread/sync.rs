@@ -91,6 +91,8 @@ impl ThreadView {
             self.forget_cards();
             self.step_changes.borrow_mut().clear();
             self.step_lines.borrow_mut().clear();
+            // The commands its replies offer: its own templates, its own CLI.
+            self.sync_commands(cx);
         }
         let model = self.model.clone();
         let was_live = self.shows_live;

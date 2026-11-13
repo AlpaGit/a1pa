@@ -2,7 +2,8 @@
 
 > Ce document découpe la v1 en **lots** livrables, chacun avec ses critères d'acceptation.
 > Les règles et les specs font foi : `AGENTS.md`, `docs/MEMORY.md`, `docs/STORAGE.md`,
-> `docs/CONNECTORS.md`. Ce cahier ne les répète pas, il dit **quoi livrer, dans quel ordre, et comment
+> `docs/CONNECTORS.md`, `docs/INTERFACE.md`, `docs/GIT.md`, `docs/MOBILE.md` ; le pourquoi de chaque choix est dans
+> `docs/DECISIONS.md`. Ce cahier ne les répète pas, il dit **quoi livrer, dans quel ordre, et comment
 > on sait que c'est fini**.
 
 ---

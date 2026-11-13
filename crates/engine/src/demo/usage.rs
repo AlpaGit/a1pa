@@ -132,6 +132,8 @@ pub(super) fn usage(engine: &Engine) {
         })
         .collect();
     let mut dice = Dice(0x2545_f491_4f6c_dd1d);
+    // Apart from the calls' draws, so that they stay the same.
+    let mut reviewed = Dice(0x6a09_e667_f3bc_c909);
     let tally = &engine.inner.tally;
     for back in (0..330).rev() {
         let day = today - back;
@@ -151,6 +153,20 @@ pub(super) fn usage(engine: &Engine) {
         if back >= 24 {
             worked::earlier(engine, day, busy, &mut worked);
         }
+        // a1pa's reviews of the agents' work that day: a few, most findings taken up.
+        let started = (busy * 4.0 * (0.5 + reviewed.next())) as u64;
+        if started > 0 {
+            let findings = (started as f64 * 1.6 * reviewed.next()) as u64;
+            let addressed = (findings as f64 * (0.6 + 0.4 * reviewed.next())) as u64;
+            tally.add_reviews_on(
+                day,
+                tally::Reviews {
+                    started,
+                    findings,
+                    addressed,
+                },
+            );
+        }
         for _ in 0..calls {
             let conv = &ids[(dice.next() * ids.len() as f64) as usize % ids.len()];
             let (connector, model) = match dice.next() {
@@ -164,6 +180,8 @@ pub(super) fn usage(engine: &Engine) {
                 cache_read: scale(900_000.0, dice.next()),
                 cache_write: scale(40_000.0, dice.next()),
                 output: scale(14_000.0, dice.next()),
+                web_searches: 0,
+                cache_write_long: 0,
             };
             spend(engine, day, today, conv, connector, model, Purpose::Turn, u);
             // The memory's summaries, on a cheaper model, now and then.
@@ -173,6 +191,8 @@ pub(super) fn usage(engine: &Engine) {
                     cache_read: scale(60_000.0, dice.next()),
                     cache_write: scale(6_000.0, dice.next()),
                     output: scale(1_500.0, dice.next()),
+                    web_searches: 0,
+                    cache_write_long: 0,
                 };
                 spend(
                     engine,

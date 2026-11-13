@@ -174,9 +174,21 @@ impl<P: Port> App<P> {
             Cmd::Wake => self.wake_command(words),
             Cmd::Schedule => self.schedule_command(words),
             Cmd::Issue => self.issue_command(words),
+            Cmd::Copy => match alpaa_engine::copies::said::from_words(words) {
+                Some(from) => self.work_in_copy(from),
+                None => {
+                    if let Some(id) = self.current.clone() {
+                        // Owned: the status line's words.
+                        self.copy_line =
+                            Some((id, alpaa_engine::copies::said::which().to_string()));
+                    }
+                }
+            },
             Cmd::Help => self.run(Action::Help),
             Cmd::Phone => self.open_phone(),
             Cmd::Import => self.open_import(),
+            // Without words, the settings' sections, as the window opens its page.
+            Cmd::Settings if words.is_empty() => self.open_settings(),
             // The palette holds the choices for these here: opened on the command's own words.
             Cmd::Snooze | Cmd::Settings | Cmd::Theme | Cmd::Lang | Cmd::Folder => {
                 let mut p = Palette::new();
@@ -239,6 +251,8 @@ impl<P: Port> App<P> {
         };
         // Allocated: the words travel to the engine.
         self.port.goal(&id, words.to_string());
+        // Its goal set or resumed from here: its turns may call the user back.
+        self.sent_from_here(&id);
         if let Some(goal) = before.filter(|g| g.state != GoalState::Done && (cleared || replaced)) {
             let said = if cleared {
                 said::goal_cleared()
@@ -318,8 +332,12 @@ impl<P: Port> App<P> {
         self.port.rename(&id, title.to_string());
     }
 
-    /// The last reply shown, quoted at the start of the field.
-    fn quote_reply(&mut self) {
+    /// The conversation's last reply, quoted at the start of the field.
+    pub(super) fn quote_reply(&mut self) {
+        // Under a window, the conversation's last reply is past it: quoted once the end is back.
+        if self.after_the_end(super::window::AfterEnd::Quote) {
+            return;
+        }
         let Some(id) = self.current.clone() else {
             return;
         };

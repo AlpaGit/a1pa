@@ -1,11 +1,13 @@
 // The list's sections, the same as the window's and the terminal's (`crates/engine/src/sections.rs`),
-// rule for rule. The rooms at hand come right after the pinned, in their own section. By project (the default): Pinned; Projects, one entry per project holding its
-// active conversations (the pinned projects first, and kept, quieter, when nothing in them is
-// active); Conversations, those with no folder; then Snoozed and Settled, folded. Without any
-// project, the pinned, then the others by recency (where the list puts its date groups), then
-// Snoozed and Settled. Flat: Pinned, Active, Working (folded), Snoozed, Settled. An empty section
-// does not show. A snoozed conversation stays hidden until its time unless it waits for the user;
-// a settled one was settled by hand or has been inactive for the settings' days.
+// rule for rule. By project (the default): Pinned; Rooms; Projects, one entry per project holding
+// its active conversations (the pinned projects first, and kept, quieter, when nothing in them is
+// active), its latest `SHOWN`, then only those still to see and the one shown, "Show more" for the
+// others, those sharing a working copy under the copy's line; Conversations, those with no
+// folder; then Snoozed and Settled, folded. Without any project, the pinned, then the others by
+// recency (where the list puts its date groups), then Snoozed and Settled. By status: Needs you,
+// Failed, To review, Working, Done (the pinned first in each), Rooms, Snoozed, Settled. An empty
+// section does not show. A snoozed conversation stays hidden until its time unless it waits for
+// the user; a settled one was settled by hand or has been inactive for the settings' days.
 (function (root, make) {
   if (typeof module === "object" && module.exports) module.exports = make();
   else root.A1paSections = make();
@@ -13,7 +15,23 @@
   "use strict";
 
   const DAY = 86400000;
-  const FOLDED_AT_FIRST = new Set(["Working", "Snoozed", "Settled"]);
+  const FOLDED_AT_FIRST = new Set(["Snoozed", "Settled"]);
+  /** The conversations a project shows before "Show more" (`sections::SHOWN`). */
+  const SHOWN = 7;
+  /** The most pressing of what a conversation brings, the most pressing first (`Urgent`). */
+  const URGENT = ["Waiting", "Failed", "Working", "Unseen"];
+
+  /** Whether it is still to see: at work, waiting for the user, a turn not seen yet. */
+  const pending = (p) => !!(p.working || p.waiting || p.failedUnseen || p.doneUnseen);
+
+  /** What one conversation brings to its project's corner (`Urgent::of`). */
+  function urgentOf(p) {
+    if (p.waiting) return "Waiting";
+    if (p.failedUnseen) return "Failed";
+    if (p.working) return "Working";
+    if (p.doneUnseen) return "Unseen";
+    return null;
+  }
 
   /** Whether a family last active at `updated` is put away at `now` (`pins::put_away`). */
   function putAway(updated, pinned, days, now) {
@@ -38,10 +56,12 @@
   }
 
   /**
-   * The rows for `families` (each `{ project, pinned, updated, working, waiting, snoozed, settled, room }`):
-   * `{ section, count, open }`, `{ project, count, open, waiting }`, or `{ family: k }` (its index).
-   * `choices`: `section(name)` (open or closed, else undefined), `project(key)` (open), `pinned`
-   * (`[[key, at]]`, the projects pinned).
+   * The rows for `families` (each `{ project, pinned, updated, working, waiting, snoozed, settled,
+   * room, failedUnseen, doneUnseen, copy, shown }`): `{ section, count, open }`, `{ project,
+   * count, open, waiting, urgent }`, `{ copy, count }`, `{ family: k }` (its index), `{ inCopy: k }`
+   * (under a copy's line), `{ more, hidden, open }`. `choices`: `section(name)` (open or closed,
+   * else undefined), `project(key)` (open), `pinned` (`[[key, at]]`, the projects pinned),
+   * `more(key)` (its "Show more" open). "flat" is read as "status", which took its place.
    */
   function rows(families, grouping, days, now, choices) {
     const by = { snoozed: [], settled: [], pinned: [], working: [], active: [], rooms: [] };
@@ -53,6 +73,7 @@
     by.pinned.sort((a, b) => (families[b].pinned || 0) - (families[a].pinned || 0));
     by.snoozed.sort((a, b) => families[a].snoozed - families[b].snoozed);
     recent(by.settled);
+    recent(by.rooms);
     const open = (s) => {
       const chosen = choices.section(s);
       return chosen === undefined ? !FOLDED_AT_FIRST.has(s) : chosen;
@@ -64,12 +85,26 @@
       if (heading) out.push({ section: s, count: ks.length, open: o });
       if (o || !heading) for (const k of ks) out.push({ family: k });
     };
-    section("Pinned", by.pinned, true);
-    section("Rooms", recent(by.rooms), true);
-    if (grouping === "flat") {
-      section("Active", recent(by.active), true);
-      section("Working", recent(by.working), true);
+    if (grouping === "status" || grouping === "flat") {
+      const all = recent(by.pinned.concat(by.working, by.active));
+      // Stable: the pinned first, each kept in its order by activity.
+      all.sort((a, b) => (families[b].pinned ? 1 : 0) - (families[a].pinned ? 1 : 0));
+      const status = [[], [], [], [], []];
+      for (const k of all) {
+        const p = families[k];
+        // The row's own mark decides (`Urgent::of`): at work before a finish unseen.
+        const at = { Waiting: 0, Failed: 1, Unseen: 2, Working: 3 }[urgentOf(p)];
+        status[at === undefined ? 4 : at].push(k);
+      }
+      section("Yours", status[0], true);
+      section("Failed", status[1], true);
+      section("Review", status[2], true);
+      section("Working", status[3], true);
+      section("Done", status[4], true);
+      section("Rooms", by.rooms, true);
     } else {
+      section("Pinned", by.pinned, true);
+      section("Rooms", by.rooms, true);
       const rest = recent(by.active.concat(by.working));
       const inProjects = rest.filter((k) => families[k].project);
       const loose = rest.filter((k) => !families[k].project);
@@ -104,10 +139,36 @@
     if (!open) return;
     for (const g of groups) {
       const shown = choices.project(g.key);
-      out.push({ project: g.key, count: g.members.length, open: shown, waiting: g.members.filter((k) => families[k].waiting).length });
-      if (shown) for (const k of g.members) out.push({ family: k });
+      const urgents = g.members.map((k) => urgentOf(families[k])).filter(Boolean);
+      const urgent = urgents.length ? URGENT.find((u) => urgents.includes(u)) : null;
+      out.push({ project: g.key, count: g.members.length, open: shown, urgent });
+      if (shown) projectRows(out, families, g.key, g.members, !!(choices.more && choices.more(g.key)));
     }
-    for (const [key] of idle) out.push({ project: key, count: 0, open: choices.project(key), waiting: 0 });
+    for (const [key] of idle) out.push({ project: key, count: 0, open: choices.project(key), urgent: null });
+  }
+
+  /** An open project's rows (`sections::project_rows`). */
+  function projectRows(out, families, key, members, more) {
+    const behind = (i, k) => i >= SHOWN && !pending(families[k]) && !families[k].shown;
+    const hidden = members.filter((k, i) => behind(i, k)).length;
+    const seen = (i, k) => more || !behind(i, k);
+    const shared = (copy) => members.filter((k) => families[k].copy === copy).length > 1;
+    const drawn = [];
+    const after = [];
+    members.forEach((k, i) => {
+      const copy = families[k].copy && shared(families[k].copy) ? families[k].copy : null;
+      if (copy && drawn.includes(copy)) return;
+      if (copy) {
+        drawn.push(copy);
+        const under = members.filter((m, j) => families[m].copy === copy && seen(j, m));
+        if (!under.length) return;
+        out.push({ copy, count: under.length });
+        for (const m of under) out.push({ inCopy: m });
+      } else if (more && behind(i, k)) after.push(k);
+      else if (seen(i, k)) out.push({ family: k });
+    });
+    if (hidden > 0) out.push({ more: key, hidden, open: more });
+    for (const k of after) out.push({ family: k });
   }
 
   /** When a snooze of `preset` taken at `now` (a Date) ends, in ms: an hour later; the next 18:00,
@@ -136,17 +197,10 @@
     return parts.length ? parts[parts.length - 1] : key;
   }
 
-  /** Whether project `key`'s row holds a family, by project: one of its active or working ones
-   * (a pinned, snoozed or settled one shows in its own section), for a folded project's mark. */
-  function heldBy(p, key, days, now) {
-    const at = place(p, days, now);
-    return p.project === key && (at === "working" || at === "active");
-  }
-
   /** The project of a first folder: found by the PC, or (until it is) the folder itself. */
   function projectOf(projects, folder) {
     return (projects && projects.keys && projects.keys[folder]) || folder;
   }
 
-  return { rows, settled, heldBy, snoozeUntil, projectName, projectOf, SNOOZES: ["Hour", "Evening", "Morning", "Monday"] };
+  return { rows, settled, snoozeUntil, projectName, projectOf, SHOWN, SNOOZES: ["Hour", "Evening", "Morning", "Monday"] };
 });

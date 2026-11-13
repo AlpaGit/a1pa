@@ -143,14 +143,20 @@ pub fn run(modern: bool) -> i32 {
                         {"id": "default", "name": "Default"}, {"id": "yolo", "name": "YOLO"}]}}),
                 );
             }
-            // Its sign-in: the address for a person, then the answer.
+            // Its sign-in: the address for a person, then the answer once the user signed in,
+            // which they do on the page the address opened (the test marks it opened, in the
+            // file its environment names): never before, however late the address is read.
             "authenticate" => {
                 eprintln!(
                     "Open the following link to authenticate: https://sign.in/{}.",
                     p["methodId"].as_str().unwrap_or_default()
                 );
-                // The user signs in meanwhile: a moment, as a browser takes.
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                let opened =
+                    std::path::PathBuf::from(std::env::var_os("FAKE_ACP_AUTH").unwrap_or_default());
+                let start = std::time::Instant::now();
+                while !opened.exists() && start.elapsed() < std::time::Duration::from_secs(20) {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
                 result(&id, json!({}));
             }
             "session/resume" => result(&id, json!({"configOptions": options("m1", &profile)})),
@@ -212,7 +218,7 @@ pub fn run(modern: bool) -> i32 {
                     result(&id, json!({"stopReason": "cancelled"}));
                     continue;
                 }
-                if last.ends_with("tools") {
+                if last.ends_with("tools") || last.ends_with("tools by message") {
                     say(&session, "Let me look.");
                     update(
                         &session,
@@ -232,6 +238,21 @@ pub fn run(modern: bool) -> i32 {
                         .find(|m| m["id"] == 100)
                         .unwrap_or_default();
                     let picked = answer["result"]["outcome"]["optionId"].as_str() == Some("yes");
+                    // Declined by the user's message: the client cancels the prompt, which ends
+                    // `cancelled`, as an agent ends a cancelled one.
+                    if !picked && last.ends_with("by message") {
+                        update(
+                            &session,
+                            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "failed"}),
+                        );
+                        while let Some(m) = next(&mut lines) {
+                            if m["method"] == "session/cancel" {
+                                break;
+                            }
+                        }
+                        result(&id, json!({"stopReason": "cancelled"}));
+                        continue;
+                    }
                     let status = if picked { "completed" } else { "failed" };
                     update(
                         &session,

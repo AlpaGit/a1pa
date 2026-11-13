@@ -4,29 +4,48 @@
 //! opens, no terminal question is asked; git's own credential helper may show its window.
 
 mod act;
+mod aside;
+mod both;
 mod conflicts;
 mod diff;
+mod grep;
+mod heavy;
 mod input;
 mod live;
 mod parse;
 mod run;
 mod runner;
 mod snapshot;
+mod sync;
+mod uncommit;
+mod unsync;
+mod unusual;
+pub mod worktree;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use act::{act, act_live};
+pub use aside::{
+    Aside, Mark, TRASH, aside_at, keep_aside, left_aside, mark_aside, move_new, return_to,
+    trash_dir,
+};
+pub use both::keep_both;
 pub use conflicts::{
     Block, ConflictFile, Conflicts, Skip, Written, blocks, conflicts, has_markers, resolved,
     write_resolved,
 };
-pub use diff::{Diff, DiffLine, DiffMark, DiffRow, diff_against, file_diff};
+pub use diff::{Diff, DiffLine, DiffMark, DiffRow, diff_against, file_diff, first_changed_line};
+pub use grep::files_holding;
+pub use heavy::{Heavies, Heavy, HeavyKind, KIND_MIN, LARGE, expected, files_in, heavy};
 pub use input::{CommitInput, PrInput, commit_input, pr_input};
 pub use live::{Live, Phase, Progress};
 use run::git;
-pub use run::{GitError, set_env, set_program};
+pub use run::{GitError, HookSaid, add_deep_root, set_env, set_program};
 pub use snapshot::{Snapshot, snapshot};
+pub use sync::{COMMIT_HOOKS, Held, KEPT, Synced, kept_ref, refusing_hook, sync};
+pub use unsync::{take_back, unsync};
+pub use unusual::{BYTES, Carried, FILES, Unusual, unusual};
 
 /// Local commands answer fast; network ones get room for a slow remote; a commit runs the
 /// user's hooks, which may take long (tests, linters).
@@ -100,16 +119,26 @@ pub enum Operation {
 pub struct Status {
     pub root: PathBuf,
     pub head: Head,
+    /// The commit HEAD is on, whole (None: no commit yet): a commit made since the last look
+    /// moves it (`sync`). Boxed: the status travels in every look's event, kept small.
+    pub oid: Option<Box<str>>,
     pub upstream: Option<String>,
     /// Commits to push, and to pull (as of the last fetch).
     pub ahead: u32,
     pub behind: u32,
-    pub changes: Vec<Change>,
-    pub branches: Vec<Branch>,
+    /// Boxed slices (the lists never grow once read): the status travels in every look's
+    /// event, kept small.
+    pub changes: Box<[Change]>,
+    pub branches: Box<[Branch]>,
     /// Whether any remote is configured.
     pub remote: bool,
     /// A merge, rebase… waiting to be finished or abandoned.
     pub operation: Option<Operation>,
+    /// For a working copy made for one conversation (`worktree`), the commits its branch has
+    /// that its repository's branch has not, to integrate: told by whoever knows it is such a
+    /// copy (git does not), 0 otherwise. A count alone: the status keeps its size (the engine's
+    /// events carry statuses).
+    pub integrable: u32,
 }
 
 impl Status {
@@ -138,6 +167,11 @@ impl Status {
             return changes.then_some(Next::Commit);
         }
         let branch = matches!(self.head, Head::Branch(_));
+        // A copy's work done and committed: it goes into its repository's branch (with changes,
+        // the commit comes first).
+        if !changes && branch && self.integrates() {
+            return Some(Next::Integrate);
+        }
         if changes {
             let tracked = branch && self.remote && self.upstream.is_some();
             return Some(if tracked && self.behind == 0 {
@@ -159,6 +193,11 @@ impl Status {
         }
     }
 
+    /// Whether a copy's branch has commits its repository's branch has not.
+    fn integrates(&self) -> bool {
+        self.integrable > 0
+    }
+
     /// Every action that makes sense now, the main one included, in a stable order.
     pub fn actions(&self) -> Vec<Next> {
         let changes = !self.changes.is_empty() && self.conflicts() == 0;
@@ -173,6 +212,13 @@ impl Status {
                 synced && self.upstream.is_some() && self.ahead > 0 && self.behind == 0,
             ),
             (Next::Publish, synced && self.upstream.is_none()),
+            (
+                Next::Integrate,
+                self.changes.is_empty()
+                    && self.operation.is_none()
+                    && matches!(self.head, Head::Branch(_))
+                    && self.integrates(),
+            ),
         ]
         .into_iter()
         .filter(|(_, ok)| *ok)
@@ -191,6 +237,8 @@ pub enum Next {
     /// The branch's first push: it creates the branch on the remote and follows it.
     Publish,
     Pull,
+    /// A working copy's branch merged into its repository's branch ([`Status::integrable`]).
+    Integrate,
 }
 
 impl Next {
@@ -201,6 +249,7 @@ impl Next {
             Next::CommitPush => Op::CommitPush(message),
             Next::Push | Next::Publish => Op::Push,
             Next::Pull => Op::Pull,
+            Next::Integrate => Op::Integrate,
         }
     }
 
@@ -249,21 +298,85 @@ pub enum Op {
         back: Head,
     },
     Init,
+    /// The working copy's branch merged into the branch of its repository's main folder, from
+    /// there; on conflicts the merge is taken back and git's words say where.
+    Integrate,
     /// Gives up the merge, rebase… left halfway.
     Abort,
+    /// Takes the last commit back if it is still this one (`unusual`): off the branch while no
+    /// remote has it (its files stay, no longer added), else undone by a commit of its own.
+    Uncommit(String),
+    /// The Undo of `Uncommit`: this commit back where it was; the working tree's files are kept.
+    Recommit(String),
+    /// An entry git does not follow (`heavy`, its path from the repository's root) put aside at
+    /// once into the git folder (`TRASH`), under `stamp`; and its Undo.
+    SetAside {
+        path: String,
+        stamp: u64,
+    },
+    BringBack {
+        path: String,
+        stamp: u64,
+    },
     /// Puts the repository back as it was kept (`snapshot`): the conflicts a model resolved,
     /// and the operation it went on with, taken back. Shared: the notice's Undo and the outcome
     /// that offers it hold the same state, across threads.
     Restore(std::sync::Arc<Snapshot>),
+    /// Takes back what a sync did (`sync::unsync`): while nothing was pushed, the branch back
+    /// where it was kept; once pushed, a commit that brings the remote's files back, pushed.
+    /// Shared: the notice's Undo and the outcome that offers it hold the same, across threads.
+    Unsync(std::sync::Arc<Synced>),
+    /// The branch pushed over the remote's branch, which the user rewrote (an amend, a rebase):
+    /// only on their gesture, and only while the remote's branch is still at this commit
+    /// (`--force-with-lease`).
+    PushOver(String),
 }
 
 impl Op {
     pub fn is_network(&self) -> bool {
         matches!(
             self,
-            Op::Fetch | Op::Refresh | Op::Pull | Op::Push | Op::CommitPush(_)
+            Op::Fetch
+                | Op::Refresh
+                | Op::Pull
+                | Op::Push
+                | Op::CommitPush(_)
+                | Op::Unsync(_)
+                | Op::PushOver(_)
         )
     }
+}
+
+/// The commit HEAD is on in `folder`'s repository (None: none, or unread).
+pub async fn head_of(folder: &Path) -> Option<String> {
+    snapshot::head_commit(folder).await
+}
+
+/// The commit `name` (a reference, a commit) names in `folder`'s repository (None: none).
+pub async fn commit_of(folder: &Path, name: &str) -> Option<String> {
+    // Allocated: the name peeled to its commit, once.
+    let peeled = format!("{name}^{{commit}}");
+    git(
+        folder,
+        &["rev-parse", "--verify", "--quiet", &peeled],
+        LOCAL,
+    )
+    .await
+    .ok()
+    // Owned: the commit's id outlives git's output.
+    .map(|c| c.trim().to_string())
+}
+
+/// Whether commit `old` is in the past of commit `new` (or is it), in `folder`'s repository.
+pub async fn is_ancestor(folder: &Path, old: &str, new: &str) -> bool {
+    git(folder, &["merge-base", "--is-ancestor", old, new], LOCAL)
+        .await
+        .is_ok()
+}
+
+/// The top of the repository `folder` is in; None: in none.
+pub async fn top_of(folder: &Path) -> Option<PathBuf> {
+    find(folder).await.ok().map(|r| r.root)
 }
 
 /// Looks at a folder: its repository's state, or what it is instead.
@@ -375,13 +488,15 @@ pub(crate) async fn status(repo: &Repo) -> Result<Status, GitError> {
         // Owned: the status outlives the repository it was read from.
         root: root.to_path_buf(),
         head: p.head.unwrap_or(Head::Unborn(String::new())),
+        oid: p.oid,
         upstream: p.upstream,
         ahead: p.ahead,
         behind: p.behind,
-        changes: p.changes,
-        branches: parse::branches(&refs.unwrap_or_default(), &remotes),
+        changes: p.changes.into_boxed_slice(),
+        branches: parse::branches(&refs.unwrap_or_default(), &remotes).into_boxed_slice(),
         remote: !remotes.is_empty(),
         operation: operation(&repo.git_dir),
+        integrable: 0,
     })
 }
 
@@ -436,11 +551,17 @@ mod tests_conflicts;
 #[cfg(test)]
 mod tests_diff;
 #[cfg(test)]
+mod tests_heavy;
+#[cfg(test)]
 mod tests_live;
 #[cfg(test)]
 mod tests_push;
 #[cfg(test)]
+mod tests_sync;
+#[cfg(test)]
 mod tests_undo;
+#[cfg(test)]
+mod tests_worktree;
 
 /// Where `root`'s branch is pushed (its remote's address: the branch's own remote, else
 /// `origin`), and the branch checked out (empty on a detached HEAD, its remote `origin`); None:

@@ -12,11 +12,17 @@
 /// The file, in the settings' folder.
 pub const FILE: &str = "keys.toml";
 
+/// `text` as the file `path`, written beside it then moved in place: a crash or a full disk
+/// never leaves half of the user's lines, and a reading never meets half a file.
+pub fn save(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    crate::saver::write_atomic(path, text.as_bytes())
+}
+
 /// One entry of the file.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Rule {
     /// The action, by its name (`NewConversation`, or `markdown::CopySelection` for one of a
-    /// component's).
+    /// component's; a1pa's own written `a1pa::NewConversation` reads without its namespace).
     pub action: String,
     /// Its keys from now on, as GPUI writes them (`secondary-shift-n`, `alt-g alt-p`); none: the
     /// action has no key any more.
@@ -122,9 +128,12 @@ fn rule(line: &str, number: usize) -> Result<Rule, Misread> {
         };
         keys.push(keystrokes(&key).ok_or(Misread::Key(key))?);
     }
+    // A1pa's own actions are named without their namespace: written with it, the same action.
+    let action = action.trim();
+    let action = action.strip_prefix("a1pa::").unwrap_or(action);
     Ok(Rule {
         // Owned: the action's name, outliving the parsed line.
-        action: action.trim().to_string(),
+        action: action.to_string(),
         keys,
         line: number,
     })
@@ -182,40 +191,201 @@ fn keystroke(written: &str) -> Option<String> {
     Some(out)
 }
 
-/// `f1` to `f35`.
-fn function_key(key: &str) -> bool {
+/// Whether `key` (as GPUI names it) is a function key, `f1` to `f35`: it types nothing, alone it
+/// is a shortcut.
+pub fn function_key(key: &str) -> bool {
     key.strip_prefix('f')
+        // Its number as GPUI writes it: digits alone, no leading zero (`f01` is no key).
+        .filter(|n| !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|n| n.parse::<u8>().ok())
         .is_some_and(|n| (1..=35).contains(&n))
 }
 
+/// A line of the file as first written.
+pub enum Line<'a> {
+    /// The title of the actions below it, in the interface's language.
+    Title(&'a str),
+    /// An action: its name, its keys as the app binds them (none for one without), and what it
+    /// does where the interface names it.
+    Action(&'a str, &'a [String], Option<&'a str>),
+}
+
 /// The file as first written: `header` (a few words on its use, in the interface's language,
-/// each line a comment), then every action, each line commented out: its name, its keys as the
-/// app binds them (none for one without), and what it does where the interface names it.
-pub fn template(header: &str, actions: &[(&str, &[String], Option<&str>)]) -> String {
+/// each line a comment), then every action, each line commented out, under the titles of their
+/// topics.
+pub fn template(header: &str, lines: &[Line]) -> String {
     use std::fmt::Write;
     // Owned: the file's text, written once.
     let mut out = String::from(header);
-    out.push('\n');
-    for (name, keys, label) in actions {
-        // Quoted as TOML quotes strings: a key like `"` or `\` stays one line that reads.
-        // Owned: the keys as a TOML array, once per action.
-        let keys = toml::Value::Array(keys.iter().cloned().map(toml::Value::String).collect());
-        // A component's action (`markdown::CopySelection`) is quoted, as TOML wants.
-        let bare = name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-        // Owned: the quoted name, for the few actions that need it.
-        let name = match bare {
-            true => std::borrow::Cow::Borrowed(*name),
-            false => std::borrow::Cow::Owned(toml::Value::String((*name).to_string()).to_string()),
-        };
-        let _ = match label {
-            Some(label) => writeln!(out, "# {name} = {keys}  # {label}"),
-            None => writeln!(out, "# {name} = {keys}"),
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    for line in lines {
+        let _ = match line {
+            Line::Title(title) => writeln!(out, "\n# {title}"),
+            Line::Action(name, keys, label) => {
+                let entry = entry(name, keys);
+                match label {
+                    Some(label) => writeln!(out, "# {entry}  # {label}"),
+                    None => writeln!(out, "# {entry}"),
+                }
+            }
         };
     }
     out
+}
+
+/// An action and its keys as a line of the file: `NewConversation = ["secondary-n"]`.
+fn entry(name: &str, keys: &[String]) -> String {
+    // Quoted as TOML quotes strings: a key like `"` or `\` stays one line that reads.
+    // Owned: the keys as a TOML array, once per line written.
+    let keys = toml::Value::Array(keys.iter().cloned().map(toml::Value::String).collect());
+    // A component's action (`markdown::CopySelection`) is quoted, as TOML wants.
+    let bare = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    match bare {
+        true => format!("{name} = {keys}"),
+        // Owned: the quoted name, for the few actions that need it.
+        false => format!("{} = {keys}", toml::Value::String(name.to_string())),
+    }
+}
+
+/// `text` (the file as it stands, empty when there is none) with action `action`'s keys set to
+/// `keys` (empty: no key at all), or given back to a1pa (None: its lines taken out, `ours`
+/// being a1pa's keys for it). Everything else stays as written, line endings too: comments,
+/// blank lines, the other actions, a line that does not read. The action's line takes the place
+/// of its first line, else of its line commented out as the file is first written (`# ` and the
+/// entry, every action listed so), else goes at the end; later lines of the action, which would
+/// apply over it, are taken out. Given back, a line that holds the template's words after it
+/// becomes the template's line again, a1pa's keys commented out in its place: the action stays
+/// under its topic, and a later change finds it there (never an example of the file's head).
+pub fn set(text: &str, action: &str, keys: Option<&[String]>, ours: &[String]) -> String {
+    let names = |line: &str| names_action(line, action);
+    // The action's line commented out as the file is first written (`# NewConversation = ...`,
+    // the template's words after it or not); the head's examples are indented further.
+    let commented = |line: &str| {
+        line.trim()
+            .strip_prefix("# ")
+            .is_some_and(|rest| !rest.starts_with(char::is_whitespace) && names(rest))
+    };
+    // A line added at the end ends as the file's lines do.
+    let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    // Owned: the lines as they are written, ending included, a few hundred at most; and which
+    // are the action's, each line read once.
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let named: Vec<bool> = lines.iter().map(|l| names(l)).collect();
+    let at = named.iter().position(|n| *n).or_else(|| {
+        // Only while no line names the action: a commented one is the user's own note then. The
+        // last one: the file's head shows an action or two as examples, above their own lines.
+        lines.iter().rposition(|l| commented(l))
+    });
+    // Owned: the file's new text, once per change.
+    let mut out = String::with_capacity(text.len() + 64);
+    let new = |line: &str| {
+        let keys = keys?;
+        let ending = &line[line.trim_end_matches(['\r', '\n']).len()..];
+        // The words after it (the template's, or the user's own), kept.
+        let body = line.trim();
+        let body = body.strip_prefix('#').map_or(body, str::trim_start);
+        // Allocated: the line, once per change.
+        Some(match comment_of(body) {
+            Some(note) => format!("{}  # {note}{ending}", entry(action, keys)),
+            None => format!("{}{ending}", entry(action, keys)),
+        })
+    };
+    // Given back: a line with the template's words after it is the template's line again.
+    let first_written = |line: &str| {
+        let ending = &line[line.trim_end_matches(['\r', '\n']).len()..];
+        // Allocated: the line, once per change.
+        comment_of(line.trim()).map(|note| format!("# {}  # {note}{ending}", entry(action, ours)))
+    };
+    for (k, (line, named)) in lines.iter().zip(&named).enumerate() {
+        if Some(k) == at {
+            match new(line) {
+                Some(new) => out.push_str(&new),
+                // Given back: its line goes, or turns back into the template's; a commented one
+                // stays as it was.
+                None if *named => {
+                    if let Some(again) = first_written(line) {
+                        out.push_str(&again);
+                    }
+                }
+                None => out.push_str(line),
+            }
+        } else if !named {
+            out.push_str(line);
+        }
+    }
+    if at.is_none()
+        && let Some(keys) = keys
+    {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push_str(ending);
+        }
+        out.push_str(&entry(action, keys));
+        out.push_str(ending);
+    }
+    out
+}
+
+/// Whether `line` is action `action`'s entry, by its name alone, what comes before its `=` (a1pa's
+/// own written with their namespace too), whether its keys read or not: keys that do not read,
+/// or a value that is no TOML (`NewConversation = ctrl-shift-y`), still make that action's line,
+/// the one a change takes the place of.
+fn names_action(line: &str, action: &str) -> bool {
+    let line = line.trim_start_matches('\u{feff}').trim();
+    // A comment, a blank line or a section's title names none.
+    if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+        return false;
+    }
+    let Some(eq) = outside_quotes(line, '=') else {
+        return false;
+    };
+    let name = line[..eq].trim();
+    let bare = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    // A quoted name, as TOML reads it. Allocated: a probe line and the name, once per quoted
+    // name read.
+    let quoted = (!bare)
+        .then(|| format!("{name} = 0").parse::<toml::Table>().ok())
+        .flatten()
+        .filter(|t| t.len() == 1)
+        .and_then(|t| t.into_iter().next())
+        .map(|(name, _)| name);
+    let name = match &quoted {
+        Some(name) => name.trim(),
+        None if bare => name,
+        None => return false,
+    };
+    name.strip_prefix("a1pa::").unwrap_or(name) == action
+}
+
+/// Where `mark` first stands in an entry's line out of its quoted strings.
+fn outside_quotes(entry: &str, mark: char) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, c) in entry.char_indices() {
+        match quote {
+            Some('"') if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == mark => return Some(at),
+            None => {}
+        }
+    }
+    None
+}
+
+/// The words after an entry's comment mark (`# ...`, out of its quoted keys), trimmed; None
+/// without any.
+fn comment_of(entry: &str) -> Option<&str> {
+    let at = outside_quotes(entry, '#')?;
+    Some(entry[at + 1..].trim()).filter(|n| !n.is_empty())
 }
 
 #[cfg(test)]
@@ -263,7 +433,7 @@ mod tests {
         ] {
             assert_eq!(keystrokes(written).as_deref(), Some(read), "{written}");
         }
-        for wrong in ["", "f36", "ctrl-", "hyper-k", "ctrl-shift"] {
+        for wrong in ["", "f36", "f01", "ctrl-", "hyper-k", "ctrl-shift"] {
             assert_eq!(keystrokes(wrong), None, "{wrong}");
         }
         // The template reads as no entry at all: every line is commented out; uncommented, each
@@ -275,11 +445,94 @@ mod tests {
             ("OpenUsage", &[], Some("Usage")),
             ("markdown::CopySelection", &quote, None),
         ];
-        let t = template("# header", &actions);
+        let mut lines = vec![Line::Title("Conversations")];
+        lines.extend(actions.iter().map(|(n, k, l)| Line::Action(n, k, *l)));
+        // The file's head shows an example of an action, above its own line.
+        let head = "# header\n#   NewConversation = [\"ctrl-shift-y\"]";
+        let t = template(head, &lines);
+        let set_in = |text: &str, keys: Option<&[String]>| set(text, "NewConversation", keys, &new);
+        // Set where the template lists it, its words kept; then again in place; then given
+        // back, the line gone and the others as they were.
+        let one = set_in(&t, Some(&["ctrl-shift-y".to_string()]));
+        assert!(
+            one.contains("\nNewConversation = [\"ctrl-shift-y\"]  # Nouvelle conversation\n"),
+            "{one}"
+        );
+        assert_eq!(one.lines().count(), t.lines().count());
+        assert!(
+            one.contains("#   NewConversation = [\"ctrl-shift-y\"]"),
+            "the head's example stays"
+        );
+        let none = set_in(&one, Some(&[]));
+        assert!(none.contains("\nNewConversation = []  # Nouvelle conversation\n"));
+        assert_eq!(
+            read(&none).0[0].keys,
+            Vec::<String>::new(),
+            "no key at all reads back"
+        );
+        // Given back: the template's line again, a1pa's keys commented out; changed again, in
+        // the same place, the head's example as it was.
+        let back = set_in(&none, None);
+        assert_eq!(back, t);
+        let again = set_in(&back, Some(&["f4".to_string()]));
+        assert_eq!(again, one.replace("ctrl-shift-y\"]  #", "f4\"]  #"));
+        // A function key by its number as GPUI writes it.
+        assert!(function_key("f1") && function_key("f35"));
+        assert!(!function_key("f01") && !function_key("f+1") && !function_key("f36"));
+        // A line whose keys, or value, do not read is still the action's: the change takes its
+        // place.
+        assert_eq!(
+            set_in(
+                "NewConversation = ctrl-shift-y\n",
+                Some(&["f2".to_string()])
+            ),
+            "NewConversation = [\"f2\"]\n"
+        );
+        let fixed = set_in(
+            "NewConversation = [\"ctrl-shift-yy\"]\n",
+            Some(&["f2".to_string()]),
+        );
+        assert_eq!(fixed, "NewConversation = [\"f2\"]\n");
+        assert!(read(&fixed).1.is_empty());
+        // The user's own comment, after one space, stays; a line added to a CRLF file ends so.
+        assert_eq!(
+            set_in(
+                "NewConversation = [\"f1\"] # mine\n",
+                Some(&["f2".to_string()])
+            ),
+            "NewConversation = [\"f2\"]  # mine\n"
+        );
+        assert_eq!(
+            set_in("Undo = []\r\n", Some(&[])),
+            "Undo = []\r\nNewConversation = []\r\n"
+        );
+        // Written with a1pa's namespace, the same action.
+        assert_eq!(
+            set_in(
+                "\"a1pa::NewConversation\" = [\"f1\"]\n",
+                Some(&["f2".to_string()])
+            ),
+            "NewConversation = [\"f2\"]\n"
+        );
+        // A file of the user's own: a later line of the action goes, the rest stays byte for
+        // byte (a line that does not read, a CRLF ending); none at all: the line is added.
+        let own =
+            "Undo = [\"f9\"]\r\nNewConversation = [\"f1\"]\r\nOops\nNewConversation = [\"f2\"]";
+        assert_eq!(
+            set_in(own, Some(&["f3".to_string()])),
+            "Undo = [\"f9\"]\r\nNewConversation = [\"f3\"]\r\nOops\n"
+        );
+        assert_eq!(
+            set_in("Undo = []", Some(&[])),
+            "Undo = []\nNewConversation = []\n"
+        );
+        assert_eq!(set_in("", None), "");
+        // A file saved with a byte order mark: its first line is still the action's.
+        assert_eq!(set_in("\u{feff}NewConversation = [\"f1\"]\n", None), "");
         assert!(t.contains("# NewConversation = [\"secondary-n\"]  # Nouvelle conversation"));
         assert_eq!(read(&t), (Vec::new(), Vec::new()));
         for (name, keys, _) in &actions {
-            let line = t.lines().find(|l| l.contains(name)).unwrap();
+            let line = t.lines().rfind(|l| l.contains(name)).unwrap();
             let (rules, misread) = read(line.trim_start_matches("# "));
             assert!(misread.is_empty(), "{line}");
             assert_eq!(

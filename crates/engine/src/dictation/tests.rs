@@ -8,8 +8,7 @@ use crate::config::{ConnectorConfig, Paths};
 use crate::{Factory, Options};
 
 fn engine(dir: &std::path::Path) -> Engine {
-    let factory: Factory = Arc::new(|_: &ConnectorConfig, _: &Paths| None);
-    crate::tests_without_disk_flush();
+    let factory: Factory = Arc::new(|_: &ConnectorConfig, _: &crate::Build| None);
     let (engine, _rx) = Engine::start_on(
         tokio::runtime::Handle::current(),
         Options {
@@ -120,10 +119,10 @@ fn seams(mic: Box<dyn mic::Mic>, heard: &str) -> Seams {
 }
 
 async fn next(rx: &mut UnboundedReceiver<Heard>) -> Heard {
-    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+    tokio::time::timeout(Duration::from_secs(20), rx.recv())
         .await
-        .unwrap()
-        .unwrap()
+        .expect("the dictation's next state in time")
+        .expect("the dictation still there")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -254,10 +253,10 @@ async fn a_dictation_cancelled_while_its_microphone_opens_leaves_the_next_one_al
     seams.chosen_here = true;
     let (d, mut rx) = Dictation::new(&engine, seams);
     assert_eq!(d.start(), Start::Listening(1));
-    assert_eq!(opened.recv().unwrap(), 0);
+    assert_eq!(opened.recv_timeout(Duration::from_secs(20)).unwrap(), 0);
     d.cancel();
     assert_eq!(d.start(), Start::Listening(2));
-    assert_eq!(opened.recv().unwrap(), 1);
+    assert_eq!(opened.recv_timeout(Duration::from_secs(20)).unwrap(), 1);
     // The first open ends after the second dictation began: it leaves it listening.
     opens[0].send(()).unwrap();
     opens[1].send(()).unwrap();
@@ -268,10 +267,10 @@ async fn a_dictation_cancelled_while_its_microphone_opens_leaves_the_next_one_al
     // Finished while its microphone still opens, then another begins at once: a new dictation,
     // and the first is written once its microphone has opened.
     assert_eq!(d.start(), Start::Listening(3));
-    assert_eq!(opened.recv().unwrap(), 2);
+    assert_eq!(opened.recv_timeout(Duration::from_secs(20)).unwrap(), 2);
     d.finish(Vec::new());
     assert_eq!(d.start(), Start::Listening(4));
-    assert_eq!(opened.recv().unwrap(), 3);
+    assert_eq!(opened.recv_timeout(Duration::from_secs(20)).unwrap(), 3);
     opens[2].send(()).unwrap();
     assert_eq!(next(&mut rx).await, Heard::Listening(3));
     assert_eq!(next(&mut rx).await, Heard::Writing(3));

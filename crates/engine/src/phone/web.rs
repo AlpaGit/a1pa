@@ -61,13 +61,17 @@ const FILES: &[(&str, &[u8])] = &[
     ("panel.js", include_bytes!("../../web/panel.js")),
     ("context.js", include_bytes!("../../web/context.js")),
     ("add.js", include_bytes!("../../web/add.js")),
+    ("copies.js", include_bytes!("../../web/copies.js")),
     ("goal.js", include_bytes!("../../web/goal.js")),
     ("track.js", include_bytes!("../../web/track.js")),
     ("wake.js", include_bytes!("../../web/wake.js")),
     ("jobs.js", include_bytes!("../../web/jobs.js")),
+    ("todos.js", include_bytes!("../../web/todos.js")),
     ("worklists.js", include_bytes!("../../web/worklists.js")),
+    ("scripts.js", include_bytes!("../../web/scripts.js")),
     ("decisions.js", include_bytes!("../../web/decisions.js")),
     ("usage.js", include_bytes!("../../web/usage.js")),
+    ("ready.js", include_bytes!("../../web/ready.js")),
     ("hosted.js", include_bytes!("../../web/hosted.js")),
     ("sw.js", include_bytes!("../../web/sw.js")),
     ("bundle.js", include_bytes!("../../web/bundle.js")),
@@ -331,10 +335,13 @@ fn boot_js() -> String {
         .chain(crate::goal::said::WORDS)
         .chain(crate::subchats::said::WORDS)
         .chain(crate::subchats::track::WORDS)
+        .chain(crate::subchats::track::agents::WORDS)
         .chain(crate::presets::WORDS)
         .chain(crate::wake::said::WORDS)
         .chain(crate::questions::said::WORDS)
+        .chain(crate::approval::WORDS)
         .chain(crate::rooms::said::WORDS)
+        .chain(crate::fresh::said::WORDS)
         .chain(&crate::waiting::VERBS);
     for (name, f, e) in super::texts::ALL.iter().chain(shared) {
         fr.insert((*name).into(), (*f).into());
@@ -351,7 +358,13 @@ fn boot_js() -> String {
         ("timing.", crate::timing::said::TEXTS),
         ("context.", crate::context::said::TEXTS),
         ("jobs.", crate::jobs::said::WORDS),
+        ("bang.", crate::bang::said::WORDS),
+        ("todos.", crate::todos::said::WORDS),
         ("worklists.", crate::worklists::said::WORDS),
+        ("copies.", crate::copies::said::WORDS),
+        ("scripts.", crate::scripts::said::WORDS),
+        ("cutover.", crate::cutover::said::WORDS),
+        ("ready.", crate::ready::said::WORDS),
     ];
     for (prefix, table) in named {
         for (name, f, e) in table {
@@ -366,7 +379,15 @@ fn boot_js() -> String {
     let boot = serde_json::json!({
         "build": crate::host::BUILD,
         "texts": { "fr": fr, "en": en },
-        "notes": { "resumed": crate::resume::NOTE, "cut": crate::resume::CUT },
+        // A fresh start's note too, by its head, what follows its title, and the title an
+        // untitled conversation is named by (`fresh::read_note`).
+        "notes": {
+            "resumed": crate::resume::NOTE,
+            "cut": crate::resume::CUT,
+            "fresh": [crate::fresh::NOTE_HEAD, crate::fresh::NOTE_TAIL, crate::fresh::UNTITLED],
+        },
+        // The ready-made agents' own rule, effort and mode (`ready`).
+        "ready": crate::ready::for_page(),
         // From this many quiet turns, an item held says so (`worklists::QUIET`).
         "worklist_quiet": crate::worklists::QUIET,
         // The memory's own tools, by name: steps that only opened it say so, the others say
@@ -398,6 +419,17 @@ fn boot_js() -> String {
         // A conversation's own wake-up, as the page reads it: its head, then its name, then
         // the words before its cadence, then those before its instruction.
         "wake_heads": [crate::wake::prompt::HEAD, crate::wake::prompt::DUE, crate::wake::prompt::INSTRUCTION],
+        // A command the user ran with `!` (`bang::prompt`), as the page reads it: its head, what
+        // parts the folder from its end, the four ends' words, then the words before its output
+        // and those in its place; then the words of the line that says where a cut output is
+        // kept whole.
+        "shell_heads": [
+            crate::bang::prompt::HEAD, crate::bang::prompt::AFTER_DIR, crate::bang::prompt::EXITED,
+            crate::bang::prompt::NO_CODE, crate::bang::prompt::STOPPED, crate::bang::prompt::UNSTARTED,
+            crate::bang::prompt::OUTPUT, crate::bang::prompt::NOTHING, crate::bang::prompt::WHOLE,
+            crate::files::KEPT_AT, crate::bang::prompt::PART, crate::bang::prompt::ENDS,
+            crate::bang::prompt::LEFT_OUT
+        ],
         // The user's message that carried their answers to the agent's questions, as the page
         // reads it: its head, the head of their own words, the head of a changed answer's note,
         // the head of the "Continue" chip's message, and what stands for a secret's answer.

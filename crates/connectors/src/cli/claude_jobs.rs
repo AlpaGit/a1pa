@@ -24,18 +24,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use alpaa_core::{BoxFuture, Job, JobControl, JobKind, Mode, ToolHost};
+use alpaa_core::{BoxFuture, Job, JobControl, JobKind};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdout};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
-use tokio::time::Instant;
-
-use super::asking::Asking;
-use super::claude_ask::{self, on_control};
 
 /// The prefix of our requests' ids: their answers are ours to route.
 const ASKED: &str = "a1pa-job-";
@@ -90,6 +83,9 @@ pub(crate) struct Jobs {
     stopped: Arc<Mutex<HashSet<String>>>,
     /// Ended while the process is held, oldest first.
     ended: Vec<Ended>,
+    /// The output files of work that was stopped, by the user or by Claude Code itself (its time
+    /// limit): what still holds one is what the stop left running (`platform::end_left_over`).
+    left: Vec<String>,
     holding: bool,
     changed: bool,
 }
@@ -160,6 +156,11 @@ impl Jobs {
             return;
         };
         let by_user = lock(&self.stopped).contains(id);
+        let stopped = by_user || msg["status"] == "stopped";
+        if stopped && let Some(file) = msg["output_file"].as_str().filter(|f| !f.is_empty()) {
+            // Owned: kept until the loop that reads the stream takes it, a path.
+            self.left.push(file.to_string());
+        }
         if !self.holding || by_user {
             return;
         }
@@ -215,10 +216,27 @@ impl Jobs {
             kind: kind_of(task),
             what: text(task, "description"),
             since: self.known.get(id).map_or(now, |j| j.since),
+            agent: self.known.get(id).and_then(|j| j.agent.clone()),
         };
         // Cloned: kept by id past the set (a few short strings, once a message).
         self.known.insert(job.id.clone(), job.clone());
         Some(job)
+    }
+
+    /// Ties each piece of work to the subagent it is (`call_of`: the call of the subagent a task
+    /// runs for), once that subagent is told: its start may come after the set that has it.
+    pub(crate) fn tie<'a>(&mut self, call_of: impl Fn(&str) -> Option<&'a str>) {
+        for job in self.live.iter_mut().filter(|j| j.agent.is_none()) {
+            if let Some(call) = call_of(&job.id) {
+                // Owned: the job told keeps its call, a short id, once; and the one known, to
+                // compare with what comes next, its own copy.
+                job.agent = Some(call.to_string());
+                if let Some(known) = self.known.get_mut(&job.id) {
+                    known.agent = Some(call.to_string());
+                }
+                self.changed = true;
+            }
+        }
     }
 
     /// The live set, when it changed since the last call.
@@ -229,6 +247,14 @@ impl Jobs {
 
     pub(crate) fn live(&self) -> &[Job] {
         &self.live
+    }
+
+    /// Ends what the user's stops left running (see `left`), off the reading of the stream, for
+    /// the work of the CLI `cli`.
+    pub(crate) fn end_left_over(&mut self, cli: Option<u32>) {
+        for file in self.left.drain(..) {
+            crate::platform::end_left_over(file, cli);
+        }
     }
 
     /// What the user stopped, shared with the control that stops it (on another task).
@@ -346,264 +372,6 @@ impl JobControl for Control {
     }
 }
 
-/// A command's output as text to read: its escape sequences gone, its control characters but new
-/// lines and tabs gone, and of each line only what a carriage return left last (a progress bar
-/// shows its last state).
-pub(crate) fn plain(out: &str) -> String {
-    // Allocated: the text read, at most as long as the output.
-    let mut text = String::with_capacity(out.len());
-    let mut chars = out.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => match chars.next() {
-                // A control sequence: parameters, then one final byte.
-                Some('[') => {
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                // An operating system command, a device control or a string: up to its bell or
-                // string terminator.
-                Some(']' | 'P' | 'X' | '^' | '_') => {
-                    while let Some(c) = chars.next() {
-                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
-                            break;
-                        }
-                    }
-                }
-                // A character set's designation (`ESC ( B`, which `tput sgr0` writes): one more
-                // byte.
-                Some('(' | ')' | '*' | '+' | '-' | '.' | '/' | '#' | '%') => {
-                    chars.next();
-                }
-                _ => {}
-            },
-            '\r' if chars.peek() != Some(&'\n') => {
-                let start = text.rfind('\n').map_or(0, |k| k + 1);
-                text.truncate(start);
-            }
-            '\n' | '\t' => text.push(c),
-            c if c.is_control() => {}
-            c => text.push(c),
-        }
-    }
-    text
-}
-
-/// The end of the file `path`, as text (its last `FILE_TAIL` bytes, from a whole line on).
-async fn file_tail(path: &str) -> Option<String> {
-    let mut f = tokio::fs::File::open(path).await.ok()?;
-    let len = f.metadata().await.ok()?.len();
-    let from = len.saturating_sub(FILE_TAIL);
-    f.seek(std::io::SeekFrom::Start(from)).await.ok()?;
-    // Allocated: the end of the file, read once per report.
-    let mut bytes = Vec::with_capacity((len - from) as usize);
-    f.read_to_end(&mut bytes).await.ok()?;
-    let read = String::from_utf8_lossy(&bytes);
-    let read = match from {
-        0 => &read[..],
-        // Cut inside a line: from the next one.
-        _ => read.find('\n').map_or(&read[..], |k| &read[k + 1..]),
-    };
-    Some(plain(read))
-}
-
-/// The end of a piece of work's output, for its report: its file, else what the process keeps.
-async fn tail_of(e: &Ended, control: &Control) -> Option<String> {
-    if let Some(path) = &e.output_file
-        && let Some(tail) = file_tail(path).await
-    {
-        return Some(tail);
-    }
-    if e.ending == Ending::Cut {
-        return None;
-    }
-    control.output(&e.id).await
-}
-
-/// The report of a piece of work that ended (English: the agent reads it).
-pub(crate) fn report(e: &Ended, tail: Option<&str>) -> String {
-    use std::fmt::Write;
-    let what = match e.kind {
-        JobKind::Command => "A command you left running",
-        JobKind::Monitor => "A watch you left running",
-        JobKind::Agent => "A subagent you left running",
-        JobKind::Other => "Work you left running",
-    };
-    let ended = match e.ending {
-        Ending::Finished => "finished",
-        Ending::Failed => "failed",
-        Ending::Stopped => "was stopped by Claude Code",
-        Ending::Cut => "stopped with Claude Code's process",
-    };
-    // Allocated: the report, written once.
-    let mut out = format!("[Background] {what} in the background when your turn ended {ended}");
-    match e.what.trim() {
-        "" => out.push('.'),
-        w => {
-            let _ = write!(out, ": {w}.");
-        }
-    }
-    if !e.summary.trim().is_empty() {
-        let _ = write!(out, " Claude Code's summary: {}", e.summary.trim());
-    }
-    if let Some(tail) = tail.map(str::trim_end).filter(|t| !t.is_empty()) {
-        let cut = tail.len().saturating_sub(REPORT_TAIL);
-        let start = (cut..=tail.len())
-            .find(|&k| tail.is_char_boundary(k))
-            .unwrap_or(tail.len());
-        let tail = &tail[start..];
-        // A fence longer than any run of backticks in the output: it never closes early.
-        let mut run = 0;
-        let mut longest = 0;
-        for c in tail.chars() {
-            run = if c == '`' { run + 1 } else { 0 };
-            longest = longest.max(run);
-        }
-        let fence = "`".repeat((longest + 1).max(3));
-        let _ = write!(
-            out,
-            "\n\nThe end of its output:\n\n{fence}\n{tail}\n{fence}"
-        );
-    }
-    if let Some(file) = &e.output_file {
-        let _ = write!(out, "\n\nIts whole output: {file}");
-    }
-    out
-}
-
-/// What keeps a held process going: its output, its input's writer, and where its work is told.
-pub(crate) struct Held {
-    pub child: Child,
-    pub lines: Lines<BufReader<ChildStdout>>,
-    pub writing: JoinHandle<()>,
-    pub jobs: Jobs,
-    pub control: Arc<Control>,
-    pub tools: Arc<dyn ToolHost>,
-    /// The mode the session runs in: what its subagents' requests are answered by.
-    pub mode: Option<Mode>,
-    /// The call's own folder (its prompt, its hook's): it goes with the process.
-    pub scratch: super::Scratch,
-}
-
-/// Keeps a turn's process while its background work runs (see the module's head), off the call.
-pub(crate) fn hold(held: Held) {
-    tokio::spawn(async move {
-        let Held {
-            mut child,
-            mut lines,
-            writing,
-            mut jobs,
-            control,
-            tools,
-            mode,
-            scratch,
-        } = held;
-        jobs.holding = true;
-        let mut asking: Asking<claude_ask::Tag> = Asking::new();
-        // The reports on their way, each posted once the end of its output is read: the process
-        // stays until they are out (a read may need it).
-        let mut reports: Vec<JoinHandle<()>> = Vec::new();
-        // A turn of Claude Code's own is under way, and was interrupted.
-        let mut interrupted = false;
-        // Since when nothing runs while a job gone from the set has not said how it ended.
-        let mut grace: Option<Instant> = None;
-        let mut exited = false;
-        loop {
-            for e in std::mem::take(&mut jobs.ended) {
-                // Shared with the report's task: the control reads the output when no file
-                // has it, the host takes the report.
-                let (control, tools) = (Arc::clone(&control), Arc::clone(&tools));
-                reports.push(tokio::spawn(async move {
-                    let tail = tail_of(&e, &control).await;
-                    tools.job_ended(report(&e, tail.as_deref()));
-                }));
-            }
-            reports.retain(|r| !r.is_finished());
-            if let Some(live) = jobs.take_changed() {
-                let shared: Arc<dyn JobControl> = Arc::<Control>::clone(&control);
-                tools.jobs(control.source, live, shared);
-            }
-            if exited {
-                break;
-            }
-            let idle = jobs.live().is_empty();
-            if idle {
-                let unsaid = !jobs.unsaid.is_empty();
-                let waited = match (unsaid, grace) {
-                    (false, _) => true,
-                    (true, Some(at)) => at.elapsed() >= GRACE,
-                    (true, None) => {
-                        grace = Some(Instant::now());
-                        false
-                    }
-                };
-                if waited && reports.is_empty() && !asking.waiting() {
-                    break;
-                }
-            } else {
-                grace = None;
-            }
-            let line = tokio::select! {
-                l = lines.next_line() => l,
-                _ = child.wait() => {
-                    exited = true;
-                    jobs.cut();
-                    continue;
-                }
-                Some((id, tag, decision)) = asking.next(), if asking.busy() => {
-                    let _ = control.input.send(claude_ask::answer(&id, &tag, decision));
-                    continue;
-                }
-                _ = tokio::time::sleep(LOOK), if idle => continue,
-            };
-            let Ok(Some(line)) = line else {
-                exited = true;
-                jobs.cut();
-                continue;
-            };
-            if control.answered(&line) {
-                continue;
-            }
-            // What its subagents ask goes to the conversation, as during a turn.
-            if let Some(asked) = claude_ask::control(&line) {
-                on_control(asked, Some(&tools), mode, &mut asking, &control.input);
-                continue;
-            }
-            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            // A subagent's own messages: its work, not a turn.
-            if msg["parent_tool_use_id"].is_string() {
-                continue;
-            }
-            match msg["type"].as_str().unwrap_or_default() {
-                "system" => jobs.read(&msg, now_ms()),
-                // A turn of its own began: nobody would see it, so it stops at once.
-                "stream_event" | "assistant" if !interrupted => {
-                    control.interrupt();
-                    interrupted = true;
-                }
-                "result" => interrupted = false,
-                _ => {}
-            }
-        }
-        // Itself alone: what a command of its work left running lives on, and dies with the app.
-        if !exited {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-        }
-        writing.abort();
-        drop(scratch);
-        // Gone: its work with it (a report still on its way reads its output's file, or comes
-        // without its end).
-        let source = control.source;
-        tools.jobs(source, Vec::new(), control);
-    });
-}
-
 /// Now, in milliseconds since the epoch: when a job was first told.
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -615,6 +383,14 @@ pub(crate) fn now_ms() -> i64 {
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
+
+mod hold;
+mod report;
+
+pub(crate) use hold::{Held, hold};
+pub use report::plain;
+#[cfg(test)]
+pub(crate) use report::report;
 
 #[cfg(test)]
 mod tests;

@@ -13,7 +13,7 @@ use gpui::{
 
 use super::chrome::{self, MovesWindow};
 use super::{Page, Workspace};
-use crate::git_panel::{counts, counts_row, folder_name};
+use crate::git_panel::{counts, counts_row};
 use crate::strings as s;
 
 impl Workspace {
@@ -37,6 +37,7 @@ impl Workspace {
                 Page::Phone => s::connect_phone().into(),
                 Page::Analytics => alpaa_engine::tally::said::title().into(),
                 Page::Usage => alpaa_engine::usage::said::title().into(),
+                Page::Machine => alpaa_engine::machine::said::title().into(),
                 // Copied: the title belongs to the model, read under its borrow; none without a
                 // conversation. A file's lines are the conversation's repository's: its title.
                 Page::Thread | Page::Diff => m
@@ -152,7 +153,7 @@ impl Workspace {
                 .iter()
                 .filter_map(|f| {
                     // The folder's name and its line, written once each.
-                    let name = folder_name(f);
+                    let name = m.folder_shown_name(f);
                     match m.repos.get(f).and_then(|r| r.probe.as_ref())? {
                         Probe::Repo(st) => Some(
                             s::git_chip_line()

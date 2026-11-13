@@ -7,7 +7,7 @@ use crate::config::{ConnectorKind, Paths};
 use crate::{Factory, Link, Options};
 
 pub(crate) fn engine(dir: &std::path::Path) -> Engine {
-    let factory: Factory = Arc::new(|_: &ConnectorConfig, _: &Paths| None);
+    let factory: Factory = Arc::new(|_: &ConnectorConfig, _: &crate::Build| None);
     let (engine, _rx) = Engine::start_on(
         tokio::runtime::Handle::current(),
         Options {
@@ -118,12 +118,16 @@ async fn a_limit_lasts_until_the_reset_the_account_tells() {
         speed: None,
     };
     let guess = inner.limit(&pick, crate::limits::Scope::Account, &[]);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let until = loop {
         let until = inner.limited("acct");
-        if until != Some(guess) || tokio::time::Instant::now() > deadline {
+        if until != Some(guess) {
             break until;
         }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the account's window never replaced the guess"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(reads.load(Ordering::SeqCst), 1, "read at once");

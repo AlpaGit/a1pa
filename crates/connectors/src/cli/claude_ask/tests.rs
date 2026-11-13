@@ -65,6 +65,37 @@ fn a_permission_request_is_an_approval() {
     assert_eq!(what("Thing", &bare["input"], &bare), r#"Thing {"n":1}"#);
 }
 
+/// The card says what allowing for the turn covers, as the answer adds it: the shell's pattern
+/// as it reads, another tool's as `Tool(pattern)`, the whole tool without a suggestion, the like
+/// of it for a suggestion of another type.
+#[test]
+fn the_turns_leave_covers_what_claude_code_suggests() {
+    let (_, approval, _) = ask();
+    assert_eq!(
+        approval.covers,
+        Covers::Patterns(vec!["cargo test:*".into()])
+    );
+    let rules = |r: Value| json!([{"type": "addRules", "rules": r, "behavior": "allow"}]);
+    assert_eq!(
+        covers(&rules(
+            json!([{"toolName": "Read", "ruleContent": "//d/work/**"}, {"toolName": "WebFetch"}])
+        )),
+        Covers::Patterns(vec!["Read(//d/work/**)".into(), "WebFetch".into()])
+    );
+    assert_eq!(covers(&Value::Null), Covers::Tool);
+    assert_eq!(covers(&json!([])), Covers::Tool);
+    // A mode, a rule with no tool, rules that add none: what they grant is not a1pa's to say.
+    assert_eq!(
+        covers(&json!([{"type": "setMode", "mode": "acceptEdits"}])),
+        Covers::Unknown
+    );
+    assert_eq!(
+        covers(&rules(json!([{"ruleContent": "x"}]))),
+        Covers::Unknown
+    );
+    assert_eq!(covers(&rules(json!([]))), Covers::Unknown);
+}
+
 #[test]
 fn answers() {
     let (id, _, tag) = ask();
@@ -209,5 +240,34 @@ fn a_question_of_claude_codes_goes_back_with_its_answers() {
     assert_eq!(
         r["response"]["response"]["message"],
         crate::cli::question::UNANSWERED
+    );
+}
+
+/// a1pa's own tools that only read are allowed at once, in Plan too, never asked; another tool
+/// of its server is asked as any (here, with no one to ask: refused).
+#[test]
+fn a1pas_reads_are_never_asked() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut asking = super::Asking::new();
+    let request = |id: &str, tool: &str| {
+        json!({"type": "control_request", "request_id": id, "request": {"subtype": "can_use_tool", "tool_name": tool, "input": {"id": "c2"}, "tool_use_id": "toolu_1"}}).to_string()
+    };
+    for (id, tool) in [
+        ("r1", "mcp__a1pa__read_chat"),
+        ("r2", "mcp__a1pa__list_chats"),
+        ("r3", "mcp__a1pa__start_chat"),
+    ] {
+        let asked = control(&request(id, tool)).expect("a control message");
+        on_control(asked, None, Some(alpaa_core::Mode::Plan), &mut asking, &tx);
+    }
+    let answers: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|l| serde_json::from_str(&l).expect("JSON"))
+        .collect();
+    let behavior = |k: usize| answers[k]["response"]["response"]["behavior"].clone();
+    assert_eq!(answers.len(), 3);
+    assert_eq!((behavior(0), behavior(1)), (json!("allow"), json!("allow")));
+    assert_eq!(
+        answers[2]["response"]["subtype"], "error",
+        "asked, no one to ask"
     );
 }

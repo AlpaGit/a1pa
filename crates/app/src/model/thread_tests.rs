@@ -53,6 +53,47 @@ fn items_follow_their_messages_edit_by_edit() {
     assert_eq!(t.items, whole(&t), "after messages logged again");
 }
 
+/// A message the user sends while calls wait on their cards answers them: the refusals logged
+/// after it stay with those calls, one line of steps before the message, built message by
+/// message as from scratch.
+#[test]
+fn results_after_a_message_sent_during_the_call_stay_with_their_calls() {
+    let refused = format!("error: {}", alpaa_core::ANSWERED);
+    let all = vec![
+        root(0, Kind::User, "clean the build", false),
+        root(1, Kind::Tool, r#"Bash {"command":"rm -rf target"}"#, false),
+        root(2, Kind::Tool, r#"Edit {"file_path":"a.rs"}"#, false),
+        root(3, Kind::User, "keep the logs", false),
+        root(4, Kind::Echo, &refused, false),
+        root(5, Kind::Echo, &refused, false),
+        root(6, Kind::Agent, "Kept.", false),
+    ];
+    let mut t = opened(0);
+    for i in 0..all.len() as u64 {
+        t.logged(page(&all, i, i + 1), true, false);
+        assert_eq!(t.items, whole(&t), "after message {i}");
+    }
+    let kinds: Vec<_> = t
+        .items
+        .iter()
+        .map(|it| match it {
+            Item::Steps {
+                first,
+                last,
+                activity,
+            } => {
+                format!(
+                    "steps {first}..={last} open {} refused {}",
+                    activity.running(),
+                    activity.refused
+                )
+            }
+            it => format!("{}", it.first()),
+        })
+        .collect();
+    assert_eq!(kinds, ["0", "steps 1..=5 open 0 refused 1", "3", "6"]);
+}
+
 #[test]
 fn the_page_asked_for_above_frees_the_next_whatever_came_first() {
     // A message sent from a window: the end is asked for, and the message is logged before the

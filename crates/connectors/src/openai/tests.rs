@@ -45,6 +45,16 @@ fn breakpoints_and_tiers() {
             .get("prompt_cache_options")
             .is_none()
     );
+    // The long cache: twelve hours asked for the request, its marks lasting as long.
+    let long = OpenAi {
+        long: true,
+        ..OpenAi::default()
+    };
+    let body = long.body(&ask, &items, &[], 10).unwrap();
+    assert_eq!(body["prompt_cache_options"], json!({"ttl": "12h"}));
+    assert_eq!(long.ttl("gpt-6-luna"), LONG_TTL);
+    // A model the catalog does not know may be older than the value: its own default.
+    assert_eq!(long.ttl("gpt-5.2"), OpenAi::TTL);
     ask.pick.speed = Some("warp".into());
     assert!(OpenAi::default().body(&ask, &items, &[], 10).is_err());
 }

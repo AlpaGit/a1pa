@@ -27,4 +27,6 @@ tracing = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "test-util"] }
-tempfile = "3"
+# The tests' folders, named for their process and swept once it ends (AGENTS.md §9):
+# `tempfile::tempdir()` and `TempDir` as before, under a1pa's rule (crates/testdir).
+tempfile = { package = "testdir", path = "../testdir" }

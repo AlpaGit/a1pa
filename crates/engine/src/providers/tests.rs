@@ -27,6 +27,7 @@ fn view(id: &str, kind: ConnectorKind, link: Link) -> ConnectorView {
         offered: Vec::new(),
         commands: Vec::new(),
         in_folders: Vec::new(),
+        images: false,
     }
 }
 
@@ -440,4 +441,18 @@ fn an_agents_listing_speaks_for_it() {
     assert_eq!(said::standing(&missing, false), "");
     let unread = agent("a", None, Link::Unknown);
     assert!(!said::standing(&unread, false).is_empty(), "checking");
+}
+
+/// A connector is named with its provider where its own name does not say it.
+#[test]
+fn a_connector_is_titled_with_its_provider() {
+    let mut key = view("k", ConnectorKind::OpenaiApi, Link::Connected).config;
+    key.name = "Clé API".into();
+    assert_eq!(titled(&key), "OpenAI (Clé API)");
+    let mut router = server("r", Some("openrouter"), Link::Connected).config;
+    router.name = "OpenRouter".into();
+    assert_eq!(titled(&router), "OpenRouter");
+    let mut own = server("o", None, Link::Connected).config;
+    own.name = "Mon serveur".into();
+    assert_eq!(titled(&own), "Mon serveur");
 }

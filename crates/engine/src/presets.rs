@@ -3,7 +3,8 @@
 //! choice and forgets it: no preset is ever "in force", nothing follows what changed since, and
 //! none carries a prompt. Saved from the model's list in one gesture, renamed and noted in the
 //! settings, listed first in every picker, and given with their notes to the agents
-//! (`list_models`), which copy their values into the chats they start. The same in every
+//! (`list_models`), which start a chat as one by its name (`start_chat`'s `agent`, its values
+//! copied into the child's choice, what is passed beside winning). The same in every
 //! interface. Kept in the settings file (`[[preset]]`), nothing written without one.
 
 use alpaa_core::{Mode, Pick};
@@ -65,6 +66,17 @@ words! {
     preset_remove { fr: "Retirer ce préréglage", en: "Remove this preset" }
     preset_removed { fr: "Préréglage retiré", en: "Preset removed" }
     presets_removed_many { fr: "{n} préréglages retirés", en: "{n} presets removed" }
+    /// The terminal's presets dialog: its keys' words, and its two lines' labels while one is
+    /// changed.
+    preset_apply { fr: "appliquer", en: "apply" }
+    preset_change { fr: "modifier", en: "change" }
+    preset_drop { fr: "retirer", en: "remove" }
+    /// N among the other keys (a new preset from the conversation's choice), and alone.
+    preset_new { fr: "nouveau", en: "new" }
+    preset_new_alone { fr: "enregistrer le choix actuel", en: "save the current choice" }
+    preset_name_label { fr: "Nom", en: "Name" }
+    preset_back { fr: "retour", en: "back" }
+    preset_when_label { fr: "Quand l'utiliser", en: "When to use it" }
 }
 
 /// A preset, as the settings file keeps it. Cloned with the settings it is part of.
@@ -180,6 +192,50 @@ pub fn usable(cfg: &Config) -> impl Iterator<Item = (usize, &Preset)> {
         .filter(|(_, p)| cfg.connector(&p.connector).is_some())
 }
 
+/// Renames preset `was` in `list` to `new_name` and sets its note to `when`, both trimmed: a
+/// name left empty, or another preset's, keeps the one it had. The one rule of every interface
+/// (the engine, a front end's copy shown at once). Whether anything changed.
+pub fn rename(list: &mut [Preset], was: &str, new_name: &str, when: &str) -> bool {
+    let (new_name, when) = (new_name.trim(), when.trim());
+    let taken = list.iter().any(|p| p.name == new_name && p.name != was);
+    let Some(p) = list.iter_mut().find(|p| p.name == was) else {
+        return false;
+    };
+    let mut changed = false;
+    if !new_name.is_empty() && !taken && p.name != new_name {
+        // Owned: the list keeps it.
+        p.name = new_name.to_string();
+        changed = true;
+    }
+    if p.when != when {
+        // Owned: the list keeps it.
+        p.when = when.to_string();
+        changed = true;
+    }
+    changed
+}
+
+/// The usable preset an agent names, as `list_models` gave its name: `exact`, in its case only.
+pub(crate) fn named<'a>(cfg: &'a Config, name: &str, exact: bool) -> Option<&'a Preset> {
+    let name = one_line(name);
+    usable(cfg).map(|(_, p)| p).find(|p| {
+        let listed = one_line(&p.name);
+        match exact {
+            true => listed == name,
+            false => listed.eq_ignore_ascii_case(&name),
+        }
+    })
+}
+
+/// The user's words on one line for an agent, their line breaks as spaces and their quotes plain.
+/// Allocated: a few words, once per preset listed or named.
+fn one_line(s: &str) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('"', "'")
+}
+
 /// The same, for a front end that has the connectors' views and not their settings (the
 /// terminal's copy of the settings keeps only what orders the models).
 pub fn usable_among<'a>(
@@ -238,21 +294,17 @@ fn free_name(base: &str, taken: &[Preset]) -> String {
 
 /// What the agents read of the presets in `list_models`, in English, with the user's notes as
 /// they wrote them; empty: none saved.
-pub(crate) fn for_agents(cfg: &Config) -> String {
+pub(crate) fn for_agents(cfg: &Config, by_name: bool) -> String {
     use std::fmt::Write as _;
     // Allocated: the answer's lines, once per call.
     let mut out = String::new();
-    // One line each: the user's words with their line breaks as spaces and their quotes plain.
-    // Allocated: a few words, once per preset listed.
-    let one_line = |s: &str| {
-        s.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .replace('"', "'")
-    };
     for (_, p) in usable(cfg) {
         if out.is_empty() {
-            out.push_str("Presets the user saved (to start a chat on one, pass its connector, model, effort and mode to start_chat):\n");
+            out.push_str(if by_name {
+                "Presets the user saved (to start a chat as one, pass its name as start_chat's agent; what you pass beside it wins):\n"
+            } else {
+                "Presets the user saved (to start a chat on one, pass its connector, model, effort and mode to start_chat):\n"
+            });
         }
         let _ = write!(
             out,
@@ -324,52 +376,79 @@ impl Engine {
     /// forgotten. Its mode only where a conversation is shown. Nothing for a preset gone, or
     /// whose connector went.
     pub fn apply_preset(&self, id: Option<&str>, name: &str) {
-        let preset = {
-            let cfg = self.inner.config.read();
-            // Cloned: applied past the settings' lock, which `set_pick` takes (one preset).
-            usable(&cfg)
-                .find(|(_, p)| p.name == name)
-                .map(|(_, p)| p.clone())
-        };
-        let Some(p) = preset else {
+        let Some((pick, mode)) = self.preset_choice(name) else {
             return;
-        };
-        // A model its connector no longer offers: the one that stands for it there.
-        let pick = {
-            let cfg = self.inner.config.read();
-            self.inner.offered_pick(&cfg, p.pick())
         };
         match id {
             Some(id) => {
                 self.set_pick(id, pick);
-                if let Some(mode) = p.mode {
+                if let Some(mode) = mode {
                     self.set_mode(id, Some(mode));
                 }
             }
             None => {
-                self.models_touched(&p.connector);
+                self.models_touched(&pick.connector);
                 self.set_config(|c| c.default_pick = Some(pick));
             }
         }
     }
 
-    /// Renames preset `name` and sets its note. A name left empty, or another preset's, keeps
-    /// the one it had.
-    pub fn edit_preset(&self, name: &str, new_name: String, when: String) {
-        self.inner.set_config(|c| {
-            let new_name = new_name.trim();
-            let taken = c
-                .presets
-                .iter()
-                .any(|p| p.name == new_name && p.name != name);
-            if let Some(p) = c.presets.iter_mut().find(|p| p.name == name) {
-                if !new_name.is_empty() && !taken {
-                    // Owned: the settings keep it.
-                    p.name = new_name.to_string();
+    /// Conversation `id` as the user's own run of the command line makes it (`a1pa-tui run`):
+    /// preset `preset`'s choice and mode (`-p`), then `pick`, the model named on the line (`-m`),
+    /// which keeps the preset's effort and speed on the preset's connector where that model takes
+    /// them. Only that conversation changes: a run from a shell is a moment's, never the model of
+    /// new conversations.
+    pub fn cli_pick(&self, id: &str, preset: Option<&str>, pick: Option<Pick>) {
+        let (preset, mode) = match preset.and_then(|name| self.preset_choice(name)) {
+            Some((p, mode)) => (Some(p), mode),
+            None => (None, None),
+        };
+        let pick = match (pick, preset) {
+            (Some(mut pick), Some(p)) => {
+                if p.connector == pick.connector {
+                    pick.effort = pick.effort.or(p.effort);
+                    pick.speed = pick.speed.or(p.speed);
+                    pick = self.inner.taken_by_model(&self.inner.config.read(), pick);
                 }
-                p.when = when;
+                Some(pick)
             }
-        });
+            (pick, preset) => pick.or(preset),
+        };
+        if let Some(pick) = pick {
+            self.pick_alone(id, &pick);
+        }
+        if let Some(mode) = mode {
+            self.set_mode(id, Some(mode));
+        }
+    }
+
+    /// Preset `name`'s choice as it runs now (a model its connector no longer offers: the one
+    /// that stands for it there) and its mode; None: no such preset, or its connector went.
+    fn preset_choice(&self, name: &str) -> Option<(Pick, Option<Mode>)> {
+        let cfg = self.inner.config.read();
+        let (_, p) = usable(&cfg).find(|(_, p)| p.name == name)?;
+        // Copied: the choice outlives the settings' lock (one preset, a few short words).
+        Some((self.inner.offered_pick(&cfg, p.pick()), p.mode))
+    }
+
+    /// Renames preset `name` and sets its note (`rename`); nothing is written when nothing
+    /// changes.
+    pub fn edit_preset(&self, name: &str, new_name: String, when: String) {
+        let unchanged = {
+            let cfg = self.inner.config.read();
+            let mut list = cfg.presets.iter().filter(|p| p.name == name).take(1);
+            list.next().is_some_and(|p| {
+                // Copied: the one preset, tried apart from the settings (a name another preset
+                // has looks free here, and costs one write that changes nothing).
+                let mut copy = [p.clone()];
+                !rename(&mut copy, name, &new_name, &when)
+            })
+        };
+        if unchanged {
+            return;
+        }
+        self.inner
+            .set_config(|c| _ = rename(&mut c.presets, name, &new_name, &when));
     }
 
     /// Removes preset `name`: where it stood and what it was, for an undo (`put_preset`).

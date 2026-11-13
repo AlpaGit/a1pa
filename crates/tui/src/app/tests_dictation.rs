@@ -29,6 +29,8 @@ pub(crate) fn model() -> &'static catalog::Model {
 
 /// The test app with a dictation; its model here or not.
 pub(crate) fn dictating(here: bool, dir: &std::path::Path) -> App<FakePort> {
+    // A test's process: a dictation dropped ends its tasks before the test's folder goes.
+    alpaa_engine::tests_without_disk_flush();
     let mut app = app();
     let seams = Seams {
         mic: Box::new(mic::Recorded(vec![0.2; 1_600])),
@@ -54,8 +56,8 @@ fn line(app: &App<FakePort>) -> Option<String> {
 
 #[test]
 fn what_is_said_is_written_at_the_cursor_and_sent_when_asked() {
-    // The lines compared are in the interface's language, which other tests set meanwhile.
-    crate::view::tests::lang_held(said_and_written);
+    // The lines compared are in English, whatever another test draws in.
+    crate::view::tests::in_english(said_and_written);
 }
 
 fn said_and_written() {

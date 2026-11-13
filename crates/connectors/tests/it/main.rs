@@ -4,6 +4,7 @@
 
 mod anthropic;
 mod common;
+mod images;
 mod keys;
 mod models;
 mod openai;

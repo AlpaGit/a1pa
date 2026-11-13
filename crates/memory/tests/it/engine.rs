@@ -91,14 +91,17 @@ fn long(k: usize) -> NewMsg {
 async fn idle(mem: &Memory, within: Duration) {
     let start = Instant::now();
     loop {
-        let s = mem.snapshot();
-        if s.building == 0 && s.waiting == 0 {
-            return;
+        // The cheap look first: a snapshot copies every line of the view, under the lock the
+        // builders take, and a look that spins on it slows them down.
+        if mem.idle() {
+            let s = mem.snapshot();
+            if s.building == 0 && s.waiting == 0 {
+                return;
+            }
         }
-        assert!(
-            start.elapsed() < within,
-            "still building after {within:?}: {s:?}"
-        );
+        if start.elapsed() >= within {
+            panic!("still building after {within:?}: {:?}", mem.snapshot());
+        }
         // A timer would round each look up to the system tick (about 16 ms on Windows).
         tokio::task::yield_now().await;
     }

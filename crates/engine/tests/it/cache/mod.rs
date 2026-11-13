@@ -52,17 +52,23 @@ struct Measured {
 /// Plays `chat` through the real engine against the fake, each turn at its time, on a clock
 /// running `scale` times simulated time.
 async fn play(chat: Vec<Turn>, scale: u32, goal: Goal) -> Measured {
+    play_lasting(chat, scale, goal, fake::TTL).await
+}
+
+/// `play`, the provider's entries living `ttl` past their last read.
+async fn play_lasting(chat: Vec<Turn>, scale: u32, goal: Goal, ttl: Duration) -> Measured {
     let rounds = match goal {
         Goal::Rounds(n) => n,
         _ => 0,
     };
     let goal = goal == Goal::EveryTurn;
     let dir = tempfile::tempdir().unwrap();
-    let fake = Anthropic::new(scale);
+    let fake = Anthropic::lasting(scale, ttl);
     let f = fake.clone();
-    let factory: alpaa_engine::Factory = Arc::new(move |_: &ConnectorConfig, _: &Paths| {
-        Some(Arc::new(Fake(f.clone())) as Arc<dyn Provider>)
-    });
+    let factory: alpaa_engine::Factory =
+        Arc::new(move |_: &ConnectorConfig, _: &alpaa_engine::Build| {
+            Some(Arc::new(Fake(f.clone())) as Arc<dyn Provider>)
+        });
     // Never the machine's home: nothing of the user's is scanned or imported.
     alpaa_engine::import::tests_home(&Paths::in_dir(dir.path()).data, None);
     // No machine stops in a test: a flush to the disk itself only costs time.
@@ -125,8 +131,12 @@ async fn play(chat: Vec<Turn>, scale: u32, goal: Goal) -> Measured {
         } else {
             engine.send(&meta.id, turn.user);
         }
+        // Its events until it ends, `patience` apart at most, and ten times as much past its
+        // planned end in all (simulated time): a stream of events that never ends fails too.
+        let deadline = at + fake.time(last) + patience * 10;
         loop {
-            match tokio::time::timeout(patience, rx.recv()).await {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(patience.min(left), rx.recv()).await {
                 Ok(Some(EngineEvent::Turn {
                     state: TurnState::Idle,
                     ..
@@ -147,8 +157,11 @@ async fn play(chat: Vec<Turn>, scale: u32, goal: Goal) -> Measured {
             matches!(e, EngineEvent::Logged { roots, .. }
                 if roots.iter().any(|r| r.text.starts_with("[Goal] Blocked")))
         };
+        // As a turn's, for each round and ten more in all.
+        let deadline = Instant::now() + patience * (rounds as u32 + 10);
         loop {
-            match tokio::time::timeout(patience, rx.recv()).await {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(patience.min(left), rx.recv()).await {
                 Ok(Some(e)) if blocked(&e) => break,
                 Ok(Some(_)) => {}
                 other => panic!("the goal's rounds never ended: {other:?}"),
@@ -351,4 +364,96 @@ async fn cache_over_rests() {
         m.resting, 0,
         "a summary was still due while the chat rested"
     );
+}
+
+/// The same chat with its pauses, the cache kept an hour rather than five minutes (the longer
+/// cache, docs/CONNECTORS.md §6.20, a deviation of docs/MEMORY.md §6): what the turns and the
+/// compactions read, and what their prefixes cost, a write of an hour at twice the input and one
+/// of five minutes at 1.25 times, a read at 0.05 of the input (claude-opus-5-5,
+/// claude-sonnet-5-5) or 0.1 (claude-haiku-5-5), platform.claude.com, pricing, read 2026-11-12:
+/// `cargo test --workspace --test it -- cache_kept_an_hour --ignored --nocapture`
+#[tokio::test(start_paused = true)]
+#[ignore = "a measure, run by hand"]
+async fn cache_kept_an_hour() {
+    let prices = Prices {
+        reads: &[0.05, 0.1],
+        short: 1.25,
+        long: 2.0,
+    };
+    let pauses = [Duration::from_secs(600)];
+    kept_longer(fake::TTL, Duration::from_secs(3_600), prices, &pauses).await;
+}
+
+/// OpenAI's twelve hours against its thirty minutes, measured the same way (on the same fake
+/// provider, whose marks are Anthropic's: OpenAI's implicit cache reads at least as much), and
+/// with longer pauses: a read at 0.05 of the input (gpt-6.1-sol, gpt-6.1-terra) or 0.1
+/// (gpt-6-astra, gpt-6-luna), a write at 1.25 for thirty minutes and 2.5 for twelve hours
+/// (developers.openai.com, prompt caching and pricing, read 2026-11-12):
+/// `cargo test --workspace --test it -- cache_kept_twelve_hours --ignored --nocapture`
+#[tokio::test(start_paused = true)]
+#[ignore = "a measure, run by hand"]
+async fn cache_kept_twelve_hours() {
+    let prices = Prices {
+        reads: &[0.05, 0.1],
+        short: 1.25,
+        long: 2.5,
+    };
+    let pauses = [600, 2_700, 7_200].map(Duration::from_secs);
+    kept_longer(
+        Duration::from_secs(1_800),
+        Duration::from_secs(43_200),
+        prices,
+        &pauses,
+    )
+    .await;
+}
+
+/// What a prefix costs on a provider, in units of an uncached byte.
+struct Prices {
+    /// A read, as each model of the provider prices it.
+    reads: &'static [f64],
+    /// A write of the shorter life.
+    short: f64,
+    /// A write of the longer life.
+    long: f64,
+}
+
+/// The synthetic chat played with each pause one turn in ten, and without, the cache living
+/// `short` then `long`: what the turns and the compactions read, and what their prefixes cost.
+async fn kept_longer(short: Duration, long: Duration, prices: Prices, pauses: &[Duration]) {
+    let rests = pauses.iter().map(|p| Some(*p)).chain([None]);
+    for pause in rests {
+        // The same chat played twice, once per life of the cache.
+        let chat = || match pause {
+            Some(p) => with_pauses(synthetic(3_000), 10, p),
+            None => synthetic(3_000),
+        };
+        let s = play_lasting(chat(), 1, Goal::None, short).await;
+        let l = play_lasting(chat(), 1, Goal::None, long).await;
+        let when = match pause {
+            Some(p) => format!("with a pause of {} min every ten turns", p.as_secs() / 60),
+            None => "without pauses".to_string(),
+        };
+        for (what, a, b) in [
+            ("turns", s.turns, l.turns),
+            ("compactions", s.compactions, l.compactions),
+        ] {
+            let costs: Vec<String> = prices
+                .reads
+                .iter()
+                .map(|&read| {
+                    let times = b.cost(read, prices.long) / a.cost(read, prices.short);
+                    format!("{times:.3} times as much (a read at {read})")
+                })
+                .collect();
+            println!(
+                "{when}, {what}: {:.2} % read from the cache for {} min, {:.2} % for {} min; the prefixes cost {}",
+                100.0 * a.share(),
+                short.as_secs() / 60,
+                100.0 * b.share(),
+                long.as_secs() / 60,
+                costs.join(", ")
+            );
+        }
+    }
 }

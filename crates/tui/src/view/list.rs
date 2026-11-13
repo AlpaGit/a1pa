@@ -9,9 +9,10 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use alpaa_engine::sections::Section;
+use alpaa_engine::sections::{Section, Urgent};
 use alpaa_engine::unseen::Unseen;
 
 use super::{BAR, brand, highlighted, spinner};
@@ -33,28 +34,46 @@ enum Row {
     Conversation(usize, Box<Family>, String, bool),
     /// A section's heading: its row, its name, how many it holds, whether it is open.
     Section(usize, &'static str, usize, bool),
-    /// A project: its row, its name, how many it holds, whether open, how many wait, and folded,
-    /// its conversations' mark.
-    Project(usize, String, usize, bool, usize, Option<String>),
+    /// A project: its row, its name, how many it holds, whether open, and folded, the mark of the
+    /// most pressing of what it holds, with its style.
+    Project(usize, String, usize, bool, Option<(String, Style)>),
+    /// A project's "Show more": its row and its words.
+    More(usize, String),
+    /// The highlighted conversation's line under it (its card, in the window): its working
+    /// copy's branch and pull request, its last activity.
+    Info(String),
 }
 
-/// A folded project's mark: a turn of the conversations it holds that failed unseen first (its
-/// word), else one at work (the spinner), else one that finished unseen.
-fn project_mark<P: Port>(app: &App<P>, held: &[String], frame: usize) -> Option<String> {
-    let worst = app.seen.worst(held.iter()).map(|(_, u)| u);
-    if worst != Some(Unseen::Failed)
-        && held
-            .iter()
-            .any(|id| app.threads.get(id).is_some_and(|t| t.at_work()))
-    {
-        // Owned: the row keeps it for this drawing.
-        return Some(spinner(if app.setup.still { 0 } else { frame }).to_string());
+/// A folded project's mark: the most pressing of what it holds, as the rows say it (the
+/// waiting mark in its color, the spinner, a word quietly).
+fn project_mark<P: Port>(app: &App<P>, urgent: Urgent, frame: usize) -> (String, Style) {
+    // Owned: the row keeps it for this drawing.
+    match urgent {
+        Urgent::Waiting => ("\u{25b3}".to_string(), theme::warning()),
+        Urgent::Failed => (texts::unseen_failed_word().to_string(), theme::faint()),
+        Urgent::Working => (
+            spinner(if app.setup.still { 0 } else { frame }).to_string(),
+            theme::faint(),
+        ),
+        Urgent::Unseen => (texts::unseen_finished_word().to_string(), theme::faint()),
     }
-    // A word for this drawing.
-    worst.map(|u| match u {
-        Unseen::Failed => texts::unseen_failed_word().to_string(),
-        Unseen::Finished => texts::unseen_finished_word().to_string(),
-    })
+}
+
+/// The highlighted conversation's line: its working copy's branch and pull request, then when it
+/// was last active. Allocated: a few words, for this drawing.
+fn info_of(f: &Family, now: i64) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(copy) = f.latest.in_copy() {
+        parts.push(copy.branch.clone());
+        if let Some(n) = copy.pr {
+            parts.push(format!("#{n}"));
+        }
+    }
+    parts.push(alpaa_engine::sections::said::row_time_sentence(
+        f.latest.updated,
+        now,
+    ));
+    parts.join(", ")
 }
 
 pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
@@ -113,16 +132,18 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
                 name,
                 count,
                 open,
-                waiting,
-                held,
+                urgent,
                 ..
             } => {
                 nested = true;
-                // Folded, with none waiting: the most important mark of its conversations.
-                let mark = (!open && waiting == 0)
-                    .then(|| project_mark(app, &held, app.frame()))
-                    .flatten();
-                rows.push(Row::Project(k, name, count, open, waiting, mark));
+                // Folded: the most pressing of what it holds.
+                let mark = urgent
+                    .filter(|_| !open)
+                    .map(|u| project_mark(app, u, app.frame()));
+                rows.push(Row::Project(k, name, count, open, mark));
+            }
+            Listed::More { hidden, open, .. } => {
+                rows.push(Row::More(k, texts::more_label(hidden, open)));
             }
             Listed::Family(f) => {
                 if left > 0 || nested {
@@ -139,7 +160,10 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
                     }
                 }
                 let title = items::title(&f.latest);
+                let info = (app.focus == Focus::List && k == app.list_sel)
+                    .then(|| info_of(&f, app.now_ms));
                 rows.push(Row::Conversation(k, f, title, nested));
+                rows.extend(info.map(Row::Info));
             }
         }
     }
@@ -148,13 +172,16 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
     let sel_row = rows
         .iter()
         .position(|r| match r {
-            Row::Conversation(k, ..) | Row::Section(k, ..) | Row::Project(k, ..) => {
-                *k == app.list_sel
-            }
+            Row::Conversation(k, ..)
+            | Row::Section(k, ..)
+            | Row::Project(k, ..)
+            | Row::More(k, _) => *k == app.list_sel,
             _ => false,
         })
         .unwrap_or(0);
-    let offset = (sel_row + 1).saturating_sub(h);
+    // Its line under it stays in view with it.
+    let below = matches!(rows.get(sel_row + 1), Some(Row::Info(_))) as usize;
+    let offset = (sel_row + 1 + below).saturating_sub(h);
     let w = body.width as usize;
     let focused = app.focus == Focus::List;
     let frame = app.frame();
@@ -176,26 +203,35 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
                     line
                 }
             }
-            Row::Project(row, name, count, open, waiting, mark) => {
-                // What it says at its end: how many wait for the user, else its conversations'
-                // mark and how many it holds when closed; a pinned one with nothing active,
+            Row::Project(row, name, count, open, mark) => {
+                // Its initial first, as the window's icon; at its end, how many it holds when
+                // closed, then the mark of what it holds; a pinned one with nothing active,
                 // quieter.
-                let said = texts::project_waiting(*waiting)
-                    .or_else(|| mark.clone())
-                    .or_else(|| (!open && *count > 0).then(|| count.to_string()))
-                    .map(|s| format!(" {s}"))
-                    .unwrap_or_default();
-                let style = match (*waiting > 0, *count == 0) {
-                    (true, _) => theme::text().patch(theme::strong()),
-                    (_, true) => theme::faint(),
-                    _ => theme::text(),
+                let initial = alpaa_engine::project_icon::initial(name);
+                // Allocated: a few characters each, for this drawing.
+                let count_said = match !open && *count > 0 {
+                    true => format!(" {count}"),
+                    false => String::new(),
                 };
-                let text = wrap::truncate(name, w.saturating_sub(wrap::width(&said)));
-                let fill = w.saturating_sub(wrap::width(&text) + wrap::width(&said));
+                let (mark, mark_style) = match mark {
+                    Some((m, style)) => (format!(" {m}"), *style),
+                    None => (String::new(), theme::faint()),
+                };
+                let style = match *count == 0 {
+                    true => theme::faint(),
+                    false => theme::text(),
+                };
+                let lead = wrap::width(&initial) + 1;
+                let end = wrap::width(&count_said) + wrap::width(&mark);
+                let text = wrap::truncate(name, w.saturating_sub(lead + end));
+                let fill = w.saturating_sub(lead + wrap::width(&text) + end);
                 let line = Line::from(vec![
+                    Span::styled(initial, theme::faint().patch(theme::strong())),
+                    Span::raw(" "),
                     Span::styled(text, style),
                     Span::raw(" ".repeat(fill)),
-                    Span::styled(said, theme::faint()),
+                    Span::styled(count_said, theme::faint()),
+                    Span::styled(mark, mark_style),
                 ]);
                 if focused && *row == app.list_sel {
                     highlighted(line, w)
@@ -203,6 +239,27 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
                     line
                 }
             }
+            Row::More(row, words) => {
+                let line = Line::from(vec![
+                    Span::raw(" ".repeat(NEST)),
+                    Span::styled(
+                        wrap::truncate(words, w.saturating_sub(NEST)),
+                        theme::faint(),
+                    ),
+                ]);
+                if focused && *row == app.list_sel {
+                    highlighted(line, w)
+                } else {
+                    line
+                }
+            }
+            Row::Info(words) => Line::from(vec![
+                Span::raw(" ".repeat(NEST * 2)),
+                Span::styled(
+                    wrap::truncate(words, w.saturating_sub(NEST * 2)),
+                    theme::faint(),
+                ),
+            ]),
             Row::Conversation(row, fam, title, nested) => {
                 // A click opens the branch marked, so it is seen; else the newest. Owned: the
                 // row's click target keeps it.
@@ -227,6 +284,11 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
                 // Its coding agent waits on the user, or its goal is blocked on the user's
                 // answer: said first, it is the user's to act.
                 let asking = fam.members.iter().any(|m| app.approvals.contains_key(m))
+                    // A failure the user acts on waits for the user too.
+                    || fam
+                        .members
+                        .iter()
+                        .any(|m| app.threads.get(m).is_some_and(|t| t.failure.is_some()))
                     || alpaa_engine::goal::waits_for_user(fam.latest.goal.as_ref())
                     || alpaa_engine::questions::waits_for_user(&fam.latest)
                     || fam.members.iter().any(|m| risen.contains(m));
@@ -250,11 +312,22 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
                         None => ("", theme::text()),
                     }
                 };
+                // No state: when it was last active, quietly, in its place (a few characters,
+                // made for this drawing).
+                let (mark, mark_style): (std::borrow::Cow<'static, str>, _) = match mark.is_empty()
+                {
+                    true => (
+                        alpaa_engine::sections::said::row_time(fam.latest.updated, app.now_ms)
+                            .into(),
+                        theme::faint(),
+                    ),
+                    false => (mark.into(), mark_style),
+                };
                 // The mark and the space before it.
                 let mark_w = if mark.is_empty() {
                     0
                 } else {
-                    wrap::width(mark) + 1
+                    wrap::width(&mark) + 1
                 };
                 // Set in under its project.
                 let indent = if *nested { NEST } else { 0 };

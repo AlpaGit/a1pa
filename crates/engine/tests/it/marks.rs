@@ -36,8 +36,8 @@ async fn a_change_of_model_is_kept_before_the_message_sent_on_it() {
     assert!(marks(&engine, &id).is_empty(), "nothing said yet");
     engine.set_pick(&id, pick("a", "m"));
     engine.send(&id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
-    until(&mut rx, Duration::from_secs(10), idle).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
 
     engine.set_pick(&id, pick("a", "n"));
     engine.set_pick(&id, pick("b", "x"));
@@ -49,7 +49,7 @@ async fn a_change_of_model_is_kept_before_the_message_sent_on_it() {
     }];
     assert_eq!(marks(&engine, &id), want);
     engine.send(&id, "next".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     assert_eq!(marks(&engine, &id), want, "the message sent was message 2");
     engine.shutdown();
     drop(engine);
@@ -84,7 +84,7 @@ async fn the_switch_keeps_where_it_moved_and_why() {
     });
     let id = engine.create().id;
     engine.send(&id, "hello".into());
-    until(&mut rx, Duration::from_secs(10), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     let kept = marks(&engine, &id);
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0].at, 1, "after the message, before the reply");

@@ -14,35 +14,39 @@ use alpaa_core::Pick;
 
 use crate::conversations::{Meta, Out};
 use crate::drafts::LOCAL;
-use crate::{Edited, Engine, Inner};
+use crate::{Edited, Engine, Going, Inner};
 
 /// A message on its way to be logged, with the other models it goes to.
 pub(crate) type Laned = (Out, Vec<Pick>);
 
 impl Engine {
-    /// The user's message to conversation `id`, as `send_out` (`now`: as `send_now_out`), and
-    /// to each model of `also` on a branch of its own, cut right after it. The conversation's own
+    /// The user's message to conversation `id`, as `going` says (`Going`), and to each model of
+    /// `also` on a branch of its own, cut right after it. The conversation's own
     /// model among them goes once.
-    pub fn send_to_models(&self, id: &str, out: Out, also: Vec<Pick>, now: bool) {
+    pub fn send_to_models(&self, id: &str, out: Out, also: Vec<Pick>, going: Going) {
         let also = self.inner.others(id, also);
         // The steps every message takes, as from any front end: reports held since a stop go,
         // a scheduled run is the user's, a CLI's question takes it as their words.
         if also.is_empty() {
-            if now {
-                self.send_now_as(LOCAL, id, out, None);
-            } else {
-                self.send_as(LOCAL, id, out, None);
+            match going {
+                Going::Now => self.send_now_as(LOCAL, id, out, None),
+                Going::Send => self.send_as(LOCAL, id, out, None, Vec::new()),
+                Going::Answer(cards) => self.send_as(LOCAL, id, out, None, cards),
             }
             return;
         }
+        // A line that starts with `!` runs in the conversation's folder, on no model (`bang`).
+        let Some(out) = self.inner.bang(LOCAL, id, out, None) else {
+            return;
+        };
         self.inner.subchats.unhold(id);
         self.inner.run_taken(id);
         self.inner.sent_draft(LOCAL, id);
         self.inner.sent_files(id, &out.files);
-        if now {
-            self.inner.post_also(id, out, None, also);
-        } else {
-            self.inner.send_or_queue(id, out, None, also);
+        match going {
+            Going::Now => self.inner.post_also(id, out, None, also),
+            Going::Send => self.inner.send_or_queue(id, out, None, also, Vec::new()),
+            Going::Answer(cards) => self.inner.send_or_queue(id, out, None, also, cards),
         }
     }
 

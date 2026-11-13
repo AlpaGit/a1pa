@@ -62,6 +62,15 @@ impl<P: Port> App<P> {
         let Some(skill) = self.skills.list.get_mut(sel) else {
             return;
         };
+        // The review's skill and the hard cutover's follow their own settings, not a mode.
+        let follows = [
+            alpaa_engine::skills::REVIEW,
+            alpaa_engine::skills::CUTOVER,
+            alpaa_engine::skills::CUTOVER_FEATURE,
+        ];
+        if !skill.own && follows.contains(&skill.name.as_str()) {
+            return;
+        }
         let at = Mode::ALL.iter().position(|m| *m == skill.mode).unwrap_or(0) as isize;
         let len = Mode::ALL.len() as isize;
         let mode = Mode::ALL[((at + by) % len + len) as usize % Mode::ALL.len()];

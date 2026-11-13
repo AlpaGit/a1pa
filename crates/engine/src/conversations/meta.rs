@@ -243,6 +243,15 @@ pub struct Meta {
     /// (`Config::review`). Not written while none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<bool>,
+    /// Whether its turns offer the provider's own web search (`ToolHost::web_search`); None: on
+    /// for a conversation that began with it (`Meta::prompt`), off for one that began before (it
+    /// keeps its tools). Not written while none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<bool>,
+    /// Its feature is not yet in production, in a project that is (`cutover`): what it brought
+    /// changes by a hard cutover. Not written while false (as its project).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreleased: bool,
     /// Its project was tied to an account since its last turn (`projects`): its next turn moves
     /// to that account, unless the user picks by hand meanwhile. Not written while false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -285,6 +294,10 @@ pub struct Meta {
     /// conversation stops it. Not written while false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reviewer: bool,
+    /// The git working copy it works in, its first folder (`copies`): the repository it came
+    /// from, its branch, its base. Not written while none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<crate::copies::WorkCopy>,
     /// Conversations that wrote to it and get its next report, besides the one that started it
     /// (`subchats`). Not written while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -294,6 +307,11 @@ pub struct Meta {
     /// empty: at rest, zero bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mail: Vec<Mail>,
+    /// The clients' calls whose commands run in it (`bang`), until each one's end is in its mail:
+    /// a call sent again to the next host (this one crashed) runs no command twice. Not written
+    /// while empty: at rest, and for the host's own window, zero bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran: Vec<(u64, u64)>,
     /// Its wake-ups (`wake`): an instruction that comes back at its cadence. Not written while
     /// none; one a newer version wrote in another shape is left out.
     #[serde(
@@ -305,9 +323,9 @@ pub struct Meta {
     /// The system prompt and the tools it began with (docs/MEMORY.md §10 and §7.1: once a
     /// conversation began, they never change): 0, the prompt before the sub-agents paragraph; 1,
     /// with it; 2, the same prompt, and its tools take the wake-ups' and the scheduled tasks' (an
-    /// API's turns too); 3, and `ask` too; 4, and the room's (`rooms`); 5 (`PROMPT`), and the
-    /// work lists' (`worklists`). A branch keeps its parent's. Not written while 0: the
-    /// conversations that began before.
+    /// API's turns too); 3, and `ask` too; 4, and the room's (`rooms`); 5, and the work lists'
+    /// (`worklists`); up to `PROMPT`, the versions it names. A branch keeps its parent's. Not
+    /// written while 0: the conversations that began before.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub prompt: u8,
     /// The run of a scheduled task it is (`schedules`): its task, the moment it was due, and
@@ -352,11 +370,15 @@ pub struct Meta {
     pub plan: Option<crate::plus::plan::PlanWait>,
 }
 
-/// The system prompt and the tools a new conversation begins with: 6, the sub-agents paragraph
+/// The system prompt and the tools a new conversation begins with: 7, the sub-agents paragraph
 /// (docs/MEMORY.md §10), the tools of wake-ups and scheduled tasks, `ask` (decisions of
-/// 2026-11-11), the room's (`rooms`), the work lists' (`worklists`), and those of the user's MCP
-/// servers (`user_mcp`).
-pub const PROMPT: u8 = 6;
+/// 2026-11-11), the room's (`rooms`), the work lists' (`worklists`), those of the user's MCP
+/// servers (`user_mcp`), the project's scripts' (`scripts`), 8, the provider's own web search
+/// (`ToolHost::web_search`), 9, `generate_image` where a connector makes images (`image_gen`),
+/// 10, the scoped words of the work lists' tools and of `generate_image` (`SCOPED_TOOLS`), and
+/// 11, `generate_image` from an image (`IMAGE_FROM`), and 12, `start_chat`'s `agent`
+/// (`AGENT_PARAM`).
+pub const PROMPT: u8 = 12;
 
 /// The first `Meta::prompt` whose tools take the wake-ups' and the scheduled tasks'.
 pub const TIMED_TOOLS: u8 = 2;
@@ -377,30 +399,92 @@ pub const WORKLIST_TOOLS: u8 = 5;
 /// (an API's turns): a CLI keeps its own servers.
 pub const MCP_TOOLS: u8 = 6;
 
+/// The first `Meta::prompt` whose tools take the project's scripts' in a1pa's own loop (an API's
+/// turns): a CLI gets them from the local MCP server in every conversation.
+pub const SCRIPT_TOOLS: u8 = 7;
+
+/// The first `Meta::prompt` whose turns offer the provider's own web search by default (an API's
+/// turns, where its model declares it): a CLI keeps its own.
+pub const WEB_TOOLS: u8 = 8;
+
+/// The first `Meta::prompt` whose tools take `generate_image` in a1pa's own loop (an API's turns),
+/// where a connector of the user's makes images: a CLI gets it from the local MCP server in every
+/// conversation.
+pub const IMAGE_TOOLS: u8 = 9;
+
+/// The first `Meta::prompt` whose tools say what they are not for, wherever they are served
+/// (a1pa's own loop and the local MCP server): the work lists' serve only a list the user
+/// launched (a model took `add_item` for its own task list), and `generate_image` leaves logos
+/// and icons to an SVG. One that began before keeps the words it began with.
+pub const SCOPED_TOOLS: u8 = 10;
+
+/// The first `Meta::prompt` whose `generate_image` takes images to start from (`images`, 1 to
+/// 16), wherever it is served, and whose user messages' images go to a model with where they are
+/// kept (`attach::Reader::paths`): one that began before keeps the schema and words it began with.
+pub const IMAGE_FROM: u8 = 11;
+
+/// The first `Meta::prompt` whose `start_chat` takes `agent`, a ready-made agent's name or a
+/// preset's (`ready`), wherever it is served: one that began before keeps the schema and words it
+/// began with (the tools stay fixed, its cache whole).
+pub const AGENT_PARAM: u8 = 12;
+
 fn is_zero(v: &u8) -> bool {
     *v == 0
 }
 
 /// A report or a message of another conversation on its way to this one's journal: its text, and
 /// where it goes there once that is known (the journal's length just before it is logged).
-/// Written as `[at, text]`.
+/// Written as `[at, text]`, or `[at, text, call]` for the end of a command a client sent.
 // Clone: the meta keeps it while its delivery reads its text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "(Option<u64>, String)", into = "(Option<u64>, String)")]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mail {
     pub at: Option<u64>,
     pub text: String,
+    /// The client's call that ran the command this reports the end of (`bang`), until it is
+    /// logged: a call sent again to the next host finds it by that, and never runs it twice.
+    pub from: Option<(u64, u64)>,
 }
 
-impl From<(Option<u64>, String)> for Mail {
-    fn from((at, text): (Option<u64>, String)) -> Mail {
-        Mail { at, text }
+impl Mail {
+    /// Mail of nobody's call (a report, another conversation's message).
+    pub fn new(text: String) -> Mail {
+        Mail {
+            at: None,
+            text,
+            from: None,
+        }
     }
 }
 
-impl From<Mail> for (Option<u64>, String) {
-    fn from(m: Mail) -> (Option<u64>, String) {
-        (m.at, m.text)
+impl Serialize for Mail {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match &self.from {
+            Some(from) => (self.at, &self.text, from).serialize(s),
+            None => (self.at, &self.text).serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Mail {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Mail, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Text(Option<u64>, String),
+            Called(Option<u64>, String, (u64, u64)),
+        }
+        Ok(match Written::deserialize(d)? {
+            Written::Text(at, text) => Mail {
+                at,
+                text,
+                from: None,
+            },
+            Written::Called(at, text, from) => Mail {
+                at,
+                text,
+                from: Some(from),
+            },
+        })
     }
 }
 

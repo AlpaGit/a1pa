@@ -98,8 +98,9 @@ pub struct Session {
 
 enum Link {
     Lines {
-        /// The program, killed when the session goes (none for a stream given in a test).
-        _child: Option<tokio::process::Child>,
+        /// The program, ended with all it started when the session goes (none for a stream
+        /// given in a test).
+        _child: Option<crate::platform::Owned>,
         write: Box<dyn AsyncWrite + Send + Unpin>,
         read: Box<dyn AsyncBufRead + Send + Unpin>,
     },
@@ -139,7 +140,8 @@ impl Session {
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::null());
                 if let Some(dir) = cwd {
-                    cmd.current_dir(dir);
+                    // Git takes long paths in a working copy deep in the data folder.
+                    cmd.envs(crate::platform::deep_env(dir)).current_dir(dir);
                 }
                 let mut child = cmd.spawn().map_err(|e| McpError::Start(e.to_string()))?;
                 crate::platform::guard(&child);
@@ -147,7 +149,7 @@ impl Session {
                     return Err(McpError::Start("no pipe to it".into()));
                 };
                 Link::Lines {
-                    _child: Some(child),
+                    _child: Some(crate::platform::Owned::new(child)),
                     // Boxed: the program's pipes and a test's streams are spoken to alike.
                     write: Box::new(stdin),
                     read: Box::new(BufReader::new(stdout)),

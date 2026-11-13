@@ -1,4 +1,5 @@
 use super::*;
+use alpaa_core::{Ask, Stop};
 use chrono::Datelike;
 use tokio::sync::mpsc;
 
@@ -47,6 +48,34 @@ fn turn() -> Ask {
         foreground: true,
         ..compaction()
     }
+}
+
+/// Its task list as Claude Code 2.1 builds it in a stream (`TaskCreate`, its result, then
+/// `TaskUpdate`), a sub-agent's left out.
+#[test]
+fn its_task_list_is_told_as_it_stands_and_a_subagents_is_not() {
+    let (mut s, mut rx) = stream(true);
+    let lines = [
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t9","name":"TaskCreate","input":{"subject":"Inner","description":"d","activeForm":"x"}}]},"parent_tool_use_id":"p1"}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":"Task #1 created successfully: Inner"}]},"parent_tool_use_id":"p1"}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"TaskCreate","input":{"subject":"Read the parser","description":"d","activeForm":"Reading the parser"}}]},"parent_tool_use_id":null}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Task #1 created successfully: Read the parser"}]},"parent_tool_use_id":null}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"TaskUpdate","input":{"taskId":"1","status":"in_progress"}}]},"parent_tool_use_id":null}"#,
+    ];
+    for l in lines {
+        s.line(l).unwrap();
+    }
+    let todos: Vec<Vec<alpaa_core::Todo>> = drain(&mut rx)
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Todos(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(todos.len(), 2, "made, then at work: the main agent's only");
+    assert_eq!(todos[1][0].text, "Read the parser");
+    assert_eq!(todos[1][0].state, alpaa_core::TodoState::Doing);
+    assert_eq!(todos[1][0].words(), "Reading the parser", "its activeForm");
 }
 
 /// Lines as Claude Code 2.1 writes them for a turn with one tool call.
@@ -145,13 +174,17 @@ fn a_turn_with_a_tool_call() {
                 input: 3,
                 cache_write: 1000,
                 cache_read: 20000,
-                output: 40
+                output: 40,
+                web_searches: 0,
+                cache_write_long: 0,
             },
             Usage {
                 input: 2,
                 cache_write: 0,
                 cache_read: 21000,
-                output: 5
+                output: 5,
+                web_searches: 0,
+                cache_write_long: 0,
             }
         ]
     );
