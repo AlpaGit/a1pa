@@ -1,6 +1,4 @@
-//! A repository in the panel: its branch an                    // No commit is made while files are in conflict or a sync is at work: its field
-                    // gives its place.
-                    .when(changes > 0 && conflicts == 0 && syncing.is_none(), |d| { where it stands against its remote, an operation
+//! A repository in the panel: its branch and where it stands against its remote, an operation
 //! left halfway, the last failure, the changes, and at the bottom, always in the same place, the
 //! one action it needs next with the others a quiet menu away.
 
@@ -273,8 +271,9 @@ impl GitPanel {
                         .min_h_0()
                         .into_any_element();
                         // Three rows kept at least (fewer files, as many): what is left to do and the
-                        // scripts below give way first when the panel lacks height; one while a
-                        // model or a sync is at work (see above).
+                        // scripts below give way first when the panel lacks height; one while an
+                        // operation is under way or a model or a sync is at work, so the block that
+                        // says the operation and the main action stay in sight.
                         let kept = if under_way || status.operation.is_some() {
                             1
                         } else {
@@ -305,8 +304,9 @@ impl GitPanel {
                         changes > 0 && staged > 0 && status.operation.is_none(),
                         |d| d.child(faint(s::git_staged_only(staged))),
                     )
-                    // No commit is made while a sync is at work: its field gives its place.
-                    .when(changes > 0 && syncing.is_none(), |d| {
+                    // No commit is made while files are in conflict or a sync is at work: its field
+                    // gives its place.
+                    .when(changes > 0 && conflicts == 0 && syncing.is_none(), |d| {
                         d.children(self.render_message_failure(cx))
                             .child(self.render_field(window, cx))
                     })

@@ -1,11 +1,50 @@
 //! A sync cut short, against a local remote: a1pa ended between git stopping on its merge and
 //! the merge's record (taken again from what git left, or the merge kept as it is when that is
-//! no longer so); a push stopped once the remote took it (its Undo learns where it went); a
-//! first publication to the remote the user pushes to, taken back from there.
+//! no longer so), then again while git gives it up; a rebase given up while someone writes; a git
+//! left to run on alone, waited for; a push stopped once the remote took it (its Undo learns
+//! where it went); a first publication to the remote the user pushes to, taken back from there.
 
-use super::tests::{clone, published, rev, rt};
+use std::cell::RefCell;
+use std::time::Duration;
+
+use super::tests::{clone, configure, published, rev, rt};
 use super::*;
 use crate::run::git;
+
+/// What a test does where `take_back` is about to give up in a repository (its top): writes as
+/// someone would, and says whether a1pa ends there.
+type AtGivingUp = Box<dyn Fn(&Path) -> bool>;
+
+thread_local! {
+    static AT_GIVING_UP: RefCell<Option<AtGivingUp>> = const { RefCell::new(None) };
+}
+
+/// Where `take_back` is about to give up in the repository at `root`: whether a1pa ends there
+/// (`AT_GIVING_UP`).
+pub(super) fn cut_here(root: &Path) -> bool {
+    AT_GIVING_UP.with(|at| at.borrow().as_ref().is_some_and(|f| f(root)))
+}
+
+fn at_giving_up(f: impl Fn(&Path) -> bool + 'static) {
+    AT_GIVING_UP.with(|at| *at.borrow_mut() = Some(Box::new(f)));
+}
+
+/// A hook of `name` in the hooks folder `hooks` that waits until the file `go` is there.
+fn waiting_hook(hooks: &Path, name: &str, go: &Path) {
+    std::fs::create_dir_all(hooks).expect("hooks");
+    let slashed = go.to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        hooks.join(name),
+        format!("#!/bin/sh\nwhile [ ! -f \"{slashed}\" ]; do sleep 0.05; done\n"),
+    )
+    .expect("hook");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(hooks.join(name), mode).expect("mode");
+    }
+}
 
 /// Our commit of `file`, made with plain git.
 async fn commit_ours(work: &Path, file: &str, text: &[u8]) {
@@ -16,10 +55,10 @@ async fn commit_ours(work: &Path, file: &str, text: &[u8]) {
         .expect("commit");
 }
 
-/// a1pa ends while git stops its merge on a conflict, before the merge is recorded: the record
-/// is taken again from what git left (a file in conflict not as git left it would keep the merge
-/// as it is), and a file the merge brought and someone changed since is kept when the merge is
-/// given up.
+/// a1pa ends while git stops its merge on a conflict (an image, not UTF-8), before the merge is
+/// recorded: the record is taken again from what git left. It ends again while git gives the
+/// merge up, git going on to its end alone: taken up, what git wrote is a1pa's, and a file the
+/// merge brought and someone changed since goes back as they left it, never beside.
 #[test]
 fn a_merge_cut_before_its_record_is_given_up_from_what_git_left() {
     let rt = rt();
@@ -31,11 +70,11 @@ fn a_merge_cut_before_its_record_is_given_up_from_what_git_left() {
         let other = clone(dir.path(), "other").await;
         std::fs::create_dir_all(other.join("new")).expect("folder");
         std::fs::write(other.join("new").join("n.txt"), "n\n").expect("write");
-        commit_ours(&other, "logo.png", b"\0theirs").await;
+        commit_ours(&other, "logo.png", b"\x89PNG theirs").await;
         git(&other, &["push", "--quiet"], LOCAL)
             .await
             .expect("their push");
-        commit_ours(&work, "logo.png", b"\0ours").await;
+        commit_ours(&work, "logo.png", b"\x89PNG ours").await;
         let mut done = Synced::default();
         let went = sync(&work, 1, &mut done, &|_| {}, &|| false).await;
         assert_eq!(went, Err(GitError::Conflicts));
@@ -43,10 +82,16 @@ fn a_merge_cut_before_its_record_is_given_up_from_what_git_left() {
         std::fs::write(work.join("new").join("n.txt"), "mine\n").expect("edit");
         let late = late_record(&work).await;
         assert!(late.is_some(), "taken again from what git left");
-        let beside = take_back(&work, &kept_ref(1), late.as_ref())
+        at_giving_up(|_| true);
+        assert_eq!(
+            take_back(&work, &kept_ref(1), late.as_ref()).await,
+            Err(GitError::Stopped)
+        );
+        git(&work, &["merge", "--abort"], LOCAL)
             .await
-            .expect("given up");
-        assert!(beside.is_empty());
+            .expect("git to its end, alone");
+        let (there, beside) = restore_held(&work).await.expect("taken up");
+        assert!(there && beside.is_empty(), "{beside:?}");
         assert_eq!(operation(&work.join(".git")), None);
         assert_eq!(rev(&work, "HEAD").await, rev(&work, &kept_ref(1)).await);
         assert_eq!(
@@ -56,9 +101,96 @@ fn a_merge_cut_before_its_record_is_given_up_from_what_git_left() {
     });
 }
 
-/// The remote takes the push whole, then the user stops the sync (its own post-receive hook
-/// still at work): the sync says it stopped, unsure of the push; its Undo fetches first, sees
-/// the push went, and takes it off the remote with a commit on top.
+/// A rebase of the sync's given up writes over nothing it did not touch: a file someone saves
+/// while it is given up stays theirs (where `rebase --abort` writes the commit's over it), and
+/// the branch is back where it was, HEAD on it.
+#[test]
+fn a_rebase_given_up_keeps_what_is_written_meanwhile() {
+    let rt = rt();
+    let dir = tempfile::tempdir().expect("tempdir");
+    rt.block_on(async {
+        let Some((work, _)) = published(dir.path()).await else {
+            return;
+        };
+        configure(&work.join(".git"), "[pull]\n\trebase = true\n");
+        let other = clone(dir.path(), "other").await;
+        commit_ours(&other, "c.txt", b"theirs\n").await;
+        git(&other, &["push", "--quiet"], LOCAL)
+            .await
+            .expect("their push");
+        commit_ours(&work, "c.txt", b"ours\n").await;
+        let mut done = Synced::default();
+        let went = sync(&work, 1, &mut done, &|_| {}, &|| false).await;
+        assert_eq!(went, Err(GitError::Conflicts));
+        assert_eq!(operation(&work.join(".git")), Some(Operation::Rebase));
+        at_giving_up(|root| {
+            std::fs::write(root.join("a.txt"), "saved meanwhile\n").expect("save");
+            false
+        });
+        take_back(&work, &kept_ref(1), done.record.as_ref())
+            .await
+            .expect("given up");
+        assert_eq!(operation(&work.join(".git")), None);
+        let read = |p: &str| std::fs::read_to_string(work.join(p)).expect("read");
+        assert_eq!(read("a.txt"), "saved meanwhile\n");
+        assert_eq!(read("c.txt"), "ours\n");
+        assert_eq!(rev(&work, "main").await, rev(&work, &kept_ref(1)).await);
+        let on = git(&work, &["symbolic-ref", "--short", "HEAD"], LOCAL).await;
+        assert_eq!(on.expect("on a branch").trim(), "main");
+    });
+}
+
+/// A git a1pa left to run on alone (a1pa closed while it ran) says so by its files: whoever comes
+/// next waits for it, and its files go once it is over.
+#[test]
+fn a_git_left_to_run_alone_is_waited_for() {
+    let rt = rt();
+    let dir = tempfile::tempdir().expect("tempdir");
+    rt.block_on(async {
+        let Some((work, _)) = published(dir.path()).await else {
+            return;
+        };
+        let git_dir = work.join(".git");
+        let go = dir.path().join("go");
+        waiting_hook(&git_dir.join("hooks"), "pre-commit", &go);
+        let args = ["commit", "--allow-empty", "--quiet", "--message", "slow"];
+        let mut run = Box::pin(crate::settled::git_settled(&work, &git_dir, &args, None));
+        tokio::select! {
+            _ = &mut run => panic!("the hook holds git"),
+            () = async {
+                while !crate::settled::left_running(&git_dir) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } => {}
+        }
+        // a1pa closes: git runs on alone.
+        drop(run);
+        assert!(!settle(&work, Duration::ZERO).await, "still at work");
+        std::fs::write(&go, b"").expect("the hook ends");
+        assert!(settle(&work, Duration::from_secs(20)).await);
+        let left = std::fs::read_dir(&git_dir)
+            .expect("git folder")
+            .flatten()
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(crate::settled::RUN)
+            });
+        assert!(!left, "its files gone");
+        assert_eq!(
+            git(&work, &["log", "-1", "--format=%s"], LOCAL)
+                .await
+                .expect("log")
+                .trim(),
+            "slow"
+        );
+    });
+}
+
+/// The remote the user pushes to (`remote.pushDefault`) takes the push whole, then the user stops
+/// the sync (its own post-receive hook still at work): the sync says it stopped, unsure of the
+/// push; its Undo fetches that remote first, sees the push went, and takes it off there with a
+/// commit on top.
 #[test]
 fn a_push_stopped_once_the_remote_took_it_is_undone_from_the_remote() {
     let rt = rt();
@@ -67,21 +199,26 @@ fn a_push_stopped_once_the_remote_took_it_is_undone_from_the_remote() {
         let Some((work, remote)) = published(dir.path()).await else {
             return;
         };
-        let go = dir.path().join("go");
-        let hooks = remote.join("hooks");
-        std::fs::create_dir_all(&hooks).expect("hooks");
-        let slashed = go.to_string_lossy().replace('\\', "/");
-        std::fs::write(
-            hooks.join("post-receive"),
-            format!("#!/bin/sh\nwhile [ ! -f \"{slashed}\" ]; do sleep 0.05; done\n"),
+        let fork = dir.path().join("fork.git");
+        let (remote_s, fork_s) = (remote.to_string_lossy(), fork.to_string_lossy());
+        git(
+            dir.path(),
+            &["clone", "--quiet", "--bare", &remote_s, &fork_s],
+            LOCAL,
         )
-        .expect("hook");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::Permissions::from_mode(0o755);
-            std::fs::set_permissions(hooks.join("post-receive"), mode).expect("mode");
-        }
+        .await
+        .expect("fork");
+        configure(
+            &work.join(".git"),
+            &format!(
+                "[remote \"fork\"]\n\turl = \"{}\"\n\
+                 \tfetch = +refs/heads/*:refs/remotes/fork/*\n[remote]\n\tpushDefault = fork\n",
+                fork_s.replace('\\', "/")
+            ),
+        );
+        let go = dir.path().join("go");
+        waiting_hook(&fork.join("hooks"), "post-receive", &go);
+        let remote = fork;
         let before = rev(&remote, "main").await;
         commit_ours(&work, "ours.txt", b"ours\n").await;
         // Stopped once the remote's branch moved: it took the push.

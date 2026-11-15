@@ -50,8 +50,10 @@ struct Tab {
     page: Page,
     /// Shared with the task that listens to the page.
     heard: Arc<Mutex<Heard>>,
-    /// The centers of the elements `browser_read` numbered last (from 1), in the page's pixels.
-    elements: Vec<(f64, f64)>,
+    /// The centers of the elements `browser_read` numbered last (from 1), in the page's pixels:
+    /// behind the page's own lock, held for a whole read or act on it, so one page's slow load
+    /// never holds another's.
+    elements: tokio::sync::Mutex<Vec<(f64, f64)>>,
     listen: tokio::task::JoinHandle<()>,
 }
 
@@ -61,11 +63,23 @@ impl Drop for Tab {
     }
 }
 
-/// The pages the agents opened.
+/// The pages the agents opened. The list's lock is held only to find, add or take away a page.
 #[derive(Default)]
 pub struct Tabs {
-    open: tokio::sync::Mutex<Vec<Tab>>,
+    /// Shared with the call working on a page, which holds it past the list's lock.
+    open: Mutex<Vec<Arc<Tab>>>,
     next: AtomicU32,
+}
+
+impl Tabs {
+    /// Page `n`, when conversation `owner`'s agent opened it.
+    fn of(&self, owner: &str, n: u32) -> Option<Arc<Tab>> {
+        self.open
+            .lock()
+            .iter()
+            .find(|t| t.n == n && t.owner == owner)
+            .map(Arc::clone)
+    }
 }
 
 impl Browser {
@@ -99,39 +113,50 @@ impl Browser {
         if url.is_empty() {
             return Ok(Say::text("browser_open takes an address."));
         }
-        let mut open = tabs.open.lock().await;
-        let n = match page {
+        let tab = match page {
             Some(n) => {
-                let Some(tab) = open.iter_mut().find(|t| t.n == n && t.owner == owner) else {
+                let Some(tab) = tabs.of(owner, n) else {
                     return Ok(no_page(n));
                 };
+                let mut elements = tab.elements.lock().await;
                 self.navigate(&tab.page, url).await?;
-                tab.elements.clear();
-                n
+                elements.clear();
+                drop(elements);
+                tab
             }
             None => {
-                let page = self.open(url).await?;
-                // The page's console and requests, heard from now on (listened to before its
-                // requests are asked for).
+                // A blank page first, listened to before it goes anywhere: its console and its
+                // requests are heard from their first line on.
+                let page = self.open("about:blank").await?;
+                // Shared with the task that listens to it.
                 let heard = Arc::default();
-                let listen = self.listen(&page, Arc::clone(&heard)).await?;
+                let listen = match self.listen(&page, Arc::clone(&heard)).await {
+                    Ok(listen) => listen,
+                    Err(e) => {
+                        // Never left open with no one to close it.
+                        let _ = self.close(&page).await;
+                        return Err(e);
+                    }
+                };
                 let _ = self.on(&page, "Network.enable", json!({})).await;
                 let n = tabs.next.fetch_add(1, Ordering::Relaxed) + 1;
-                open.push(Tab {
+                // Shared: the list keeps it, this call works on it.
+                let tab = Arc::new(Tab {
                     n,
                     // Owned: the tab keeps its conversation's id.
                     owner: owner.to_string(),
                     page,
                     heard,
-                    elements: Vec::new(),
+                    elements: tokio::sync::Mutex::default(),
                     listen,
                 });
-                n
+                tabs.open.lock().push(Arc::clone(&tab));
+                self.navigate(&tab.page, url).await?;
+                tab
             }
         };
-        let Some(tab) = open.iter().find(|t| t.n == n) else {
-            return Ok(no_page(n));
-        };
+        let n = tab.n;
+        let _working = tab.elements.lock().await;
         self.loaded(&tab.page).await;
         let title = self.eval(&tab.page, "document.title").await?;
         let text = self.text(&tab.page).await?;
@@ -150,16 +175,16 @@ impl Browser {
         page: Option<u32>,
         what: &str,
     ) -> Result<Say, CdpError> {
-        let mut open = tabs.open.lock().await;
         let n = page.unwrap_or(0);
-        let Some(tab) = open.iter_mut().find(|t| t.n == n && t.owner == owner) else {
+        let Some(tab) = tabs.of(owner, n) else {
             return Ok(no_page(n));
         };
+        let mut elements = tab.elements.lock().await;
         let said = match what {
             "text" => cut(&self.text(&tab.page).await?, TEXT_MOST),
             "elements" => {
                 let found = self.eval(&tab.page, ELEMENTS).await?;
-                tab.elements.clear();
+                elements.clear();
                 // Allocated: the list, once a read.
                 let mut lines = Vec::new();
                 for (k, e) in found.as_array().into_iter().flatten().enumerate() {
@@ -171,7 +196,7 @@ impl Browser {
                     ) else {
                         continue;
                     };
-                    tab.elements.push((x, y));
+                    elements.push((x, y));
                     // Allocated: one line an element.
                     lines.push(format!("{} {kind} {label}", k + 1));
                 }
@@ -216,19 +241,18 @@ impl Browser {
         page: Option<u32>,
         input: &Value,
     ) -> Result<Say, CdpError> {
-        let mut open = tabs.open.lock().await;
         let n = page.unwrap_or(0);
-        let Some(at) = open.iter().position(|t| t.n == n && t.owner == owner) else {
+        let Some(tab) = tabs.of(owner, n) else {
             return Ok(no_page(n));
         };
-        let tab = &open[at];
+        let mut elements = tab.elements.lock().await;
         let action = input.get("action").and_then(Value::as_str).unwrap_or("");
         let text = input.get("text").and_then(Value::as_str).unwrap_or("");
         let element = input
             .get("element")
             .and_then(Value::as_u64)
             .and_then(|k| (k as usize).checked_sub(1))
-            .and_then(|k| tab.elements.get(k).copied());
+            .and_then(|k| elements.get(k).copied());
         let needs_element = matches!(action, "click" | "type");
         if needs_element && element.is_none() {
             return Ok(Say::text(
@@ -287,7 +311,7 @@ impl Browser {
                 self.on(&tab.page, "Page.reload", json!({})).await?;
             }
             "close" => {
-                let tab = open.remove(at);
+                tabs.open.lock().retain(|t| !Arc::ptr_eq(t, &tab));
                 self.close(&tab.page).await?;
                 // Allocated: the answer, once.
                 return Ok(Say::text(format!("Page {n} closed.")));
@@ -299,7 +323,7 @@ impl Browser {
             }
         }
         // What was numbered may have moved, or gone: read the elements again before the next act.
-        open[at].elements.clear();
+        elements.clear();
         // Allocated: the answer, once.
         Ok(Say::text(format!("Done: {action} on page {n}.")))
     }
@@ -366,13 +390,7 @@ impl Browser {
         page: &Page,
         heard: Arc<Mutex<Heard>>,
     ) -> Result<tokio::task::JoinHandle<()>, CdpError> {
-        let mut events = {
-            let open = self.state.lock().await;
-            let o = open
-                .as_ref()
-                .ok_or_else(|| CdpError::Gone("no page is open".into()))?;
-            o.cdp.events()
-        };
+        let mut events = self.cdp().await?.events();
         // Owned: the task outlives the call.
         let session = page.session.clone();
         Ok(tokio::spawn(async move {
@@ -458,15 +476,20 @@ fn no_page(n: u32) -> Say {
     Say::text(format!("No page {n} in this chat: browser_open opens one."))
 }
 
-/// The elements one acts on, in sight: a role (or tag), a label, and a center.
+/// The elements one acts on, in sight: a role (or tag), a label, and the center of the part of it
+/// the page shows (one out of the view is no element to click: the agent scrolls to it first).
 const ELEMENTS: &str = r#"(() => {
   const out = [];
+  const w = window.innerWidth, h = window.innerHeight;
   const sel = 'a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[contenteditable=""],[contenteditable=true],[onclick]';
   for (const e of document.querySelectorAll(sel)) {
     const r = e.getBoundingClientRect();
-    if (r.width < 1 || r.height < 1) continue;
+    const left = Math.max(r.left, 0), right = Math.min(r.right, w);
+    const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, h);
+    if (right - left < 1 || bottom - top < 1) continue;
+    if (getComputedStyle(e).visibility === 'hidden') continue;
     const label = (e.getAttribute('aria-label') || e.innerText || e.value || e.placeholder || e.title || e.name || '').trim().replace(/\s+/g, ' ').slice(0, 80);
-    out.push([e.getAttribute('role') || e.tagName.toLowerCase(), label, r.x + r.width / 2, r.y + r.height / 2]);
+    out.push([e.getAttribute('role') || e.tagName.toLowerCase(), label, (left + right) / 2, (top + bottom) / 2]);
     if (out.length >= 150) break;
   }
   return out;

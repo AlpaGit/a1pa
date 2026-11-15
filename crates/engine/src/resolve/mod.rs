@@ -413,6 +413,8 @@ pub(crate) async fn resolve(
                 send(Resolving::Continuing(Some(line)));
             }
         };
+        // A sync's going on, until what it left is recorded, is a step a1pa closing lets end.
+        let _critical = sync.is_some().then(|| inner.git.critical());
         // What it moves and leaves is noted (HEAD, branches, files, even when it stops again on
         // the next commit): Undo takes that back too.
         out.continued = Some(snapshot.go_on(folder, &live).await);

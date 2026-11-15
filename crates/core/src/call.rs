@@ -83,7 +83,9 @@ pub struct ToolSpec {
 /// Where a call's tools run: in our loop (API connectors) or behind a local MCP server (CLI
 /// connectors).
 pub trait ToolHost: Send + Sync {
-    fn specs(&self) -> Vec<ToolSpec>;
+    /// The call's tools, the same bytes each time it asks (docs/MEMORY.md §6). Shared: a list
+    /// made once is handed out as it is (the engine makes each kind of conversation's once).
+    fn specs(&self) -> Arc<[ToolSpec]>;
     fn call(&self, name: String, input: serde_json::Value) -> BoxFuture<'static, Say>;
     /// The local MCP server serving these tools, for connectors that run their own loop.
     fn mcp_url(&self) -> Option<String> {

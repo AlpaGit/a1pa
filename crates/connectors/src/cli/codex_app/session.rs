@@ -190,8 +190,8 @@ mod tests {
     struct In(Option<String>);
 
     impl ToolHost for In {
-        fn specs(&self) -> Vec<alpaa_core::ToolSpec> {
-            Vec::new()
+        fn specs(&self) -> std::sync::Arc<[alpaa_core::ToolSpec]> {
+            Default::default()
         }
 
         fn call(

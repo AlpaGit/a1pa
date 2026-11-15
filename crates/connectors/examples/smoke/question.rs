@@ -25,8 +25,8 @@ struct Asker {
 }
 
 impl ToolHost for Asker {
-    fn specs(&self) -> Vec<ToolSpec> {
-        Vec::new()
+    fn specs(&self) -> Arc<[ToolSpec]> {
+        Arc::default()
     }
 
     fn call(&self, _: String, _: Value) -> BoxFuture<'static, Say> {

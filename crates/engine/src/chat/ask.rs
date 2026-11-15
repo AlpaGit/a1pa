@@ -135,8 +135,8 @@ pub(super) fn smart(
     // A model whose context can't hold the view gets a coarser one of the same tree, never an
     // error (docs/MEMORY.md §7); the skills block gives way after it (`fit`). Beside them, all
     // else the request carries: the system prompt, the turn's state and messages, the tools'
-    // definitions (allocated: listed once per turn to weigh them), the images and the PDFs'
-    // pages, counted at the tokens each takes.
+    // definitions (the list made once for the process, `tools::kit`, shared with the call), the
+    // images and the PDFs' pages, counted at the tokens each takes.
     let tool_bytes = crate::context::tool_bytes(&tools.specs());
     let images = imgs.iter().filter(|i| i.mime != alpaa_core::PDF).count() as u64;
     let pdf_room = (pages - reader.pdf_pages) * crate::attach::PAGE_TOKENS * TOKEN_BYTES;
@@ -186,6 +186,7 @@ pub(super) fn smart(
                 inner.makes_images().then(|| inner.began(&chat.id)),
                 inner.scoped_tools(&chat.id),
                 inner.agent_param(&chat.id),
+                inner.browser_tools_offered(&chat.id),
             ))
         } else {
             tool_bytes

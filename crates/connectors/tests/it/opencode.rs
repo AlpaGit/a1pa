@@ -240,8 +240,8 @@ struct Host {
 }
 
 impl ToolHost for Host {
-    fn specs(&self) -> Vec<ToolSpec> {
-        Vec::new()
+    fn specs(&self) -> Arc<[ToolSpec]> {
+        Arc::default()
     }
     fn call(&self, _name: String, _input: Value) -> BoxFuture<'static, Say> {
         Box::pin(async { Say::text("unused") })

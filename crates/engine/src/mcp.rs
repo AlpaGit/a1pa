@@ -14,7 +14,6 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufR
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::Inner;
-use crate::tools::specs_for;
 
 /// A request line or a header, at most.
 const LINE: u64 = 8 << 10;
@@ -283,33 +282,24 @@ async fn answer(inner: &Weak<Inner>, conv: &str, msg: Value) -> (u16, Option<Val
 /// tasks' (`schedules`); `scoped`: the words a conversation that began with them reads
 /// (`conversations::SCOPED_TOOLS`); `images`: the `Meta::prompt` it began with, while a connector
 /// makes images (`image_gen::spec`); `agents`: `start_chat` takes `agent` (one that began with it,
-/// `conversations::AGENT_PARAM`).
+/// `conversations::AGENT_PARAM`). Made once per set of switches (`tools::kit`), then shared.
 pub(crate) fn listed(
     compacts: bool,
     timed: bool,
     images: Option<u8>,
     scoped: bool,
     agents: bool,
-) -> Vec<alpaa_core::ToolSpec> {
-    let mut specs = specs_for(compacts);
-    specs.push(crate::goal::prompt::spec());
-    specs.push(crate::skills::turn::spec());
-    specs.extend(crate::subchats::prompt::specs(agents));
-    specs.extend(crate::wake::prompt::specs());
-    specs.push(crate::questions::prompt::spec());
-    specs.extend(crate::rooms::prompt::specs());
-    specs.extend(crate::worklists::prompt::specs(scoped));
-    specs.extend(crate::scripts::prompt::specs());
-    // The TEMP markers of the chat's folders, a CLI's or an agent's only (`unfinished`).
-    specs.push(crate::unfinished::spec());
-    if timed {
-        specs.extend(crate::schedules::prompt::specs());
-    }
-    // Images made by a connector of the user's, while one makes them (`image_gen`).
-    if let Some(began) = images {
-        specs.push(crate::image_gen::spec(began));
-    }
-    specs
+    browser: bool,
+) -> std::sync::Arc<[alpaa_core::ToolSpec]> {
+    use crate::tools::kit;
+    kit::specs(kit::Kit::Served(kit::Served {
+        compacts,
+        timed,
+        images,
+        scoped,
+        agents,
+        browser,
+    }))
 }
 
 async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
@@ -333,9 +323,12 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
                 .map(|i| i.began(conv));
             let scoped = inner.upgrade().is_some_and(|i| i.scoped_tools(conv));
             let agents = inner.upgrade().is_some_and(|i| i.agent_param(conv));
-            let specs = listed(compacts, timed, images, scoped, agents);
+            let browser = inner
+                .upgrade()
+                .is_some_and(|i| i.browser_tools_offered(conv));
+            let specs = listed(compacts, timed, images, scoped, agents, browser);
             json!({
-                "tools": specs.into_iter().map(|s| json!({ "name": s.name, "description": s.description, "inputSchema": s.schema })).collect::<Vec<_>>()
+                "tools": specs.iter().map(|s| json!({ "name": s.name, "description": s.description, "inputSchema": s.schema })).collect::<Vec<_>>()
             })
         }
         "tools/call" => {
@@ -404,6 +397,21 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
                     };
                     let failed = text.starts_with("error:");
                     json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
+                }
+                Some((_, i))
+                    if crate::browser::tools::is_ours(&name) && i.browser_tools_offered(conv) =>
+                {
+                    let said = i.browser.answer(&i.browser_tabs, conv, &name, &args).await;
+                    // The text, then each image (a capture), as MCP carries them. Built once a
+                    // call.
+                    let mut content = vec![json!({ "type": "text", "text": said.text })];
+                    for img in &said.imgs {
+                        use base64::Engine as _;
+                        let data = base64::engine::general_purpose::STANDARD.encode(&img.data);
+                        content
+                            .push(json!({ "type": "image", "data": data, "mimeType": img.mime }));
+                    }
+                    json!({ "content": content, "isError": false })
                 }
                 Some((_, i)) if name == crate::unfinished::TOOL => {
                     let text = i.unfinished_tool(conv, &args).await;
@@ -495,8 +503,9 @@ mod tests {
         engine.shutdown();
     }
 
-    /// A new conversation's work lists' and image tools say what they are not for; one that began
-    /// before keeps the words it began with, byte for byte (its cached prefix holds).
+    /// A new conversation's work lists' and image tools say what they are not for, and it has the
+    /// browser's; one that began before keeps the tools and words it began with, byte for byte
+    /// (its cached prefix holds).
     #[test]
     fn a_conversation_keeps_the_tool_words_it_began_with() {
         let rt = runtime();
@@ -548,6 +557,13 @@ mod tests {
         for name in [crate::worklists::prompt::NEXT, crate::image_gen::TOOL] {
             assert_ne!(words(&new, name), words(&old, name), "{name}");
         }
+        // The browser's tools, only for one that began with them.
+        let browses = |tools: &[serde_json::Value]| {
+            tools
+                .iter()
+                .any(|t| t["name"] == crate::browser::tools::OPEN)
+        };
+        assert!(browses(&new) && !browses(&old));
         engine.shutdown();
     }
 }

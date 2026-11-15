@@ -43,7 +43,7 @@ pub use conflicts::{
     write_resolved,
 };
 pub use diff::{Diff, DiffLine, DiffMark, DiffRow, diff_against, file_diff, first_changed_line};
-pub use give_up::{restore_held, take_back};
+pub use give_up::{from_kept, restore_held, take_back};
 pub use grep::files_holding;
 pub use heavy::{Heavies, Heavy, HeavyKind, KIND_MIN, LARGE, expected, files_in, heavy};
 pub use input::{CommitInput, PrInput, commit_input, pr_input};
@@ -52,10 +52,11 @@ pub use quick::{in_conflict, under_way};
 pub use record::{Record, late_record, record, unstaged};
 use run::git;
 pub use run::{GitError, HookSaid, add_deep_root, blocking_command, set_env, set_program};
+pub use settled::settle;
 pub use snapshot::{Snapshot, snapshot};
 pub use stop::Halt;
 pub use sync::{Held, KEPT, Synced, Unsure, kept_ref, sync};
-pub use unsync::unsync;
+pub use unsync::{stamp_now, undo, unsync};
 pub use unusual::{BYTES, Carried, FILES, Unusual, unusual};
 
 /// Local commands answer fast; network ones get room for a slow remote; a commit runs the

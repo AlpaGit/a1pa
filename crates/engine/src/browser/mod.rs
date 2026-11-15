@@ -3,13 +3,11 @@
 //! protocol (`cdp`): pages opened, read, clicked, typed into, captured. Nothing runs while no
 //! page is open: the browser starts with the first and ends with the last (AGENTS.md §8).
 
-// TEMP: the rest of item 53: the agents' tools (`tools`, defined and measured) answered, then
-// offered to the turns and through the local MCP server (waits for: the user's approval of that
-// deviation of docs/MEMORY.md §7.1, its measure in the Journal of the forty-sixth agent); the
-// window's panel and its screencast, taking control, the floating preview, the port scanner,
-// profiles, links, the search engine, annotations and recording, the terminal and the phone, the
-// settings, the Chrome downloaded when the machine has none (waits for: the next agents of the
-// list, plan in the Journal of the forty-fifth agent).
+// TEMP: the rest of item 53: the window's panel and its screencast, taking control, the floating
+// preview, the port scanner, profiles, links, the search engine, annotations and recording, the
+// terminal and the phone, the settings (the agents' access among them), Codex's own browser tools
+// turned off in favour of these, the Chrome downloaded when the machine has none (waits for: the
+// next agents of the list, plan in the Journal of the forty-fifth agent).
 
 pub mod answer;
 pub mod cdp;
@@ -18,6 +16,7 @@ pub mod launch;
 pub mod tools;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -36,7 +35,8 @@ pub struct Page {
 /// endpoint), the connection, the pages.
 struct Open {
     _process: Option<launch::Running>,
-    cdp: Cdp,
+    /// Shared with each call under way: one page's call never waits on another's answer.
+    cdp: Arc<Cdp>,
     pages: Vec<Page>,
 }
 
@@ -61,7 +61,7 @@ impl Browser {
         let cdp = Cdp::connect(port, path).await?;
         *self.state.lock().await = Some(Open {
             _process: None,
-            cdp,
+            cdp: Arc::new(cdp),
             pages: Vec::new(),
         });
         Ok(())
@@ -82,7 +82,7 @@ impl Browser {
             let cdp = Cdp::connect(process.port, &process.path).await?;
             *open = Some(Open {
                 _process: Some(process),
-                cdp,
+                cdp: Arc::new(cdp),
                 pages: Vec::new(),
             });
         }
@@ -115,13 +115,21 @@ impl Browser {
         closed.map(drop)
     }
 
-    /// Calls `method` on `page`, the browser running.
-    async fn on(&self, page: &Page, method: &str, params: Value) -> Result<Value, CdpError> {
+    /// The connection to the browser while it runs: held only to take it, never while a call
+    /// waits for its answer (a page that loads would hold every other page's calls).
+    async fn cdp(&self) -> Result<Arc<Cdp>, CdpError> {
         let open = self.state.lock().await;
         let o = open
             .as_ref()
             .ok_or_else(|| CdpError::Gone("no page is open".into()))?;
-        o.cdp.call(Some(&page.session), method, params).await
+        // Shared: the call holds the connection, the state lets it go.
+        Ok(Arc::clone(&o.cdp))
+    }
+
+    /// Calls `method` on `page`, the browser running.
+    async fn on(&self, page: &Page, method: &str, params: Value) -> Result<Value, CdpError> {
+        let cdp = self.cdp().await?;
+        cdp.call(Some(&page.session), method, params).await
     }
 
     /// Goes to `url` in `page`.

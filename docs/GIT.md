@@ -44,9 +44,10 @@
   page à gauche du panneau, sans fond teinté.
 - Au-dessus des actions, les blocs du pied (ce qui reste à faire, les fichiers lourds, les scripts, le commit
   inhabituel) gardent chacun leur hauteur ; quand le panneau en manque, ils cèdent la place les premiers (les actions
-  et trois fichiers modifiés restent ; pendant qu'un modèle ou une synchronisation travaille, le bloc des
-  modifications cède avant eux, une ligne gardée, et le champ de commit laisse sa place) et défilent ensemble, tenus à leur bas (un bloc qui s'ouvre grandit vers le
-  haut, sa tête ne bouge pas) : un bloc n'est coupé qu'au bord de leur colonne, et ce bord s'efface en fondu tant
+  et trois fichiers modifiés restent ; pendant une opération, ou qu'un modèle ou une synchronisation
+  travaille, une seule ligne des modifications est gardée, et le champ de commit laisse sa place tant que des
+  fichiers sont en conflit ou qu'une synchronisation travaille) et défilent ensemble, tenus à leur bas (un bloc qui
+  s'ouvre grandit vers le haut, sa tête ne bouge pas) : un bloc n'est coupé qu'au bord de leur colonne, et ce bord s'efface en fondu tant
   qu'il y a plus au-delà. La liste d'un bloc qui défile seule garde la molette jusqu'à son bout dans le sens du
   geste ; le clavier qui atteint un bloc caché, ou une de ses lignes, le montre, hors des fondus.
 - Les commentaires de revue sur un diff (`alpaa_engine::feedback`) sont le brouillon de la conversation dont le
@@ -188,11 +189,13 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   prennent aussi depuis n'importe lequel de ses dossiers.
 - Un seul fetch par tour, sans fenêtre (`Mode::Background`, SSH en mode batch) ; l'intégration suit le dépôt :
   `branch.<nom>.rebase`, sinon `pull.rebase` (rebase, `--rebase-merges` pour `merges`), sinon un merge, avec
-  `pull.ff`. Le push va à la branche du même nom chez le distant : une branche qui en suit une d'un autre nom
+  `pull.ff` (jamais `rebase.updateRefs` : seule la branche courante bouge, celle que l'Annuler reprend). Le push porte
+  la branche seule (`refs/heads/<nom>`, quel que soit `push.default`) et va à la branche du même nom chez le distant : une branche qui en suit une d'un autre nom
   (`switch -c feature origin/main`) est publiée sous le sien, jamais poussée sur l'autre ; un distant de push ou des
   refspecs de l'utilisateur (`pushRemote`, `remote.pushDefault`, `remote.<nom>.push`) décident à sa place ; la
   première publication d'une branche va au `pushRemote` de la branche, sinon au `remote.pushDefault`, sinon au
-  premier distant. Un push
+  premier distant. Un distant de push autre que celui qu'elle suit est récupéré avec lui, au même fetch : ce qu'il a
+  dit où sa branche était avant le push, et si un push arrêté l'a atteint (l'Annuler le récupère aussi). Un push
   refusé parce que le distant a avancé recommence au fetch tant que chaque fetch apporte du neuf, sans plafond
   inventé. Jamais de push forcé de lui-même.
 - Avant toute intégration, HEAD est gardé sous `refs/a1pa/before-<moment>` (les 20 dernières gardées ; le nom vit
@@ -231,9 +234,12 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   supprimé ; git le dit, jamais un fichier de l'opération sous une autre casse) attend pendant ce temps. Ce qui est
   gardé attend sur le disque, jamais en mémoire seulement : copié et listé dans le dossier git (`a1pa-sync-held`)
   avant que l'arbre soit touché, retiré une fois tout réécrit ; un échec ou une fermeture d'a1pa le laisse là, et le
-  prochain abandon ou la reprise le réécrit d'abord. Sa liste dit, pour chaque chemin, ce qu'a1pa y a laissé à chaque
-  étape (ce que git a remis, puis ce que l'abandon a écrit) : la version gardée n'est réécrite que par-dessus l'un
-  d'eux, jamais par-dessus ce que quelqu'un a écrit depuis (a1pa fermé à moitié, puis un éditeur a enregistré le
+  prochain abandon ou la reprise le réécrit d'abord. Sa liste dit, pour chaque chemin, ce que chaque étape y écrit,
+  su avant l'étape (la version de l'index remise, puis ce que l'abandon écrit) : les chemins sont remis par un seul
+  git juste après les copies, chacun encore tel que copié (sinon l'intégration reste en cours), et l'abandon n'écrit
+  sur rien que l'opération n'a pas touché (un rebase revient à son commit de départ par `reset --merge`, qui refuse
+  plutôt qu'écrire sur une modification, puis est quitté, sa branche reprise, là où `rebase --abort` réécrirait
+  chaque fichier) ; la version gardée n'est réécrite que par-dessus l'une d'elles, jamais par-dessus ce que quelqu'un a écrit depuis (a1pa fermé à moitié, puis un éditeur a enregistré le
   fichier), qui reste, la version gardée allant à côté (`nom.kept.ext`), et la ligne le dit ; un fichier qui ne se
   réécrit pas (tenu par un autre programme) est nommé sur la ligne, sa copie attendant dans `.git/a1pa-sync-held`
   jusqu'au regard suivant. Git y va jusqu'au bout quoi qu'il arrive à a1pa, comme l'intégration et sa suite (ni
@@ -255,10 +261,13 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   avant d'être posée) reprend au regard suivant : son intégration à moitié est défaite comme ci-dessus, puis elle
   recommence, sauf si le réglage a été coupé entre-temps. La fermeture ne tue jamais git au milieu d'une
   intégration ou de sa suite : il finit seul, et a1pa attend qu'elle soit relevée, et un abandon qu'il soit fini,
-  quelques secondes au plus. Coupée entre l'arrêt de git et son relevé (a1pa planté), une fusion est relevée de
-  nouveau d'après ce que git a laissé (la même fusion refaite à part, `merge-tree`, qui ne touche ni l'arbre ni
-  l'index), puis défaite comme ci-dessus ; un rebase reste alors en cours, dit. Une pause d'avant un redémarrage dont
-  l'opération est finie ou abandonnée prend fin sans rien dire.
+  quelques secondes au plus ; au-delà, ou a1pa planté, la reprise attend que ce git ait fini (ses fichiers dans le
+  dossier git le disent, 30 s au plus, sinon elle réessaie plus tard). Coupée entre l'arrêt de git et son relevé (a1pa
+  planté), une fusion est relevée de nouveau d'après ce que git a laissé (la même fusion refaite à part, `merge-tree`, qui ne touche ni l'arbre ni
+  l'index), puis défaite comme ci-dessus ; un rebase reste alors en cours, dit, et seule l'opération partie de la
+  référence gardée reste sa pause. Une pause d'avant un redémarrage dont l'opération est finie ou abandonnée prend fin
+  sans rien dire. Au début de chaque synchronisation, un verrou de référence vieux de plus de 10 minutes (laissé par un
+  fetch ou un push coupé à la fermeture) est retiré : aucun git ne le tient plus, et il refuserait tous les suivants.
 - Un crochet de l'utilisateur qui refuse se reconnaît au journal trace2 de git (`GIT_TRACE2_EVENT` vers un fichier neuf
   du dossier git, lu puis retiré : un enfant de la classe `hook` sorti avec un autre code que 0, parmi ceux qui peuvent
   arrêter git : `pre-push`, `reference-transaction`, `pre-merge-commit`, `pre-rebase`, `pre-commit`,
@@ -295,7 +304,9 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   une fois poussé, un commit par-dessus ramène les fichiers à ce que la branche du distant avait juste avant le push
   (ce que le push y a mis en est retiré, l'info-bulle le dit), poussé à son tour, jamais une réécriture, et s'il ne
   part pas, l'erreur le dit ; une branche publiée repart du distant seulement s'il l'a encore là où elle a été mise
-  (`--force-with-lease`). Une branche qui a bougé depuis n'est pas touchée. Un Annuler passé efface le nouvel essai
+  (`--force-with-lease`). Une branche qui a bougé depuis n'est pas touchée. Un Annuler qui intègre de nouveau (son
+  commit poussé par-dessus les nouveaux commits du distant) est noté comme une synchronisation, et la fermeture
+  l'attend : coupé, il est repris au regard suivant, rien laissé à moitié. Un Annuler passé efface le nouvel essai
   prévu : seul le commit suivant relance. Une première publication part vers le distant de push de la branche,
   sinon celui du dépôt, sinon le premier, et son Annuler l'en retire, là même, avec l'intégration qui l'a précédée
   (une branche en retard sur celle qu'elle suit).

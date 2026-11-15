@@ -65,8 +65,8 @@ impl Off {
 }
 
 impl ToolHost for Off {
-    fn specs(&self) -> Vec<ToolSpec> {
-        Vec::new()
+    fn specs(&self) -> Arc<[ToolSpec]> {
+        Arc::default()
     }
 
     fn call(&self, _: String, _: Value) -> BoxFuture<'static, Say> {

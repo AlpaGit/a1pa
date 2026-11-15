@@ -10,6 +10,8 @@ use std::sync::Arc;
 use alpaa_memory::Memory;
 use serde_json::{Value, json};
 
+pub(crate) mod kit;
+
 /// `zoom` and `date` over one conversation's memory.
 pub struct MemoryTools {
     pub mem: Memory,
@@ -101,11 +103,13 @@ pub(crate) fn answer(
 }
 
 pub fn run(mem: &Memory, name: &str, input: &Value) -> String {
-    let spec = match name {
-        crate::chat::native::recall::NAME => Some(crate::chat::native::recall::spec()),
-        _ => specs().into_iter().find(|s| s.name == name),
-    };
-    let input = &match spec {
+    // The memory's tools as a turn has them, made once: zoom and date, or recall.
+    let memory = kit::specs(kit::Kit::Turn(kit::Turn {
+        compacts: name != crate::chat::native::recall::NAME,
+        goal: false,
+        ours: None,
+    }));
+    let input = &match memory.iter().find(|s| s.name == name) {
         Some(spec) => repair_input(input.clone(), &spec.schema),
         None => input.clone(),
     };
@@ -153,41 +157,31 @@ fn zoomed_images(mem: &Memory, store: &crate::files::Store, input: &Value) -> Ve
     crate::attach::images(store, &ids)
 }
 
+impl MemoryTools {
+    /// What this call's tools are made of, as its conversation stands now.
+    fn kit(&self) -> kit::Kit {
+        kit::Kit::Turn(kit::Turn {
+            compacts: self.off.is_none(),
+            goal: self.goal.is_some(),
+            ours: self.ours.as_ref().map(|(inner, id)| kit::Ours {
+                agents: inner.agent_param(id),
+                timed: inner.timed_tools(id),
+                ask: inner.ask_tool_offered(id),
+                rooms: inner.room_tools_offered(id),
+                worklists: inner.worklist_tools_offered(id),
+                scoped: inner.scoped_tools(id),
+                user_mcp: inner.user_mcp_offered(id),
+                scripts: inner.script_tools_offered(id),
+                image: inner.image_tool_offered(id).then(|| inner.began(id)),
+                browser: inner.browser_tools_offered(id),
+            }),
+        })
+    }
+}
+
 impl ToolHost for MemoryTools {
-    fn specs(&self) -> Vec<ToolSpec> {
-        let mut specs = specs_for(self.off.is_none());
-        if self.goal.is_some() {
-            specs.push(crate::goal::prompt::spec());
-        }
-        if let Some((inner, id)) = &self.ours {
-            specs.push(crate::skills::turn::spec());
-            specs.extend(crate::subchats::prompt::specs(inner.agent_param(id)));
-            // Only for a conversation that began with them: one that began before keeps its tools.
-            if inner.timed_tools(id) {
-                specs.extend(crate::wake::prompt::specs());
-                specs.extend(crate::schedules::prompt::specs());
-            }
-            if inner.ask_tool_offered(id) {
-                specs.push(crate::questions::prompt::spec());
-            }
-            if inner.room_tools_offered(id) {
-                specs.extend(crate::rooms::prompt::specs());
-            }
-            let scoped = inner.scoped_tools(id);
-            if inner.worklist_tools_offered(id) {
-                specs.extend(crate::worklists::prompt::specs(scoped));
-            }
-            if inner.user_mcp_offered(id) {
-                specs.extend(crate::user_mcp::specs());
-            }
-            if inner.script_tools_offered(id) {
-                specs.extend(crate::scripts::prompt::specs());
-            }
-            if inner.image_tool_offered(id) {
-                specs.push(crate::image_gen::spec(inner.began(id)));
-            }
-        }
-        specs
+    fn specs(&self) -> Arc<[ToolSpec]> {
+        kit::specs(self.kit())
     }
 
     fn call(&self, name: String, input: Value) -> BoxFuture<'static, Say> {
@@ -309,6 +303,19 @@ impl ToolHost for MemoryTools {
                     text: inner.script_tool(&id, &name, &input).await,
                     imgs: Vec::new(),
                 }
+            });
+        }
+        if let Some((inner, id)) = &self.ours
+            && crate::browser::tools::is_ours(&name)
+            && inner.browser_tools_offered(id)
+        {
+            // Shared with the answer, which drives the browser; the id copied for it.
+            let (inner, id) = (std::sync::Arc::clone(inner), id.clone());
+            return Box::pin(async move {
+                inner
+                    .browser
+                    .answer(&inner.browser_tabs, &id, &name, &input)
+                    .await
             });
         }
         if let Some((inner, id)) = &self.ours

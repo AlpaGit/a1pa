@@ -83,6 +83,10 @@ pub fn status(out: &str) -> Porcelain {
         _ => Head::Branch(h),
     });
     p.oid = (!oid.is_empty() && oid != "(initial)").then(|| oid.into_boxed_str());
+    // Files in conflict first, in git's order otherwise: what an operation waits on is what a
+    // short list keeps in sight.
+    p.changes
+        .sort_by_key(|c| c.kind != crate::ChangeKind::Conflicted);
     p
 }
 
@@ -205,18 +209,19 @@ u UU N... 100644 100644 100644 100644 f1 f2 f3 both.rs\0\
             .collect();
         assert_eq!(
             kinds,
+            // Files in conflict first, git's order otherwise.
             vec![
+                ("both.rs", ChangeKind::Conflicted),
                 ("src/a file.rs", ChangeKind::Modified),
                 ("new.rs", ChangeKind::Added),
                 ("gone.rs", ChangeKind::Deleted),
                 ("moved.rs", ChangeKind::Renamed),
-                ("both.rs", ChangeKind::Conflicted),
                 ("notes.txt", ChangeKind::Untracked),
             ]
         );
         // A rename keeps its old name; nothing else has one.
         let from: Vec<Option<&str>> = p.changes.iter().map(|c| c.from.as_deref()).collect();
-        assert_eq!(from, [None, None, None, Some("old.rs"), None, None]);
+        assert_eq!(from, [None, None, None, None, Some("old.rs"), None]);
     }
 
     #[test]

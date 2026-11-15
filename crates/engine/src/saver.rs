@@ -30,7 +30,8 @@ pub(crate) trait Merge: Send + Sync {
     /// What to write: `ours`, with what another process changed since `base` (what this process
     /// last knew on disk) in `disk`. None: `disk` can't be read, `ours` goes as it is.
     fn merge(&self, base: &[u8], ours: &[u8], disk: &[u8]) -> Option<Vec<u8>>;
-    /// After the write: the file now holds `written`, made from `ours`.
+    /// After the write, or once the disk is found holding it already: the file now holds
+    /// `written`, made from `ours` (the same bytes when nothing came from another process).
     fn written(&self, ours: &[u8], written: &[u8]);
 }
 
@@ -246,7 +247,10 @@ impl Saver {
         !self.known.lock().contains_key(path) && !self.pending.lock().files.contains_key(path)
     }
 
-    /// One file written; a shared one merged first with what another process wrote meanwhile.
+    /// One file written; a shared one merged first with what another process wrote meanwhile,
+    /// and left as it is when the disk already holds what it would be (the usage after a call
+    /// that cost nothing, a meta changed back): the read that merges says so, and a write that
+    /// changes nothing would only cost a new file beside it and its move in place.
     fn write(&self, path: &Path, entry: &Entry) -> std::io::Result<()> {
         if entry.remove {
             return match std::fs::remove_file(path) {
@@ -257,22 +261,43 @@ impl Saver {
         let Some((base, merge)) = &entry.shared else {
             return write_atomic(path, &entry.bytes);
         };
-        let written = {
-            let _turn = self.take_turn();
-            let known = self.known.lock().get(path).cloned();
-            let base = known.as_ref().unwrap_or(base);
-            let disk = std::fs::read(path).ok();
-            let out = match disk {
-                Some(d) if d != *base && d != entry.bytes => merge
-                    .merge(base, &entry.bytes, &d)
-                    .unwrap_or_else(|| entry.bytes.clone()),
-                _ => entry.bytes.clone(),
-            };
-            write_atomic(path, &out)?;
-            self.known.lock().insert(path.to_path_buf(), out.clone());
-            out
+        let turn = self.take_turn();
+        let disk = std::fs::read(path).ok();
+        // Merged only when another process changed the file since this one last knew it.
+        let merged = match &disk {
+            Some(d) if *d != entry.bytes => {
+                // Copied out of the book, and only then: the merge runs without its lock (the
+                // writers ask it whether to build a base).
+                let other = {
+                    let known = self.known.lock();
+                    let base = known.get(path).unwrap_or(base);
+                    (d != base).then(|| base.clone())
+                };
+                other.and_then(|base| merge.merge(&base, &entry.bytes, d))
+            }
+            _ => None,
         };
-        merge.written(&entry.bytes, &written);
+        let out = merged.as_deref().unwrap_or(&entry.bytes);
+        let now = match disk {
+            Some(d) if d == out => d,
+            _ => {
+                write_atomic(path, out)?;
+                // A copy as this process now knows the file; `out` goes on to `written`.
+                out.to_vec()
+            }
+        };
+        {
+            let mut known = self.known.lock();
+            match known.get_mut(path) {
+                Some(known) => *known = now,
+                None => {
+                    // Owned by the book, the first write of this file only.
+                    known.insert(path.to_path_buf(), now);
+                }
+            }
+        }
+        drop(turn);
+        merge.written(&entry.bytes, out);
         Ok(())
     }
 
@@ -434,50 +459,4 @@ pub(crate) fn keep_aside(path: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_last_bytes_win_and_are_written_off_the_caller() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a").join("f.json");
-        let saver = Saver::new(Handle::current());
-        for k in 0..100 {
-            saver.put(path.clone(), format!("{k}").into_bytes());
-        }
-        let start = std::time::Instant::now();
-        while std::fs::read_to_string(&path).ok().as_deref() != Some("99") {
-            assert!(start.elapsed() < Duration::from_secs(20), "never written");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        saver.flush();
-        assert!(!saver.pending.lock().running || saver.pending.lock().files.is_empty());
-    }
-
-    /// Closed, what waited is on disk at once, and what comes after never is.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_closed_saver_writes_what_waited_then_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (dir.path().join("a.json"), dir.path().join("b.json"));
-        let saver = Saver::new(Handle::current());
-        saver.put(a.clone(), b"a".to_vec());
-        saver.close();
-        assert_eq!(std::fs::read(&a).unwrap(), b"a");
-        saver.put(b.clone(), b"b".to_vec());
-        saver.flush();
-        assert!(!b.exists());
-    }
-
-    #[test]
-    fn an_unreadable_file_is_kept_aside_under_a_free_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "broken = [").unwrap();
-        keep_aside(&path);
-        std::fs::write(&path, "broken again").unwrap();
-        keep_aside(&path);
-        let bad = |s: &str| std::fs::read_to_string(dir.path().join(s)).unwrap();
-        assert_eq!(bad("config.toml.bad"), "broken = [");
-        assert_eq!(bad("config.toml.bad.2"), "broken again");
-    }
-}
+mod tests;

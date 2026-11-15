@@ -309,6 +309,13 @@ et la prochaine ouverture par le moteur répare comme d'habitude. `ls` lit de m�
   millisecondes et du lot en cours ; `Memory::flushed()` attend qu'elles soient sur disque.
 - `view.bin` n'est réécrit que quand une fusion change une vue, ou qu'un lot commence ou finit : les lignes
   ajoutées à la fin sont des messages, et le chargement les restitue tout seul.
+- Le lot des petits fichiers (`saver` du moteur : méta, réglages, usage, fichiers d'état) écrit chacun en entier,
+  à côté puis renommé. Un fichier que deux processus peuvent écrire (méta, réglages, usage) est relu juste avant,
+  sous un verrou que les processus se passent, et fusionné avec ce qu'un autre y a écrit ; quand le disque tient
+  déjà ce que l'écriture donnerait, rien n'est écrit (ce qu'un autre processus y a mis est pris en RAM tout de
+  même). Mesuré sur le rejeu du §12.2 de `MEMORY.md`, où le faux fournisseur dit un usage nul : 386 des 387
+  écritures de `usage.json` ne partent plus. En usage réel, l'usage change à chaque appel : ce qui ne part plus, ce
+  sont les métas et les réglages réécrits sans changement.
 
 **Ouverture et descripteurs** : seul le segment actif est relu en entier ; des autres, on ne lit que l'en-tête
 (et la table pour un scellé). Les lectures ouvrent les segments à la demande, `FDS` = 8 au plus par journal (LRU),

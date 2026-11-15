@@ -53,7 +53,7 @@ pub async fn act_live(folder: &Path, op: &Op, live: Live<'_>) -> Result<(), GitE
             git(root, &[what, "--abort"], LOCAL).await.map(drop)
         }
         Op::Restore(snap) => crate::snapshot::restore(&repo, snap).await,
-        Op::Unsync(done) => crate::unsync::undo(root, done, live).await,
+        Op::Unsync(done) => crate::unsync::undo(root, done, crate::stamp_now(), live).await,
         Op::PushOver(expect) => crate::unsync::push_over(root, expect, live).await,
         Op::Uncommit(oid) => crate::uncommit::uncommit(&repo, oid).await,
         Op::Recommit(oid) => crate::uncommit::recommit(&repo, oid).await,

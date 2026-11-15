@@ -286,8 +286,8 @@ fn a_file_left_stays_in_conflict_and_the_merge_waits() {
     assert_eq!(
         kinds(&s),
         [
-            ("a.txt", ChangeKind::Modified),
-            ("b.txt", ChangeKind::Conflicted)
+            ("b.txt", ChangeKind::Conflicted),
+            ("a.txt", ChangeKind::Modified)
         ]
     );
     assert!(read(dir, "b.txt").contains("<<<<<<<"));

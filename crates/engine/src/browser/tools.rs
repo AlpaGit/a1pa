@@ -1,10 +1,10 @@
-//! What the agents would read of the browser built in, in English, written once: three tools
+//! What the agents read of the browser built in, in English, written once: three tools
 //! (fixed, the same bytes in every prefix, docs/MEMORY.md §6) to open a page, read it and act on
 //! it, as the user would in the same browser.
 //!
-//! Offered to no turn yet: the tools of a turn are the prefix of its every request, and three
-//! more are a deviation of docs/MEMORY.md §7.1 the user validates first, on its measure (§12, the
-//! replay `cache_with_browser_tools`).
+//! Offered to the turns of the conversations that began with them (`BROWSER_TOOLS`), in a1pa's
+//! own loop and from the local MCP server: a deviation of docs/MEMORY.md §7.1 the user validated
+//! on its measure (§7.15).
 
 use alpaa_core::ToolSpec;
 use serde_json::json;

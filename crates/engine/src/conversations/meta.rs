@@ -376,9 +376,9 @@ pub struct Meta {
 /// servers (`user_mcp`), the project's scripts' (`scripts`), 8, the provider's own web search
 /// (`ToolHost::web_search`), 9, `generate_image` where a connector makes images (`image_gen`),
 /// 10, the scoped words of the work lists' tools and of `generate_image` (`SCOPED_TOOLS`), and
-/// 11, `generate_image` from an image (`IMAGE_FROM`), and 12, `start_chat`'s `agent`
-/// (`AGENT_PARAM`).
-pub const PROMPT: u8 = 12;
+/// 11, `generate_image` from an image (`IMAGE_FROM`), 12, `start_chat`'s `agent`
+/// (`AGENT_PARAM`), and 13, the browser's three tools (`BROWSER_TOOLS`).
+pub const PROMPT: u8 = 13;
 
 /// The first `Meta::prompt` whose tools take the wake-ups' and the scheduled tasks'.
 pub const TIMED_TOOLS: u8 = 2;
@@ -427,6 +427,12 @@ pub const IMAGE_FROM: u8 = 11;
 /// preset's (`ready`), wherever it is served: one that began before keeps the schema and words it
 /// began with (the tools stay fixed, its cache whole).
 pub const AGENT_PARAM: u8 = 12;
+
+/// The first `Meta::prompt` whose tools take the browser's (`browser::tools`: open a page, read
+/// it, act on it), wherever they are served (a1pa's own loop and the local MCP server): one that
+/// began before keeps the tools it began with, its cache whole (docs/MEMORY.md §7.1, the
+/// user's decision of 2026-11-13 on its measure).
+pub const BROWSER_TOOLS: u8 = 13;
 
 fn is_zero(v: &u8) -> bool {
     *v == 0

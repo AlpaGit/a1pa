@@ -79,6 +79,7 @@ async fn rounds(
         again: false,
         left: None,
         parked: false,
+        clean_first: false,
     };
     let mut done = Synced::default();
     // Each file someone wrote while a giving up held it, and where its held version went: said
@@ -89,6 +90,13 @@ async fn rounds(
     // off meanwhile.
     if let Some(cut) = &cut {
         let _guard = lock.lock().await;
+        // A git the cut left to run on alone is waited for: what it writes is nobody's work.
+        // Still at work: tried again later, the note kept.
+        if !alpaa_git::settle(folder, super::resume::SETTLE).await {
+            end.said = said_of(&done, 0, &[]);
+            end.again = true;
+            return end;
+        }
         if super::resume::take_up(inner, folder, &note, cut, &mut end, &mut beside).await {
             return end;
         }
@@ -276,6 +284,9 @@ async fn rounds(
         Some(Stop::Unsettled(why)) => SyncSaid::Unsettled(why),
         Some(Stop::Git(e)) => failure_said(e, &mut end.words),
     };
+    // Read before a line of what was held takes the place of what it says.
+    end.again |= matches!(end.said, SyncSaid::Offline(_));
+    end.clean_first = end.said == SyncSaid::Changes;
     // Someone's writes over what a giving up held: said over anything that asks nothing.
     if !beside.is_empty() && !end.said.asks() {
         end.said = SyncSaid::Beside(beside);
@@ -290,7 +301,6 @@ async fn rounds(
         };
         end.parked = true;
     }
-    end.again |= matches!(end.said, SyncSaid::Offline(_));
     // Its note kept for the next look: as a pause (the operation left to the user), or for what
     // waits in the git folder to be written back.
     let keep_note = held_waits;

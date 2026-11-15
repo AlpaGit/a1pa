@@ -393,6 +393,10 @@ impl Merge for ConfigWrite {
     }
 
     fn written(&self, ours: &[u8], written: &[u8]) {
+        // Nothing another process wrote came in: nothing to read.
+        if ours == written {
+            return;
+        }
         let (Some(inner), Some(ours), Some(written)) = (
             self.inner.upgrade(),
             read_config(ours),
@@ -400,7 +404,6 @@ impl Merge for ConfigWrite {
         ) else {
             return;
         };
-        *inner.shared.config_base.lock() = Some(written.clone());
         if ours != written {
             let now = inner.config.read().clone();
             inner.take_config(merge_config(Some(&ours), &now, &written));
@@ -550,6 +553,10 @@ impl Merge for UsageWrite {
     }
 
     fn written(&self, ours: &[u8], written: &[u8]) {
+        // Nothing another process counted came in (after nearly every call): nothing to read.
+        if ours == written {
+            return;
+        }
         let (Some(inner), Ok(ours), Ok(written)) = (
             self.inner.upgrade(),
             serde_json::from_slice::<UsageMap>(ours),
@@ -557,7 +564,6 @@ impl Merge for UsageWrite {
         ) else {
             return;
         };
-        *inner.shared.usage_base.lock() = Some(written.clone());
         if ours != written {
             {
                 let mut usage = inner.usage.lock();

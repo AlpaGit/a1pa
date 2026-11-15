@@ -293,8 +293,8 @@ async fn scratch_gone(kind: &str) -> bool {
 struct Tools;
 
 impl ToolHost for Tools {
-    fn specs(&self) -> Vec<ToolSpec> {
-        Vec::new()
+    fn specs(&self) -> Arc<[ToolSpec]> {
+        Arc::default()
     }
 
     fn call(&self, _name: String, _input: Value) -> BoxFuture<'static, Say> {
@@ -311,8 +311,8 @@ impl ToolHost for Tools {
 struct Told(std::sync::Mutex<Vec<Subagent>>);
 
 impl ToolHost for Told {
-    fn specs(&self) -> Vec<ToolSpec> {
-        Vec::new()
+    fn specs(&self) -> Arc<[ToolSpec]> {
+        Arc::default()
     }
 
     fn call(&self, _name: String, _input: Value) -> BoxFuture<'static, Say> {

@@ -15,8 +15,8 @@ fn drain(rx: &mut mpsc::UnboundedReceiver<Event>) -> Vec<Event> {
 struct NoTools;
 
 impl alpaa_core::ToolHost for NoTools {
-    fn specs(&self) -> Vec<alpaa_core::ToolSpec> {
-        Vec::new()
+    fn specs(&self) -> std::sync::Arc<[alpaa_core::ToolSpec]> {
+        Default::default()
     }
 
     fn call(&self, _: String, _: Value) -> alpaa_core::BoxFuture<'static, alpaa_core::Say> {

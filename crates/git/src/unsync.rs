@@ -42,7 +42,7 @@ pub async fn unsync(
     // the user's gesture, says whether it went.
     let landed = match &done.unsure {
         Some(u) => {
-            let args = fetch_args(None);
+            let args = fetch_args(Some(&u.remote));
             crate::run::run(root, &args, NETWORK, Mode::Asked).await?;
             tip(root, &u.at).await.as_deref() == Some(head.as_str())
         }
@@ -110,15 +110,19 @@ pub async fn unsync(
     Ok(())
 }
 
-/// The Undo of a sync as the panel runs it: `unsync` at this moment, the undoing commit's
-/// subject naming the branch.
-pub(crate) async fn undo(root: &Path, done: &Synced, live: Live<'_>) -> Result<(), GitError> {
+/// The Undo of a sync as the panel runs it: `unsync`, the undoing commit's subject naming the
+/// branch, `stamp` naming where HEAD is kept should it integrate again (`stamp_now`).
+pub async fn undo(root: &Path, done: &Synced, stamp: u64, live: Live<'_>) -> Result<(), GitError> {
     // Allocated: the subject, once.
     let subject = format!("Revert the push to {}", done.branch);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
     unsync(root, done, &subject, stamp, live).await
+}
+
+/// The stamp of an Undo made now (`undo`).
+pub fn stamp_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Pushes the branch over the remote's branch it follows, which the user rewrote: on their

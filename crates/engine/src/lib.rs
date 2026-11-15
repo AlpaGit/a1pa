@@ -246,6 +246,10 @@ pub(crate) struct Inner {
     /// The local MCP server.
     pub mcp: mcp::Server,
     pub git: git::GitLocks,
+    /// The browser built in, and the pages the agents opened in it (`browser`): nothing runs
+    /// while no page is open.
+    pub browser: browser::Browser,
+    pub browser_tabs: browser::answer::Tabs,
     /// Maintenance at rest: how long a conversation stays idle first, and the bytes from which
     /// its active segments are closed to be sealed.
     pub maintenance: Mutex<(std::time::Duration, u64)>,
@@ -457,6 +461,7 @@ impl Engine {
         let optimized_since = optimize::Since::new(&options.paths.data);
         let tool_rules = tool_rules::judge::Judge::new(&options.paths.data);
         let worklists = worklists::Book::load(&options.paths.data);
+        let browser = browser::Browser::new(&options.paths.data);
         let (pricer, priced) = prices::with_user_prices(options.pricer);
         let inner = Arc::new(Inner {
             paths: options.paths,
@@ -483,6 +488,8 @@ impl Engine {
             rt,
             mcp: mcp::Server::default(),
             git: git::GitLocks::default(),
+            browser,
+            browser_tabs: browser::answer::Tabs::default(),
             maintenance: Mutex::new((rest::REST, rest::ROLL)),
             search,
             plans: std::sync::OnceLock::new(),
@@ -981,6 +988,13 @@ impl Inner {
     /// tools keep.
     pub(crate) fn began(&self, id: &str) -> u8 {
         self.convs.lock().get(id).map_or(0, |m| m.prompt)
+    }
+
+    /// Whether conversation `id`'s turns take the browser's tools (`browser::tools`), in a1pa's
+    /// own loop and from the local MCP server alike: one that began with them
+    /// (`conversations::BROWSER_TOOLS`); one that began before keeps the tools it began with.
+    pub(crate) fn browser_tools_offered(&self, id: &str) -> bool {
+        self.began(id) >= conversations::BROWSER_TOOLS
     }
 
     /// Whether conversation `id`'s `start_chat` takes `agent` (`conversations::AGENT_PARAM`), in

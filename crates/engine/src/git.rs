@@ -294,6 +294,8 @@ impl Engine {
                             }
                             None => Err(alpaa_git::GitError::NotACopy),
                         },
+                        // Noted under way as a sync is, should it integrate again.
+                        (Op::Unsync(done), _) => inner.undo_sync(&folder, done, &live).await,
                         _ => alpaa_git::act_live(&folder, &op, &live).await,
                     };
                     if let Err(e) = &result {

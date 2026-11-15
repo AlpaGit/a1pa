@@ -110,7 +110,12 @@ impl Provider for Agent {
             tools: ask
                 .tools
                 .as_ref()
-                .map(|t| t.specs().into_iter().map(|s: ToolSpec| s.name).collect())
+                .map(|t| {
+                    t.specs()
+                        .iter()
+                        .map(|s: &ToolSpec| s.name.clone())
+                        .collect()
+                })
                 .unwrap_or_default(),
             summary: ask.tools.is_none(),
             command: native.as_ref().is_some_and(|n| n.command),

@@ -130,7 +130,8 @@ impl<W: Wire> Api<W> {
         if let Err(why) = &self.url {
             return End::failed(classify::rejected(ask), why.clone());
         }
-        let tools: Vec<ToolSpec> = ask.tools.as_ref().map(|t| t.specs()).unwrap_or_default();
+        // Shared: the host's list, read by every request and tool step of the call.
+        let tools: Arc<[ToolSpec]> = ask.tools.as_ref().map(|t| t.specs()).unwrap_or_default();
         // Allocated: the prefix's keys, made once per call and entered before each request.
         let prefix = flight::Prefix::of(ask, &tools);
         let parts: Vec<Block> = ask

@@ -223,12 +223,12 @@ impl ToolHost for FakeTools {
         self.web.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn specs(&self) -> Vec<ToolSpec> {
-        vec![ToolSpec {
+    fn specs(&self) -> Arc<[ToolSpec]> {
+        Arc::new([ToolSpec {
             name: "zoom".into(),
             description: "Open a line of the view.".into(),
             schema: json!({"type": "object", "properties": {"id": {"type": "integer"}, "n": {"type": "integer"}}, "required": ["id", "n"]}),
-        }]
+        }])
     }
 
     fn call(&self, name: String, input: Value) -> BoxFuture<'static, Say> {

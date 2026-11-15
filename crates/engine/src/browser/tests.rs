@@ -42,7 +42,8 @@ async fn endpoint(asked: Asked) -> u16 {
                 "Page.getNavigationHistory" => {
                     json!({ "currentIndex": 0, "entries": [{ "id": 1, "url": "x" }] })
                 }
-                "Network.enable" => {
+                // What a page says as it loads: heard only by a listener there before it goes.
+                "Page.navigate" => {
                     for event in [
                         json!({ "method": "Runtime.consoleAPICalled", "sessionId": "S1", "params": { "type": "log", "args": [{ "type": "string", "value": "ready" }] } }),
                         json!({ "method": "Network.requestWillBeSent", "sessionId": "S1", "params": { "request": { "method": "GET", "url": "http://127.0.0.1:5173/" } } }),
@@ -53,6 +54,7 @@ async fn endpoint(asked: Asked) -> u16 {
                     json!({})
                 }
                 "Page.enable"
+                | "Network.enable"
                 | "Runtime.enable"
                 | "Input.dispatchMouseEvent"
                 | "Input.dispatchKeyEvent"
@@ -90,7 +92,7 @@ fn a_page_is_opened_read_clicked_captured_and_closed() {
         let dir = tempfile::tempdir().unwrap();
         let browser = Browser::new(dir.path());
         browser.attach(port, "/devtools/browser/x").await.unwrap();
-        let mut events = browser.state.lock().await.as_ref().unwrap().cdp.events();
+        let mut events = browser.cdp().await.unwrap().events();
 
         let page = browser.open("http://127.0.0.1:5173/").await.unwrap();
         assert_eq!(
@@ -109,8 +111,8 @@ fn a_page_is_opened_read_clicked_captured_and_closed() {
         browser.click(&page, 10.0, 20.0).await.unwrap();
         assert_eq!(browser.capture(&page).await.unwrap(), b"\x89PNG\r\n");
         assert_eq!(
-            browser.navigate(&page, "x").await,
-            Err(CdpError::Said("'Page.navigate' wasn't found".into()))
+            browser.on(&page, "Page.unknown", json!({})).await,
+            Err(CdpError::Said("'Page.unknown' wasn't found".into()))
         );
         assert!(
             asked

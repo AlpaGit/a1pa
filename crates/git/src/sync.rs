@@ -12,6 +12,7 @@
 //! published under its own, never pushed onto the other.
 
 mod held;
+mod push;
 mod settings;
 
 use std::path::Path;
@@ -24,6 +25,8 @@ use crate::run::{Mode, git};
 use crate::stop::Halt;
 use crate::{ChangeKind, GitError, HOOKS, Head, LOCAL, NETWORK, find};
 use held::{markers, unusual};
+pub(crate) use push::push;
+use push::{Destination, moved_on, offline, push_to};
 pub(crate) use settings::Settings;
 
 /// What names the references a sync keeps HEAD under, before its moment: the one place it is
@@ -83,12 +86,13 @@ pub struct Synced {
 }
 
 /// A push stopped while it may have reached the remote (the remote may take it whole before git
-/// is ended): where the remote's branch shows once fetched, and whether the push would have
-/// published the branch.
+/// is ended): where the remote's branch shows once fetched, whether the push would have
+/// published the branch, and the remote it went to (fetched to know).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unsure {
     pub at: String,
     pub publishes: bool,
+    pub remote: String,
 }
 
 impl Synced {
@@ -147,6 +151,7 @@ pub(crate) async fn sync_as(
     let repo = find(folder).await?;
     let root = repo.root.as_path();
     crate::hooks::sweep(&repo.git_dir);
+    crate::stop::clear_stale_locks(&repo.git_dir);
     let went = round(&repo, stamp, done, asked, live, halt).await;
     done.head = crate::snapshot::head_commit(root).await;
     went
@@ -193,6 +198,11 @@ async fn round(
         true => Mode::Asked,
         false => fetch_mode(false, set.own_ssh),
     };
+    let push_from = set
+        .push_remote
+        .as_deref()
+        .or(set.push_default.as_deref())
+        .filter(|r| *r != done.remote && set.remotes.iter().any(|known| known == r));
     // Where the remote's branch was at the last refused push (None inside: unread), and git's
     // words for it: a refusal with nothing new fetched since is git's to tell, in its words,
     // not a reason to go round again.
@@ -202,7 +212,12 @@ async fn round(
             return Err(GitError::Stopped);
         }
         live(Progress::Phase(Phase::Pulling));
-        let args = fetch_args(None);
+        let mut args = fetch_args(None);
+        // The remote the user pushes to, when it is another: what it has says where the push
+        // goes from, and whether a push stopped halfway reached it.
+        if let Some(to) = push_from {
+            args.extend(["--multiple", done.remote.as_str(), to]);
+        }
         // Unless the user stops it: git is then ended, and the locks it left taken away.
         let started = std::time::SystemTime::now();
         let fetch = crate::run::command(root, &args, mode);
@@ -245,6 +260,8 @@ async fn round(
                         // Allocated: the remote's branch as fetched, once.
                         at: format!("refs/remotes/{remote}/{name}"),
                         publishes: true,
+                        // Owned: the Undo fetches it.
+                        remote: remote.to_string(),
                     });
                 }
                 return Err(e);
@@ -329,92 +346,23 @@ async fn round(
         match push_to(root, git_dir, &to, mode, live, halt).await {
             Ok(()) => {
                 done.pushed = true;
-                done.published = to.was.is_none() && to.refspec.is_some();
+                done.published = to.was.is_none() && !to.own;
                 done.was = to.was;
                 return Ok(());
             }
             Err(GitError::Failed(words)) if moved_on(&words) => refused = Some((theirs, words)),
             Err(GitError::Stopped) => {
                 done.unsure = Some(Unsure {
-                    at: to.tracking(name),
-                    publishes: to.was.is_none() && to.refspec.is_some(),
+                    // Cloned: the outcome keeps where it shows, `to` its own.
+                    at: to.tracking.clone(),
+                    publishes: to.was.is_none() && !to.own,
+                    // Cloned: the outcome keeps the remote, `to` its own.
+                    remote: to.remote.clone(),
                 });
                 done.was = to.was;
                 return Err(GitError::Stopped);
             }
             Err(e) => return Err(e),
-        }
-    }
-}
-
-/// A failure of the network's (a fetch, a push that never reached the remote's answer): only a
-/// delay. Git's words for a refusal of the remote's (`! [rejected]`, `! [remote rejected]`)
-/// stay git's.
-fn offline(e: GitError) -> GitError {
-    match e {
-        GitError::Failed(words) if !words.lines().any(|l| l.trim_start().starts_with("! [")) => {
-            GitError::Offline(words)
-        }
-        // Owned: the error said in words.
-        GitError::Timeout => GitError::Offline(e.to_string()),
-        e => e,
-    }
-}
-
-/// Where a push of the branch goes: by the user's own push setup (a remote of its own to push
-/// to, refspecs of the remote's: `refspec` None, git decides), else to the remote's branch of
-/// the same name; and where that branch was before (None: the remote has none, or unread).
-struct Destination {
-    remote: String,
-    refspec: Option<String>,
-    was: Option<String>,
-}
-
-impl Destination {
-    /// Where the remote's branch it goes to shows once fetched.
-    fn tracking(&self, name: &str) -> String {
-        // Allocated: a reference's name, once a stop.
-        match self.refspec {
-            Some(_) => format!("refs/remotes/{}/{name}", self.remote),
-            None => "@{push}".into(),
-        }
-    }
-
-    async fn of(root: &Path, name: &str, set: &Settings, remote: &str) -> Destination {
-        if set.push_own || set.push_spec {
-            return Destination {
-                // Owned: the push names it.
-                remote: remote.to_string(),
-                refspec: None,
-                was: tip(root, "@{push}").await,
-            };
-        }
-        // Allocated: the refspec and the remote's branch as last fetched, once a push.
-        let refspec = format!("HEAD:refs/heads/{name}");
-        let tracked = format!("refs/remotes/{remote}/{name}");
-        Destination {
-            // Owned: the push names it.
-            remote: remote.to_string(),
-            refspec: Some(refspec),
-            was: tip(root, &tracked).await,
-        }
-    }
-}
-
-/// A push to `to`.
-async fn push_to(
-    root: &Path,
-    git_dir: &Path,
-    to: &Destination,
-    mode: Mode,
-    live: Live<'_>,
-    halt: Halt<'_>,
-) -> Result<(), GitError> {
-    match &to.refspec {
-        None => push(root, git_dir, &["push", "--quiet"], mode, live, halt).await,
-        Some(refspec) => {
-            let args = ["push", "--quiet", "--", &to.remote, refspec];
-            push(root, git_dir, &args, mode, live, halt).await
         }
     }
 }
@@ -431,10 +379,13 @@ async fn integrate(
 ) -> Result<(), GitError> {
     let (root, git_dir) = (repo.root.as_path(), repo.git_dir.as_path());
     // A few words, once a round.
-    let mut args = Vec::with_capacity(6);
+    let mut args = Vec::with_capacity(8);
+    // A rebase moves the branch it is on and no other (`rebase.updateRefs` would move the
+    // branches stacked on it too, which its Undo would not take back).
+    let rebase = ["-c", "rebase.updateRefs=false", "rebase", "--quiet"];
     match set.rebase.to_ascii_lowercase().as_str() {
-        "true" | "yes" | "on" | "1" | "interactive" | "i" => args.extend(["rebase", "--quiet"]),
-        "merges" | "m" => args.extend(["rebase", "--quiet", "--rebase-merges"]),
+        "true" | "yes" | "on" | "1" | "interactive" | "i" => args.extend(rebase),
+        "merges" | "m" => args.extend(rebase.into_iter().chain(["--rebase-merges"])),
         _ => {
             args.extend(["merge", "--quiet", "--no-edit"]);
             match set.ff.as_str() {
@@ -456,25 +407,6 @@ async fn integrate(
     match quick(repo).await {
         Ok(s) if s.conflicts() > 0 => Err(GitError::Conflicts),
         _ => Err(failed),
-    }
-}
-
-/// A push, its lines told as they come, unless the user stops it (`halt`); a hook of the
-/// user's that refused it is said as such (`GitError::Hook`, from git's trace), a remote out of
-/// reach as `GitError::Offline`.
-pub(crate) async fn push(
-    root: &Path,
-    git_dir: &Path,
-    args: &[&str],
-    mode: Mode,
-    live: Live<'_>,
-    halt: Halt<'_>,
-) -> Result<(), GitError> {
-    match traced(root, git_dir, args, HOOKS, mode, live, How::Halting(halt)).await {
-        Ok(_) => Ok(()),
-        Err(GitError::Failed(words)) if moved_on(&words) => Err(GitError::Failed(words)),
-        Err(e @ (GitError::Hook(_) | GitError::Stopped)) => Err(e),
-        Err(e) => Err(offline(e)),
     }
 }
 
@@ -520,16 +452,4 @@ async fn tidy(root: &Path) {
     for (_, r) in kept.iter().skip(KEEP_MOST) {
         let _ = git(root, &["update-ref", "-d", r], LOCAL).await;
     }
-}
-
-/// Whether git's words for a refused push say the remote moved on (its branch has commits this
-/// one has not, or it moved while the push was made: its ref "is at" one commit "but expected"
-/// another, or, from git 2.50 on, the remote refused an "incorrect old value provided"), as git
-/// writes them in every language it ships (`non-fast-forward`, `fetch first` and the remote's
-/// reference errors are not translated).
-fn moved_on(words: &str) -> bool {
-    words.contains("non-fast-forward")
-        || words.contains("fetch first")
-        || words.contains("but expected")
-        || words.contains("incorrect old value provided")
 }

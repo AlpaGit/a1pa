@@ -40,17 +40,35 @@ pub(crate) async fn end(child: &mut tokio::process::Child) {
     let _ = child.kill().await;
 }
 
+/// How old a lock a fetch or a push takes is before nothing can be holding it any more (a git
+/// holds one for an instant): one a git ended where nobody saw left it (a1pa closing on it).
+const STALE: Duration = Duration::from_secs(10 * 60);
+
 /// Takes away the lock files a git ended halfway left where a fetch or a push takes them (the
 /// references, `packed-refs`, `shallow`, in the repository's common git folder): only those
 /// written since it started (`since`), once it ended. A git of the user's own that took one of
 /// those same locks in that same moment, outside a1pa, would lose it: a1pa's own never do (the
 /// repository's lock), and a git holds such a lock for an instant.
 pub(crate) fn clear_locks(git_dir: &Path, since: SystemTime) {
+    clear(git_dir, |t| t >= since);
+}
+
+/// The same for those left long enough ago (`STALE`) that no git holds them: by a git ended where
+/// nobody waited for it (a1pa closing on a fetch or a push), which would refuse every later one.
+pub(crate) fn clear_stale_locks(git_dir: &Path) {
+    let Some(before) = SystemTime::now().checked_sub(STALE) else {
+        return;
+    };
+    clear(git_dir, |t| t <= before);
+}
+
+/// Takes away the locks where a fetch or a push takes them whose time `pick` says.
+fn clear(git_dir: &Path, pick: impl Fn(SystemTime) -> bool) {
     let common = common_dir(git_dir);
     let fresh = |path: &Path| {
         std::fs::symlink_metadata(path)
             .and_then(|m| m.modified())
-            .is_ok_and(|t| t >= since)
+            .is_ok_and(&pick)
     };
     for name in ["packed-refs.lock", "shallow.lock"] {
         let lock = common.join(name);
@@ -115,5 +133,13 @@ mod tests {
         clear_locks(git_dir, since);
         assert!(!left.exists() && !packed.exists());
         assert!(old.exists() && branch.exists());
+        // Left long ago (a git ended where nobody waited): it goes at the next sync.
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .and_then(|f| f.set_modified(before - STALE))
+            .expect("aged");
+        clear_stale_locks(git_dir);
+        assert!(!old.exists() && branch.exists());
     }
 }

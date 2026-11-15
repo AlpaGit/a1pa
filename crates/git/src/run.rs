@@ -284,6 +284,20 @@ pub(crate) async fn run(
     limit: Duration,
     mode: Mode,
 ) -> Result<String, GitError> {
+    run_bytes(dir, args, limit, mode)
+        .await
+        // Owned: the output in words, once.
+        .map(|out| String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Runs `git -C dir args…` and answers its standard output as git wrote it: a file's bytes,
+/// which need not be UTF-8 (an image, a file in Latin-1).
+pub(crate) async fn run_bytes(
+    dir: &Path,
+    args: &[&str],
+    limit: Duration,
+    mode: Mode,
+) -> Result<Vec<u8>, GitError> {
     let child = command(dir, args, mode)
         .spawn()
         .map_err(|e| match e.kind() {
@@ -295,7 +309,7 @@ pub(crate) async fn run(
         .map_err(|_| GitError::Timeout)?
         .map_err(|e| GitError::Failed(e.to_string()))?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(out.stdout)
     } else {
         let err = String::from_utf8_lossy(&out.stderr);
         let text = if err.trim().is_empty() {

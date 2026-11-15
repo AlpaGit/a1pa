@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use crate::find;
-use crate::record::{print_of, print_text};
+use crate::record::{print_of, write_print};
 use crate::run::GitError;
 use crate::settled::git_settled;
 use crate::snapshot::Print;
@@ -69,22 +69,22 @@ pub(super) struct Held {
 pub(super) fn list(dir: &Path, held: &[Held]) -> std::io::Result<()> {
     // Allocated: the list, once a step.
     let mut bytes = Vec::new();
-    let mut put = |s: &str| {
+    let put = |bytes: &mut Vec<u8>, s: &str| {
         bytes.extend_from_slice(s.as_bytes());
         bytes.push(0);
     };
-    put(FORM);
+    put(&mut bytes, FORM);
     for h in held {
-        // Allocated: the prints in words, a few a path.
-        let left: Vec<String> = h.left.iter().map(|p| print_text(*p)).collect();
-        for part in [
-            h.kind.tag(),
-            h.path.as_str(),
-            h.entry.as_str(),
-            &left.join(","),
-        ] {
-            put(part);
+        for part in [h.kind.tag(), h.path.as_str(), h.entry.as_str()] {
+            put(&mut bytes, part);
         }
+        for (k, print) in h.left.iter().enumerate() {
+            if k > 0 {
+                bytes.push(b',');
+            }
+            write_print(&mut bytes, *print);
+        }
+        bytes.push(0);
     }
     let tmp = dir.join("manifest.new");
     std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, dir.join(MANIFEST)))

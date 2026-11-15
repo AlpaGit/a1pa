@@ -126,23 +126,25 @@ impl Record {
     pub fn to_bytes(&self) -> Vec<u8> {
         // Allocated: the note's content, once a change of the record.
         let mut out = Vec::new();
-        let mut put = |s: &str| {
+        let put = |out: &mut Vec<u8>, s: &str| {
             out.extend_from_slice(s.as_bytes());
             out.push(0);
         };
-        put(FORM);
-        put(&self.sign);
-        put(&self.head);
-        put(&self.entries.len().to_string());
+        put(&mut out, FORM);
+        put(&mut out, &self.sign);
+        put(&mut out, &self.head);
+        // Allocated: a count's few digits, three times.
+        put(&mut out, &self.entries.len().to_string());
         for (path, entry) in &self.entries {
-            put(path);
-            put(entry);
+            put(&mut out, path);
+            put(&mut out, entry);
         }
         for list in [&self.prints, &self.ours] {
-            put(&list.len().to_string());
+            put(&mut out, &list.len().to_string());
             for (path, print) in list {
-                put(path);
-                put(&print_text(*print));
+                put(&mut out, path);
+                write_print(&mut out, *print);
+                out.push(0);
             }
         }
         out
@@ -182,14 +184,15 @@ fn pairs<'t, T>(
         .collect()
 }
 
-/// A print as the note writes it.
-pub(crate) fn print_text(p: Print) -> String {
-    // Allocated: a few characters, once a print written.
-    match p {
-        Print::File { len, hash } => format!("f {len} {hash:x}"),
-        Print::Absent => "a".into(),
-        Print::Folder => "d".into(),
-    }
+/// Writes a print at the end of `out`, as the note and the list of what is held write it.
+pub(crate) fn write_print(out: &mut Vec<u8>, p: Print) {
+    use std::io::Write;
+    // Into a vector: no failure.
+    let _ = match p {
+        Print::File { len, hash } => write!(out, "f {len} {hash:x}"),
+        Print::Absent => out.write_all(b"a"),
+        Print::Folder => out.write_all(b"d"),
+    };
 }
 
 pub(crate) fn print_of(text: &str) -> Option<Print> {
@@ -424,19 +427,13 @@ pub async fn late_record(folder: &Path) -> Option<Record> {
     }
     let diff = ["diff-tree", "-r", "-z", "--no-renames", "HEAD", tree];
     let raw = git(root, &diff, LOCAL).await.ok()?;
-    let mut entries: Vec<(String, String)> = parse_entries(&raw, "")
-        .into_iter()
-        .filter(|(p, _)| !conflicts.iter().any(|(c, _)| c == p))
-        .collect();
+    let mut entries = parse_entries(&raw, "");
+    entries.retain(|(p, _)| !conflicts.iter().any(|(c, _)| c == p));
     // Built once: each file in conflict as a checkout writes it.
     let mut prints = Vec::with_capacity(conflicts.len());
     for (path, _) in &conflicts {
         // Allocated: the object's name, once a file in conflict.
-        let object = format!("{tree}:{path}");
-        let print = match git(root, &["cat-file", "--filters", &object], LOCAL).await {
-            Ok(bytes) => Print::of(bytes.as_bytes()),
-            Err(_) => Print::Absent,
-        };
+        let print = checkout_print(root, &format!("{tree}:{path}")).await;
         // Cloned: the prints and the entries each keep the path.
         prints.push((path.clone(), print));
     }
@@ -450,6 +447,17 @@ pub async fn late_record(folder: &Path) -> Option<Record> {
         prints,
         ours: Vec::new(),
     })
+}
+
+/// What a checkout writes of `object` (`<tree-ish>:<path>`): its bytes through the repository's
+/// filters (line ends, attributes), read as git writes them (an image, a file in Latin-1);
+/// Absent when there is no such file.
+pub(crate) async fn checkout_print(root: &Path, object: &str) -> Print {
+    let args = ["cat-file", "--filters", object];
+    match crate::run::run_bytes(root, &args, LOCAL, crate::run::Mode::Asked).await {
+        Ok(bytes) => Print::of(&bytes),
+        Err(_) => Print::Absent,
+    }
 }
 
 /// Whether a file git follows in `folder`'s repository holds changes not staged (someone's work

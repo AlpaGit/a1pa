@@ -17,7 +17,7 @@ use parking_lot::Mutex;
 use crate::config::Config;
 use crate::conversations::Meta;
 use crate::saver::Merge;
-use crate::sync::{ConfigWrite, MetaWrite, UsageMap, UsageWrite};
+use crate::sync::{ConfigWrite, MetaWrite, UsageWrite};
 use crate::{Failure, FailureKind, Inner};
 
 /// What this process knows of the files it shares.
@@ -26,9 +26,6 @@ pub(crate) struct Shared {
     elsewhere: Mutex<HashSet<String>>,
     /// Those of them tried again on their own, for the messages queued in them.
     retried: Mutex<HashSet<String>>,
-    /// The settings and the usage as this process last knew them on disk.
-    pub config_base: Mutex<Option<Config>>,
-    pub usage_base: Mutex<Option<UsageMap>>,
     /// How the settings and the usage are written, merged (set once the engine stands).
     writers: std::sync::OnceLock<(Arc<dyn Merge>, Arc<dyn Merge>)>,
 }
@@ -38,8 +35,6 @@ impl Shared {
         Shared {
             elsewhere: Mutex::new(HashSet::new()),
             retried: Mutex::new(HashSet::new()),
-            config_base: Mutex::new(None),
-            usage_base: Mutex::new(None),
             writers: std::sync::OnceLock::new(),
         }
     }
@@ -101,6 +96,19 @@ impl Inner {
     /// From now on, the files another process may write too are written merged: the metas, the
     /// settings, the usage; and what is on disk now is what this process knows of them.
     pub(crate) fn share_files(self: &Arc<Self>) {
+        {
+            // The settings and the usage as they are on disk now, this process's own writes held
+            // meanwhile, and before any is written merged: their first write merges from there,
+            // as every later one does from what it wrote. A file not there (or not read) is known
+            // as nothing.
+            let _writes = self.saver.hold();
+            // Owned: the saver's book keeps the path of each file it knows (two, once).
+            for path in [self.paths.config.clone(), self.paths.usage()] {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    self.saver.knew(path, bytes);
+                }
+            }
+        }
         let weak = Arc::downgrade(self);
         self.saver.share_lock(self.paths.data.join("write.lock"));
         self.convs.lock().set_writer(Arc::new(MetaWrite {
@@ -111,10 +119,6 @@ impl Inner {
         });
         let usage: Arc<dyn Merge> = Arc::new(UsageWrite { inner: weak });
         let _ = self.shared.writers.set((config, usage));
-        *self.shared.config_base.lock() = Config::read(&self.paths.config);
-        *self.shared.usage_base.lock() = std::fs::read(self.paths.usage())
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
         // The search index a terminal kept of its own when it ran an engine beside the window's:
         // one engine per folder now, so one index; that one goes (derived, never read again).
         let old = self.paths.data.join("terminal");
@@ -134,16 +138,11 @@ impl Inner {
         };
         let path = self.paths.config.clone();
         match self.shared.writers.get() {
-            Some((writer, _)) => {
-                let base = self
-                    .shared
-                    .config_base
-                    .lock()
-                    .as_ref()
-                    .and_then(Config::to_bytes)
-                    .unwrap_or_default();
-                self.saver.put_shared(path, base, bytes, writer.clone());
-            }
+            // No base of its own: the saver knows the file as it was at the start (`share_files`),
+            // then as it wrote it; one not there then stands on nothing.
+            Some((writer, _)) => self
+                .saver
+                .put_shared(path, Vec::new(), bytes, writer.clone()),
             None => self.saver.put(path, bytes),
         }
     }
@@ -158,16 +157,10 @@ impl Inner {
             return;
         };
         match self.shared.writers.get() {
-            Some((_, writer)) => {
-                let base = self
-                    .shared
-                    .usage_base
-                    .lock()
-                    .as_ref()
-                    .and_then(|b| serde_json::to_vec(b).ok())
-                    .unwrap_or_default();
-                self.saver.put_shared(path, base, bytes, writer.clone());
-            }
+            // No base of its own, as the settings' (`save_config`).
+            Some((_, writer)) => self
+                .saver
+                .put_shared(path, Vec::new(), bytes, writer.clone()),
             None => self.saver.put(path, bytes),
         }
     }

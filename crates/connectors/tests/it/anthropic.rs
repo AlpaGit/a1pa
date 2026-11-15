@@ -735,8 +735,8 @@ async fn a_compaction_cut_by_the_output_limit_ends_at_once() {
 async fn the_chat_so_far_goes_as_messages() {
     struct Past;
     impl alpaa_core::ToolHost for Past {
-        fn specs(&self) -> Vec<alpaa_core::ToolSpec> {
-            Vec::new()
+        fn specs(&self) -> std::sync::Arc<[alpaa_core::ToolSpec]> {
+            Default::default()
         }
         fn call(&self, _: String, _: Value) -> alpaa_core::BoxFuture<'static, alpaa_core::Say> {
             Box::pin(async { alpaa_core::Say::default() })

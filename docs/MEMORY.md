@@ -1117,6 +1117,34 @@ quel que soit son modèle : a1pa choisit qui la fait, jamais l'agent.
 
 ---
 
+### 7.15 Navigateur (*écart validé*)
+
+L'agent ouvre une page, la lit et agit dessus dans le navigateur intégré qu'il partage avec l'utilisateur
+(`crates/engine/src/browser`, point 53 de la liste de reprises), par trois outils fixes, en anglais, écrits une fois
+(`browser::tools`) :
+
+- `browser_open(url, page?)` : ouvre l'adresse dans une page nouvelle (ou dans la page `page`) ; rend « Page n: »,
+  son titre et les 1 500 premiers caractères de son texte. Une page nouvelle part vide et n'est menée à l'adresse
+  qu'une fois sa console et ses requêtes écoutées : rien de ce qu'elle dit en chargeant ne se perd.
+- `browser_read(page, what)` : son texte (8 000 caractères au plus), ses éléments en vue (chacun numéroté, son rôle et
+  son libellé ; seulement la part de la page qui se voit, l'agent fait défiler pour le reste), une capture (une
+  image du résultat), les 50 dernières lignes de sa console ou de ses requêtes.
+- `browser_act(page, action, …)` : cliquer ou taper dans un élément par son numéro (Entrée ensuite avec `submit`),
+  une touche, défiler, arrière, avant, recharger, fermer ; les numéros se relisent après chaque acte.
+
+Une page est à la conversation qui l'a ouverte : une autre n'y touche pas. Chaque page a son verrou, une page lente
+n'en retient aucune autre, et aucun appel au navigateur n'en attend un autre. Rien ne tourne tant qu'aucune page
+n'est ouverte.
+
+- **Présence** : dans notre boucle et au serveur MCP local (Claude Code, Codex, les agents) pour les conversations
+  commencées depuis le 2026-11-14 (`Meta::prompt` 13, `BROWSER_TOOLS`) ; une conversation commencée avant garde ses
+  outils.
+- **Écart du §7.1** (validé par l'utilisateur le 2026-11-13, sur sa mesure) : trois outils de plus, 1 711 octets de
+  définition fixe, écrits dans le cache une fois par conversation. Mesuré au §12 (rejeu `cache_with_browser_tools`,
+  les outils comptés par leurs octets en tête du préfixe) : 98,37 % du préfixe des tours lu depuis le cache sans eux,
+  98,38 % avec, le coût du préfixe des tours multiplié par 1,013 ; les compactions n'ont pas d'outils (96,24 % avant
+  comme après). Le test du §12.2 (les outils comptés dans la clé seulement) reste à 98,23 % et 96,24 %.
+
 ## 8. Branches (*amélioration a1pa*)
 
 Éditer un message ou relancer une réponse crée une **branche** : une nouvelle conversation qui part du

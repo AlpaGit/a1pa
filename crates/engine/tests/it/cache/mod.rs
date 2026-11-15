@@ -414,9 +414,10 @@ async fn cache_kept_twelve_hours() {
 
 /// The browser's three tools (`alpaa_engine::browser::tools`) added to every turn's, against the
 /// same chat without them, the turns' tools counted by their bytes in the prefix: what the turns
-/// and the compactions read, and what the turns' prefixes cost (docs/MEMORY.md §7, the deviation
-/// measured before the user decides): `cargo test --workspace --test it --
-/// cache_with_browser_tools --ignored --nocapture`
+/// and the compactions read, and what the turns' prefixes cost (docs/MEMORY.md §7.15, the
+/// deviation measured before the user decided). Since the turns take them (`BROWSER_TOOLS`), the
+/// first run has them already and the second has them twice: what three tools more would cost.
+/// `cargo test --workspace --test it -- cache_with_browser_tools --ignored --nocapture`
 #[tokio::test(start_paused = true)]
 #[ignore = "a measure, run by hand"]
 async fn cache_with_browser_tools() {
