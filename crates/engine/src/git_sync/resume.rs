@@ -5,12 +5,11 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use alpaa_git::{GitError, Live, Synced};
 
 use super::ends::failure_said;
-use super::note::{Note, forget, note_under_way};
+use super::note::{Note, forget, note_under_way, read_note};
 use super::{SyncEnd, SyncSaid, said_of};
 use crate::Inner;
 
@@ -83,7 +82,9 @@ pub(super) async fn take_up(
             note_under_way(note, &cut.kept, record, true);
             return true;
         }
-        Err(e @ GitError::NotBack(_)) => {
+        // What it held not all back, or git still at work past its time: the note stays, and
+        // the next look tries again.
+        Err(e @ (GitError::NotBack(_) | GitError::Timeout)) => {
             end.said = failure_said(e, &mut end.words);
             return true;
         }
@@ -92,10 +93,6 @@ pub(super) async fn take_up(
     }
     false
 }
-
-/// How long a sync waits for a git a1pa left to run on alone (closed, or ended, while it ran)
-/// before it tries again later.
-pub(super) const SETTLE: Duration = Duration::from_secs(30);
 
 impl Inner {
     /// The Undo of a sync (`alpaa_git::undo`) in `folder`'s repository. One that integrates again
@@ -113,8 +110,20 @@ impl Inner {
         if !integrates {
             return alpaa_git::undo(folder, done, stamp, live).await;
         }
-        let note = self.sync_note(&self.git.root(folder));
-        note_under_way(&note, &alpaa_git::kept_ref(stamp), None, false);
+        let root = self.git.root(folder);
+        let note = self.sync_note(&root);
+        // The note of a sync at work, or of one left to the user, is never written over; one
+        // that waits only to write back what a giving up held is (that needs no note).
+        let running = self
+            .git
+            .syncs
+            .lock()
+            .get(&root)
+            .is_some_and(|st| st.running);
+        let noted = !running && read_note(&note).is_none_or(|n| !n.parked);
+        if noted {
+            note_under_way(&note, &alpaa_git::kept_ref(stamp), None, false);
+        }
         let went = {
             let _critical = self.git.critical();
             alpaa_git::undo(folder, done, stamp, live).await
@@ -123,9 +132,9 @@ impl Inner {
         // takes it up.
         let held_waits = matches!(
             &went,
-            Err(GitError::NotPushed(why)) if matches!(**why, GitError::NotBack(_))
+            Err(GitError::NotPushed(why)) if matches!(**why, GitError::NotBack(_) | GitError::Timeout)
         );
-        if !held_waits && !alpaa_git::under_way(folder).await {
+        if noted && !held_waits && !alpaa_git::under_way(folder).await {
             forget(&note);
         }
         went

@@ -145,10 +145,14 @@ fn failed_hook(trace: &str) -> Option<&str> {
         let own = *top.get_or_insert(sid) == sid;
         match field(line, "event") {
             Some("child_start") if field(line, "child_class") == Some("hook") => {
-                // A `reference-transaction` stops git only in its `prepared` state: its no once
-                // the references moved (`committed`, `aborted`) changes nothing.
-                let ignored =
-                    |name: &str| name == "reference-transaction" && !line.contains("\"prepared\"]");
+                // A `reference-transaction`'s no once the references moved (`committed`,
+                // `aborted`) changes nothing; in any other state (`prepared`) it stops git.
+                let ignored = |name: &str| {
+                    name == "reference-transaction"
+                        && ["\"committed\"]", "\"aborted\"]"]
+                            .iter()
+                            .any(|state| line.contains(state))
+                };
                 if let (Some(id), Some(name)) = (field(line, "child_id"), field(line, "hook_name"))
                     && STOPPING.contains(&name)
                     && !ignored(name)
@@ -243,7 +247,7 @@ mod tests {
                 "\"child_id\":1,\"pid\":55864,\"code\":2,",
             );
         assert_eq!(failed_hook(&checkout), None);
-        // A reference-transaction's no stops git only while the references are prepared.
+        // A reference-transaction's no stops git, unless the references moved already.
         let transaction = |state: &str| {
             fine.replace(
                 "\"hook_name\":\"pre-push\",\"use_shell\":false,\

@@ -50,27 +50,31 @@ const STALE: Duration = Duration::from_secs(10 * 60);
 /// those same locks in that same moment, outside a1pa, would lose it: a1pa's own never do (the
 /// repository's lock), and a git holds such a lock for an instant.
 pub(crate) fn clear_locks(git_dir: &Path, since: SystemTime) {
-    clear(git_dir, |t| t >= since);
+    clear(git_dir, &["packed-refs.lock", "shallow.lock"], |t| {
+        t >= since
+    });
 }
 
-/// The same for those left long enough ago (`STALE`) that no git holds them: by a git ended where
-/// nobody waited for it (a1pa closing on a fetch or a push), which would refuse every later one.
+/// The same for those of the references left long enough ago (`STALE`) that no git holds them: by
+/// a git ended where nobody waited for it (a1pa closing on a fetch or a push), which would refuse
+/// every later one. Not `shallow.lock`, which a long fetch of the user's holds all along.
 pub(crate) fn clear_stale_locks(git_dir: &Path) {
     let Some(before) = SystemTime::now().checked_sub(STALE) else {
         return;
     };
-    clear(git_dir, |t| t <= before);
+    clear(git_dir, &["packed-refs.lock"], |t| t <= before);
 }
 
-/// Takes away the locks where a fetch or a push takes them whose time `pick` says.
-fn clear(git_dir: &Path, pick: impl Fn(SystemTime) -> bool) {
+/// Takes away the locks where a fetch or a push takes them (`names` in the common git folder,
+/// and the references') whose time `pick` says.
+fn clear(git_dir: &Path, names: &[&str], pick: impl Fn(SystemTime) -> bool) {
     let common = common_dir(git_dir);
     let fresh = |path: &Path| {
         std::fs::symlink_metadata(path)
             .and_then(|m| m.modified())
             .is_ok_and(&pick)
     };
-    for name in ["packed-refs.lock", "shallow.lock"] {
+    for name in names {
         let lock = common.join(name);
         if fresh(&lock) {
             let _ = std::fs::remove_file(&lock);

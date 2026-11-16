@@ -80,6 +80,9 @@ pub struct SyncEnd {
     /// Someone's work in the tree held it (`SyncSaid::Changes`, even where a line of what a
     /// giving up held is said instead): it goes on once the tree is clean.
     pub(crate) clean_first: bool,
+    /// It pushed (`SyncSaid::Synced { pushed: true }`, even where a line of what a giving up held
+    /// is said instead).
+    pub(crate) pushed: bool,
 }
 
 impl SyncEnd {
@@ -98,6 +101,7 @@ impl SyncEnd {
             left: None,
             parked: false,
             clean_first: false,
+            pushed: false,
         }
     }
 }
@@ -275,7 +279,7 @@ impl Inner {
     }
 
     /// Tells the git panel of each folder of the repository at `root` what changed.
-    pub(super) fn tell_repo(&self, root: &Path, update: &crate::git::GitUpdate) {
+    pub(crate) fn tell_repo(&self, root: &Path, update: &crate::git::GitUpdate) {
         for folder in self.git.folders_in(root) {
             let _ = self.events.send(crate::EngineEvent::Git {
                 folder,
@@ -353,7 +357,7 @@ impl Inner {
             }
             st.clean_first = end.clean_first;
             // Pushed: the hook let it through, its next no goes back to the agent again.
-            if matches!(end.said, SyncSaid::Synced { pushed: true, .. }) {
+            if end.pushed {
                 st.hook_said = None;
                 st.hooks_sent = 0;
             }

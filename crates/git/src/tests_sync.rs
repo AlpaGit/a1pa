@@ -6,7 +6,7 @@
 //! remote refuses because it moved on, made again after a new fetch; never a push over a
 //! rewritten branch without the user; a hook that says no; and Undo.
 
-use super::tests::{clone, published, push_from, rev, rt};
+use super::tests::{clone, configure, published, push_from, rev, rt};
 use super::*;
 use crate::run::git;
 
@@ -169,6 +169,37 @@ fn a_branch_that_follows_main_is_published_under_its_own_name() {
             .is_err()
         );
         assert!(work.join("feature.txt").exists(), "the work stays here");
+    });
+}
+
+/// A remote whose own refspecs say where a push goes (`HEAD:refs/for/main`, a review's): the
+/// push goes there, never onto the branch itself.
+#[test]
+fn a_push_goes_where_the_remotes_own_refspecs_say() {
+    let rt = rt();
+    let dir = tempfile::tempdir().expect("tempdir");
+    rt.block_on(async {
+        let Some((work, remote)) = published(dir.path()).await else {
+            return;
+        };
+        configure(
+            &work.join(".git"),
+            "[remote \"origin\"]\n\tpush = HEAD:refs/for/main\n",
+        );
+        let main = rev(&remote, "main").await;
+        commit_ours(&work, "r.txt", b"r\n").await;
+        let (done, went) = synced(&work, 5).await;
+        went.expect("pushed");
+        assert!(done.pushed, "{done:?}");
+        assert_eq!(
+            rev(&remote, "refs/for/main").await,
+            rev(&work, "HEAD").await
+        );
+        assert_eq!(
+            rev(&remote, "main").await,
+            main,
+            "the branch itself untouched"
+        );
     });
 }
 

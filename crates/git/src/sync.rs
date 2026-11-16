@@ -212,22 +212,22 @@ async fn round(
             return Err(GitError::Stopped);
         }
         live(Progress::Phase(Phase::Pulling));
-        let mut args = fetch_args(None);
-        // The remote the user pushes to, when it is another: what it has says where the push
-        // goes from, and whether a push stopped halfway reached it.
-        if let Some(to) = push_from {
-            args.extend(["--multiple", done.remote.as_str(), to]);
-        }
-        // Unless the user stops it: git is then ended, and the locks it left taken away.
-        let started = std::time::SystemTime::now();
-        let fetch = crate::run::command(root, &args, mode);
-        match crate::live::run_halting(fetch, NETWORK, &|_| {}, Some(halt)).await {
-            Ok(_) => {}
-            Err(GitError::Stopped) => {
-                crate::stop::clear_locks(git_dir, started);
-                return Err(GitError::Stopped);
+        // The remote the user pushes to too, when it is another: what it has says where the
+        // push goes from, and whether a push stopped halfway reached it. One git each, so that a
+        // stop ends the one at work (git's own fetch of several would go on in its children).
+        for remote in [None].into_iter().chain(push_from.map(Some)) {
+            let args = fetch_args(remote);
+            // Unless the user stops it: git is then ended, and the locks it left taken away.
+            let started = std::time::SystemTime::now();
+            let fetch = crate::run::command(root, &args, mode);
+            match crate::live::run_halting(fetch, NETWORK, &|_| {}, Some(halt)).await {
+                Ok(_) => {}
+                Err(GitError::Stopped) => {
+                    crate::stop::clear_locks(git_dir, started);
+                    return Err(GitError::Stopped);
+                }
+                Err(e) => return Err(offline(e)),
             }
-            Err(e) => return Err(offline(e)),
         }
         let s = quick(repo).await?;
         let Some(upstream) = s.upstream.as_deref() else {
@@ -321,9 +321,10 @@ async fn round(
             live(Progress::Phase(Phase::Integrating));
             let went = integrate(repo, &set, upstream, mode).await;
             done.integrated |= matches!(went, Ok(()) | Err(GitError::Conflicts));
-            if went.is_err() {
-                // Left halfway (conflicts, a merge a hook would not commit): recorded at once,
-                // before anyone else writes. Unread, giving it up is refused (it stays).
+            // Left halfway (conflicts, a merge a hook would not commit): recorded at once,
+            // before anyone else writes. Unread, giving it up is refused (it stays). Git still
+            // at work past its time: nothing to record yet.
+            if went.is_err() && went != Err(GitError::Timeout) {
                 done.record = crate::record::record(root).await.ok().flatten();
             }
             went?;
@@ -353,11 +354,9 @@ async fn round(
             Err(GitError::Failed(words)) if moved_on(&words) => refused = Some((theirs, words)),
             Err(GitError::Stopped) => {
                 done.unsure = Some(Unsure {
-                    // Cloned: the outcome keeps where it shows, `to` its own.
-                    at: to.tracking.clone(),
                     publishes: to.was.is_none() && !to.own,
-                    // Cloned: the outcome keeps the remote, `to` its own.
-                    remote: to.remote.clone(),
+                    at: to.tracking,
+                    remote: to.remote,
                 });
                 done.was = to.was;
                 return Err(GitError::Stopped);

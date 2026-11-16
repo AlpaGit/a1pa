@@ -117,12 +117,7 @@ mod tests {
             // the answer is kept all the same.
             let beside = dir.path().join("beside");
             std::fs::create_dir_all(&beside).expect("dir");
-            std::fs::write(
-                beside.join(".git"),
-                "gitdir: ../outer/.git
-",
-            )
-            .expect("gitfile");
+            std::fs::write(beside.join(".git"), "gitdir: ../outer/.git\n").expect("gitfile");
             crate::find(&beside).await.expect("a repository");
             assert!(super::known(&beside).is_some(), "kept");
         });

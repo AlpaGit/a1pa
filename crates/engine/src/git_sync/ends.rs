@@ -31,7 +31,8 @@ pub(super) fn failure_said(e: GitError, words: &mut Option<String>) -> SyncSaid 
             other => (other.to_string(), false),
         },
         GitError::Failed(w) => (w, false),
-        GitError::Timeout => (e.to_string(), true),
+        // Git at work here past its time (no remote in it: a fetch's or a push's is `Offline`).
+        GitError::Timeout => (e.to_string(), false),
         other => (other.to_string(), false),
     };
     // What a credential helper, SSH or the server say of a sign-in, in lower case: SSH's words

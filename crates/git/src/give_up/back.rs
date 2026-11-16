@@ -104,6 +104,10 @@ pub(super) fn now_print(at: &Path) -> Print {
 /// whose held version went beside it. Called before a sync cut short is taken up again.
 pub async fn restore_held(folder: &Path) -> Result<(bool, Vec<(String, String)>), GitError> {
     let repo = find(folder).await?;
+    // A git a1pa left to run on alone still at work: nothing is written under it.
+    if crate::settled::left_running(&repo.git_dir) {
+        return Err(GitError::Timeout);
+    }
     let there = repo.git_dir.join(HELD).is_dir();
     let beside = restore_in(&repo.root, &repo.git_dir, None).await?;
     Ok((there, beside))
@@ -170,8 +174,13 @@ fn restore_dir(
         let was = match h.kind {
             Kind::Absent => Print::Absent,
             Kind::Link => std::fs::read(&from).map_or(Print::Absent, |t| Print::of(&t)),
-            // Moved back already (nothing left aside): what is there is the file.
+            // Moved back already (nothing left aside): what is there is the file, its entry put
+            // back again (a stop may have come before it was).
             Kind::Aside if !from.exists() => continue,
+            Kind::File if !from.exists() => {
+                put_entry(&mut entries, &h.entry, &h.path);
+                continue;
+            }
             Kind::File | Kind::Aside => Print::at(&from),
         };
         let now = now_print(&at);
@@ -201,7 +210,11 @@ fn restore_dir(
         }
         let parent = || at.parent().map_or(Ok(()), std::fs::create_dir_all);
         let put = match h.kind {
-            Kind::File => parent().and_then(|()| std::fs::copy(&from, &at).map(drop)),
+            // Moved back whole (a stop halfway never leaves half a file), copied where the git
+            // folder is on another disk.
+            Kind::File => parent().and_then(|()| {
+                std::fs::rename(&from, &at).or_else(|_| std::fs::copy(&from, &at).map(drop))
+            }),
             Kind::Link => link_back(&from, &at),
             Kind::Absent if at.is_file() => std::fs::remove_file(&at),
             Kind::Absent => Ok(()),

@@ -79,8 +79,9 @@ pub(crate) async fn run_settled(
     // Locked as long as git (or a hook it runs) holds its output open, past a1pa's own end: a
     // lock the system ties to the open file, which git shares (on Windows, the open file alone
     // says it). Unlocked, it could only be taken for over.
+    // A disk with no such locks: a run left alone there is only not seen as running.
     #[cfg(unix)]
-    out.lock().map_err(sys)?;
+    let _ = out.lock();
     let err = std::fs::File::create(&files.0[2]).map_err(sys)?;
     cmd.stdin(stdin)
         .stdout(Stdio::from(out))

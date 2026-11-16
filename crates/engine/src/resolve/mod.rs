@@ -407,6 +407,10 @@ pub(crate) async fn resolve(
         return out;
     }
     if out.left.is_empty() && settled && !out.stopped {
+        // The panel shows the files as resolved while the operation goes on (a hook of the
+        // user's may take a while), never the conflicts it stopped on.
+        let probe = inner.probe_git(folder).await;
+        inner.tell_repo(&conflicts.root, &GitUpdate::Probe(probe));
         send(Resolving::Continuing(None));
         let live = |p: Progress| {
             if let Progress::Line(line) = p {

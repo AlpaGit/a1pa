@@ -101,9 +101,10 @@ fn a_merge_cut_before_its_record_is_given_up_from_what_git_left() {
     });
 }
 
-/// A rebase of the sync's given up writes over nothing it did not touch: a file someone saves
-/// while it is given up stays theirs (where `rebase --abort` writes the commit's over it), and
-/// the branch is back where it was, HEAD on it.
+/// A rebase of the sync's given up writes over nothing it did not touch: a folder someone made
+/// of a file keeps the rebase as it is (what is in it is not held one by one); a file someone
+/// saves while it is given up stays theirs (where `rebase --abort` writes the commit's over it),
+/// and the branch is back where it was, HEAD on it.
 #[test]
 fn a_rebase_given_up_keeps_what_is_written_meanwhile() {
     let rt = rt();
@@ -123,6 +124,20 @@ fn a_rebase_given_up_keeps_what_is_written_meanwhile() {
         let went = sync(&work, 1, &mut done, &|_| {}, &|| false).await;
         assert_eq!(went, Err(GitError::Conflicts));
         assert_eq!(operation(&work.join(".git")), Some(Operation::Rebase));
+        let module = work.join("a.txt");
+        std::fs::remove_file(&module).expect("the file goes");
+        std::fs::create_dir(&module).expect("a folder in its place");
+        std::fs::write(module.join("mod.rs"), "module\n").expect("write");
+        assert_eq!(
+            take_back(&work, &kept_ref(1), done.record.as_ref()).await,
+            Err(GitError::Stays(None))
+        );
+        assert_eq!(
+            std::fs::read_to_string(module.join("mod.rs")).expect("kept"),
+            "module\n"
+        );
+        std::fs::remove_dir_all(&module).expect("the folder goes");
+        std::fs::write(&module, "base\n").expect("the file again");
         at_giving_up(|root| {
             std::fs::write(root.join("a.txt"), "saved meanwhile\n").expect("save");
             false

@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use alpaa_git::{GitError, Op, Phase, Progress, Record, Synced};
 use tokio_util::sync::CancellationToken;
@@ -80,6 +81,7 @@ async fn rounds(
         left: None,
         parked: false,
         clean_first: false,
+        pushed: false,
     };
     let mut done = Synced::default();
     // Each file someone wrote while a giving up held it, and where its held version went: said
@@ -91,8 +93,8 @@ async fn rounds(
     if let Some(cut) = &cut {
         let _guard = lock.lock().await;
         // A git the cut left to run on alone is waited for: what it writes is nobody's work.
-        // Still at work: tried again later, the note kept.
-        if !alpaa_git::settle(folder, super::resume::SETTLE).await {
+        // Still at work: tried again later (the next look), the note kept, the lock let go.
+        if !alpaa_git::settle(folder, Duration::ZERO).await {
             end.said = said_of(&done, 0, &[]);
             end.again = true;
             return end;
@@ -235,7 +237,11 @@ async fn rounds(
         // closing lets it end.
         let _guard = lock.lock().await;
         let _critical = inner.git.critical();
-        if alpaa_git::under_way(folder).await {
+        // Git still at work past its time (a hook that runs long): nothing is given up under
+        // it, the note kept for the look that finds it over.
+        if !alpaa_git::settle(folder, Duration::ZERO).await {
+            not_back = Some(GitError::Timeout);
+        } else if alpaa_git::under_way(folder).await {
             match alpaa_git::take_back(folder, kept, done.record.as_ref()).await {
                 Ok(put) => beside.extend(put),
                 Err(GitError::Stays(words)) => stays = Some(words),
@@ -287,6 +293,7 @@ async fn rounds(
     // Read before a line of what was held takes the place of what it says.
     end.again |= matches!(end.said, SyncSaid::Offline(_));
     end.clean_first = end.said == SyncSaid::Changes;
+    end.pushed = matches!(end.said, SyncSaid::Synced { pushed: true, .. });
     // Someone's writes over what a giving up held: said over anything that asks nothing.
     if !beside.is_empty() && !end.said.asks() {
         end.said = SyncSaid::Beside(beside);
@@ -319,8 +326,9 @@ async fn rounds(
     // The record served the giving up only: the Undo, kept as long as it is offered, never reads
     // it.
     done.record = None;
-    end.undo =
-        (done.undoable() && !end.parked).then(|| Op::Unsync(Arc::new(std::mem::take(&mut done))));
+    // None either while what it held waits, or git is still at work: the next look comes first.
+    end.undo = (done.undoable() && !end.parked && !keep_note)
+        .then(|| Op::Unsync(Arc::new(std::mem::take(&mut done))));
     match (end.parked, keep_note) {
         (true, _) => {
             if let Some(n) = read_note(&note) {
