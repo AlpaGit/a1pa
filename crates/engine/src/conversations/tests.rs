@@ -177,3 +177,37 @@ fn a_conversation_keeps_the_prompt_it_began_with() {
     let c = Conversations::load(dir.path(), Saver::inline());
     assert!(c.list().iter().all(|m| m.prompt == 0));
 }
+
+/// A meta there at the start that did not read is listed afresh and never written until it
+/// reads; read at last (`adopt`), it keeps all it held (its title, the conversation it carries
+/// on) and takes the change made here meanwhile.
+#[test]
+fn a_meta_not_read_at_the_start_keeps_all_it_held_once_it_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "0001";
+    let folder = dir.path().join(id);
+    let path = folder.join("meta.json");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("lock"), b"").unwrap();
+    // There, but not as this version reads it (a newer one wrote it).
+    std::fs::write(&path, b"{not as read here").unwrap();
+    let mut c = Conversations::load(dir.path(), Saver::inline());
+    c.set_writer(Arc::new(crate::sync::MetaWrite {
+        inner: std::sync::Weak::new(),
+    }));
+    c.update(id, |m| m.draft = "typed".into());
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"{not as read here",
+        "written while it was not read"
+    );
+    let mut users = fresh(id.into(), None, None, String::new(), Vec::new());
+    users.title = "Plan".into();
+    users.carries_on = Some("0000".into());
+    std::fs::write(&path, serde_json::to_vec(&users).unwrap()).unwrap();
+    c.adopt(users);
+    let disk: Meta = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk.title, "Plan");
+    assert_eq!(disk.carries_on.as_deref(), Some("0000"));
+    assert_eq!(disk.draft, "typed");
+}

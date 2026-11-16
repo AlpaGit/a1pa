@@ -5,8 +5,7 @@
 //! of models (`seven_day_opus`): `scope` tells which. The gauge shows the account's own.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use alpaa_connectors::Offer;
@@ -16,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::connect;
 use crate::tally::Spend;
 
+mod file;
 mod pace;
 pub mod said;
 pub use pace::{Pace, ahead, pace, window_length};
@@ -284,31 +284,6 @@ pub fn today() -> String {
 }
 
 impl UsageBook {
-    /// The book at start. A file that can't be read is kept aside before it is written over.
-    pub fn load(path: &Path) -> UsageBook {
-        let by = match fs::read(path) {
-            Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(by) => by,
-                Err(e) => {
-                    tracing::warn!("usage {}: {e}", path.display());
-                    crate::saver::keep_aside(path);
-                    BTreeMap::new()
-                }
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(e) => {
-                tracing::warn!("usage {}: {e}", path.display());
-                crate::saver::keep_aside(path);
-                BTreeMap::new()
-            }
-        };
-        UsageBook {
-            path: path.to_path_buf(),
-            by,
-            offers: BTreeMap::new(),
-        }
-    }
-
     fn entry(&mut self, connector: &str) -> &mut ConnectorUsage {
         let day = today();
         let u = self.by.entry(connector.to_string()).or_default();
@@ -476,21 +451,6 @@ impl UsageBook {
                 day,
                 ..ConnectorUsage::default()
             })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// The file's content (serialized under the caller's lock, written outside it).
-    pub fn to_bytes(&self) -> Option<Vec<u8>> {
-        match serde_json::to_vec(&self.by) {
-            Ok(bytes) => Some(bytes),
-            Err(e) => {
-                tracing::error!("serializing usage: {e}");
-                None
-            }
-        }
     }
 }
 

@@ -16,6 +16,9 @@ use crate::config::Paths;
 use crate::git::GitUpdate;
 use crate::{Engine, EngineEvent, Options, demo};
 
+#[path = "integrate_tests.rs"]
+mod integrate;
+
 /// An agent of code that keeps both sides of every conflict it is asked about, and answers
 /// anything else in a word.
 struct Agent;

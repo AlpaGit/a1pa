@@ -25,11 +25,7 @@ fn a_turn_reads_its_skills_before_the_view() {
     ];
     let b = block(&all, Reach::Tool, true).unwrap();
     assert!(
-        b.contains(
-            "<skill name=\"rust\">
-Do rust well.
-</skill>"
-        ),
+        b.contains("<skill name=\"rust\">\nDo rust well.\n</skill>"),
         "{b}"
     );
     assert!(b.contains("- testing: Use for testing work."), "{b}");
@@ -67,10 +63,7 @@ fn a_small_context_names_the_present_skills() {
     );
     assert!(named.contains("- testing: ") && named.contains("- rust: Use for rust work."));
     assert!(
-        named.contains(
-            "Applying here:
-- rust: Use for rust work."
-        ),
+        named.contains("Applying here:\n- rust: Use for rust work."),
         "{named}"
     );
     let pointing = block(&all[..1], Reach::Agent, false).unwrap();

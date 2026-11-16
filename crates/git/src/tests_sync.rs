@@ -50,6 +50,19 @@ fn a_sync_merges_pushes_and_its_undo_reverts_what_went() {
         let Some((work, remote)) = published(dir.path()).await else {
             return;
         };
+        git(
+            &work,
+            &[
+                "config",
+                "--replace-all",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/custom/origin/*",
+            ],
+            LOCAL,
+        )
+        .await
+        .expect("custom fetch mapping");
+        configure(&work.join(".git"), "[remote \"origin\"]\n\tpush = HEAD\n");
         let other = clone(dir.path(), "other").await;
         push_from(&other, "theirs.txt").await;
         let theirs = rev(&remote, "main").await;
@@ -248,7 +261,7 @@ fn a_conflict_stops_a_sync_and_what_was_written_meanwhile_stays() {
         );
         let record = done.record.as_ref();
         assert_eq!(
-            take_back(&work, &kept_ref(1), record).await,
+            take_back(&work, &kept_ref(1), record, &mut Vec::new()).await,
             Err(GitError::Stays(None)),
             "never over a resolution by hand"
         );
@@ -261,7 +274,7 @@ fn a_conflict_stops_a_sync_and_what_was_written_meanwhile_stays() {
         git(&work, &["add", "new/n.txt"], LOCAL).await.expect("add");
         std::fs::write(work.join("new").join("m.txt"), "mine\n").expect("edit");
         std::fs::write(work.join("a.txt"), "recreated\n").expect("recreate");
-        take_back(&work, &kept_ref(1), record)
+        take_back(&work, &kept_ref(1), record, &mut Vec::new())
             .await
             .expect("given up");
         assert_eq!(operation(&work.join(".git")), None);
@@ -309,7 +322,7 @@ fn a_rebase_given_up_keeps_what_was_staged_and_never_the_users_own() {
 
         std::fs::write(work.join("b.txt"), "staged\n").expect("edit");
         git(&work, &["add", "b.txt"], LOCAL).await.expect("add");
-        take_back(&work, &kept_ref(1), done.record.as_ref())
+        take_back(&work, &kept_ref(1), done.record.as_ref(), &mut Vec::new())
             .await
             .expect("given up");
         assert_eq!(operation(&work.join(".git")), None);
@@ -331,7 +344,7 @@ fn a_rebase_given_up_keeps_what_was_staged_and_never_the_users_own() {
             "their own rebase, in conflict"
         );
         assert_eq!(
-            take_back(&work, &kept_ref(1), done.record.as_ref()).await,
+            take_back(&work, &kept_ref(1), done.record.as_ref(), &mut Vec::new()).await,
             Err(GitError::MidOperation)
         );
         assert_eq!(operation(&work.join(".git")), Some(Operation::Rebase));
@@ -463,7 +476,7 @@ fn a_file_renamed_in_case_only_is_never_taken_for_the_users() {
         commit_ours(&work, "a.txt", b"ours\n").await;
         let (done, went) = synced(&work, 1).await;
         assert_eq!(went, Err(GitError::Conflicts));
-        take_back(&work, &kept_ref(1), done.record.as_ref())
+        take_back(&work, &kept_ref(1), done.record.as_ref(), &mut Vec::new())
             .await
             .expect("given up");
         assert_eq!(

@@ -93,14 +93,7 @@ fn the_agents_message_names_the_files() {
     assert!(text.contains("instruction files: AGENTS.md, crates/x/CLAUDE.md."));
     assert!(text.contains("docs/CODE.md"));
     assert!(text.contains("not git repositories of their own"));
-    assert!(
-        text.ends_with(&format!(
-            "
-
-{note}"
-        )),
-        "{text}"
-    );
+    assert!(text.ends_with(&format!("\n\n{note}")), "{text}");
     let bare = prompt(&Asked {
         files: &files[..1],
         split: &[],

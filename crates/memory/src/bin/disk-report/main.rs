@@ -398,20 +398,44 @@ fn main() -> std::io::Result<()> {
 /// JSONL lines (the shape a CLI's own transcript has).
 fn subagents(msgs: &[MsgRecord]) -> std::io::Result<()> {
     use alpaa_memory::store::agents::{self, Ending, Head};
-    let (mut ours, mut jsonl, mut entries) = (0u64, 0u64, 0u64);
+    let (mut ours, mut with_usage, mut jsonl, mut entries) = (0u64, 0u64, 0u64, 0u64);
     let threads = msgs.iter().take(4_000).collect::<Vec<_>>();
     for chunk in threads.chunks(20) {
         // The thread as the engine holds it, once per file.
-        let head = Head {
+        let mut head = Head {
             started: chunk[0].date,
             ended: chunk[chunk.len() - 1].date,
             ending: Ending::Done,
             what: "Find the parser".into(),
             kind: "general-purpose".into(),
             cli: "Claude Code".into(),
+            traffic: Vec::new(),
         };
         let thread = chunk.iter().map(|m| (m.kind, m.date, m.text.as_str()));
         ours += agents::encode(&head, thread)?.len() as u64;
+        // Owned: compare the same thread with one model's compact counters, not new text.
+        head.traffic.push(alpaa_core::ModelTraffic {
+            model: "claude-sonnet-5-5".into(),
+            traffic: alpaa_core::Traffic {
+                requests: 20,
+                first: 520_000,
+                last: 530_000,
+                peak: 530_000,
+                incomplete: 0,
+                usage: alpaa_core::Usage {
+                    input: 20_000,
+                    cache_read: 10_000_000,
+                    cache_write: 50_000,
+                    output: 15_000,
+                    ..Default::default()
+                },
+            },
+        });
+        with_usage += agents::encode(
+            &head,
+            chunk.iter().map(|m| (m.kind, m.date, m.text.as_str())),
+        )?
+        .len() as u64;
         for e in chunk {
             let line = serde_json::json!({"type": "assistant", "message": {"content": [{"type": "text", "text": e.text}]}, "timestamp": e.date});
             jsonl += line.to_string().len() as u64 + 1;
@@ -425,6 +449,12 @@ fn subagents(msgs: &[MsgRecord]) -> std::io::Result<()> {
         ours as f64 / entries.max(1) as f64,
         ours as f64 * 100.0 / jsonl.max(1) as f64,
         jsonl
+    );
+    println!(
+        "subagents with usage: {} B, {} B more = {:.1} bytes per thread",
+        with_usage,
+        with_usage.saturating_sub(ours),
+        with_usage.saturating_sub(ours) as f64 / threads.len().div_ceil(20).max(1) as f64
     );
     Ok(())
 }

@@ -250,7 +250,11 @@ fn moment(entries: &mut Vec<Entry>, model: &Model, undoable: bool, versions: (bo
                 None,
                 StopResolving,
             ));
-        } else if sync_resolves || sync_works {
+        } else if sync_resolves
+            || sync_works
+            || (repo.busy.as_ref() == Some(&alpaa_engine::git::Op::Integrate)
+                && repo.syncing.is_none())
+        {
             // A sync at work stops whole, at the step it is at.
             entries.push(action(
                 IconName::Square,
@@ -274,30 +278,48 @@ fn moment(entries: &mut Vec<Entry>, model: &Model, undoable: bool, versions: (bo
         }
     }
     // The sync after each commit in the git panel's repository (one that syncs by itself: not a
-    // working copy of a1pa's, nor the home folder): turned on or off; its last one taken back
-    // while its Undo holds, or its branch pushed over the remote's when held as rewritten.
+    // working copy of a1pa's, nor the home folder): turned on or off.
     if let Some(folder) = model.folder()
         && let Some(repo) = model.repos.get(&folder)
         && matches!(&repo.probe, Some(alpaa_engine::git::Probe::Repo(st))
             if st.remote && !alpaa_engine::git_sync::is_home(&st.root))
-        && !model.in_copy()
+        && !model
+            .current
+            .as_deref()
+            .and_then(|id| model.meta(id))
+            .and_then(|meta| meta.in_copy())
+            .is_some_and(|copy| folder.starts_with(&copy.path))
     {
-        use alpaa_engine::git_sync::{SyncSaid, said};
+        use alpaa_engine::git_sync::said;
         let label = match model.sync_on(&folder) {
             true => said::stop_syncing(),
             false => said::setting(),
         };
         entries.push(action(IconName::RefreshCw, label, None, ToggleGitSync));
-        let free = repo
-            .busy
-            .as_ref()
-            .is_none_or(|op| *op == alpaa_engine::git::Op::Fetch)
-            && repo.syncing.is_none();
+    }
+    // The copy and its main repository are view-only choices, also reachable from the palette.
+    if let Some((_, main)) = model.copy_repository_target() {
+        let label = if main {
+            s::git_open_main()
+        } else {
+            s::git_return_copy()
+        };
+        entries.push(action(
+            IconName::GitBranch,
+            label,
+            None,
+            SwitchCopyRepository,
+        ));
+    }
+    // A copy can show its main repository's result too; its actions target that result.
+    if let Some(repo) = model.repo() {
+        use alpaa_engine::git_sync::said;
+        let free = !crate::git_panel::GitPanel::synced_busy(repo, &model.repos);
         if let Some(end) = repo.synced.as_deref().filter(|_| free) {
             if end.undo.is_some() {
                 entries.push(action(IconName::Undo, said::undo(), None, UndoGitSync));
             }
-            if end.said == SyncSaid::Rewritten && end.over.is_some() {
+            if crate::git_panel::GitPanel::rewritten_over(repo, &model.repos).is_some() {
                 entries.push(action(
                     IconName::ArrowUp,
                     said::push_over(),
@@ -685,6 +707,12 @@ pub(super) fn entries(
             NewConversation,
         ),
         action(
+            IconName::Plus,
+            s::create_choice_action(),
+            None,
+            OpenCreateChoice,
+        ),
+        action(
             IconName::Sparkles,
             s::pick_model(),
             Some("secondary-/"),
@@ -829,6 +857,18 @@ pub(super) fn entries(
             s::git(),
             Some("secondary-shift-g"),
             ToggleGit,
+        ),
+        action(
+            IconName::Link,
+            s::browser_toggle(),
+            Some(crate::browser_panel::TOGGLE_KEYS),
+            ToggleBrowser,
+        ),
+        action(
+            IconName::Columns,
+            alpaa_engine::bench::said::open(),
+            Some(crate::bench_panel::TOGGLE_KEYS),
+            ToggleBench,
         ),
         action(
             IconName::Sparkles,

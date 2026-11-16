@@ -10,6 +10,7 @@ use crate::side_chat::{SideChatEvent, SideChatView};
 
 impl Workspace {
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_create(window, cx);
         if self.palette.take().is_some() {
             cx.notify();
             return;
@@ -291,6 +292,7 @@ impl Workspace {
 
     /// Opens the side question of the conversation shown (or closes it, open).
     pub(super) fn open_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_create(window, cx);
         if self.close_side(cx) {
             self.composer.read(cx).focus(window, cx);
             cx.notify();
@@ -337,6 +339,29 @@ impl Workspace {
                     window,
                     cx,
                 ),
+                SideChatEvent::OpenLink(url) => {
+                    if this
+                        .model
+                        .read(cx)
+                        .engine
+                        .config()
+                        .browser
+                        .integrated_links()
+                    {
+                        this.close_side(cx);
+                        if !this.browser.read(cx).open {
+                            this.toggle_browser(window, cx);
+                        }
+                        // Owned by the browser's navigation, which outlives this event.
+                        let url = url.clone();
+                        this.browser.update(cx, |browser, cx| {
+                            browser.open_address(url, cx);
+                            browser.focus_address(window, cx);
+                        });
+                    } else {
+                        cx.open_url(url);
+                    }
+                }
             },
         );
         side.read(cx).focus(window, cx);
@@ -362,6 +387,9 @@ impl Workspace {
     }
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_create(window, cx) {
+            return;
+        }
         // A first Escape stops a brief being written (what it wrote stays), a second closes. A
         // share of the dialog, past the workspace's borrow.
         if let Some(fresh) = self.fresh.as_ref().map(|(f, _)| f.clone())
@@ -399,7 +427,8 @@ impl Workspace {
         }
         if alpaa_ui::markdown::held_selection(cx).is_some() {
             alpaa_ui::markdown::clear_selection(cx);
-        } else if self.side.is_some()
+        } else if self.create_choice.is_some()
+            || self.side.is_some()
             || self.fresh.is_some()
             || self.export.is_some()
             || self.cli_agent.is_some()

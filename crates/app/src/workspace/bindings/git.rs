@@ -36,27 +36,57 @@ impl Workspace {
                 }
             });
         }))
+        .on_action(cx.listener(|this, _: &SwitchCopyRepository, window, cx| {
+            // Owned by the view navigation after the model's borrow ends; Meta stays intact.
+            let folder = this
+                .model
+                .read(cx)
+                .copy_repository_target()
+                .map(|(folder, _)| folder.to_path_buf());
+            if let Some(folder) = folder {
+                if !matches!(this.page, Page::Thread | Page::Diff) {
+                    this.show(Page::Thread, window, cx);
+                }
+                if !this.git.read(cx).is_open() {
+                    this.set_git(true, cx);
+                }
+                this.git.update(cx, |g, cx| g.show_folder(folder, cx));
+            }
+        }))
         .on_action(cx.listener(|this, _: &UndoGitSync, _, cx| {
             this.model.update(cx, |m, cx| {
-                // Shared: the outcome's Undo (an `Arc` inside).
+                // Shared: the outcome's Undo (an `Arc` inside); owned: its action's target.
                 let undo = m
                     .repo()
+                    .filter(|repo| !crate::git_panel::GitPanel::synced_busy(repo, &m.repos))
                     .and_then(|r| r.synced.as_deref())
-                    .and_then(|end| end.undo.clone());
-                if let Some(undo) = undo {
-                    m.git_run(undo, cx);
+                    .and_then(|end| Some((end.undo.clone()?, end.folder.clone())));
+                if let Some((undo, folder)) = undo {
+                    match folder {
+                        Some(folder) => m.git_run_at(folder, undo, cx),
+                        None => m.git_run(undo, cx),
+                    }
                 }
             });
         }))
         .on_action(cx.listener(|this, _: &PushOverGitSync, _, cx| {
             this.model.update(cx, |m, cx| {
-                // Owned: the commit the remote's branch is expected at, for the action.
+                // Owned: the expected commit and the outcome's repository, for the action.
                 let over = m
                     .repo()
-                    .and_then(crate::git_panel::GitPanel::rewritten_over)
-                    .map(str::to_string);
-                if let Some(expect) = over {
-                    m.git_run(alpaa_engine::git::Op::PushOver(expect), cx);
+                    .filter(|repo| !crate::git_panel::GitPanel::synced_busy(repo, &m.repos))
+                    .and_then(|repo| {
+                        Some((
+                            crate::git_panel::GitPanel::rewritten_over(repo, &m.repos)?.to_string(),
+                            repo.synced.as_deref()?.folder.clone(),
+                        ))
+                    });
+                if let Some((expect, folder)) = over {
+                    let op = alpaa_engine::git::Op::PushOver(expect);
+                    match folder {
+                        Some(folder) => m.git_run_at(folder, op, cx),
+                        None => m.git_run(op, cx),
+                    }
                 }
             });
         }))

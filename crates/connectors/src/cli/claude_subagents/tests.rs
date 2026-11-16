@@ -137,6 +137,7 @@ fn subagents_wait_resume_and_end_with_their_process() {
                 Subagent::Resumed { call, task, .. } => format!("resumed {call}: {task}"),
                 Subagent::Entry { call, text, .. } => format!("entry {call}: {text}"),
                 Subagent::Ended { call, ok } => format!("ended {call} {ok}"),
+                Subagent::Usage { call, .. } => format!("usage {call}"),
             })
             .collect()
     };

@@ -35,7 +35,10 @@
 #   web modules  each module the phone's web app imports is preloaded by its page, which the
 #                engine gives its hash (docs/MOBILE.md §2.1).
 #   line endings every text file uses LF alone, never CRLF (rustfmt.toml keeps Rust files there).
-#   products     a product the user excluded (D:\a1pa-notes\README.md) is named nowhere in the
+#   control      no text file holds a control character but LF (a tab, a NUL, an escape byte, a
+#                lone CR): one is what an edit script leaves where it should have written `\t`,
+#                `\0` or `\x1b` in a string.
+#   products    a product the user excluded (D:\a1pa-notes\README.md) is named nowhere in the
 #                repository (AGENTS.md §9); the requirement ids of docs/CAHIER_DES_CHARGES.md's
 #                table (a T and a number, in its first column) are not a product's name.
 #
@@ -462,6 +465,25 @@ foreach ($path in $files) {
     }
 }
 Add-Failure "line endings (CRLF, LF only)" $crlf
+
+# --- Control characters ------------------------------------------------------------------------
+
+# Every control character but LF: a CR outside CRLF counts (CRLF is the rule above's). A script
+# that writes code through a shell can turn the escapes of a string into the bytes themselves.
+$controlPattern = '[\x00-\x09\x0B\x0C\x0E-\x1F\x7F]|\r(?!\n)'
+$controls = New-Object System.Collections.Generic.List[string]
+foreach ($path in $files) {
+    if (-not (Test-TextFile $path)) { continue }
+    $read = Read-Text $path
+    # Not UTF-8: its bytes one by one (Latin-1 maps each to the character of its value).
+    $text = if ($null -ne $read.text) { $read.text } else { [System.Text.Encoding]::GetEncoding(28591).GetString($read.bytes) }
+    $m = [regex]::Match($text, $controlPattern)
+    if ($m.Success) {
+        $line = $text.Substring(0, $m.Index).Split("`n").Count
+        $controls.Add(("{0}:{1}: U+{2:X4}" -f (Get-Rel $path), $line, [int][char]$m.Value[0]))
+    }
+}
+Add-Failure "control characters (LF only; write an escape in a string)" $controls
 
 # --- Excluded products -----------------------------------------------------------------------------
 

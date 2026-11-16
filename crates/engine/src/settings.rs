@@ -170,9 +170,10 @@ impl Inner {
             let mode = c.default_mode;
             let long = c.long_cache;
             f(&mut c);
+            // Queued under the lock: never after a write from a newer RAM (`Merge::written`).
+            self.save_config(&c);
             (before, phone, mode, long, c.clone())
         };
-        self.save_config(&after);
         // The keys keep their cache as long as the settings now say (`Config::long_cache`).
         if long != after.long_cache && before == after.connectors {
             self.rebuild_providers();
@@ -231,12 +232,10 @@ impl Inner {
 
     /// Changes the settings without telling the app (what it changed, it knows).
     pub(crate) fn set_config_quiet(&self, f: impl FnOnce(&mut Config)) {
-        let after = {
-            let mut c = self.config.write();
-            f(&mut c);
-            c.clone()
-        };
-        self.save_config(&after);
+        let mut c = self.config.write();
+        f(&mut c);
+        // Queued under the lock: never after a write from a newer RAM (`Merge::written`).
+        self.save_config(&c);
     }
 
     pub(crate) fn connector_views(&self) -> Vec<ConnectorView> {

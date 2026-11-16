@@ -108,6 +108,18 @@ fn wire(thread: &Entity<ThreadView>, composer: &Entity<Composer>, cx: &mut Conte
         t.on_open = Some(Box::new(move |id, window, cx| {
             w.update(cx, |this, cx| this.select(&id, window, cx)).ok();
         }));
+        // Weak workspace handle: a link opens the existing shared browser in this window.
+        let w = weak.clone();
+        t.on_browser = Some(Box::new(move |url, window, cx| {
+            w.update(cx, |this, cx| {
+                if !this.browser.read(cx).open {
+                    this.toggle_browser(window, cx);
+                }
+                this.browser
+                    .update(cx, |browser, cx| browser.open_address(url, cx));
+            })
+            .ok();
+        }));
         let w = weak.clone();
         t.on_reset = Some(Box::new(move |id, _, cx| {
             // Deferred: the thread is in its own update, and the notice may redraw it.
@@ -231,6 +243,7 @@ impl Workspace {
     pub(super) fn panes_keys_act(&self) -> bool {
         self.page == super::Page::Thread
             && self.palette.is_none()
+            && self.create_choice.is_none()
             && self.side.is_none()
             && self.fresh.is_none()
             && self.import_pick.is_none()
@@ -335,6 +348,7 @@ impl Workspace {
     /// under what is open over them (the palette, a dialog).
     pub(super) fn pane_key(&mut self, k: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette.is_none()
+            && self.create_choice.is_none()
             && self.side.is_none()
             && self.fresh.is_none()
             && self.import_pick.is_none()

@@ -21,6 +21,14 @@ use alpaa_engine::host::{self, Claim, Who};
 use alpaa_engine::{Engine, EngineEvent, Options, demo};
 
 fn main() {
+    // The disposable bench scenario uses the same inherited desktop launcher as the app.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == alpaa_engine::bench::ARG)
+    {
+        std::process::exit(alpaa_engine::bench::launch());
+    }
+    alpaa_engine::bench::serve();
     // The flag and its address taken out; what is left is positional.
     let mut all: Vec<String> = std::env::args().skip(1).collect();
     let relay = all.iter().position(|a| a == "--relay").map(|at| {

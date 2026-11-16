@@ -1,4 +1,6 @@
 //! The settings file against real files in a temporary folder.
+use std::fs;
+
 use super::*;
 
 mod values;
@@ -14,6 +16,7 @@ fn round_trips_through_toml() {
         language: crate::lang::LanguageChoice::French,
         git_panel: true,
         agent_shell: crate::config::AgentShell::PowerShell,
+        agent_apps_on_desktop: Some(true),
         default_pick: Some(Pick {
             connector: "a".into(),
             model: "m".into(),
@@ -28,6 +31,12 @@ fn round_trips_through_toml() {
         long_cache: Some(true),
         tidy_copies: Some(true),
         auto_answers: Some(true),
+        browser: crate::browser::preferences::Preferences(Some(toml::Value::Boolean(false))),
+        subagents: crate::subchats::limits::Limits {
+            total: std::num::NonZeroU32::new(3),
+            each: std::num::NonZeroU32::new(1),
+            a1pa_only: true,
+        },
         handoff: Some(20_000),
         rules: "I am Alpa.".into(),
         compactor: vec![],
@@ -320,4 +329,43 @@ fn a_merged_save_keeps_what_a_newer_version_wrote() {
     let text = String::from_utf8(merged.to_bytes().unwrap()).unwrap();
     assert!(text.contains("future = \"kept\""), "{text}");
     assert!(text.contains("theme = \"dark\""), "{text}");
+}
+
+/// A write of the settings, merged as the engine writes them (`ConfigWrite`).
+fn save(saver: &std::sync::Arc<crate::saver::Saver>, path: &std::path::Path, c: &Config) {
+    let merge: std::sync::Arc<dyn crate::saver::Merge> =
+        std::sync::Arc::new(crate::sync::ConfigWrite {
+            inner: std::sync::Weak::new(),
+        });
+    saver.put_shared(path.to_path_buf(), Vec::new(), c.to_bytes().unwrap(), merge);
+}
+
+/// The settings read at the start are what the saver knows of them: a change another process
+/// writes after that read is merged into the first write, never written over.
+#[test]
+fn a_change_written_elsewhere_after_the_read_at_start_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let at_start = Config {
+        theme: ThemeChoice::Light,
+        ..Config::default()
+    };
+    at_start.write(&path).unwrap();
+    let saver = crate::saver::Saver::inline();
+    let mut ours = Config::load_known(&path, &saver);
+    // Another process sets the theme; this one, the text's scale.
+    let theirs = Config {
+        theme: ThemeChoice::System,
+        ..at_start
+    };
+    theirs.write(&path).unwrap();
+    ours.text_scale = Some(110);
+    save(&saver, &path, &ours);
+    let disk = Config::read(&path).unwrap();
+    assert_eq!(
+        disk.theme,
+        ThemeChoice::System,
+        "the other process's change"
+    );
+    assert_eq!(disk.text_scale, Some(110));
 }

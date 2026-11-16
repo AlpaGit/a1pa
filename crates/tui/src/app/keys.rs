@@ -49,6 +49,13 @@ impl<P: Port> App<P> {
         // AltGr is Ctrl+Alt on Windows: with both, it is text ("@", "€").
         let ctrl =
             k.modifiers.contains(KeyModifiers::CONTROL) && !k.modifiers.contains(KeyModifiers::ALT);
+        if k.modifiers.contains(KeyModifiers::ALT)
+            && !k.modifiers.contains(KeyModifiers::CONTROL)
+            && k.code == KeyCode::Char('b')
+        {
+            self.open_bench();
+            return;
+        }
         if ctrl {
             match k.code {
                 KeyCode::Char('q') => {
@@ -388,9 +395,8 @@ impl<P: Port> App<P> {
                     return;
                 }
                 KeyCode::BackTab => {
-                    // A conversation whose agent has modes: their menu (a key never steps to
-                    // the next mode); elsewhere: the zones, backwards.
-                    if self.modes().is_empty() {
+                    // The agent menu includes tool-set choices even when no permissions apply.
+                    if self.current.is_none() {
                         self.focus_list();
                     } else {
                         self.run(Action::Mode);

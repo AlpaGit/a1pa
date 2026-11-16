@@ -82,6 +82,8 @@ impl Inner {
             || parent.review.is_some()
             || parent.web.is_some()
             || parent.unreleased
+            || parent.subagents.is_some()
+            || parent.python_only
         {
             self.convs
                 .lock()
@@ -89,6 +91,8 @@ impl Inner {
                     m.mode = mode;
                     m.plan = plan;
                     m.review = parent.review;
+                    m.subagents = parent.subagents;
+                    m.python_only = parent.python_only;
                     // The user's word on the provider's web search: the branch keeps its
                     // parent's tools, and so its cache.
                     m.web = parent.web;

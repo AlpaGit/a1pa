@@ -135,31 +135,75 @@ fn the_mode_shows_in_the_card_and_turns() {
             assert!(matches!(a.overlay, Some(Overlay::Modes(_))));
             let (lines, _) = draw(&mut a, 120, 40);
             show(&format!("{l:?} 120x40 modes"), &lines);
-            assert!(has(&lines, crate::texts::action_mode()));
+            let head = row_of(&lines, crate::texts::action_mode()).expect("the permissions title");
+            assert!(lines[head].contains(crate::texts::key_esc()));
             let detail: String = crate::texts::mode_supervised_detail()
                 .chars()
                 .take(12)
                 .collect();
             assert!(has(&lines, &detail));
+            assert!(has(&lines, crate::texts::mode_supervised()));
             let full = row_of(&lines, crate::texts::mode_full()).expect("full access");
             assert!(lines[full].contains(&format!("* {}", crate::texts::mode_full())));
             assert_eq!(lines.iter().filter(|l| l.contains("* ")).count(), 1);
+            assert!(!has(&lines, alpaa_engine::python::said::enter()));
+            let (small, _) = draw(&mut a, 80, 24);
+            assert!(has(&small, crate::texts::mode_supervised()));
+            show(&format!("permissions-{l:?}-80x24"), &small);
+            assert!(!has(
+                &lines,
+                alpaa_engine::subchats::limits::said::settings()
+            ));
             a.input(key(KeyCode::Up));
             a.input(key(KeyCode::Enter));
             assert_eq!(a.port.count("mode a Some(Auto)"), 1, "picked once");
+            a.connectors[0].config.kind = alpaa_engine::config::ConnectorKind::ChatgptAccount;
+            a.run(crate::app::Action::AgentOptions);
+            let (agent, _) = draw(&mut a, 120, 40);
+            show(&format!("agent-review-{l:?}-120x40"), &agent);
+            assert!(has(&agent, alpaa_engine::skills::said::review_title()));
+            assert!(!has(&agent, crate::texts::mode_supervised_detail()));
+            let (agent, _) = draw(&mut a, 80, 24);
+            show(&format!("agent-review-{l:?}-80x24"), &agent);
+            a.input(key(KeyCode::Enter));
+            assert_eq!(a.port.count("review a Some(false)"), 1);
+            a.run(crate::app::Action::AgentOptions);
+            a.input(key(KeyCode::End));
+            a.input(key(KeyCode::Enter));
+            assert_eq!(a.port.count("python a true"), 1);
         });
     }
-    // A chat (no folder): no mode, and Shift+Tab moves between the zones.
+    // A chat without a folder still reaches the tool-set choice, without permission modes.
     in_lang(Lang::En, || {
         let mut a = app();
         let (lines, _) = draw(&mut a, 80, 24);
         assert!(!has(&lines, "Full access"));
-        a.input(Event::Key(KeyEvent::new(
-            KeyCode::BackTab,
-            KeyModifiers::SHIFT,
-        )));
-        assert_eq!(a.focus, Focus::List);
+        a.run(crate::app::Action::AgentOptions);
+        assert!(matches!(&a.overlay, Some(Overlay::Modes(menu))
+            if menu.agent && menu.list.is_empty() && !menu.python_only));
+        for (w, h) in [(80, 24), (120, 40)] {
+            let (lines, _) = draw(&mut a, w, h);
+            show(&format!("En {w}x{h} chat agent options"), &lines);
+            assert!(has(&lines, alpaa_engine::python::said::options()));
+            assert!(has(&lines, alpaa_engine::python::said::enter()));
+            assert!(has(&lines, "zoom and date"), "{lines:#?}");
+            assert!(!has(&lines, "Supervised"));
+        }
         assert_eq!(a.port.count("mode "), 0);
+        assert_eq!(a.port.count("python "), 0);
+        a.input(key(KeyCode::Home));
+        a.input(key(KeyCode::Enter));
+        assert!(matches!(a.overlay, Some(Overlay::SubagentLimits(_))));
+        a.input(key(KeyCode::Esc));
+        assert!(a.overlay.is_none());
+        assert_eq!(a.focus, Focus::Composer);
+        type_text(&mut a, "kept in the composer");
+        assert_eq!(
+            a.composer().map(|c| c.text.as_str()),
+            Some("kept in the composer")
+        );
+        assert_eq!(a.port.count("mode "), 0);
+        assert_eq!(a.port.count("python "), 0);
     });
 }
 
@@ -592,7 +636,7 @@ fn a_coding_turn_says_what_its_calls_did() {
     });
 }
 
-/// Folders, but a connector whose agent has no modes (it only chats): no mode to show or turn.
+/// A chat connector still offers the agent's tool sets without changing a permission mode.
 #[test]
 fn no_mode_where_the_connector_only_chats() {
     in_lang(Lang::En, || {
@@ -601,11 +645,14 @@ fn no_mode_where_the_connector_only_chats() {
         let (lines, _) = draw(&mut a, 80, 24);
         assert!(!lines[21].ends_with("Supervised"), "{}", lines[21]);
         assert!(!a.actions().contains(&crate::app::Action::Mode));
+        assert!(a.actions().contains(&crate::app::Action::AgentOptions));
         a.input(Event::Key(KeyEvent::new(
             KeyCode::BackTab,
             KeyModifiers::SHIFT,
         )));
-        assert_eq!(a.focus, Focus::List);
+        assert!(a.overlay.is_none());
+        a.run(crate::app::Action::AgentOptions);
+        assert!(matches!(&a.overlay, Some(Overlay::Modes(menu)) if menu.agent));
         assert_eq!(a.port.count("mode "), 0);
     });
 }

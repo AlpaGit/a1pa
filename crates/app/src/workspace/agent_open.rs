@@ -15,6 +15,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_create(window, cx);
         // One dialog at a time, over the conversation.
         self.palette = None;
         self.close_side(cx);

@@ -160,7 +160,13 @@ fn each(mut f: impl FnMut(&Entry)) {
 /// a process since, even between the list and its opening. `root` first, so it starts nothing
 /// more; another look catches what the tree started meanwhile.
 pub(super) fn kill(root: u32, spare_root: bool) {
-    let mut windowed = super::spare::windowed();
+    let mut windowed = match super::spare::windowed() {
+        Ok(windowed) => windowed,
+        Err(error) => {
+            tracing::warn!("Window inventory failed; processes were retained: {error}");
+            return;
+        }
+    };
     if !spare_root {
         windowed.remove(&root);
     }

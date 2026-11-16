@@ -61,7 +61,8 @@ alpaa_engine::texts! {
     }
     does_favorite { fr: "Ajouter aux favoris ou en retirer", en: "Star or unstar" }
 
-    does_mode_menu { fr: "Menu du mode de l'agent", en: "Agent mode menu" }
+    does_mode_menu { fr: "Menu des permissions", en: "Permissions menu" }
+    does_agent_menu { fr: "Menu Agent", en: "Agent menu" }
     does_allow { fr: "Autoriser la demande en attente", en: "Allow the waiting request" }
     does_allow_turn { fr: "Autoriser la demande pour ce tour", en: "Allow the request for this turn" }
     does_deny { fr: "Refuser la demande en attente", en: "Deny the waiting request" }

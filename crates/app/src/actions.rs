@@ -10,6 +10,8 @@ actions!(
     a1pa,
     [
         NewConversation,
+        /// The global plus button's project/conversation choice, before anything is created.
+        OpenCreateChoice,
         ToggleSidebar,
         CommandPalette,
         ModelPicker,
@@ -52,6 +54,9 @@ actions!(
         /// opened, its finished children tidied, it and its children stopped; the child shown
         /// detached, or the conversation that started it shown.
         ShowTrack,
+        OpenSubagentLimits,
+        ContinueWithPython,
+        ContinueWithUsualTools,
         TidyChildren,
         StopChildren,
         DetachChat,
@@ -61,6 +66,14 @@ actions!(
         Undo,
         CopyLastReply,
         ToggleGit,
+        ToggleBrowser,
+        ToggleBench,
+        BrowserAddress,
+        BrowserReload,
+        BrowserZoomIn,
+        BrowserZoomOut,
+        BrowserZoomReset,
+        BrowserPaste,
         /// The git panel opened, never closed: where a sync's line under the composer that asks
         /// something of the user takes them, its actions there.
         OpenGit,
@@ -244,6 +257,8 @@ actions!(
         ToggleGitSync,
         UndoGitSync,
         PushOverGitSync,
+        /// Inspects the main repository from a working copy, or returns to its linked folder.
+        SwitchCopyRepository,
         /// The git panel opens on what turns left heavy in its repository, unfolded.
         ShowHeavy,
         /// The git panel's last commit, unusual, taken back (its notice offers to put it back).
@@ -276,6 +291,7 @@ actions!(
         /// opened from the keyboard; another conversation's context, from its picker.
         OpenAddMenu,
         OpenModeMenu,
+        OpenAgentMenu,
         OpenFolderMenu,
         AttachContext,
         /// On the goal's line (it has the focus): opened in place, or closed.
@@ -399,11 +415,25 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-shift-z", Undo, w),
         KeyBinding::new("secondary-shift-c", CopyLastReply, w),
         KeyBinding::new("secondary-shift-g", ToggleGit, w),
+        KeyBinding::new(crate::browser_panel::TOGGLE_KEYS, ToggleBrowser, w),
+        KeyBinding::new(crate::bench_panel::TOGGLE_KEYS, ToggleBench, w),
+        KeyBinding::new("secondary-l", BrowserAddress, Some("BrowserPanel")),
+        KeyBinding::new("secondary-r", BrowserReload, Some("BrowserPanel")),
+        KeyBinding::new("secondary-=", BrowserZoomIn, Some("BrowserPanel")),
+        KeyBinding::new("secondary--", BrowserZoomOut, Some("BrowserPanel")),
+        KeyBinding::new("secondary-0", BrowserZoomReset, Some("BrowserPanel")),
+        KeyBinding::new("secondary-v", BrowserPaste, Some("BrowserPage")),
         KeyBinding::new(crate::worklist_panel::TOGGLE_KEYS, ToggleWorklist, w),
         KeyBinding::new("secondary-shift-j", OpenSideChat, w),
         KeyBinding::new(NEXT_UNSEEN_KEYS, NextUnseen, w),
         KeyBinding::new("secondary-shift-t", CycleTheme, w),
         KeyBinding::new("escape", Dismiss, Some("Overlay")),
+        KeyBinding::new("down", SelectNextItem, Some("CreateChoice")),
+        KeyBinding::new("tab", SelectNextItem, Some("CreateChoice")),
+        KeyBinding::new("up", SelectPreviousItem, Some("CreateChoice")),
+        KeyBinding::new("shift-tab", SelectPreviousItem, Some("CreateChoice")),
+        KeyBinding::new("enter", ConfirmItem, Some("CreateChoice")),
+        KeyBinding::new("space", ConfirmItem, Some("CreateChoice")),
         // The fields, overlays and menus below bind Escape deeper: this one only acts where
         // none of them has the focus.
         KeyBinding::new("escape", Stop, w),
@@ -446,6 +476,8 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("delete", TrashConversation, Some("SideList")),
         KeyBinding::new("shift-f10", ContextMenu, Some("SideList")),
         KeyBinding::new("menu", ContextMenu, Some("SideList")),
+        KeyBinding::new("shift-f10", ContextMenu, Some("SideAnswer")),
+        KeyBinding::new("menu", ContextMenu, Some("SideAnswer")),
         // The track of a conversation's children, from its line.
         KeyBinding::new("shift-f10", ContextMenu, Some("Track")),
         KeyBinding::new("menu", ContextMenu, Some("Track")),

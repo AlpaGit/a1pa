@@ -235,6 +235,9 @@ pub struct Meta {
         skip_serializing_if = "Option::is_none"
     )]
     pub mode: Option<alpaa_core::Mode>,
+    /// One Python tool instead of the normal harness. Absent in existing conversations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub python_only: bool,
     /// Its Smart-Compact: its own choice, where it changed, its agent's session while it is off
     /// (`smart`). Not written while it holds nothing.
     #[serde(default, skip_serializing_if = "crate::smart::Smart::is_empty")]
@@ -350,6 +353,13 @@ pub struct Meta {
     /// mode); None: as the settings say (`Config::auto_answers`). Not written while none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_answers: Option<bool>,
+    /// This family's own subagent settings; none follows the nearest parent, then settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<crate::subchats::limits::Limits>,
+    /// Ended by its parent: automatic work remains stopped across a restart. A user's new
+    /// message clears it; the conversation and its journal stay readable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
     /// A room (`rooms`): its projects, the conversations put in it or taken out, those
     /// disconnected, where each read. Not written for a conversation that is no room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,8 +387,16 @@ pub struct Meta {
 /// (`ToolHost::web_search`), 9, `generate_image` where a connector makes images (`image_gen`),
 /// 10, the scoped words of the work lists' tools and of `generate_image` (`SCOPED_TOOLS`), and
 /// 11, `generate_image` from an image (`IMAGE_FROM`), 12, `start_chat`'s `agent`
-/// (`AGENT_PARAM`), and 13, the browser's three tools (`BROWSER_TOOLS`).
-pub const PROMPT: u8 = 13;
+/// (`AGENT_PARAM`), 13, the browser's three tools (`BROWSER_TOOLS`), and 14, an explicit
+/// durable end of a child (`END_CHILD`).
+pub const PROMPT: u8 = 16;
+/// First fixed local MCP kit offering the private application desktop's tools.
+pub const BENCH_TOOLS: u8 = 16;
+/// The Python-only surface, selected by a separate flag rather than a permission mode.
+pub const PYTHON: u8 = 15;
+
+/// The first tools whose `stop_chat` accepts an explicit durable end of a descendant.
+pub const END_CHILD: u8 = 14;
 
 /// The first `Meta::prompt` whose tools take the wake-ups' and the scheduled tasks'.
 pub const TIMED_TOOLS: u8 = 2;
@@ -505,10 +523,18 @@ pub struct Sending {
     /// while it waits: a call sent again to the next host finds its message by that, never by
     /// its words (two messages alike are two). None: sent from the host's own window.
     pub from: Option<(u64, u64)>,
+    /// A durable end already returned this receipt's words to the draft. Kept until its lane
+    /// settles it, so neither a later user send nor a restart can submit it again.
+    pub returned: bool,
+    /// The lane handed it to the chat state. RAM only: the journal settles it after a crash.
+    pub(crate) taken: bool,
 }
 
 impl Serialize for Sending {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.returned {
+            return (self.at, &self.out.text, &self.out.files, self.from, true).serialize(s);
+        }
         match (&self.from, self.out.files.is_empty()) {
             (Some(from), _) => (self.at, &self.out.text, &self.out.files, from).serialize(s),
             (None, true) => (self.at, &self.out.text).serialize(s),
@@ -525,22 +551,42 @@ impl<'de> Deserialize<'de> for Sending {
             Text(Option<u64>, String),
             WithFiles(Option<u64>, String, Vec<Attachment>),
             Sent(Option<u64>, String, Vec<Attachment>, (u64, u64)),
+            Returned(
+                Option<u64>,
+                String,
+                Vec<Attachment>,
+                Option<(u64, u64)>,
+                bool,
+            ),
         }
         Ok(match Written::deserialize(d)? {
             Written::Text(at, text) => Sending {
                 at,
                 out: Out::text(text),
                 from: None,
+                returned: false,
+                taken: false,
             },
             Written::WithFiles(at, text, files) => Sending {
                 at,
                 out: Out { text, files },
                 from: None,
+                returned: false,
+                taken: false,
             },
             Written::Sent(at, text, files, from) => Sending {
                 at,
                 out: Out { text, files },
                 from: Some(from),
+                returned: false,
+                taken: false,
+            },
+            Written::Returned(at, text, files, from, returned) => Sending {
+                at,
+                out: Out { text, files },
+                from,
+                returned,
+                taken: false,
             },
         })
     }

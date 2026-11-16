@@ -24,8 +24,11 @@ pub enum Setting {
     Presets,
     /// The ready-made agents an agent starts by name (`ready`).
     ReadyAgents,
+    /// Simultaneous subagents and delegation through a1pa (`subchats::limits`).
+    Subagents,
     HiddenModels,
     Theme,
+    Browser,
     TextSize,
     PutAway,
     ListGrouping,
@@ -45,6 +48,7 @@ pub enum Setting {
     Schedules,
     /// The shell coding agents run their commands in, on Windows.
     AgentShell,
+    AgentApps,
     /// The skills, a1pa's and the user's (`skills`).
     Skills,
     /// a1pa's own review of a turn's work (`review`).
@@ -135,6 +139,7 @@ pub fn section_of(setting: Setting) -> Section {
         | Setting::ReviewModel
         | Setting::ImageModel => Section::Models,
         Setting::Theme
+        | Setting::Browser
         | Setting::Signature
         | Setting::TextSize
         | Setting::ThreadView
@@ -146,10 +151,12 @@ pub fn section_of(setting: Setting) -> Section {
         Setting::Rules
         | Setting::DefaultMode
         | Setting::AgentShell
+        | Setting::AgentApps
         | Setting::Review
         | Setting::AutoAnswers
         | Setting::TidyCopies
         | Setting::ReadyAgents
+        | Setting::Subagents
         | Setting::OutsideAgents
         | Setting::McpServers => Section::Agents,
         Setting::Skills => Section::Skills,
@@ -239,7 +246,9 @@ pub enum Change {
     LongCache(bool),
     Notifications(bool),
     AgentShell(crate::config::AgentShell),
+    AgentApps(bool),
     DefaultMode(Mode),
+    Subagents(crate::subchats::limits::Limits),
     /// The adversarial review, for the conversations that follow the settings.
     Review(bool),
     /// The Auto mode of agents' questions, for the conversations that follow the settings.
@@ -272,6 +281,10 @@ impl Engine {
             // The connectors are built again with it (`Inner::set_config`).
             Change::LongCache(on) => self.set_config(|c| c.long_cache = on.then_some(true)),
             Change::Notifications(on) => self.set_config(|c| c.notifications = on.then_some(true)),
+            Change::AgentApps(desktop) => self.set_config(|c| {
+                c.agent_apps_on_desktop = desktop.then_some(true);
+                c.unknown.forget_agent_apps();
+            }),
             Change::AgentShell(shell) => {
                 self.set_config(|c| c.agent_shell = shell);
                 // The accounts' agents take it from their next call; Git for Windows installed
@@ -285,6 +298,10 @@ impl Engine {
                 });
             }
             Change::DefaultMode(mode) => self.set_config(|c| c.default_mode = mode),
+            Change::Subagents(limits) => self.set_config(|c| {
+                c.subagents = limits;
+                c.unknown.forget_subagents();
+            }),
             Change::Review(on) => self.set_config(|c| c.review = (!on).then_some(false)),
             Change::TidyCopies(on) => self.set_config(|c| c.tidy_copies = on.then_some(true)),
             Change::AutoAnswers(on) => {
@@ -356,12 +373,14 @@ mod tests {
     fn every_key_of_the_settings_file_is_a_setting_or_says_why_not() {
         let Config {
             theme: _,
+            browser: _,
             // Given with the theme of one's own: its two fields in the appearance.
             theme_colors: _,
             language: _,
             git_panel: _,
             default_pick: _,
             default_mode: _,
+            subagents: _,
             smart_compact: _,
             resume_turns: _,
             review: _,
@@ -370,6 +389,7 @@ mod tests {
             auto_answers: _,
             tidy_copies: _,
             agent_shell: _,
+            agent_apps_on_desktop: _,
             handoff: _,
             rules: _,
             compactor: _,
@@ -399,10 +419,12 @@ mod tests {
         } = Config::default();
         let fields = [
             "theme",
+            "browser",
             "language",
             "git_panel",
             "default_pick",
             "default_mode",
+            "subagents",
             "smart_compact",
             "resume_turns",
             "review",
@@ -411,6 +433,7 @@ mod tests {
             "auto_answers",
             "tidy_copies",
             "agent_shell",
+            "agent_apps_on_desktop",
             "handoff",
             "rules",
             "compactor",

@@ -11,9 +11,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::{Cache, render};
-use crate::app::tests::{
-    FakePort, LOCKED, app, at, connector, meta, queued, root, today, type_text,
-};
+use crate::app::tests::{FakePort, LOCKED, app, at, connector, meta, queued, root, type_text};
 use crate::app::{App, Overlay};
 use crate::port::{Msg, Port};
 use alpaa_engine::host::LinkState;
@@ -22,6 +20,8 @@ mod acp;
 mod adds;
 mod agent;
 mod bang;
+mod bench;
+mod browser;
 mod copies;
 mod cutover;
 mod decisions;
@@ -46,6 +46,7 @@ mod optimize;
 mod phone;
 mod presets;
 mod providers;
+mod python;
 mod ready;
 mod recall;
 mod recent;
@@ -63,6 +64,7 @@ mod smart;
 mod speeds;
 mod spread;
 mod steps;
+mod subagent_limits;
 mod subagents;
 mod subchats;
 mod switch;
@@ -216,7 +218,6 @@ fn empty_states() {
     ] {
         in_lang(l, || {
             let mut a = App::new(FakePort::default(), Vec::new(), Vec::new());
-            a.today = today();
             let (lines, _) = draw(&mut a, 80, 24);
             show(&format!("{l:?} 80x24 first start, no connector"), &lines);
             assert!(has(&lines, title));
@@ -233,7 +234,6 @@ fn empty_states() {
     in_lang(Lang::Fr, || {
         use alpaa_engine::detect::{Cli, Found};
         let mut a = App::new(FakePort::default(), Vec::new(), Vec::new());
-        a.today = today();
         a.handle(crate::port::Msg::Clis(vec![
             Cli {
                 kind: ConnectorKind::AnthropicAccount,
@@ -260,7 +260,6 @@ fn empty_states() {
         let port = FakePort::default();
         let connectors = vec![connector("demo", ConnectorKind::Demo, "Demo", None)];
         let mut a = App::new(port, vec![meta("x", "", at(10))], connectors);
-        a.today = today();
         a.apply(EngineEvent::Opened {
             id: "x".into(),
             count: 0,

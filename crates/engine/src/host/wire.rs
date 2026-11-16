@@ -52,6 +52,8 @@ pub(crate) enum Answer {
     Shown,
     /// To a window, from a terminal host: it lets the folder go for the window.
     Leaving,
+    /// A terminal host keeps its private application desktop until its last window closes.
+    BenchHeld,
     /// To a client of the same build. What the engine holds follows as events. `engine`
     /// names this host's run: a client linked again to the same one asks again what never
     /// reached it as it was, and what reached another as sent again (`Call::again`).

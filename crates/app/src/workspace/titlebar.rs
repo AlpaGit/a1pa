@@ -71,11 +71,9 @@ impl Workspace {
                         ),
                 )
                 .child(
-                    IconButton::new("new-top", IconName::Plus, s::new_conversation())
-                        .shortcut("secondary-n")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.new_conversation(window, cx)),
-                        ),
+                    IconButton::new("new-top", IconName::Plus, s::create_choice_action())
+                        .menu_open(self.create_choice.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| this.open_create(window, cx))),
                 )
             })
             // The title's place keeps its width while renaming: nothing to its right moves.
@@ -115,6 +113,18 @@ impl Workspace {
                     .into_any_element(),
             })
             .children(self.render_git_chip(buttons, cx))
+            .when(self.bench.read(cx).waiting, |d| {
+                d.child(
+                    alpaa_ui::Button::new("bench-waiting", alpaa_engine::bench::said::waiting())
+                        .variant(alpaa_ui::ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_bench(window, cx))),
+                )
+            })
+            .child(
+                IconButton::new("browser-toggle", IconName::Link, s::browser_toggle())
+                    .shortcut(crate::browser_panel::TOGGLE_KEYS)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_browser(window, cx))),
+            )
             .children(chrome::window_buttons(window, cx))
     }
 

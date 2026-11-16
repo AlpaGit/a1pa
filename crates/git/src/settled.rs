@@ -202,6 +202,29 @@ pub(crate) fn left_running(git_dir: &Path) -> bool {
     running
 }
 
+/// Whether a git a1pa left to run on alone in `folder`'s repository has been at work longer than
+/// `longer` (the moment in its files' name says when it began): one that never ends (a hook
+/// that waits for ever) is said, rather than waited for in silence.
+pub async fn running_long(folder: &Path, longer: Duration) -> bool {
+    let Ok(repo) = crate::find(folder).await else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(&repo.git_dir) else {
+        return false;
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let began = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(RUN)?.strip_suffix(".out"))
+            .and_then(|stem| stem.rsplit('-').next()?.parse::<u128>().ok());
+        began.is_some_and(|b| now.saturating_sub(b) > longer.as_nanos() && held(&entry.path()))
+    })
+}
+
 /// Waits, `limit` at most, until no git a1pa left to run on alone in `folder`'s repository still
 /// runs (`left_running`): what it writes is never taken for someone's work. Answers whether
 /// none does.
@@ -248,5 +271,10 @@ pub(crate) async fn git_settled(
     input: Option<&[u8]>,
 ) -> Result<String, GitError> {
     let cmd = crate::run::command(root, args, crate::run::Mode::Asked);
-    run_settled(cmd, git_dir, input, crate::LOCAL, &|_| {}).await
+    // A test that makes git outlast its time waits less.
+    #[cfg(test)]
+    let limit = crate::tests_cut::settled_limit().unwrap_or(crate::LOCAL);
+    #[cfg(not(test))]
+    let limit = crate::LOCAL;
+    run_settled(cmd, git_dir, input, limit, &|_| {}).await
 }

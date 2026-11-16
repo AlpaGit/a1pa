@@ -10,6 +10,7 @@ mod part;
 mod question;
 mod repair;
 pub mod todos;
+mod traffic;
 mod work;
 
 pub use call::{
@@ -22,6 +23,7 @@ pub use part::Part;
 pub use question::{Answer, Choice, Question, Questions};
 pub use repair::repair_input;
 pub use todos::{Todo, TodoState};
+pub use traffic::{ModelTraffic, Traffic};
 pub use work::{ANSWERED, Approval, CONVERSATION_VAR, Covers, Decision, Mode, Need, Work};
 
 /// The agent's name, as written in every log and summary forever (docs/MEMORY.md §2.3).

@@ -111,6 +111,7 @@ impl Claude {
             Err(end) => return end,
         };
         let mut stream = ClaudeStream::new(mcp.is_some(), Live::new(events.clone()));
+        stream.subagents.usage.resumed = native.as_ref().is_some_and(|n| n.resume.is_some());
         // Shared: the engine stops a job or reads its output through it, from another task.
         let jobs = claude_jobs::Control::new(input.clone(), &stream.jobs);
         let mut told_jobs = false;
@@ -275,6 +276,7 @@ impl Claude {
         }
         // Answered while work runs in the background: the turn ends now, its process stays with
         // that work, its input open for the stops (`claude_jobs::hold`).
+        stream.flush_usage();
         let answered = outcome.as_ref().is_some_and(|o| o.ok && !o.refused);
         if answered
             && broken.is_none()

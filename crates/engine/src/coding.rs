@@ -68,6 +68,9 @@ impl Inner {
 
     /// The mode conversation `id` works in now.
     pub(crate) fn mode_of(&self, id: &str) -> Mode {
+        if self.python_only(id) {
+            return Mode::Full;
+        }
         let mode = self.convs.lock().get(id).and_then(|m| m.mode);
         mode.unwrap_or_else(|| self.config.read().default_mode)
     }
@@ -132,6 +135,8 @@ pub(crate) struct Coding {
     /// The call it serves, by its number (`Approvals::asker`): a message of the user's answers
     /// the requests of the call running now, never those of a process kept after its call.
     pub asker: u64,
+    /// The account at the start of the call, also for work held after a model switch.
+    pub pick: alpaa_core::Pick,
 }
 
 impl Coding {
@@ -143,6 +148,7 @@ impl Coding {
     pub(crate) fn of(
         inner: &Arc<Inner>,
         id: &str,
+        pick: &alpaa_core::Pick,
         offered: &[Mode],
         plugin: Option<std::path::PathBuf>,
     ) -> Coding {
@@ -164,6 +170,8 @@ impl Coding {
             work,
             key: inner.cache_key(id),
             asker: inner.approvals.asker(id),
+            // Owned: a held CLI's usage keeps its original account and speed.
+            pick: pick.clone(),
         }
     }
 

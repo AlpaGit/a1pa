@@ -20,9 +20,11 @@ impl<P: Port> App<P> {
         // A key or a variable pasted stays in the dialog's line, never in the draft: where no
         // line takes text (the protocol's, the services' list), it goes nowhere.
         let line = match &mut self.overlay {
+            Some(Overlay::Bench(d)) => Some(d.field.as_mut().map(|(_, field)| field)),
             Some(Overlay::Instance(d)) => Some(Some(d.field_mut())),
             Some(Overlay::Presets(d)) => Some(d.edit.as_mut().map(|e| e.field_mut())),
             Some(Overlay::Ready(d)) => Some(d.field_mut()),
+            Some(Overlay::SubagentLimits(d)) => Some(d.field.as_mut()),
             Some(Overlay::Server(d)) => Some(d.form.as_mut().and_then(|f| f.field_mut())),
             _ => None,
         };

@@ -182,6 +182,73 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
+#[test]
+fn a_refused_scheduled_occurrence_is_reported_and_advanced_without_a_delayed_run() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), &rt);
+    let owner = e.create().id;
+    e.set_subagents(
+        &owner,
+        Some(crate::subchats::limits::Limits {
+            total: std::num::NonZeroU32::new(1),
+            ..Default::default()
+        }),
+    );
+    let task =
+        serde_json::json!({ "name":"Sort", "every":"every day at 09:00", "task":"Sort issues" });
+    e.inner.schedule_tool(&owner, prompt::SCHEDULE, &task);
+    e.inner.schedules.change(|list| {
+        list[0].next = Some(1);
+        list[0].left = Some(2);
+        (true, ())
+    });
+    // A missing owner still waits for restoration, independently of a capacity refusal.
+    e.inner
+        .convs
+        .lock()
+        .update(&owner, |m| m.trashed = Some(now_ms()));
+    e.inner.schedules_due();
+    assert_eq!(e.schedules()[0].next, Some(1));
+    e.inner.convs.lock().update(&owner, |m| m.trashed = None);
+    let worker = e.create().id;
+    e.inner.convs.lock().update(&worker, |m| {
+        m.launched_by = Some(owner.clone());
+        m.mail
+            .push(crate::conversations::Mail::new("Work still running".into()));
+    });
+    e.inner.schedules_due();
+    let advanced = e.schedules()[0].clone();
+    assert!(advanced.next.is_some_and(|next| next > now_ms()));
+    assert_eq!(advanced.left, Some(1));
+    assert!(!advanced.late, "a skipped occurrence did not run late");
+    assert!(!e.conversations().iter().any(|m| m.run.is_some()));
+    assert!(
+        e.conversations()
+            .iter()
+            .find(|m| m.id == owner)
+            .unwrap()
+            .mail
+            .iter()
+            .any(|m| m.text.contains("This occurrence was skipped")
+                && m.text.contains("total subagent limit is 1"))
+    );
+    // Freeing the place cannot run that skipped instruction later, nor after a real reopen.
+    e.inner.convs.lock().update(&worker, |m| m.mail.clear());
+    e.inner.schedules_due();
+    assert!(!e.conversations().iter().any(|m| m.run.is_some()));
+    e.shutdown();
+    drop(e);
+    let e = engine(dir.path(), &rt);
+    e.inner.schedules_due();
+    assert_eq!(e.schedules()[0].next, advanced.next);
+    assert!(!e.conversations().iter().any(|m| m.run.is_some()));
+    e.shutdown();
+}
+
 /// A task of the user's runs once at its time, however many times were missed, said late after
 /// a miss; its run opens a conversation in its folders, titled with its name, never twice for one
 /// moment; it goes with the settled ones once its turn ended well; paused, it runs no more, and
@@ -222,7 +289,7 @@ fn a_task_opens_its_run_once_and_settles_it() {
     let task = &e.schedules()[0];
     assert!(task.late && task.next.is_some_and(|n| n > now_ms()));
     // The same moment again (an engine that stopped before its task was written): that run.
-    let again = inner.start_run(task, 1);
+    let again = inner.start_run(task, 1).unwrap();
     assert_eq!(again.as_deref(), Some(run.id.as_str()));
     // Its turn ends well: settled, once.
     inner.schedule_turn_ended(&run.id, false, false, true);
@@ -274,7 +341,7 @@ fn an_agents_task_runs_as_its_child() {
     );
     let task = e.schedules()[0].clone();
     assert_eq!(task.by.as_deref(), Some(id.as_str()));
-    let child = inner.start_run(&task, 7).unwrap();
+    let child = inner.start_run(&task, 7).unwrap().unwrap();
     let m = inner.convs.lock().get(&child).cloned().unwrap();
     assert_eq!(m.launched_by.as_deref(), Some(id.as_str()));
     assert!(

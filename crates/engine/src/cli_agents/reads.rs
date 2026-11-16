@@ -24,6 +24,7 @@ fn row(call: String, head: Head) -> CliAgent {
         ok: head.ending == Ending::Done,
         background: false,
         cli,
+        traffic: head.traffic,
     }
 }
 

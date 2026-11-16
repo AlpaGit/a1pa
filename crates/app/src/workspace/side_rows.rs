@@ -217,7 +217,10 @@ pub(super) fn grouped(
         more: &more,
     };
     let rows = sections::rows(placed, layout.grouping, layout.days, layout.now, &choices);
-    let today = chrono::Local::now().date_naive();
+    // The day of the layout's own moment: the headings and the sections read the same clock.
+    let today = chrono::DateTime::from_timestamp_millis(layout.now)
+        .map_or_else(chrono::Local::now, |t| t.with_timezone(&chrono::Local))
+        .date_naive();
     let mut out = Vec::with_capacity(rows.len() + 4);
     // Rows still to come under the last heading; inside the projects, every one is.
     let (mut left, mut in_projects) = (0usize, false);

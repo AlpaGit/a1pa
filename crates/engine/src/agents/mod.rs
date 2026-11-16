@@ -5,7 +5,7 @@
 //! reading starts the agent) and merged into its settings.
 
 pub mod fetched;
-mod install;
+pub(crate) mod install;
 mod login;
 pub mod presets;
 pub mod registry;

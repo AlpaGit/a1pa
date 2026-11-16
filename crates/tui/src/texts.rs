@@ -251,7 +251,7 @@ alpaa_engine::texts! {
     key_send_now { fr: "Ctrl+S, Ctrl+Entrée", en: "Ctrl+S, Ctrl+Enter" }
     key_scroll { fr: "PgPréc, PgSuiv, Maj+↑↓", en: "PgUp, PgDn, Shift+↑↓" }
     action_new { fr: "Nouvelle conversation", en: "New conversation" }
-    action_mode { fr: "Mode de l'agent", en: "Agent mode" }
+    action_mode { fr: "Permissions", en: "Permissions" }
     recent_model_next { fr: "Modèle récent suivant", en: "Next recent model" }
     recent_model_previous { fr: "Modèle récent précédent", en: "Previous recent model" }
     key_alt_shift_m { fr: "Alt+Maj+M", en: "Alt+Shift+M" }

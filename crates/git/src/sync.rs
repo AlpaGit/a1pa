@@ -150,6 +150,11 @@ pub(crate) async fn sync_as(
 ) -> Result<(), GitError> {
     let repo = find(folder).await?;
     let root = repo.root.as_path();
+    // A git a1pa left to run on alone still at work (a resolution's going on, a1pa closed): its
+    // work is nobody's to take for a change, and its locks are not old ones. Tried again later.
+    if crate::settled::left_running(&repo.git_dir) {
+        return Err(GitError::Timeout);
+    }
     crate::hooks::sweep(&repo.git_dir);
     crate::stop::clear_stale_locks(&repo.git_dir);
     let went = round(&repo, stamp, done, asked, live, halt).await;
@@ -207,15 +212,32 @@ async fn round(
     // words for it: a refusal with nothing new fetched since is git's to tell, in its words,
     // not a reason to go round again.
     let mut refused: Option<(Option<String>, String)> = None;
+    // A round after an earlier one of the same sync stopped on conflicts, now resolved (HEAD
+    // kept already): that round fetched what the remote had, and a push it refuses for having
+    // moved on fetches again. Its first turn goes on from the state just read.
+    let mut resumed = done.kept.is_some();
     loop {
         if halt() {
             return Err(GitError::Stopped);
         }
-        live(Progress::Phase(Phase::Pulling));
+        let fetched = !std::mem::take(&mut resumed);
+        if fetched {
+            live(Progress::Phase(Phase::Pulling));
+        }
         // The remote the user pushes to too, when it is another: what it has says where the
         // push goes from, and whether a push stopped halfway reached it. One git each, so that a
         // stop ends the one at work (git's own fetch of several would go on in its children).
-        for remote in [None].into_iter().chain(push_from.map(Some)) {
+        let remotes = if fetched {
+            1 + usize::from(push_from.is_some())
+        } else {
+            0
+        };
+        // The remote it follows, else the one chosen for it (a plain fetch would go to `origin`
+        // only, or the one remote there is).
+        for remote in [Some(done.remote.as_str()), push_from]
+            .into_iter()
+            .take(remotes)
+        {
             let args = fetch_args(remote);
             // Unless the user stops it: git is then ended, and the locks it left taken away.
             let started = std::time::SystemTime::now();
@@ -229,8 +251,46 @@ async fn round(
                 Err(e) => return Err(offline(e)),
             }
         }
-        let s = quick(repo).await?;
+        // The state after the fetch; on a resumed turn, the one read at the start stands.
+        let looked;
+        let s = match fetched {
+            true => {
+                looked = quick(repo).await?;
+                &looked
+            }
+            false => &s,
+        };
         let Some(upstream) = s.upstream.as_deref() else {
+            // Followed nowhere: a first push by refspec, to the remote the user pushes to (the
+            // branch's own push remote, else the repository's, else the remote it names, else
+            // the first, the one fetched), which it follows then. Owned: the outcome keeps it.
+            let remote = set.push_remote_for(&done.remote).to_string();
+            // Allocated: the branch's full name, once.
+            let branch = format!("refs/heads/{name}");
+            // Where the remote's branch of its name shows once fetched. One the remote has
+            // already (made elsewhere, the branch made `--no-track`) is not published here: its
+            // Undo takes it back to where it was. Not fetched at all (a single-branch clone):
+            // unknown, never taken for a publication.
+            let at = set.tracking(&remote, &branch);
+            let there = match &at {
+                Some(at) => tip(root, at).await,
+                None => None,
+            };
+            let publishes = at.is_some() && there.is_none();
+            // Under refspecs of that remote's own, it goes where they send it (a review's
+            // `HEAD:refs/for/main`), this branch only, and follows only one they send under its
+            // name; `:` sends it only where the remote has it already; refspecs that push
+            // nothing of it send nothing: nothing goes, nothing is said.
+            let refspecs: Vec<String> = match set.sent(&remote, name) {
+                settings::Sent::Alone => vec![format!("HEAD:{branch}")],
+                settings::Sent::Matching if there.is_some() => vec![format!("HEAD:{branch}")],
+                // Allocated: a refspec each, a few.
+                settings::Sent::To(dest) => dest.iter().map(|d| format!("HEAD:{d}")).collect(),
+                settings::Sent::Matching | settings::Sent::Nowhere => return Ok(()),
+            };
+            let under_name = refspecs
+                .iter()
+                .any(|r| r.strip_prefix("HEAD:") == Some(branch.as_str()));
             if unusual(root).await {
                 done.held = Some(Held::Unusual);
                 return Ok(());
@@ -239,36 +299,33 @@ async fn round(
                 done.held = Some(Held::Markers);
                 return Ok(());
             }
-            // Never on the remote: a first push by refspec, to the remote the user pushes to,
-            // which it follows then.
             live(Progress::Phase(Phase::Pushing));
-            // The branch's own push remote, else the repository's, else the first remote.
-            let remote = set
-                .push_remote
-                .as_deref()
-                .or(set.push_default.as_deref())
-                .or(set.first_remote())
-                .ok_or(GitError::NoRemote)?;
-            // Allocated: the refspec, once.
-            let refspec = format!("HEAD:refs/heads/{name}");
-            let args = ["push", "--quiet", "--", remote, &refspec];
-            // Undo takes the branch back from where it went. Owned: the outcome keeps it.
-            done.remote = remote.to_string();
-            if let Err(e) = push(root, git_dir, &args, mode, live, halt).await {
-                if e == GitError::Stopped {
+            // A few words, once.
+            let mut args = vec!["push", "--quiet", "--", remote.as_str()];
+            args.extend(refspecs.iter().map(String::as_str));
+            let went = push(root, git_dir, &args, mode, live, halt).await;
+            if let Err(e) = went {
+                if e == GitError::Stopped && under_name {
                     done.unsure = Some(Unsure {
-                        // Allocated: the remote's branch as fetched, once.
-                        at: format!("refs/remotes/{remote}/{name}"),
-                        publishes: true,
-                        // Owned: the Undo fetches it.
-                        remote: remote.to_string(),
+                        // Allocated: the remote's branch as a fetch writes it by default.
+                        at: at.unwrap_or_else(|| format!("refs/remotes/{remote}/{name}")),
+                        publishes,
+                        // Cloned: the Undo fetches it, the outcome names it.
+                        remote: remote.clone(),
                     });
+                    done.was = there;
                 }
+                done.remote = remote;
                 return Err(e);
             }
-            follow(root, name, remote).await;
             done.pushed = true;
-            done.published = true;
+            if under_name {
+                follow(root, name, &remote).await;
+                done.published = publishes;
+                done.was = there;
+            }
+            // Undo takes the branch back from where it went.
+            done.remote = remote;
             return Ok(());
         };
         let theirs = tip(root, upstream).await;
@@ -342,19 +399,22 @@ async fn round(
             done.held = Some(Held::Markers);
             return Ok(());
         }
+        // Refspecs of the user's that push nothing of this branch: nothing goes, nothing is said.
+        let Some(to) = Destination::of(root, name, &set, &done.remote).await else {
+            return Ok(());
+        };
         live(Progress::Phase(Phase::Pushing));
-        let to = Destination::of(root, name, &set, &done.remote).await;
         match push_to(root, git_dir, &to, mode, live, halt).await {
             Ok(()) => {
                 done.pushed = true;
-                done.published = to.was.is_none() && !to.own;
+                done.published = to.publishes();
                 done.was = to.was;
                 return Ok(());
             }
             Err(GitError::Failed(words)) if moved_on(&words) => refused = Some((theirs, words)),
             Err(GitError::Stopped) => {
                 done.unsure = Some(Unsure {
-                    publishes: to.was.is_none() && !to.own,
+                    publishes: to.publishes(),
                     at: to.tracking,
                     remote: to.remote,
                 });
@@ -435,7 +495,7 @@ async fn rewritten(root: &Path, name: &str, theirs: Option<&str>) -> bool {
 }
 
 /// Leaves the latest `KEEP_MOST` kept references, the older ones gone; a failure leaves them.
-async fn tidy(root: &Path) {
+pub(crate) async fn tidy(root: &Path) {
     let Some(dir) = KEPT.rsplit_once('/').map(|(d, _)| d) else {
         return;
     };

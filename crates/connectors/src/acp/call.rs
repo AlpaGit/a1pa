@@ -27,6 +27,13 @@ use crate::agent::wire::Live;
 use crate::classify::{self, Class};
 use crate::cli::asking::Asking;
 
+mod error;
+mod permissions;
+#[cfg(test)]
+mod tests;
+
+use error::{class_of, gone_words};
+
 /// The protocol version we speak.
 const VERSION: u64 = 1;
 
@@ -35,13 +42,6 @@ const AUTH_REQUIRED: i64 = -32000;
 
 /// The JSON-RPC code of a resource that is not there (a session gone).
 const NOT_FOUND: i64 = -32002;
-
-/// Whether an agent's words say the session asked for is not there.
-fn gone_words(why: &str) -> bool {
-    let w = why.to_ascii_lowercase();
-    w.contains("session")
-        && (w.contains("not found") || w.contains("no such") || w.contains("unknown"))
-}
 
 /// The model id that sets none: the agent's own default.
 pub const DEFAULT: &str = "default";
@@ -100,6 +100,8 @@ pub(super) struct Call<'a> {
     /// A request was declined by the user's message: the prompt under way was cancelled, and
     /// its `cancelled` end goes on with that message rather than ending the call.
     answering: bool,
+    /// Only a new session's first prompt has the same count if usage is per-turn or cumulative.
+    first_usage: bool,
     /// The session's options as last told (its opening, or the answer to setting one): what the
     /// model and the effort are chosen from.
     options: Value,
@@ -126,6 +128,7 @@ impl<'a> Call<'a> {
         let tools = ask.tools.as_ref().map(Arc::clone);
         let work = tools.as_ref().and_then(|t| t.work());
         let native = tools.as_ref().and_then(|t| t.native());
+        let first_usage = native.as_ref().is_none_or(|n| n.resume.is_none());
         let mcp = tools.as_ref().and_then(|t| t.mcp_url());
         Call {
             ask,
@@ -146,6 +149,7 @@ impl<'a> Call<'a> {
             loading: false,
             queued: Vec::new(),
             answering: false,
+            first_usage,
             options: Value::Null,
             stale: false,
             allowed: HashSet::new(),
@@ -164,6 +168,20 @@ impl<'a> Call<'a> {
     /// Closes the agent's input once what was said is written (its writer then ends).
     pub(super) fn hang_up(&mut self) {
         self.input = None;
+    }
+
+    /// Closes only when negotiated. This id is read separately after the turn has ended, so a
+    /// late prompt response cannot continue the call while its resources are being released.
+    pub(super) fn close(&mut self) -> Option<u64> {
+        if !self.caps.is_some_and(|c| c.close) {
+            return None;
+        }
+        let session = self.session.as_deref()?;
+        self.next += 1;
+        // Owned JSON and line: the writer runs independently of this borrow of the session.
+        self.line(&json!({"jsonrpc": "2.0", "id": self.next,
+            "method": "session/close", "params": {"sessionId": session}}));
+        Some(self.next)
     }
 
     fn request(&mut self, method: &str, params: Value, what: Sent) {
@@ -252,81 +270,6 @@ impl<'a> Call<'a> {
                 }
             }
             (None, None) => {}
-        }
-    }
-
-    fn requested(&mut self, method: &str, id: &Value, params: &Value) {
-        if method != "session/request_permission" {
-            self.line(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}}));
-            return;
-        }
-        let mut call = params["toolCall"].clone();
-        let tool = call["toolCallId"].as_str().unwrap_or_default().to_string();
-        // The kind as the request says, else as the call's update said.
-        let kind = call["kind"]
-            .as_str()
-            .map(str::to_string)
-            .or_else(|| self.kinds.get(&tool).cloned())
-            .unwrap_or_else(|| "other".to_string());
-        call["kind"] = Value::from(kind.as_str());
-        self.updates.started(&call);
-        let options = &params["options"];
-        let policy = match &self.tools {
-            Some(_) => ask::policy(self.work.as_ref(), &kind, &self.allowed),
-            // A compaction has no one to ask.
-            None => Policy::Reject,
-        };
-        match policy {
-            Policy::Allow => self.respond(id, ask::outcome(options, true)),
-            Policy::Reject => {
-                self.updates.refused.insert(tool);
-                self.respond(id, ask::outcome(options, false));
-            }
-            Policy::Ask => {
-                let approval = ask::approval(&call);
-                let Some(tools) = &self.tools else {
-                    return;
-                };
-                let answer = tools.approve(approval);
-                let key = format!("{id}");
-                let tag = Tag {
-                    // Owned: the answer outlives the request it was read from.
-                    id: id.clone(),
-                    options: options.clone(),
-                    call: tool,
-                    kind,
-                };
-                // Owned: kept until the user answers, for a stop to answer it.
-                self.pending.insert(key.clone(), id.clone());
-                self.asking.push(key, tag, answer);
-            }
-        }
-    }
-
-    /// The user answered a permission request.
-    pub(super) fn answer(&mut self, tag: Tag, decision: Decision) {
-        self.pending.remove(&format!("{}", tag.id));
-        let allow = ask::allows(decision);
-        match decision {
-            Decision::AllowTurn => {
-                self.allowed.insert(tag.kind);
-            }
-            Decision::Deny | Decision::Answered => {
-                // Said in its result, by how the user declined it.
-                let words = crate::cli::refusal(decision);
-                self.updates.denied.insert(tag.call, words);
-            }
-            Decision::Allow => {}
-        }
-        self.respond(&tag.id, ask::outcome(&tag.options, allow));
-        // Declined by the user's message: the prompt stops at once, and the message goes on in
-        // the same session, as the user's next words (docs/CONNECTORS.md §6.3). A refusal told
-        // in the result alone is passed over by an agent that goes on with its plan.
-        if decision == Decision::Answered && !self.answering {
-            self.answering = true;
-            if let Some(session) = &self.session {
-                self.line(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}));
-            }
         }
     }
 
@@ -450,7 +393,9 @@ impl<'a> Call<'a> {
             Sent::Effort => self.prompt_first(),
             Sent::Prompt(_) => {
                 self.updates.end_reply();
-                if let Some(usage) = usage_of(&result["usage"]) {
+                if std::mem::take(&mut self.first_usage)
+                    && let Some(usage) = usage_of(&result["usage"])
+                {
                     self.updates.send(Event::Usage(usage));
                 }
                 match result["stopReason"].as_str().unwrap_or("end_turn") {
@@ -588,27 +533,5 @@ impl<'a> Call<'a> {
         };
         let params = json!({"sessionId": session, "prompt": blocks});
         self.request("session/prompt", params, Sent::Prompt(says));
-    }
-}
-
-/// How an error of the agent's ends the call: one that asks for a sign-in is the connector's,
-/// else its words decide, else nothing tells.
-fn class_of(error: &Value, said: &str) -> Class {
-    if error["code"].as_i64() == Some(AUTH_REQUIRED) {
-        return Class::Auth;
-    }
-    classify::words(said).unwrap_or(Class::Unknown)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_error_that_asks_for_a_sign_in_is_the_connectors() {
-        let auth = json!({"code": -32000, "message": "Authentication required"});
-        assert_eq!(class_of(&auth, "Authentication required"), Class::Auth);
-        let other = json!({"code": -32603, "message": "socket hang up"});
-        assert_eq!(class_of(&other, "socket hang up"), Class::Down);
     }
 }

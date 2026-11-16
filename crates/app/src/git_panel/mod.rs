@@ -268,7 +268,22 @@ impl GitPanel {
                         this.on_pr(cx);
                         this.on_synced(cx);
                         this.note_done(cx);
-                        changed || this.shown.as_ref() == Some(folder)
+                        changed
+                            || this.shown.as_ref() == Some(folder)
+                            || this
+                                .model
+                                .read(cx)
+                                .repo()
+                                .and_then(|repo| repo.synced.as_ref())
+                                .is_some_and(|end| end.folder.as_ref() == Some(folder))
+                            || this
+                                .model
+                                .read(cx)
+                                .current
+                                .as_deref()
+                                .and_then(|id| this.model.read(cx).meta(id))
+                                .and_then(|meta| meta.in_copy())
+                                .is_some_and(|copy| &copy.repo == folder)
                     }
                     _ => false,
                 };
@@ -427,7 +442,13 @@ impl GitPanel {
     fn look(&self, op: Option<Op>, cx: &mut Context<Self>) {
         let fetch = op.is_some();
         let m = self.model.read(cx);
-        for folder in m.folders() {
+        // A main repository inspected from a copy is not an agent working folder, but it still
+        // receives the same ordinary looks and refreshes as the folders in the conversation.
+        let mut folders = m.folders();
+        if let Some(shown) = m.folder().filter(|shown| !folders.contains(shown)) {
+            folders.push(shown);
+        }
+        for folder in folders {
             m.engine.git(folder, op.clone());
         }
         if fetch {
@@ -458,6 +479,10 @@ impl GitPanel {
             changed = true;
         }
         if shown != self.shown {
+            if let Some(shown) = shown.as_ref().filter(|shown| !self.seen.contains(shown)) {
+                // Owned by the off-thread look; navigation never waits for the periodic poll.
+                engine.git(shown.clone(), None);
+            }
             // The message being written was for the folder shown before.
             if let Some(f) = self.streaming.take() {
                 engine.stop_commit_message(&f);

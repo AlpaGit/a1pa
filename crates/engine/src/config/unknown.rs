@@ -24,6 +24,9 @@ pub(super) const TOP: &[&str] = &[
     "notifications",
     "long_cache",
     "auto_answers",
+    "subagents",
+    "browser",
+    "agent_apps_on_desktop",
     "tidy_copies",
     "agent_shell",
     "handoff",
@@ -126,6 +129,8 @@ pub struct Unknown {
     phone: Table,
     /// `[dictation]`'s keys beyond ours.
     dictation: Table,
+    /// Newer subagent options and values this build cannot read, never silently discarded.
+    subagents: Table,
     /// By connector id: the keys it has beyond ours.
     connector: BTreeMap<String, Table>,
     /// By connector id: the keys beyond ours in its server's settings.
@@ -217,6 +222,17 @@ pub(super) fn connectors(raw: Option<&Value>) -> (Vec<ConnectorConfig>, Vec<Tabl
 }
 
 impl Unknown {
+    /// A new value was selected here; a future shape of the same setting no longer stands.
+    pub(crate) fn forget_agent_apps(&mut self) {
+        self.top.remove("agent_apps_on_desktop");
+    }
+    /// The three known controls were selected here; options of newer versions stay untouched.
+    pub(crate) fn forget_subagents(&mut self) {
+        self.top.remove("subagents");
+        for key in ["total", "each", "a1pa_only"] {
+            self.subagents.remove(key);
+        }
+    }
     /// The terminal's theme was chosen here: a value a newer version wrote no longer stands.
     pub(crate) fn forget_tui_theme(&mut self) {
         self.tui.remove("theme");
@@ -261,6 +277,40 @@ impl Unknown {
             Some(Value::Table(t)) => beyond(t, DICTATION),
             _ => Table::new(),
         };
+        let mut top = beyond(raw, TOP);
+        if let Some(v) = raw
+            .get("agent_apps_on_desktop")
+            .filter(|v| v.as_bool().is_none())
+        {
+            // Copied once at load: a setting shape from a newer version survives a rewrite.
+            top.insert("agent_apps_on_desktop".into(), v.clone());
+        }
+        let subagents = match raw.get("subagents") {
+            Some(Value::Table(t)) => {
+                // Owned once at load: only unread values survive a future write.
+                let mut extra = beyond(t, &["total", "each", "a1pa_only"]);
+                for (k, v) in t {
+                    let valid = match k.as_str() {
+                        "total" | "each" => v
+                            .as_integer()
+                            .is_some_and(|n| n > 0 && n <= i64::from(u32::MAX)),
+                        "a1pa_only" => v.as_bool().is_some(),
+                        _ => true,
+                    };
+                    if !valid {
+                        // Copied once at load: a newer shape is written back unchanged.
+                        extra.insert(k.clone(), v.clone());
+                    }
+                }
+                extra
+            }
+            Some(v) => {
+                // Copied once at load: the newer table shape must survive a rewrite.
+                top.insert("subagents".into(), v.clone());
+                Table::new()
+            }
+            None => Table::new(),
+        };
         let (mut connector, mut server) = (BTreeMap::new(), BTreeMap::new());
         let mut nested = BTreeMap::new();
         if let Some(Value::Array(items)) = raw.get("connector") {
@@ -295,11 +345,12 @@ impl Unknown {
             }
         }
         Unknown {
-            top: beyond(raw, TOP),
+            top,
             switch,
             tui,
             phone,
             dictation,
+            subagents,
             connector,
             server,
             nested,
@@ -311,6 +362,13 @@ impl Unknown {
     /// takes its keys with it.
     pub(super) fn restore(&self, table: &mut Table) {
         fill(table, &self.top);
+        if !self.subagents.is_empty()
+            && let Value::Table(subagents) = table
+                .entry("subagents")
+                .or_insert_with(|| Value::Table(Table::new()))
+        {
+            fill(subagents, &self.subagents);
+        }
         if let Some(Value::Table(switch)) = table.get_mut("switch") {
             fill(switch, &self.switch);
         }

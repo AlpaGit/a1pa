@@ -52,6 +52,11 @@ impl Source {
 pub struct Step {
     pub line: String,
     pub sources: Vec<Source>,
+    /// Inclusive page ids in the journal, never another copy of the input or its result.
+    pub input: (u64, u64),
+    pub output: Option<(u64, u64)>,
+    /// Memory lookups stay folded even among other tools.
+    pub memory: bool,
 }
 
 impl Step {
@@ -112,26 +117,46 @@ pub fn lines<'a>(roots: impl IntoIterator<Item = &'a Root>, live: bool) -> Vec<S
     let mut calls: Vec<(Step, bool)> = Vec::new();
     // Each result in order: None when it went through, else how it did not: its words; and the
     // pages a search read.
-    let mut ends: Vec<(Option<&'static str>, &'a str)> = Vec::new();
+    let mut ends: Vec<(Option<&'static str>, &'a str, (u64, u64))> = Vec::new();
     let mut prev = None;
     for r in roots {
         let page = next_page(prev, r);
         prev = Some((r.kind, r.more));
         if page {
+            match r.kind {
+                Kind::Tool => {
+                    if let Some((step, _)) = calls.last_mut() {
+                        step.input.1 = r.i;
+                    }
+                }
+                Kind::Echo => {
+                    if let Some((_, _, span)) = ends.last_mut() {
+                        span.1 = r.i;
+                    }
+                }
+                _ => {}
+            }
             continue;
         }
         // A call's name and target come first: its first page says them.
         match r.kind {
-            Kind::Tool => calls.push((
-                Step {
-                    line: said::act_line(&act(&r.text)),
-                    sources: Vec::new(),
-                },
-                searches_the_web(&r.text),
-            )),
+            Kind::Tool => {
+                let action = act(&r.text);
+                calls.push((
+                    Step {
+                        line: said::act_line(&action),
+                        sources: Vec::new(),
+                        input: (r.i, r.i),
+                        output: None,
+                        memory: matches!(action, super::Act::Memory),
+                    },
+                    searches_the_web(&r.text),
+                ));
+            }
             Kind::Echo => ends.push((
                 (!changes::went_through(&r.text)).then(|| refusal(&r.text)),
                 &r.text,
+                (r.i, r.i),
             )),
             _ => {}
         }
@@ -145,10 +170,11 @@ pub fn lines<'a>(roots: impl IntoIterator<Item = &'a Root>, live: bool) -> Vec<S
         .into_iter()
         .enumerate()
         .map(|(n, (mut step, web))| {
+            step.output = ends.get(n).map(|(_, _, span)| *span);
             match ends.get(n) {
-                Some((None, result)) if web => step.sources = sources(result),
-                Some((None, _)) => {}
-                Some((Some(words), _)) => step.line = words.replace("{act}", &step.line),
+                Some((None, result, _)) if web => step.sources = sources(result),
+                Some((None, _, _)) => {}
+                Some((Some(words), _, _)) => step.line = words.replace("{act}", &step.line),
                 None => step.line = open.replace("{act}", &step.line),
             }
             step
@@ -272,6 +298,46 @@ mod tests {
             line: None,
             more,
         }
+    }
+
+    /// Details open the actual paged command and its matching result, including a failure;
+    /// another call still in flight never borrows the previous result.
+    #[test]
+    fn command_details_reach_the_logged_input_and_output() {
+        let roots = [
+            root(
+                10,
+                Kind::Tool,
+                r#"commandExecution {"command":"echo hello", "#,
+                true,
+            ),
+            root(11, Kind::Tool, r#""cwd":"/work"}"#, false),
+            root(12, Kind::Echo, "error: command failed\n", true),
+            root(13, Kind::Echo, "hello\nexit 1", false),
+            root(14, Kind::Tool, r#"Bash {"command":"echo next"}"#, false),
+            root(15, Kind::Tool, r#"zoom {"id":1}"#, false),
+        ];
+        let steps = lines(&roots, true);
+        let text = |(first, last)| -> String {
+            roots
+                .iter()
+                .filter(|r| (first..=last).contains(&r.i))
+                .map(|r| r.text.as_str())
+                .collect()
+        };
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].line, "Command: echo hello (failed)");
+        assert_eq!(
+            text(steps[0].input),
+            r#"commandExecution {"command":"echo hello", "cwd":"/work"}"#
+        );
+        assert_eq!(
+            text(steps[0].output.expect("the command's result")),
+            "error: command failed\nhello\nexit 1"
+        );
+        assert!(steps[1].output.is_none());
+        assert_eq!(steps[1].line, "Command: echo next (running)");
+        assert!(!steps[0].memory && steps[2].memory);
     }
 
     /// A call cut into pages is one call, read whole for its change; a call declined or failed

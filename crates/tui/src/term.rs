@@ -51,6 +51,8 @@ static PROTOCOL: AtomicBool = AtomicBool::new(false);
 /// and says it stopped.
 static PAUSE: AtomicBool = AtomicBool::new(false);
 static PAUSED: AtomicBool = AtomicBool::new(false);
+/// The screen ended, but its host may keep a private bench alive without reading any keys.
+static STOP: AtomicBool = AtomicBool::new(false);
 
 /// How long the keys' thread waits for a key before it looks whether it is asked to stop (a
 /// few wakes a second on an idle terminal, a pause heard within a moment).
@@ -177,8 +179,14 @@ fn pause_input() {
         std::thread::sleep(Duration::from_millis(5));
     }
     if !PAUSED.load(Ordering::SeqCst) {
-        tracing::warn!("the keys' thread did not stop reading before the editor opened");
+        tracing::warn!("the keys' thread did not stop reading when requested");
     }
+}
+
+/// Permanently releases the input reader before a terminal host waits for its bench to close.
+pub fn stop_input() {
+    STOP.store(true, Ordering::SeqCst);
+    pause_input();
 }
 
 /// The keys' thread reads again (`pause_input`).
@@ -283,6 +291,10 @@ pub fn read_input(tx: Sender<Msg>, asked: Asked) {
             let mut ahead: VecDeque<Event> = VecDeque::new();
             let mut last_key: Option<Instant> = None;
             loop {
+                if STOP.load(Ordering::SeqCst) {
+                    PAUSED.store(true, Ordering::SeqCst);
+                    return;
+                }
                 let Some(ev) = ready.pop_front() else {
                     let ev = match ahead.pop_front() {
                         Some(ev) => ev,
@@ -291,6 +303,9 @@ pub fn read_input(tx: Sender<Msg>, asked: Asked) {
                         None if PAUSE.load(Ordering::SeqCst) => {
                             PAUSED.store(true, Ordering::SeqCst);
                             while PAUSE.load(Ordering::SeqCst) {
+                                if STOP.load(Ordering::SeqCst) {
+                                    return;
+                                }
                                 std::thread::sleep(Duration::from_millis(20));
                             }
                             PAUSED.store(false, Ordering::SeqCst);

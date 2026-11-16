@@ -75,9 +75,44 @@ pub(super) fn add(entries: &mut Vec<Entry>, model: &Model) {
     web(entries, model);
     cutover(entries, model);
     unfinished(entries, model);
-    let Some(id) = model.current.as_deref().filter(|id| model.modes_apply(id)) else {
+    if let Some(id) = model
+        .current
+        .as_deref()
+        .filter(|id| model.meta(id).is_some_and(|m| m.room.is_none()))
+    {
+        // Owned by the palette until its command opens the separate agent menu.
+        entries.push(run(
+            IconName::Settings,
+            s::does_agent_menu().to_owned(),
+            None,
+            OpenAgentMenu,
+        ));
+        let on = !model.python_only(id);
+        // The palette owns each label and action until it closes.
+        let label = alpaa_engine::python::said::action(on).to_owned();
+        entries.push(if on {
+            run(IconName::Settings, label, None, ContinueWithPython)
+        } else {
+            run(IconName::Settings, label, None, ContinueWithUsualTools)
+        });
+    }
+    let Some(id) = model
+        .current
+        .as_deref()
+        .filter(|id| model.modes_apply(id) || model.python_only(id))
+    else {
         return;
     };
+    // Owned label for the permission menu; tool-set controls live under Agent.
+    entries.push(run(
+        IconName::Settings,
+        s::agent_mode().to_owned(),
+        Some(crate::composer::MODE_KEYS),
+        OpenModeMenu,
+    ));
+    if model.python_only(id) {
+        return;
+    }
     let (_, picked) = model.mode_of(id);
     let mode = |m: Mode, a: Box<dyn Action>| {
         entry(
@@ -199,6 +234,9 @@ fn smart(entries: &mut Vec<Entry>, model: &Model) {
     let Some(id) = model.current.as_deref() else {
         return;
     };
+    if model.python_only(id) {
+        return;
+    }
     let (on, chosen) = model.smart_of(id);
     let flip = if on {
         s::smart_turn_off_here()

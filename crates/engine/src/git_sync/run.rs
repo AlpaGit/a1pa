@@ -10,11 +10,18 @@ use alpaa_git::{GitError, Op, Phase, Progress, Record, Synced};
 use tokio_util::sync::CancellationToken;
 
 use super::ends::{failure_said, hook_back};
-use super::note::{forget, note_under_way, read_note};
+use super::note::{CopyRequest, forget, note_copy, note_under_way, read_note, start_copy};
 use super::{SyncEnd, SyncSaid, Syncing, said_of};
 use crate::Inner;
 use crate::git::GitUpdate;
 use crate::resolve::{ForSync, Resolving};
+
+/// How long a git left to run on alone is waited for in silence: past it, it is said (a hook that
+/// waits for ever needs the user).
+pub(super) const LONG_ALONE: Duration = Duration::from_secs(600);
+
+mod copy;
+pub(super) use copy::{CopyOutcome, copy};
 
 /// Syncs `folder`'s repository (its top `root`), for conversation `by` when one made the
 /// commit. Noted under way all along (`Inner::sync_note`): cut short, it is taken up again. The
@@ -28,7 +35,12 @@ pub(super) async fn run(
     let stop = CancellationToken::new();
     // A handle on the same token: the repository's state stops it, the run watches it.
     inner.sync_stop(root, Some(stop.clone()));
-    let end = rounds(inner, folder, root, by, &stop).await;
+    let request = read_note(&inner.sync_note(root)).and_then(|note| note.copy);
+    let by = request
+        .as_ref()
+        .and_then(|request| request.by.as_deref())
+        .or(by);
+    let end = rounds(inner, folder, root, by, &stop, request.as_ref(), None).await;
     inner.sync_stop(root, None);
     end
 }
@@ -44,18 +56,39 @@ enum Stop {
     Others,
 }
 
+/// The repository is no longer resolving even when an interrupted run unwinds.
+struct Resolution<'a> {
+    inner: &'a Inner,
+    active: crate::git::Resolution,
+}
+
+impl Drop for Resolution<'_> {
+    fn drop(&mut self) {
+        self.inner.git.end_resolving(&self.active);
+    }
+}
+
 async fn rounds(
     inner: &Arc<Inner>,
     folder: &Path,
     root: &Path,
     by: Option<&str>,
     stop: &CancellationToken,
+    request: Option<&CopyRequest>,
+    mut initial_error: Option<&mut CopyOutcome>,
 ) -> SyncEnd {
+    let copy = request.map(|request| &request.copy);
     let note = inner.sync_note(root);
     // One cut short: the reference it kept before its integration, which it may have left
     // halfway, and what that integration left.
     let cut = read_note(&note).filter(|n| !n.kept.is_empty());
-    let send = |s: Syncing| inner.tell_syncing(root, s);
+    let send = |s: Syncing| {
+        if let Some(copy) = copy {
+            // Copied: both panels show the same step; each event owns it.
+            inner.tell_syncing(&copy.path, s.clone());
+        }
+        inner.tell_syncing(root, s);
+    };
     // Its integration, from its start until it is recorded, is a step a1pa closing lets end.
     let integrating = parking_lot::Mutex::new(None);
     let live = |p: Progress| {
@@ -69,6 +102,8 @@ async fn rounds(
     let lock = inner.git.of(folder);
     let mut at = None;
     let mut end = SyncEnd {
+        // Owned only for a copy: its result outlives the borrowed copy's metadata.
+        folder: copy.map(|copy| copy.repo.clone()),
         said: SyncSaid::Undone,
         resolved: Vec::new(),
         pick: None,
@@ -84,6 +119,7 @@ async fn rounds(
         pushed: false,
     };
     let mut done = Synced::default();
+    let mut completed = false;
     // Each file someone wrote while a giving up held it, and where its held version went: said
     // at the end. Built only when one did, a few.
     let mut beside: Vec<(String, String)> = Vec::new();
@@ -95,29 +131,95 @@ async fn rounds(
         // A git the cut left to run on alone is waited for: what it writes is nobody's work.
         // Still at work: tried again later (the next look), the note kept, the lock let go.
         if !alpaa_git::settle(folder, Duration::ZERO).await {
-            end.said = said_of(&done, 0, &[]);
+            // Said nothing while it works, ten minutes at most (a hook that waits for ever).
+            end.said = match alpaa_git::running_long(folder, LONG_ALONE).await {
+                true => failure_said(GitError::Timeout, &mut end.words),
+                false => said_of(&done, 0, &[]),
+            };
             end.again = true;
             return end;
         }
         if super::resume::take_up(inner, folder, &note, cut, &mut end, &mut beside).await {
+            // Someone's writes over what a giving up held: said over anything that asks nothing.
+            if !beside.is_empty() && !end.said.asks() {
+                end.said = SyncSaid::Beside(beside);
+            }
             return end;
         }
+        if let Some(request) = request
+            && let Some(before) =
+                super::resume::finished_copy(folder, cut, request, &mut done).await
+        {
+            end.before = Some(before);
+            completed = true;
+        }
+    }
+    // Allocated: one backup name, also published atomically with a copy's immutable request.
+    let kept_at = alpaa_git::kept_ref(stamp);
+    if let Some(request) = request.filter(|_| !completed)
+        && let Err(error) = start_copy(&note, &kept_at, request)
+    {
+        // Owned diagnostic: no merge starts without its explicit recovery request on disk.
+        let error = GitError::Failed(error.to_string());
+        if let Some(outcome) = initial_error.as_deref_mut() {
+            outcome.failure = Some(error.clone());
+        }
+        end.said = failure_said(error, &mut end.words);
+        return end;
+    }
+    if completed && let Err(error) = note_copy(&note, None) {
+        tracing::warn!("sync: its completed copy request could not be cleared ({error})");
     }
     // Under way from here, with the reference its integration will keep HEAD under, noted before
     // it is made (noted after the taking back: cut short again before it, it is taken up again).
-    // Allocated: the reference's name, once.
-    let kept_at = alpaa_git::kept_ref(stamp);
-    note_under_way(&note, &kept_at, None, false);
-    if cut.is_some() && inner.sync_off(folder) {
+    if request.is_none() {
+        note_under_way(&note, &kept_at, None, false);
+    }
+    if copy.is_none() && cut.is_some() && inner.sync_off(folder) {
         end.said = said_of(&done, 0, &[]);
         forget(&note);
         return end;
     }
     let mut conflicts = 0;
+    let mut first = copy.filter(|_| !completed);
+    if completed && let Some(outcome) = initial_error.as_deref_mut() {
+        outcome.merged = true;
+    }
     let failed = loop {
+        let initial = first.take();
         let went = {
             let _guard = lock.lock().await;
-            let went = alpaa_git::sync(folder, stamp, &mut done, &live, &halt).await;
+            let went = match initial {
+                Some(_) if stop.is_cancelled() => Err(GitError::Stopped),
+                Some(copy) => match copy.target_branch() {
+                    Some(into) => match request {
+                        Some(request)
+                            if request.copy.repo == root
+                                && alpaa_git::head_of(&copy.path).await.as_deref()
+                                    == Some(request.head.as_str()) =>
+                        {
+                            alpaa_git::worktree::integrate_synced(
+                                &request.head,
+                                root,
+                                into,
+                                stamp,
+                                &mut done,
+                                &live,
+                            )
+                            .await
+                        }
+                        _ => Err(GitError::Failed(super::said::copy_changed().to_owned())),
+                    },
+                    None => Err(GitError::NotACopy),
+                },
+                // The requested merge still runs with automatic syncing off, or while a turn
+                // works elsewhere in the repository; only the remote sync waits.
+                None if copy.is_some() && (inner.sync_off(folder) || inner.at_work_in(root)) => {
+                    done.head = alpaa_git::head_of(folder).await;
+                    Ok(())
+                }
+                None => alpaa_git::sync(folder, stamp, &mut done, &live, &halt).await,
+            };
             // HEAD kept, and what its integration left: noted with the sync, for its Undo and
             // its giving up once taken up again.
             if let Some(kept) = &done.kept {
@@ -127,7 +229,26 @@ async fn rounds(
             *integrating.lock() = None;
             went
         };
+        if initial.is_some()
+            && let Err(e) = &went
+            && *e != GitError::Conflicts
+            && let Some(error) = initial_error.as_deref_mut()
+        {
+            // Copied: the action keeps the original error type; the sync says its own end.
+            error.failure = Some(e.clone());
+        }
         match went {
+            Ok(()) if initial.is_some() => {
+                if let Err(error) = note_copy(&note, None) {
+                    tracing::warn!(
+                        "sync: its completed copy request could not be cleared ({error})"
+                    );
+                }
+                if let Some(outcome) = initial_error.as_deref_mut() {
+                    outcome.merged = true;
+                }
+                continue;
+            }
             Ok(()) => break None,
             Err(GitError::Conflicts) => {}
             Err(GitError::Stopped) => break Some(Stop::Stopped),
@@ -149,7 +270,10 @@ async fn rounds(
         if at.is_none() {
             // A handle on the same token: the repository's map stops it, the resolution watches
             // it. Keyed by the repository the sync works in, whichever folder asked.
-            at = Some(inner.git.start_resolving(root, stop.clone()));
+            at = Some(Resolution {
+                inner,
+                active: inner.git.start_resolving(root, stop.clone()),
+            });
         }
         let resolving = |r: Resolving| match r {
             Resolving::File { at, of, path, .. } => send(Syncing::Resolving { at, of, path }),
@@ -165,7 +289,12 @@ async fn rounds(
         let noted = |r: Option<&Record>| note_under_way(&note, kept, r, false);
         let others = std::sync::atomic::AtomicBool::new(false);
         let sync = ForSync {
-            remote: Some(done.remote.as_str()).filter(|r| !r.is_empty()),
+            // The other side of the first merge is the copy; later conflicts are the remote's.
+            remote: if initial.is_some() {
+                Some("copy")
+            } else {
+                Some(done.remote.as_str()).filter(|r| !r.is_empty())
+            },
             record: &mut done.record,
             noted: &noted,
             others: &others,
@@ -201,12 +330,26 @@ async fn rounds(
             ));
         }
         match r.continued {
-            // On to the push, or to the next commit a rebase stopped on: the panel shows the
-            // repository as the operation left it, no longer the conflicts it stopped on.
+            // On to the push, or to the next commit a rebase stopped on. The panel had its look
+            // just before (the files resolved, `resolve`), and has the next at the conflicts the
+            // next round stops on, or at the end: a look between costs five processes for nothing.
             Some(Ok(())) => {
-                let probe = inner.probe_git(folder).await;
-                inner.tell_repo(root, &GitUpdate::Probe(probe));
+                if initial.is_some()
+                    && let Err(error) = note_copy(&note, None)
+                {
+                    tracing::warn!(
+                        "sync: its completed copy request could not be cleared ({error})"
+                    );
+                }
+                if initial.is_some()
+                    && let Some(outcome) = initial_error.as_deref_mut()
+                {
+                    outcome.merged = true;
+                }
             }
+            // Git still at work past its time: no new record yet, nothing read of what it
+            // leaves; the look that finds it over takes it up.
+            Some(Err(GitError::Timeout)) => break Some(Stop::Git(GitError::Timeout)),
             Some(Err(e)) if alpaa_git::in_conflict(folder).await => {
                 tracing::debug!("sync in {}: stopped again ({e})", folder.display());
             }
@@ -220,9 +363,7 @@ async fn rounds(
             None => break Some(Stop::Unsettled(String::new())),
         }
     };
-    if let Some(at) = &at {
-        inner.git.end_resolving(at);
-    }
+    drop(at);
     // Where giving the integration up would lose something, or git refused: left as it is (git's
     // words, when it said any).
     let mut stays: Option<Option<String>> = None;
@@ -238,12 +379,14 @@ async fn rounds(
         let _guard = lock.lock().await;
         let _critical = inner.git.critical();
         // Git still at work past its time (a hook that runs long): nothing is given up under
-        // it, the note kept for the look that finds it over.
-        if !alpaa_git::settle(folder, Duration::ZERO).await {
+        // it, the note kept for the look that finds it over. An integration past its time has
+        // no record even once git is over: that look takes it again from what git left.
+        let past_time = matches!(failed, Some(Stop::Git(GitError::Timeout)));
+        if past_time || !alpaa_git::settle(folder, Duration::ZERO).await {
             not_back = Some(GitError::Timeout);
         } else if alpaa_git::under_way(folder).await {
-            match alpaa_git::take_back(folder, kept, done.record.as_ref()).await {
-                Ok(put) => beside.extend(put),
+            match alpaa_git::take_back(folder, kept, done.record.as_ref(), &mut beside).await {
+                Ok(()) => {}
                 Err(GitError::Stays(words)) => stays = Some(words),
                 Err(GitError::MidOperation) => {}
                 Err(e) => {
@@ -263,10 +406,27 @@ async fn rounds(
             && alpaa_git::commit_of(folder, kept).await == done.head
         {
             done.integrated = false;
+            if let Some(outcome) = initial_error.as_deref_mut() {
+                outcome.merged = false;
+            }
         }
     }
+    if matches!(failed, Some(Stop::Theirs))
+        && let Some(outcome) = initial_error.as_deref_mut()
+    {
+        outcome.merged = false;
+    }
     let held_waits = not_back.is_some();
+    let past_time =
+        matches!(failed, Some(Stop::Git(GitError::Timeout))) || not_back == Some(GitError::Timeout);
+    // Past its time and still at work alone: waited for, said nowhere, unless for more than ten
+    // minutes (a hook that waits for ever). Past its time and ended (a status of a very large
+    // repository): said, git took too long.
+    let waiting = past_time
+        && !alpaa_git::settle(folder, Duration::ZERO).await
+        && !alpaa_git::running_long(folder, LONG_ALONE).await;
     end.said = match failed {
+        Some(_) if waiting => super::ends::waiting(),
         None => said_of(&done, conflicts, &end.both),
         Some(Stop::Git(GitError::Hook(said))) => {
             let alpaa_git::HookSaid { hook, words } = *said;
@@ -290,8 +450,9 @@ async fn rounds(
         Some(Stop::Unsettled(why)) => SyncSaid::Unsettled(why),
         Some(Stop::Git(e)) => failure_said(e, &mut end.words),
     };
-    // Read before a line of what was held takes the place of what it says.
-    end.again |= matches!(end.said, SyncSaid::Offline(_));
+    // Read before a line of what was held takes the place of what it says. A git still at work
+    // past its time is waited for as the network is: tried again a while later.
+    end.again |= matches!(end.said, SyncSaid::Offline(_)) || past_time;
     end.clean_first = end.said == SyncSaid::Changes;
     end.pushed = matches!(end.said, SyncSaid::Synced { pushed: true, .. });
     // Someone's writes over what a giving up held: said over anything that asks nothing.
@@ -310,7 +471,14 @@ async fn rounds(
     }
     // Its note kept for the next look: as a pause (the operation left to the user), or for what
     // waits in the git folder to be written back.
-    let keep_note = held_waits;
+    // A temporary resolver outage must retain the same explicit copy request for its retry.
+    let keep_note =
+        held_waits || (end.again && read_note(&note).is_some_and(|note| note.copy.is_some()));
+    if (end.parked || keep_note)
+        && let Some(outcome) = initial_error
+    {
+        outcome.merged = false;
+    }
     if done.held == Some(alpaa_git::Held::Rewritten) {
         // Taken: held before anything was pushed, its Undo has no use for it.
         end.over = done.was.take();

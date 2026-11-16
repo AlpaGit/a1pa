@@ -2,6 +2,44 @@ use alpaa_core::{Block, Usage};
 
 use super::*;
 
+/// A compacted last request can be smaller than the first even while repeated cached prefixes
+/// account for millions of tokens. Both numbers must remain visible, with the cache's volume.
+#[test]
+fn cached_traffic_does_not_disguise_context_after_compaction() {
+    crate::lang::tests_here(Some(crate::lang::Lang::En));
+    let mut spread = Spread::of(Call::Turn, 1_000_000);
+    let first = Usage {
+        cache_read: 520_000,
+        input: 1000,
+        ..Default::default()
+    };
+    let last = Usage {
+        cache_read: 179_000,
+        input: 1000,
+        ..Default::default()
+    };
+    spread.count(&first, &last, true);
+    spread.counted.as_mut().unwrap().traffic = Some(Box::new(alpaa_core::Traffic {
+        requests: 20,
+        first: first.prefix(),
+        last: last.prefix(),
+        peak: first.prefix(),
+        usage: Usage {
+            cache_read: 9_900_000,
+            input: 100_000,
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    let line = said::under(&spread);
+    assert!(line.contains("Last request's context: 180.0 k"), "{line}");
+    assert!(
+        line.contains("20 observed requests") && line.contains("9.9 M cache reads (99%"),
+        "{line}"
+    );
+    assert!(line.contains("Peak context: 521.0 k"), "{line}");
+}
+
 /// The view's lines weigh by their level, read off their names (the levels add up as the view
 /// does); a line that names none (the tags around the view) counts in no level.
 #[test]
@@ -86,7 +124,9 @@ fn the_count_tells_what_the_cli_added() {
             first: 42_000,
             read: 40_000,
             wrote: 1_500,
-            last: 52_000
+            last: 52_000,
+            traffic: None,
+            reported_only: false,
         })
     );
     s.count(&first, &last, false);

@@ -423,6 +423,8 @@ fn a_message_sent_again_after_its_host_went_is_logged_once() {
             at: Some(0),
             out: Out::text("hello".into()),
             from: Some((7, 1)),
+            returned: false,
+            taken: false,
         }];
         m.queue
             .push(Queued::sent_by(Out::text("ok".into()), Some((7, 2))));
@@ -516,6 +518,18 @@ fn an_edit_an_account_or_a_fresh_start_sent_again_takes_effect_once() {
     let again = run(fresh(), 3, Some(since));
     assert!(first["id"].is_string(), "{first}");
     assert_eq!(first["id"], again["id"], "the same fresh start answered");
+    // A Python continuation reconnected after delivery also answers its existing branch.
+    let python = || Command::continue_with_python {
+        id: id.clone(),
+        python_only: true,
+    };
+    let first_python = run(python(), 4, None);
+    let again_python = run(python(), 4, Some(since));
+    assert_eq!(first_python["python_only"], true);
+    assert_eq!(
+        first_python["id"], again_python["id"],
+        "the same Python branch answered"
+    );
     let carried = engine
         .inner
         .convs

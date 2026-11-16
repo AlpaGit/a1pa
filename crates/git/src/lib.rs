@@ -52,7 +52,7 @@ pub use quick::{in_conflict, under_way};
 pub use record::{Record, late_record, record, unstaged};
 use run::git;
 pub use run::{GitError, HookSaid, add_deep_root, blocking_command, set_env, set_program};
-pub use settled::settle;
+pub use settled::{running_long, settle};
 pub use snapshot::{Snapshot, snapshot};
 pub use stop::Halt;
 pub use sync::{Held, KEPT, Synced, Unsure, kept_ref, sync};

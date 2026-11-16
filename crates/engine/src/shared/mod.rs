@@ -94,21 +94,9 @@ impl Inner {
     }
 
     /// From now on, the files another process may write too are written merged: the metas, the
-    /// settings, the usage; and what is on disk now is what this process knows of them.
+    /// settings, the usage. The saver knows the settings and the usage as they were read at the
+    /// start (`Config::load_known`, `UsageBook::load_known`).
     pub(crate) fn share_files(self: &Arc<Self>) {
-        {
-            // The settings and the usage as they are on disk now, this process's own writes held
-            // meanwhile, and before any is written merged: their first write merges from there,
-            // as every later one does from what it wrote. A file not there (or not read) is known
-            // as nothing.
-            let _writes = self.saver.hold();
-            // Owned: the saver's book keeps the path of each file it knows (two, once).
-            for path in [self.paths.config.clone(), self.paths.usage()] {
-                if let Ok(bytes) = std::fs::read(&path) {
-                    self.saver.knew(path, bytes);
-                }
-            }
-        }
         let weak = Arc::downgrade(self);
         self.saver.share_lock(self.paths.data.join("write.lock"));
         self.convs.lock().set_writer(Arc::new(MetaWrite {
@@ -119,6 +107,17 @@ impl Inner {
         });
         let usage: Arc<dyn Merge> = Arc::new(UsageWrite { inner: weak });
         let _ = self.shared.writers.set((config, usage));
+        // The settings or the usage there, but not read at the start: what RAM holds is written
+        // merged, tried until the file reads, and what it holds comes in (`Merge::written`),
+        // never the defaults over it. Nothing to wait for by hand.
+        if !self.saver.knows(&self.paths.config) && self.paths.config.exists() {
+            self.save_config(&self.config.read());
+        }
+        // Allocated: the usage file's path, once.
+        let usage_file = self.paths.usage();
+        if !self.saver.knows(&usage_file) && usage_file.exists() {
+            self.save_usage();
+        }
         // The search index a terminal kept of its own when it ran an engine beside the window's:
         // one engine per folder now, so one index; that one goes (derived, never read again).
         let old = self.paths.data.join("terminal");
@@ -138,8 +137,8 @@ impl Inner {
         };
         let path = self.paths.config.clone();
         match self.shared.writers.get() {
-            // No base of its own: the saver knows the file as it was at the start (`share_files`),
-            // then as it wrote it; one not there then stands on nothing.
+            // No base of its own: the saver knows the file as it was read at the start
+            // (`Config::load_known`), then as it wrote it; one not read then stands on nothing.
             Some((writer, _)) => self
                 .saver
                 .put_shared(path, Vec::new(), bytes, writer.clone()),
@@ -149,13 +148,13 @@ impl Inner {
 
     /// The usage to its file, merged with what another process counted there.
     pub(crate) fn save_usage(&self) {
-        let (path, bytes) = {
-            let usage = self.usage.lock();
-            (usage.path().to_path_buf(), usage.to_bytes())
-        };
-        let Some(bytes) = bytes else {
+        // Queued under the lock: never after a write from a newer RAM (`Merge::written`).
+        let usage = self.usage.lock();
+        let Some(bytes) = usage.to_bytes() else {
             return;
         };
+        // Owned: the saver keeps the path with the bytes it writes later.
+        let path = usage.path().to_path_buf();
         match self.shared.writers.get() {
             // No base of its own, as the settings' (`save_config`).
             Some((_, writer)) => self

@@ -62,12 +62,39 @@ async fn play_lasting(chat: Vec<Turn>, scale: u32, goal: Goal, ttl: Duration) ->
 
 /// `play`, against `fake`.
 async fn play_on(chat: Vec<Turn>, scale: u32, goal: Goal, fake: Arc<Anthropic>) -> Measured {
+    play_on_prompt(chat, scale, goal, fake, None, false).await
+}
+
+/// The same real engine, beginning with one fixed version of its tools for a comparison.
+async fn play_on_prompt(
+    chat: Vec<Turn>,
+    scale: u32,
+    goal: Goal,
+    fake: Arc<Anthropic>,
+    began: Option<u8>,
+    branch_to_python: bool,
+) -> Measured {
     let rounds = match goal {
         Goal::Rounds(n) => n,
         _ => 0,
     };
     let goal = goal == Goal::EveryTurn;
     let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::in_dir(dir.path());
+    if let Some(began) = began {
+        let mut m = alpaa_engine::conversations::fresh(
+            "cache-measure".into(),
+            None,
+            None,
+            String::new(),
+            Vec::new(),
+        );
+        m.prompt = began;
+        m.python_only = began == alpaa_engine::conversations::PYTHON;
+        let folder = paths.conversations().join(&m.id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("meta.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+    }
     let f = fake.clone();
     let factory: alpaa_engine::Factory =
         Arc::new(move |_: &ConnectorConfig, _: &alpaa_engine::Build| {
@@ -109,7 +136,14 @@ async fn play_on(chat: Vec<Turn>, scale: u32, goal: Goal, fake: Arc<Anthropic>) 
             speed: None,
         })
     });
-    let meta = engine.create();
+    let mut meta = match began {
+        Some(_) => engine
+            .conversations()
+            .into_iter()
+            .find(|m| m.id == "cache-measure")
+            .unwrap(),
+        None => engine.create(),
+    };
     // A turn that never ends fails the test: at once in simulated time.
     let patience = fake
         .time(Duration::from_secs(3_600))
@@ -117,7 +151,13 @@ async fn play_on(chat: Vec<Turn>, scale: u32, goal: Goal, fake: Arc<Anthropic>) 
     let mut ended = Instant::now();
     // The rests past the cache's life: from a minute after a turn ended to the next one.
     let mut rests = Vec::new();
+    let halfway = chat.len() / 2;
     for (k, turn) in chat.into_iter().enumerate() {
+        if branch_to_python && k == halfway {
+            meta = engine
+                .continue_with_python(&meta.id, true)
+                .expect("continue the open chat in a Python branch");
+        }
         let at = (ended + fake.time(turn.gap)).max(Instant::now());
         if turn.gap >= fake::TTL {
             rests.push((ended + fake.time(Duration::from_secs(60)), at));
@@ -412,42 +452,76 @@ async fn cache_kept_twelve_hours() {
     .await;
 }
 
-/// The browser's three tools (`alpaa_engine::browser::tools`) added to every turn's, against the
-/// same chat without them, the turns' tools counted by their bytes in the prefix: what the turns
-/// and the compactions read, and what the turns' prefixes cost (docs/MEMORY.md §7.15, the
-/// deviation measured before the user decided). Since the turns take them (`BROWSER_TOOLS`), the
-/// first run has them already and the second has them twice: what three tools more would cost.
-/// `cargo test --workspace --test it -- cache_with_browser_tools --ignored --nocapture`
+/// Version 13 against 14, the exact old and new tool lists counted in the request's prefix.
 #[tokio::test(start_paused = true)]
 #[ignore = "a measure, run by hand"]
-async fn cache_with_browser_tools() {
-    let browser = serde_json::to_string(
-        &alpaa_engine::browser::tools::specs()
-            .iter()
-            .map(|t| serde_json::json!({ "name": t.name, "description": t.description, "input_schema": t.schema }))
-            .collect::<Vec<_>>(),
-    )
-    .unwrap();
-    println!("the browser's definitions: {} bytes", browser.len());
+async fn cache_with_subagent_end() {
+    let bytes = |end| {
+        serde_json::to_vec(&alpaa_engine::subchats::prompt::specs_with_end(true, end)
+        .iter().map(|t| serde_json::json!({ "name": t.name, "description": t.description, "input_schema": t.schema }))
+        .collect::<Vec<_>>()).unwrap().len()
+    };
+    println!(
+        "stop_chat end definition: {} additional bytes",
+        bytes(true) - bytes(false)
+    );
     let mut runs = Vec::new();
-    for more in [String::new(), browser] {
-        let fake = Anthropic::with_tools(1, fake::TTL, Some(more));
-        runs.push(play_on(synthetic(3_000), 1, Goal::None, fake).await);
+    for began in [13, 14] {
+        let fake = Anthropic::with_tools(1, fake::TTL, true);
+        runs.push(play_on_prompt(synthetic(3_000), 1, Goal::None, fake, Some(began), false).await);
     }
     for (what, before, after) in [
         ("turns", runs[0].turns, runs[1].turns),
         ("compactions", runs[0].compactions, runs[1].compactions),
     ] {
         println!(
-            "{what}: {:.2} % read from the cache without the browser's tools, {:.2} % with them; \
-             written {} KB then {} KB; the prefixes cost {:.4} times as much (a read at 0.1)",
-            100.0 * before.share(),
-            100.0 * after.share(),
-            before.write / 1000,
-            after.write / 1000,
+            "{what}: {:.4} % before, {:.4} % after; prefix cost {:.6} times (read 0.1, write 1.25)",
+            before.share() * 100.0,
+            after.share() * 100.0,
             after.cost(0.1, 1.25) / before.cost(0.1, 1.25)
         );
     }
+}
+
+/// Same synthetic tasks and actual tool definitions: normal harness versus Python-only.
+#[tokio::test(start_paused = true)]
+#[ignore = "a measure, run by hand"]
+async fn cache_with_python_only() {
+    let mut runs = Vec::new();
+    for began in [14, alpaa_engine::conversations::PYTHON] {
+        let fake = Anthropic::with_tools(1, fake::TTL, true);
+        runs.push(play_on_prompt(synthetic(3_000), 1, Goal::None, fake, Some(began), false).await);
+    }
+    let tools = alpaa_engine::python::specs();
+    let bytes = serde_json::to_vec(&tools.iter().map(|t| serde_json::json!({"name":t.name,"description":t.description,"input_schema":t.schema})).collect::<Vec<_>>()).unwrap().len();
+    println!("Python tool definitions: {bytes} UTF-8 bytes");
+    for (what, before, after) in [
+        ("turns", runs[0].turns, runs[1].turns),
+        ("compactions", runs[0].compactions, runs[1].compactions),
+    ] {
+        println!(
+            "Python {what}: {:.4}% normal, {:.4}% Python; read {}, write {}, input {}, requests {}; prefix cost {:.6} times (read0.1, write1.25)",
+            before.share() * 100.0,
+            after.share() * 100.0,
+            after.read,
+            after.write,
+            after.input,
+            after.n,
+            after.cost(0.1, 1.25) / before.cost(0.1, 1.25)
+        );
+        assert!(after.share() >= if what == "turns" { 0.98 } else { 0.96 });
+    }
+    let fake = Anthropic::with_tools(1, fake::TTL, true);
+    let branched = play_on_prompt(synthetic(3_000), 1, Goal::None, fake, Some(14), true).await;
+    println!(
+        "Python branch halfway: turns {:.4}%, compactions {:.4}%, turn read {}, write {}, input {}",
+        branched.turns.share() * 100.0,
+        branched.compactions.share() * 100.0,
+        branched.turns.read,
+        branched.turns.write,
+        branched.turns.input
+    );
+    assert!(branched.turns.share() >= 0.98 && branched.compactions.share() >= 0.96);
 }
 
 /// What a prefix costs on a provider, in units of an uncached byte.

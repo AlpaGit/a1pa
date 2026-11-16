@@ -9,6 +9,7 @@ use crate::export::{ExportEvent, ExportView};
 impl Workspace {
     /// Opens the dialog for the conversation shown (or closes it, open).
     pub(super) fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_create(window, cx);
         if self.close_export() {
             self.composer.read(cx).focus(window, cx);
             cx.notify();

@@ -75,10 +75,10 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                IconButton::new("new", IconName::Plus, s::new_conversation())
-                                    .shortcut("secondary-n")
+                                IconButton::new("new", IconName::Plus, s::create_choice_action())
+                                    .menu_open(self.create_choice.is_some())
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.new_conversation(window, cx)
+                                        this.open_create(window, cx)
                                     })),
                             ),
                     ),

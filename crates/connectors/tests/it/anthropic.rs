@@ -412,10 +412,7 @@ async fn a_call_waits_for_the_leader_writing_its_prefix() {
     let p = std::sync::Arc::new(connector(&server));
     let a = ask("claude-opus-5-5", None);
     let mut b = a.clone();
-    b.blocks[2].text = "Turn: the user's new message:
-
-Another"
-        .into();
+    b.blocks[2].text = "Turn: the user's new message:\n\nAnother".into();
     let first = tokio::spawn({
         let p = p.clone();
         async move { run(&*p, a, vec![]).await }

@@ -29,11 +29,25 @@ fn the_ready_agents_say_what_each_takes_from_the_settings_agents_section() {
         show("fr 120x40 the settings' agents", &draw(&mut a, 120, 40).0);
         let (lines, _) = draw(&mut a, 80, 24);
         show("fr 80x24 the settings' agents", &lines);
-        let line = row_of(&lines, "Agents tout faits").expect("its line");
-        for _ in 0..line - row_of(&lines, "Agents de code").expect("the first line") {
+        let target = a
+            .settings_lines(Section::Agents)
+            .iter()
+            .position(|line| line.title == alpaa_engine::ready::said::ready_title())
+            .expect("the ready-made agents setting");
+        assert!(matches!(&a.overlay, Some(Overlay::Settings(d))
+            if d.section == Some(Section::Agents) && d.sel == 0));
+        // Follow the settings' real order, including bench and limits rows before coding agents.
+        for _ in 0..target {
             a.input(key(KeyCode::Down));
         }
+        let (lines, _) = draw(&mut a, 80, 24);
+        assert!(
+            has(&lines, alpaa_engine::ready::said::ready_title()),
+            "{lines:#?}"
+        );
+        assert!(matches!(&a.overlay, Some(Overlay::Settings(d)) if d.sel == target));
         a.input(key(KeyCode::Enter));
+        assert!(matches!(&a.overlay, Some(Overlay::Ready(d)) if d.agent.is_none()));
         for (w, h) in [(80, 24), (120, 40)] {
             let (lines, _) = draw(&mut a, w, h);
             show(&format!("fr {w}x{h} the ready-made agents"), &lines);

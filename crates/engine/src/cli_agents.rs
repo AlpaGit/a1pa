@@ -40,6 +40,9 @@ pub struct CliAgent {
     pub background: bool,
     /// Its CLI's name, as the interfaces say it (`Claude Code`, `Codex`).
     pub cli: String,
+    /// Observed requests by model; empty when the CLI did not expose usage.
+    #[serde(default)]
+    pub traffic: Vec<alpaa_core::ModelTraffic>,
 }
 
 /// One entry of a subagent's thread: the task it was given (`User`), a reply (`Agent`), a tool
@@ -80,9 +83,39 @@ impl Held {
 #[derive(Default)]
 pub(crate) struct Running {
     held: Mutex<HashMap<String, Vec<Held>>>,
+    /// Late corrections wait in stream order while a finished thread is read once from disk.
+    late: Mutex<HashMap<String, HashMap<String, Vec<traffic::Patch>>>>,
     /// One write at a time: a write that is no longer the latest state of its thread (it was given
     /// more to do since) is left out, so an older file never lands after a newer one.
     writing: Mutex<()>,
+}
+
+impl Running {
+    /// Native work admitted before a limit was changed keeps its places until it finishes.
+    pub(crate) fn count(&self, id: &str) -> usize {
+        self.held.lock().get(id).map_or(0, |list| {
+            list.iter()
+                .filter(|h| matches!(h, Held::Running(_)))
+                .count()
+        })
+    }
+
+    /// The actionable ids in a refusal, borrowed from the held threads, without copying them.
+    pub(crate) fn describe(&self, id: &str, out: &mut String) {
+        use std::fmt::Write;
+        if let Some(list) = self.held.lock().get(id) {
+            for h in list {
+                if let Held::Running(t) = h {
+                    let a = &t.agent;
+                    let _ = write!(
+                        out,
+                        "\n- {id}/{}: {} ({} native subagent)",
+                        a.call, a.what, a.cli
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Where a conversation keeps its subagents' threads.
@@ -134,6 +167,7 @@ impl Inner {
                     background,
                     // Owned: the row says it, a short name.
                     cli: cli.to_string(),
+                    traffic: Vec::new(),
                 };
                 let thread = Thread {
                     // Copied: the event below tells the row the thread keeps.
@@ -182,6 +216,16 @@ impl Inner {
                 self.cli_agent_entry(id, call, kind, text, now);
             }
             Subagent::Ended { call, ok } => self.cli_agent_ended(id, &call, ok, now),
+            Subagent::Usage {
+                call,
+                model,
+                usage,
+                request,
+                completed,
+                ..
+            } => {
+                self.cli_agent_usage(id, call, model, usage, request, completed);
+            }
             Subagent::Resumed {
                 call,
                 task,
@@ -275,32 +319,7 @@ impl Inner {
         }
         // Copied: the row told, the thread being written below.
         self.tell_cli_agent(id, thread.agent.clone());
-        let dir = folder(self, id);
-        // Shared with the writing task, which lets the held thread go once written.
-        let inner = Arc::clone(self);
-        // Owned: the map's key, past this call.
-        let id = id.to_string();
-        self.rt.spawn_blocking(move || {
-            let _one = inner.cli_agents.writing.lock();
-            let this = |h: &Held| matches!(h, Held::Ending(t) if Arc::ptr_eq(t, &thread));
-            let latest = inner
-                .cli_agents
-                .held
-                .lock()
-                .get(&id)
-                .is_some_and(|l| l.iter().any(this));
-            if !latest {
-                return;
-            }
-            keep(&dir, &thread, now);
-            let mut held = inner.cli_agents.held.lock();
-            if let Some(list) = held.get_mut(&id) {
-                list.retain(|h| !this(h));
-                if list.is_empty() {
-                    held.remove(&id);
-                }
-            }
-        });
+        self.keep_cli_agent(id, thread);
     }
 
     /// Subagent `call`, not finished and started by the running call: a usage limit that ends the
@@ -335,6 +354,9 @@ impl Inner {
         background: bool,
         now: i64,
     ) {
+        // A late usage correction can be reading the ended thread. Serialize the handoff with
+        // its write, so resuming cannot restore an older file while that correction replaces it.
+        let _one = self.cli_agents.writing.lock();
         let ending = {
             let mut held = self.cli_agents.held.lock();
             let list = held.get_mut(id);
@@ -467,6 +489,8 @@ fn keep(dir: &Path, thread: &Thread, ended: i64) {
         what: thread.agent.what.clone(),
         kind: thread.agent.kind.clone(),
         cli: thread.agent.cli.clone(),
+        // Copied: persisted once when the thread ends, with its original model names.
+        traffic: thread.agent.traffic.clone(),
     };
     let entries = thread
         .entries
@@ -481,6 +505,7 @@ fn keep(dir: &Path, thread: &Thread, ended: i64) {
 }
 
 mod reads;
+mod traffic;
 
 #[cfg(test)]
 mod tests;

@@ -28,13 +28,13 @@ const LOAD_EVERY: Duration = Duration::from_millis(100);
 
 /// What a page said: its console's lines (errors too) and its requests.
 #[derive(Default)]
-struct Heard {
-    console: VecDeque<String>,
-    requests: VecDeque<String>,
+pub(super) struct Heard {
+    pub(super) console: VecDeque<String>,
+    pub(super) requests: VecDeque<String>,
 }
 
 impl Heard {
-    fn keep(list: &mut VecDeque<String>, line: String) {
+    pub(super) fn keep(list: &mut VecDeque<String>, line: String) {
         if list.len() == KEPT {
             list.pop_front();
         }
@@ -43,23 +43,34 @@ impl Heard {
 }
 
 /// A page an agent opened.
-struct Tab {
-    n: u32,
+pub(super) struct Tab {
+    pub(super) n: u32,
     /// The conversation whose agent opened it.
-    owner: String,
-    page: Page,
+    pub(super) owner: String,
+    pub(super) page: Page,
+    /// Identifies the process generation without keeping an obsolete connection alive.
+    connection: std::sync::Weak<super::Cdp>,
+    /// Shared with the event reader: the UI sees only the latest image and page state.
+    pub(super) presentation: Arc<Mutex<super::interface::Presentation>>,
+    pub(super) controlled: std::sync::atomic::AtomicBool,
+    pub(super) released: tokio::sync::Notify,
     /// Shared with the task that listens to the page.
     heard: Arc<Mutex<Heard>>,
     /// The centers of the elements `browser_read` numbered last (from 1), in the page's pixels:
     /// behind the page's own lock, held for a whole read or act on it, so one page's slow load
     /// never holds another's.
-    elements: tokio::sync::Mutex<Vec<(f64, f64)>>,
+    pub(super) elements: tokio::sync::Mutex<Vec<(f64, f64)>>,
     listen: tokio::task::JoinHandle<()>,
+    /// Separately scheduled: a slow title query must not postpone viewer lease expiry.
+    watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Drop for Tab {
     fn drop(&mut self) {
         self.listen.abort();
+        if let Some(watch) = self.watch.get_mut().take() {
+            watch.abort();
+        }
     }
 }
 
@@ -67,16 +78,29 @@ impl Drop for Tab {
 #[derive(Default)]
 pub struct Tabs {
     /// Shared with the call working on a page, which holds it past the list's lock.
-    open: Mutex<Vec<Arc<Tab>>>,
+    pub(super) open: Mutex<Vec<Arc<Tab>>>,
     next: AtomicU32,
 }
 
 impl Tabs {
+    pub(super) fn prune(open: &mut Vec<Arc<Tab>>) {
+        open.retain(|tab| {
+            let alive = tab.connection.upgrade().is_some_and(|cdp| cdp.is_alive());
+            if !alive {
+                // An agent waiting for a vanished user's tab must wake and observe Gone.
+                tab.controlled.store(false, Ordering::Release);
+                tab.released.notify_waiters();
+                tab.presentation.lock().picture = super::interface::Picture::default();
+            }
+            alive
+        });
+    }
+
     /// Page `n`, when conversation `owner`'s agent opened it.
-    fn of(&self, owner: &str, n: u32) -> Option<Arc<Tab>> {
-        self.open
-            .lock()
-            .iter()
+    pub(super) fn of(&self, owner: &str, n: u32) -> Option<Arc<Tab>> {
+        let mut open = self.open.lock();
+        Self::prune(&mut open);
+        open.iter()
             .find(|t| t.n == n && t.owner == owner)
             .map(Arc::clone)
     }
@@ -103,7 +127,7 @@ impl Browser {
         went.unwrap_or_else(|e| Say::text(format!("The browser said: {e}")))
     }
 
-    async fn open_for(
+    pub(super) async fn open_for(
         &self,
         tabs: &Tabs,
         owner: &str,
@@ -118,7 +142,7 @@ impl Browser {
                 let Some(tab) = tabs.of(owner, n) else {
                     return Ok(no_page(n));
                 };
-                let mut elements = tab.elements.lock().await;
+                let mut elements = tab.agent_access().await;
                 self.navigate(&tab.page, url).await?;
                 elements.clear();
                 drop(elements);
@@ -130,7 +154,12 @@ impl Browser {
                 let page = self.open("about:blank").await?;
                 // Shared with the task that listens to it.
                 let heard = Arc::default();
-                let listen = match self.listen(&page, Arc::clone(&heard)).await {
+                // Shared with the CDP reader and snapshots across runtime and window threads.
+                let presentation = Arc::default();
+                let listen = match self
+                    .listen(&page, Arc::clone(&heard), Arc::clone(&presentation))
+                    .await
+                {
                     Ok(listen) => listen,
                     Err(e) => {
                         // Never left open with no one to close it.
@@ -139,6 +168,9 @@ impl Browser {
                     }
                 };
                 let _ = self.on(&page, "Network.enable", json!({})).await;
+                // One connection handle is shared with the expiry task; the tab itself keeps
+                // only its weak generation identity, so it cannot prolong a lost browser.
+                let connection = self.cdp().await?;
                 let n = tabs.next.fetch_add(1, Ordering::Relaxed) + 1;
                 // Shared: the list keeps it, this call works on it.
                 let tab = Arc::new(Tab {
@@ -146,19 +178,54 @@ impl Browser {
                     // Owned: the tab keeps its conversation's id.
                     owner: owner.to_string(),
                     page,
+                    connection: Arc::downgrade(&connection),
+                    presentation,
+                    controlled: std::sync::atomic::AtomicBool::new(false),
+                    released: tokio::sync::Notify::new(),
                     heard,
                     elements: tokio::sync::Mutex::default(),
                     listen,
+                    watch: Mutex::new(None),
                 });
+                *tab.watch.lock() = Some(super::viewers::watch(&tab, connection));
+                // Publish the tab while retaining its action lock until defaults and the
+                // first navigation are applied; another interface cannot race its first zoom.
+                let initializing = tab.elements.lock().await;
                 tabs.open.lock().push(Arc::clone(&tab));
+                // The compact preferences snapshot outlives the configuration lock during CDP.
+                let preferences = self.preferences.read().clone();
+                if let Some((width, height)) = preferences.viewport() {
+                    self.on(
+                        &tab.page,
+                        "Emulation.setDeviceMetricsOverride",
+                        json!({"width":width,"height":height,"deviceScaleFactor":1,"mobile":false}),
+                    )
+                    .await?;
+                }
+                self.set_tab_zoom(&tab, preferences.zoom()).await?;
+                // Preferences returns only the three supported appearance values.
+                if let Some(appearance) =
+                    super::interface::appearance_number(preferences.appearance())
+                {
+                    self.set_tab_appearance(&tab, appearance).await?;
+                }
                 self.navigate(&tab.page, url).await?;
+                drop(initializing);
                 tab
             }
         };
         let n = tab.n;
-        let _working = tab.elements.lock().await;
+        let _working = tab.agent_access().await;
         self.loaded(&tab.page).await;
         let title = self.eval(&tab.page, "document.title").await?;
+        {
+            let mut shown = tab.presentation.lock();
+            // Reuse metadata buffers; even a terminal without a viewer needs a title and URL.
+            shown.title.clear();
+            shown.title.push_str(title.as_str().unwrap_or(""));
+            shown.url.clear();
+            shown.url.push_str(url);
+        }
         let text = self.text(&tab.page).await?;
         // Allocated: the answer, once.
         Ok(Say::text(format!(
@@ -179,7 +246,7 @@ impl Browser {
         let Some(tab) = tabs.of(owner, n) else {
             return Ok(no_page(n));
         };
-        let mut elements = tab.elements.lock().await;
+        let mut elements = tab.agent_access().await;
         let said = match what {
             "text" => cut(&self.text(&tab.page).await?, TEXT_MOST),
             "elements" => {
@@ -200,10 +267,43 @@ impl Browser {
                     // Allocated: one line an element.
                     lines.push(format!("{} {kind} {label}", k + 1));
                 }
-                match lines.is_empty() {
+                let mut shown = match lines.is_empty() {
                     true => "No element to act on in sight.".into(),
                     false => lines.join("\n"),
+                };
+                if let Ok(tree) = self
+                    .on(&tab.page, "Accessibility.getFullAXTree", json!({}))
+                    .await
+                {
+                    shown.push_str("\n\nAccessibility tree:\n");
+                    for node in tree
+                        .get("nodes")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if node.get("ignored").and_then(Value::as_bool) == Some(true) {
+                            continue;
+                        }
+                        let role = node
+                            .pointer("/role/value")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let name = node
+                            .pointer("/name/value")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if !role.is_empty() {
+                            shown.push_str(role);
+                            if !name.is_empty() {
+                                shown.push(' ');
+                                shown.push_str(name);
+                            }
+                            shown.push('\n');
+                        }
+                    }
                 }
+                cut(&shown, TEXT_MOST)
             }
             "capture" => {
                 let png = self.capture(&tab.page).await?;
@@ -245,7 +345,7 @@ impl Browser {
         let Some(tab) = tabs.of(owner, n) else {
             return Ok(no_page(n));
         };
-        let mut elements = tab.elements.lock().await;
+        let mut elements = tab.agent_access().await;
         let action = input.get("action").and_then(Value::as_str).unwrap_or("");
         let text = input.get("text").and_then(Value::as_str).unwrap_or("");
         let element = input
@@ -311,6 +411,7 @@ impl Browser {
                 self.on(&tab.page, "Page.reload", json!({})).await?;
             }
             "close" => {
+                self.finish_recording(&tab).await?;
                 tabs.open.lock().retain(|t| !Arc::ptr_eq(t, &tab));
                 self.close(&tab.page).await?;
                 // Allocated: the answer, once.
@@ -329,7 +430,7 @@ impl Browser {
     }
 
     /// The value of `expression` in `page`.
-    async fn eval(&self, page: &Page, expression: &str) -> Result<Value, CdpError> {
+    pub(super) async fn eval(&self, page: &Page, expression: &str) -> Result<Value, CdpError> {
         let v = self
             .on(
                 page,
@@ -353,7 +454,19 @@ impl Browser {
     }
 
     /// `key` pressed and let go in `page` (a key's name: Enter, Escape, Tab, ArrowDown...).
-    async fn key(&self, page: &Page, key: &str) -> Result<(), CdpError> {
+    pub(super) async fn key(&self, page: &Page, key: &str) -> Result<(), CdpError> {
+        let mut modifiers = 0_u8;
+        let mut key = key;
+        while let Some((modifier, rest)) = key.split_once('+') {
+            modifiers |= match modifier {
+                "Alt" => 1,
+                "Ctrl" => 2,
+                "Meta" => 4,
+                "Shift" => 8,
+                _ => return Err(CdpError::Said("unknown key modifier".into())),
+            };
+            key = rest;
+        }
         let (code, text) = match key {
             "Enter" => (13, "\r"),
             "Tab" => (9, ""),
@@ -373,92 +486,13 @@ impl Browser {
             _ => return Err(CdpError::Said(format!("no key named {key}"))),
         };
         for kind in ["keyDown", "keyUp"] {
-            let mut event =
-                json!({ "type": kind, "key": key, "code": key, "windowsVirtualKeyCode": code });
+            let mut event = json!({ "type": kind, "key": key, "code": key, "windowsVirtualKeyCode": code, "modifiers":modifiers });
             if kind == "keyDown" && !text.is_empty() {
                 event["text"] = json!(text);
             }
             self.on(page, "Input.dispatchKeyEvent", event).await?;
         }
         Ok(())
-    }
-
-    /// A task that keeps what `page` says in its console and the requests it makes, as they
-    /// come.
-    async fn listen(
-        &self,
-        page: &Page,
-        heard: Arc<Mutex<Heard>>,
-    ) -> Result<tokio::task::JoinHandle<()>, CdpError> {
-        let mut events = self.cdp().await?.events();
-        // Owned: the task outlives the call.
-        let session = page.session.clone();
-        Ok(tokio::spawn(async move {
-            loop {
-                let e = match events.recv().await {
-                    Ok(e) => e,
-                    // Lagged: the oldest are skipped, the latest still come.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(_) => return,
-                };
-                if e.session.as_deref() != Some(session.as_str()) {
-                    continue;
-                }
-                if let Some(line) = said(&e.method, &e.params) {
-                    let mut h = heard.lock();
-                    match e.method.starts_with("Network.") {
-                        true => Heard::keep(&mut h.requests, line),
-                        false => Heard::keep(&mut h.console, line),
-                    }
-                }
-            }
-        }))
-    }
-}
-
-/// What an event of a page says, as a line of its console or of its requests (None: neither).
-fn said(method: &str, p: &Value) -> Option<String> {
-    fn s(v: Option<&Value>) -> &str {
-        v.and_then(Value::as_str).unwrap_or_default()
-    }
-    match method {
-        "Runtime.consoleAPICalled" => {
-            // Allocated: the line, once an event.
-            let args: Vec<String> = p
-                .get("args")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(|a| match a.get("value") {
-                    Some(Value::String(v)) => v.clone(),
-                    Some(v) => v.to_string(),
-                    None => s(a.get("description")).to_string(),
-                })
-                .collect();
-            Some(format!("{}: {}", s(p.get("type")), args.join(" ")))
-        }
-        "Runtime.exceptionThrown" => Some(format!(
-            "error: {}",
-            s(p.pointer("/exceptionDetails/exception/description"))
-                .lines()
-                .next()
-                .filter(|l| !l.is_empty())
-                .unwrap_or(s(p.pointer("/exceptionDetails/text")))
-        )),
-        "Network.requestWillBeSent" => Some(format!(
-            "{} {}",
-            s(p.pointer("/request/method")),
-            s(p.pointer("/request/url"))
-        )),
-        "Network.responseReceived" => Some(format!(
-            "{} {}",
-            p.pointer("/response/status")
-                .and_then(Value::as_i64)
-                .unwrap_or(0),
-            s(p.pointer("/response/url"))
-        )),
-        "Network.loadingFailed" => Some(format!("failed: {}", s(p.get("errorText")))),
-        _ => None,
     }
 }
 

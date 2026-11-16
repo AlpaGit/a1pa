@@ -71,6 +71,10 @@ Voir aussi, dans « Téléphone et relais » : 2026-11-08, « Relais du téléph
 
 Voir aussi, dans « Téléphone et relais » : 2026-11-08, « Téléphone, côté moteur (`crates/engine/src/phone`, `docs/MOBILE.md` §3,… »
 
+- 2026-11-16 : Les limites de sous-agents portent sur le travail simultané, le repos rend une place et chaque borne d'ancêtre tient. Un enfant peut resserrer son propre choix, jamais desserrer celui de sa famille. Dès qu'une borne est active, les nouvelles délégations passent par les sous-conversations d'a1pa : les plafonds natifs des CLI ne portent que sur leur session et ne garantissent pas une limite commune entre plusieurs processus. Le choix « Sous-agents par a1pa seulement » reste possible sans borne, éteint par défaut. Transition au prochain appel, sans couper un travail déjà lancé : un CLI ouvert termine avec ses outils d'avant, ses sous-agents observés occupant encore les places. Les réglages et les trois interfaces le disent. `stop_chat` garde son arrêt temporaire et prend un `end: true` explicite pour les conversations commencées depuis (`Meta::prompt` 14) : l'enfant et sa descendance finissent durablement, réveils retirés, objectifs en pause ; fils conservés et mots de l'utilisateur non reçus rendus au brouillon ; seuls ses nouveaux mots relancent. Les réglages par conversation et cet arrêt fusionnent avec la méta d'un autre processus. Un message d'agent qui reprend un enfant, un chantier, sa revue ou une tâche planifiée d'agent passent par la même admission. Une continuation automatique sans place conserve ses messages pour le prochain envoi de l'utilisateur et rapporte explicitement la limite à sa parente, sans tâche différée. Sa reprise persistante et son alarme sont retirées. Une occurrence planifiée refusée est signalée et avancée, jamais gardée pour une place future ; seule l'absence de sa parente attend sa restauration. Terminer et démarrer, y compris l'envoi utilisateur, partagent un verrou ; les reçus transitoires des mots rendus au brouillon sont marqués dans la même écriture pour empêcher un rejeu après redémarrage. Choix de l'utilisateur, sur les propositions du coordinateur ; courses fermées à la revue adversariale.
+
+- 2026-11-16 : Finition ACP v1 (point 35) : fermeture explicite des sessions actives d'un tour et d'une lecture seulement si l'agent annonce l'objet `sessionCapabilities.close`, avant de fermer son entrée ; une seconde au plus, Stop sans attente d'acquittement, réponse vide ou `-32002` acceptée. Aucune suppression de session, absente de v1. L'usage instable ne devient un partage entrée/cache/sortie que si son total en prouve une seule décomposition, sur le premier prompt d'une session neuve seulement (tour et session y coïncident) ; reprise et prompts suivants restent non mesurés, aucun compteur cumulatif deviné. Le modèle ajouté à la main est déjà demandé, et le repli accepté sur le modèle de l'agent après refus reste inchangé. Sources officielles et limites dans `CONNECTORS.md` §1.4.
+
 Voir aussi, dans « Composer, fil et messages » : 2026-11-09, « Autres réponses de l'utilisateur. Le mot de l'effort en grand dans le… »
 
 Voir aussi, dans « Composer, fil et messages » : 2026-11-09, « Dictée locale (point 24 de la liste de reprises, « fais comme l'outil… »
@@ -86,6 +90,15 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-09, « Les blocs de c
 - 2026-11-13 : Les tests de git lancent le même `git.exe` qu'a1pa (`alpaa_git::blocking_command()`, sans le lanceur de Git pour Windows) et font leurs dépôts de départ une fois par binaire, écrits en fichiers pour chaque test (`tempfile::Tree`, sorti des tests de la crate `git` vers `crates/testdir`) ; a1pa garde aussi, pour chaque dossier, le dépôt que git y a trouvé tant que la réponse tient (son dossier git toujours là, aucun `.git` venu entre le dossier et le haut), au lieu de le redemander à chaque action (une synchronisation en posait 27, un processus chacune). Demande du coordinateur : les tests de la synchronisation fixaient la durée de la suite.
 - 2026-11-13 : Le test du cache (`docs/MEMORY.md` §12.2) va plus vite sans rien perdre de ce qu'il vérifie, par le moteur d'abord (demande du coordinateur). Un relevé des piles par échantillonnage (hors du dépôt) montrait le fil du test occupé par le hachage SipHash de chaque préfixe dans le vol unique (14 % de son temps), le rendu des vues (16 %, une chaîne par ligne puis sa copie dans le bloc), le SHA-256 du faux fournisseur (15 %), et les petites écritures du `saver` sur le pool bloquant, qui retient l'horloge en pause : le test les attend. Construit : les clés du vol unique par un hachage multiplicatif mot à mot (`flight::chain` : elles ne quittent jamais le processus, et deux préfixes qui se rencontreraient sur une clé ne coûteraient qu'une attente bornée ou une entrée de cache non lue) ; `render` écrit chaque ligne dans son bloc (`text::flat_into`) ; `write_atomic` ne fait son dossier que s'il manque (demandé à chaque écriture, il coûtait un cinquième d'une petite écriture sous Windows) ; le côté d'un message vient de son enregistrement au `push`, et celui d'une moitié droite reste pour son parent, au lieu d'être relu sur le disque ; la taille d'un segment scellé, qui ne change plus, est demandée au système une fois ; le faux fournisseur reprend l'empreinte d'un bloc identique à la même place dans la requête précédente de sa voie (compactions, tours), et chaîne ses clés par une multiplication. Mesures du §12 identiques à l'octet (tours 1 503 requêtes, 98,23 % ; compactions 3 577, 96,24 % ; 103 requêtes retenues, 1,491 s au plus) ; `disk-report` identique (34 621 882 octets, CRC-32C 94138832). Mesuré seul, en alternance avec l'ancien binaire : de 4,50 à 3,26 s au mieux, de 4,58 à 3,68 s en médiane ; lectures du processus de 83 562 à 65 552, autres opérations de 115 100 à 81 150. Ce qui reste : les écritures du `saver` (trois métas, deux `waits.json` et un `usage.json` par tour, de 0,3 à 0,5 ms chacune sous Windows, la création du fichier à côté surtout) que le test attend par l'horloge en pause, et le code du moteur compilé sans optimisation.
 - 2026-11-13 : Les limites d'usage, leurs fenêtres, la bascule et les réveils d'un tour (la fin d'une limite, un nouvel essai après une panne) lisent une seule heure, `limits::now_ms` : celle du système dans a1pa ; dans un processus de test (`tested`), elle suit l'horloge en pause du runtime (celle de tokio, l'horloge simulée déjà en place) par l'écart entre ses instants et ceux du système, si bien qu'une réinitialisation arrive quand le temps du test l'atteint. Aucune horloge simulée de plus. Les réveils de l'agent, les rappels et les tâches planifiées gardent l'heure du système (`limits::sleep_until_system`) : leurs échéances se lisent sur elle, et une attente sur l'autre rendrait la main aussitôt dans un test en pause, sans fin. `a_limit_frees_the_model_at_its_reset` attend une heure simulée (encore limitée une seconde avant, libre après) en 0,02 s au lieu d'une demi-seconde réelle ; les deux tests de la file d'attente des réveils et celui de la file qui repart seule à la réinitialisation, sur l'horloge en pause, ne passent plus 1,6 s ni une seconde réelles, et disent que la limite est levée. Règle dans `docs/CONNECTORS.md` §4 (Horloge). Demande du coordinateur.
+
+- 2026-11-16 : L'import de cookies réutilise trois bibliothèques déjà présentes dans le workspace,
+  aux mêmes versions : `aes` 0.8 et `cbc` 0.1 (RustCrypto, MIT ou Apache-2.0) pour le format CBC
+  de Chromium sous Unix, `ring` 0.17 (ISC et licences compatibles de ses sources incluses) pour
+  son PBKDF2-SHA1 historique et son AES-GCM Windows. Pas de nouveau paquet dans l'arbre. Le
+  déchiffrement DPAPI emploie directement l'API Windows, sans PowerShell, élévation ni service.
+  Raison : ces primitives existantes évitent de réécrire l'authentification GCM et ses structures
+  natives, tout en gardant les formats identiques à ceux publiés par Chromium.
+- 2026-11-16 : Aucun test ne dépend du jour où il tourne (§9). Le terminal lit son heure et son jour par `Port::wall_clock` (l'horloge du système dans a1pa), que le faux port des tests fixe au moment de ses fixtures ; la liste de la fenêtre lit le jour de son propre moment (`layout.now`) ; les tests qui prenaient l'heure du système pour leurs données prennent un moment fixe. Le balayage refuse tout caractère de contrôle hors LF dans un fichier texte (§9) : une tabulation, un NUL ou un octet d'échappement s'écrivent en échappement, et une chaîne n'est jamais coupée par un vrai saut de ligne là où elle dit `\n`. Raison : quatre tests du terminal ont échoué le 16 novembre, leurs conversations du 7 passant dans les Rangées dès que l'horloge réelle dépassait de 7 jours celle des fixtures ; des scripts d'édition passés par un heredoc du shell avaient laissé des sauts de ligne à la place de `\n` dans treize chaînes, et dans le TypeScript de l'extension Pi une chaîne non fermée qui l'empêchait de se charger.
 
 ## Mémoire et Smart-Compact
 
@@ -143,6 +156,7 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
 - 2026-11-11 : L'index de recherche ne se réécrit plus en entier après chaque pause qui suit une écriture (2,5 Mo sur les données de l'utilisateur pour un seul message) : ses morceaux ne fusionnent que quand ils s'accumulent, pour écrire beaucoup moins (`docs/STORAGE.md` §3.8, disk-report avant et après). Tout est fusionné en un seul morceau seulement après un rattrapage, un import ou un index refait (2 048 pages indexées depuis le repos précédent), ou quand l'index a grossi d'un quart depuis sa dernière fusion entière, sinon la commande `merge` de FTS5 au compte positif ; une fusion coupée reprend au repos suivant. Mesuré : une journée de 400 messages en 40 rafales écrivait 247,6 Mo dans le journal de l'index, 15,9 Mo maintenant ; le rejeu du §12 de 266,0 à 47,2 Mo écrits ; les mêmes résultats aux mêmes requêtes (2,72 puis 2,71 ms) ; l'index en fin de journée 1,8 % plus gros (des morceaux pas encore fusionnés). Choix de l'utilisateur, sur la recommandation du coordinateur ; l'optimisation du disque est une priorité de premier rang.
 - 2026-11-12 : Une branche s'ouvre sous le verrou de son dossier où elle a été écrite, jamais lâché entre l'écriture et l'ouverture (`Store::into_lock`, `Store::open_holding`) : sous Linux, `File::try_lock` est un `flock`, et un processus enfant lancé entre-temps par un autre fil (git, un CLI) garde une copie du descripteur jusqu'à son `exec` ; le verrou relâché puis repris était refusé au processus lui-même (« another a1pa process has this conversation open »), et la branche ne s'ouvrait pas. Trouvé sous WSL, six binaires de tests côte à côte : plus aucun échec de ce genre sur 48 passes. Aucun octet de plus sur le disque.
 - 2026-11-14 : Le lot des petits fichiers (`saver` du moteur) ne réécrit jamais un fichier partagé (méta, réglages, usage) que le disque tient déjà tel que l'écriture le donnerait : la lecture qui fusionne avec ce qu'un autre processus y a écrit, déjà faite sous le verrou que les processus se passent, le dit ; ce qu'un autre processus y a mis est pris en RAM tout de même (`Merge::written`), et la base d'une fusion n'est plus copiée qu'au moment d'en faire une. Les réglages et l'usage n'ont plus de base à eux (`config_base`, `usage_base`, copiés à chaque écriture et lus seulement avant la première) : le `saver` les connaît tels que le disque les tient au démarrage (`share_files`, sous `hold`), puis tels qu'il les écrit ; et leur `written` ne relit rien quand rien n'est venu d'un autre processus. Durabilité inchangée : une écriture du lot n'allait déjà pas jusqu'au disque lui-même, et `sync` d'un reçu met sur disque ce que tient le fichier, écrit ou laissé. Mesuré sur le rejeu du §12.2 de `docs/MEMORY.md` : 386 des 387 écritures de `usage.json` ne partent plus (le faux fournisseur dit un usage nul) ; les métas (trois par tour) et `waits.json` changent à chaque écriture. Mesures du §12 et `disk-report` identiques. Règle dans `docs/STORAGE.md` §8 (Écritures). Demande du coordinateur.
+- 2026-11-16 : Ce qu'un autre processus a écrit dans un fichier partagé (réglages, usage, méta) n'est plus perdu, ni le fichier de l'utilisateur remplacé par des défauts (demande du coordinateur, sur ce que les revues du vingt-neuvième agent ont trouvé, d'avant son travail). Le `saver` connaît les réglages et l'usage par les octets mêmes que `Config::load_known` et `UsageBook::load_known` ont lus au démarrage, au lieu d'une seconde lecture plus tard (`share_files`) : un autre processus qui écrivait entre les deux voyait son changement écrasé, son usage perdu. Une lecture qui échoue autrement que par l'absence du fichier est refaite (trois lectures au plus, 20 ms entre deux, `saver::read_tried`), au démarrage comme avant une écriture. Au démarrage, le moteur part alors des défauts sans rien connaître du fichier : pour les réglages et l'usage, une écriture fusionnée de sa RAM part aussitôt (`share_files`), attend que le fichier se lise, et ce qu'il tient revient en RAM ; une méta qui ne se lit pas est listée neuve, jamais écrite tant qu'elle ne s'est pas lue (`Conversations::unread`), puis fusionnée depuis cette méta neuve, qui lui sert de base (avant, sa première écriture passait la méta neuve par-dessus le titre, la file, le brouillon). `merge_meta` fusionne aussi le profil, l'objectif, le relecteur et la conversation continuée, que la copie de ce processus gardait toujours ; les reçus `sending` restent ceux du processus qui tient la conversation (deux côtés qui les changent à la fois ramèneraient un message déjà journalisé), et sont ceux du disque pour une méta enfin lue qui n'en a pas. Un fichier partagé qui ne se lit pas n'est jamais réécrit à l'aveugle : l'écriture échoue, journalisée une fois puis en `debug`, et repart deux secondes après, jusqu'à ce qu'il se lise. Un disque qui se lit sans s'analyser (une erreur de syntaxe tapée à la main, une version plus récente) est copié de côté avant d'être réécrit s'il avait été lu, et n'est pas réécrit s'il ne l'a jamais été. Ce qui vient d'un autre processus, une fois pris en RAM (`Merge::written`, et `adopt` à la relecture d'une méta), est réécrit de là, les réglages fusionnés sous leur verrou (`take_config_from`), et `save_usage` et `set_config` mettent en file sous le verrou de leur RAM : une modification mise en file avant son arrivée l'écrivait par-dessus. Ce qui reste : un fichier partagé illisible pour toujours n'est plus jamais écrit (journalisé une fois dans `a1pa.log`), et chacun de ses essais fait attendre les autres écritures deux secondes ; un reçu de message refusé ainsi pourrait, sur un arrêt de la machine juste après, laisser journaliser ce message deux fois ; une méta non lue au démarrage n'est relue qu'à l'ouverture de sa conversation (ce qui s'y fait avant reste en RAM, perdu à la fermeture s'il ne se lit jamais) et remonte en tête de la liste une fois lue ; des réglages jamais lus qui ne s'analysent pas ne s'enregistrent plus de la session. Aucun octet de plus sur le disque, `disk-report` et mesures du §12 identiques. Tests : un changement d'ailleurs après la lecture du démarrage (réglages, usage), un usage non lu au démarrage, une méta non lue au démarrage, un fichier qui ne se lit pas, une modification en file avant l'arrivée d'un changement d'ailleurs (usage, méta). `config.rs` découpé (`config/file.rs`), `usage.rs` (`usage/file.rs`) et `saver.rs` (`saver/disk.rs`) aussi. Règle dans `docs/STORAGE.md` §8 (Écritures).
 
 Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-09, « Plusieurs conversations côte à côte, jusqu'à quatre (point 70 de la… »
 
@@ -159,6 +173,8 @@ Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-11, « Ce qu'un
 Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-11, « Les Analytics comptent les revues d'a1pa (point 23 de la liste tirée de… »
 
 ## Connecteurs, comptes et bascule
+
+- 2026-11-16 : Diagnostic d'usage demandé après l'audit d'une consommation disproportionnée : distinguer trafic cumulé et contexte par requête, montrer le volume de cache avec son taux et le dernier contexte même réduit. Attribuer les requêtes natives de Claude Code au modèle nommé et au compte d'origine, dédupliquer les blocs par identifiant, conserver les compteurs dans le fil compressé et signaler une sortie incomplètement mesurée. Les agrégats cumulatifs ne complètent le relevé qu'à la fin du processus, quand ils couvrent les observations ; le premier d'une session reprise sert de base, sans recompter son passé. Les limites de mesure restent explicites (`CONNECTORS.md` §6.14 et §6.21). Aucun plafond, budget ni consigne d'économie transmis à l'agent. Aucun changement du prompt système ni de la mémoire normative.
 
 - 2026-11-07 : Clés API en clair dans le fichier de config. Aucune sécurité de façade. Demande explicite de l'utilisateur : ce genre de mesure ne sert à rien et ajoute de la friction.
 - 2026-11-07 : Connecteurs v1 : compte ChatGPT, API OpenAI, compte Anthropic, API Anthropic. Rien n'est utilisé sans connecteur (pas de variables d'environnement). Plusieurs comptes, changement en un geste, usage visible, bascule automatique sur seuil en option. Les comptes passent par les CLI officiels. Demande explicite de l'utilisateur.
@@ -220,6 +236,8 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-12, « Autres répons
 
 
 ## Agents de code
+
+- 2026-11-16 : Les observations d'un Monitor vivant sont livrées au courrier avant d'interrompre le tour invisible de Claude Code, par provenance structurée et identifiant de passage, une fois par notification ; la sortie du processus vide son flux avant de fermer ses fils. Les skills communs demandent une délégation bornée avec livrable et preuve, une attente confiée au moteur et la lecture des résultats existants avant reprise. Le skill d'instructions suit l'optimiseur : aucun objectif de taille, aucune règle perdue, bilan du contexte réellement chargé, renvois obligatoires compris. Demande de l'utilisateur ; `CONNECTORS.md` §6.14, §6.15 et §6.21.
 
 - 2026-11-08 : Agents de code : dans une conversation liée à un dossier, Claude Code et Codex travaillent avec leurs propres outils (lecture, édition, shell) dans ce dossier (les autres dossiers en plus). Un mode par conversation, choisi depuis le composer : Supervisé (demande avant les commandes et les modifications), Modifications acceptées (demande avant le reste), Auto (le fournisseur approuve la routine), Accès complet (rien n'est demandé), **Accès complet par défaut**. Les demandes s'affichent dans la conversation, avec leurs actions au clavier. Codex passe par son app-server (JSON-RPC), pour que chaque mode marche aussi avec lui (`codex exec` ne sait pas demander). Sans dossier, la conversation reste un chat. Les outils d'une conversation restent fixes, et le dossier comme le mode vont après la vue, jamais dans le system prompt (`docs/MEMORY.md` §6 et §7). Demande explicite de l'utilisateur, pour développer a1pa depuis a1pa.
 - 2026-11-08 : Agents de code, précisions : en mode Auto, ce que Claude Code laisse encore remonter est approuvé tout seul ; si un réglage de l'utilisateur interdit l'accès complet, la conversation passe en Auto ; en Accès complet, la vérification de Claude Code avant une suppression dangereuse est approuvée d'office, sans question ni refus (aucune police). Codex garde ses instructions de permissions coupées : elles contiennent le dossier et le mode, qui vont après la vue (`docs/MEMORY.md`). Un essai réel avec les comptes de l'utilisateur (quelques tours minimes par CLI et par mode, dans un dossier jetable) valide les protocoles avant la phase 2. Choix de l'utilisateur.
@@ -289,6 +307,63 @@ Voir aussi, dans « Orchestration des agents » : 2026-11-11, « Réponses de l'
 
 Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, « Réponses de l'utilisateur, neuf points. Une carte d'approbation ne… »
 
+- 2026-11-16 : Python privé pour le mode Python seul. Recherche d'un interpréteur 3.10 ou plus sur la machine,
+  sinon installation de CPython 3.13.18+20261110 depuis les paquets portables officiels d'Astral, ceux qu'emploie uv,
+  sans installer uv. Les six archives x64/arm64 Windows, macOS et Linux glibc ont taille et SHA-256 épinglés ; leurs
+  licences restent dans l'installation, notamment la licence PSF de Python. Aucun PATH ni registre changé.
+  L'extracteur d'archives des agents est réutilisé, sans dépendance Rust nouvelle. Mesure Windows x64 : 22 367 730
+  octets téléchargés, 64 380 171 octets après le premier démarrage. Une extraction annulée garde son stage unique
+  jusqu'à sa fin ; les stages abandonnés sont retirés au prochain essai, ceux verrouillés restent. Choix de
+  l'utilisateur sur le Python privé, mise en oeuvre directe pour éviter un programme et un téléchargement de plus.
+
+- 2026-11-16 : Python seul est un mode d'exécution distinct des permissions, toujours en Accès complet.
+  La mémoire Smart-Compact reste inchangée et accessible par les fonctions Python zoom/date ; le noyau
+  est un état externe persistant tant que l'app tourne, jamais injecté automatiquement dans le contexte.
+  Un redémarrage, Stop ou une branche donne un noyau neuf, annoncé après la vue, sans sérialisation ni
+  rejeu des anciennes cellules. Le menu et la palette continuent dans une branche dès qu'un message
+  existe ; l'original reste intact. Un seul outil Python pour les API et Claude, avec les aides minimales
+  de mémoire, commandes en arrière-plan, images, MCP, questions, objectif et réveils, sans sous-agents
+  préimportés. Les comptes restent par leurs CLI officiels. Codex peut garder exec/wait comme transport,
+  écart accepté séparément par l'utilisateur ce jour ; ses actions passent par Python. Les dossiers
+  et l'obligation de lire toutes les instructions du projet vont après la vue, sans bloc tronqué avant
+  elle. Les revues restent un choix séparé. Choix explicites de l'utilisateur, contrat `docs/PYTHON.md`.
+
+- 2026-11-16 : Le navigateur partagé utilise le Chromium installé, sinon Chrome headless shell
+  157.0.8103.78, téléchargé directement depuis la publication officielle de Google. Les six archives
+  Windows, macOS et Linux ont taille et SHA-256 épinglés, mesurés sur les fichiers officiels ; Windows
+  ARM emploie le paquet x64. Aucun installateur système ni dépendance Rust supplémentaire. La garde
+  des stages d'extraction est partagée avec l'installation privée de Python. Mesure Windows x64 :
+  archive de 126 047 001 octets, installation de 295 720 942 octets, extraction et version en 2,697 s.
+  Une page CDP locale a été lue et capturée avec ce paquet, puis son processus arrêté. Mise en oeuvre
+  de la demande du point 53, qui autorise ce téléchargement au premier usage si la machine n'a rien.
+
+- 2026-11-16 : Les groupes distincts lancés par `subprocess.Popen` dans Python sont adoptés avant
+  que l'objet soit rendu à la cellule. Le shell ne peut donc pas être réapé avant l'enregistrement
+  de ses descendants. Sous Linux, le banc avec les modules Rust et le runtime Python exacts
+  confirme Stop après la fin du shell, sans toucher un groupe témoin. La continuation de mode
+  garde aussi le profil et transfère les réveils comme une branche habituelle. Corrections de
+  contre-revue, sans nouveau contexte, format de mémoire ni dépendance.
+
+- 2026-11-16 : Les outils de navigateur propres de Codex et les sous-agents natifs quand une limite
+  l'exige sont coupés par `--disable`. Le CLI traite ses `--enable` après les réglages `-c`, puis
+  ses `--disable` ; un réglage de compte ne doit pas réactiver une seconde surface de navigateur
+  ou contourner une limite. Vérifié avec le CLI installé, sans appel à un modèle ni compte.
+
+- 2026-11-16 : Le banc d'applications est livré avec ses compatibilités vérifiées, sans promesse
+  universelle. Choix explicite de l'utilisateur sur le prototype mesuré : bureau Win32 invisible
+  pour les fenêtres Win32, a1pa et Electron capturées par PrintWindow ; une voie GPU hors écran
+  seulement pour une application et un lancement effectivement testés. Le fixture Direct3D 11
+  se capture par WGC hors écran sur le bureau normal, pas sur le bureau séparé ; aucune application
+  utilisateur n'a encore besoin de cette voie vérifiée, donc aucun repli générique ne risque
+  d'y ouvrir ses boîtes. Les CLI locaux liés à des dossiers et le noyau Python héritent du banc,
+  les connexions restent normales, et un serveur HTTP déjà lancé reste là où il tourne.
+  `agent_apps_on_desktop` choisit le bureau habituel, absent au défaut. Six outils MCP fixes
+  sont réservés aux conversations commencées avec `Meta::prompt` 16 ; les outils des API, le
+  prompt système et les vues ne changent pas. Le lanceur à deux étapes garde les pipes et la
+  création de processus de Rust, y compris `.cmd` et `.bat`, et la garde de l'appel. Aucun nouvel
+  octet d'image sur disque : seul le choix du bureau est écrit quand l'utilisateur le change.
+  Règle dans AGENTS.md et contrat dans `INTERFACE.md` et `CONNECTORS.md` §6.24.
+
 ## Orchestration des agents
 
 - 2026-11-09 : Objectif d'une conversation (point 25 de la liste de reprises, `docs/MEMORY.md` §7.3) : posé par l'utilisateur (`/goal`, la palette, le menu « + », sa ligne au-dessus du composer ; journalisé comme ses mots, un geste comme la commande équivalente) ou par l'agent à sa demande (outil `goal`, servi par le serveur MCP local aux CLI dès le premier tour de chaque conversation, jamais soumis à approbation). Une seule boucle, dans le moteur, pour tous les connecteurs ; l'objectif propre des CLI est coupé. Chaque tour lit l'objectif dans l'état du tour, après la vue, dans un bloc court (360 octets plus l'objectif) : le bloc d'environ 880 octets prévu faisait passer les tours à 97,8 % lus depuis le cache avec un objectif de 500 octets, le court les garde à 98,0 % (98,2 % sans objectif), les compactions à 96,5 %. À la fin d'un tour, un relecteur neuf, sans outils, sur le chemin des compactions et un modèle du palier intermédiaire que déclare le catalogue (`middle` : Sonnet, Terra ; « Modèle du juge d'objectif » dans les réglages), rend atteint, pas encore, bloqué ou en pause ; « pas encore » journalise un rapport `work` « [Goal] Not met yet … » qui devient le message du tour suivant ; ses relectures lisent 87,9 % de leur préfixe depuis le cache (elles écrivent une fois ce que le tour a fait, sur un autre modèle et sans les outils des tours : c'est leur plancher, sous les 96 % que proposait l'étude, à trancher par l'utilisateur). Aucun plafond : Stop et une limite facultative de l'utilisateur (tours ou heures, jamais dite à l'agent) mettent en pause, un message de l'utilisateur reprend un objectif bloqué et passe avant toute relance. Méta `goal`, absente sans objectif ; protocole de l'hôte relevé (45). L'outil `goal` des conversations API reste coupé (`goal_tool_api`) : c'est une déviation de `docs/MEMORY.md` §7.1, à trancher par l'utilisateur sur ces mesures. Demande de l'utilisateur, avec ses décisions du 2026-11-08 (relecteur intermédiaire, geste journalisé comme la commande).
@@ -351,7 +426,17 @@ Voir aussi, dans « Un seul moteur, plusieurs interfaces » : 2026-11-12, « La 
 
 Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-12, « Réponses de l'utilisateur sur la liste à gauche, les scripts et la… »
 
+- 2026-11-16 : Le banc utilise un seul bureau Windows privé pour l'application. Les jobs des appels
+  filtrent les fenêtres par conversation, descendants et orphelins compris ; toutes les interfaces
+  sérialisent les interactions dans la même file. Une ressource HDESK par conversation conservait
+  inutilement son heap après chaque appel, sans borne sur une longue session. Le bureau unique
+  supprime cette croissance et la course entre préparation du lancement et nettoyage d'un bureau
+  vide. Un défaut d'attribution est affiché sans donner accès aux autres conversations. Correction
+  de la revue adversariale du banc ; aucune modification du journal ou du format de mémoire.
+
 ## Un seul moteur, plusieurs interfaces
+
+- 2026-11-16 : Le banc vivant garde son hôte, y compris après Quitter du terminal et dans l'hôte sans écran de la ligne de commande. Son bureau Win32 et les jobs des apps appartiennent au processus qui les a créés ; les transférer en quittant cet hôte fermerait les apps ou perdrait leur accès. Le terminal rend son écran et dit de revenir par `a1pa-tui` dans un autre terminal sur le même dossier de données, tout en gardant son `Front` et ses clients actifs. Une fenêtre native qui frappe reçoit `BenchHeld` et montre la raison de l'attente en français ou en anglais ; elle reprend l'hébergement seulement après un inventaire vide confirmé. Une erreur d'inventaire garde l'hôte. Les clients du terminal et le téléphone restent reliés et peuvent fermer les apps du banc. Limite explicite du transfert natif, choisie par l'utilisateur ; aucun changement de journal, de mémoire ou de fichier au repos.
 
 - 2026-11-08 : Fenêtre et terminal sur la même conversation en même temps, affichée et mise à jour en direct des deux côtés, avec la saisie possible des deux côtés sans verrou : **un seul moteur par dossier de données**, que la fenêtre héberge quand elle tourne (sinon le premier terminal) ; les autres interfaces s'y branchent par le canal local de l'instance (boucle locale, fichier de port dans le dossier de données) et reçoivent ses événements, envoient leurs commandes. Une fenêtre qui démarre reprend l'hébergement d'un terminal sans rien perdre ; si l'hôte part, un client reprend la main. Cela remplace le mode « à côté » de la décision précédente, et garde la règle d'un seul processus par conversation (`docs/MEMORY.md`). Détails (`crates/engine/src/host`) : chaque message est une valeur JSON (une ligne sur la boucle locale, la même sur WebSocket pour le téléphone) ; les événements du moteur passent tels quels, et une commande de plus coûte une ligne ; un client qui rejoint reçoit la liste, les connecteurs et ce qui s'écrit à ce moment ; une commande sans réponse est reposée au nouvel hôte sous le même nom, et ne s'exécute qu'une fois ; deux interfaces de versions différentes (version de l'app et version du protocole) ne se parlent pas, et le client le dit en une ligne, puis prend la place de l'hôte quand il part ; règle du brouillon en §3 « Plusieurs interfaces ». Revue du même jour : le fichier de port porte un jeton tiré au hasard par l'hôte, et un appel sans ce jeton ne reçoit aucune réponse (une interface qui peut lire le dossier de données entre toujours, sans rien faire) ; ce qu'aucun hôte n'a pris (une autre version tient le dossier, un relais en cours) est gardé sur disque dans `<data>/outbox`, montré en attente, et pris par le prochain hôte ; les messages qui attendent une réponse (limite d'usage, panne) passent au moteur suivant (`<data>/waits.json`) ; une fenêtre qui démarre frappe jusqu'à héberger ou faire venir l'autre devant, jamais deux moteurs sur un dossier ; une réponse (une page, une ouverture) ne va qu'à l'interface qui l'a demandée, la liste passe par différences, aucune clé d'API ne part vers un client, et un client qui ne suit plus est lâché puis rejoint. Demande de l'utilisateur.
 - 2026-11-09 : Un message n'est journalisé qu'une fois, même quand son hôte part entre l'appel et sa réponse (un plantage) : l'interface qui renvoie à l'hôte suivant un appel resté sans réponse dit quand elle l'avait envoyé la première fois (`again` dans la ligne de l'appel, protocole de l'hôte relevé), et l'hôte cherche alors ce message dans sa conversation (sa file, sa route vers le journal, le journal depuis ce moment) avant de l'envoyer (`chat::again`). Rien n'est gardé sur disque pour cela : les fichiers de la conversation le disent. Seul un appel renvoyé cherche : deux messages identiques écrits par l'utilisateur sont deux appels, sauf si l'hôte part entre les deux, le second renvoyé pendant que le premier attend encore (file, route vers le journal) ou vient d'être journalisé : il est alors pris pour le premier. Un appel renvoyé qui nomme un message en file par son id ne fait rien (chaque processus numérote les siens). Reste dit tel quel : une modification renvoyée peut créer sa branche deux fois, un compte ajouté ou une connexion ouverte deux fois, une question à côté posée deux fois (rien de perdu), et ce qu'un terminal fermé laisse dans son outbox ne porte pas ce moment. Écart 30 de l'audit des promesses.
@@ -439,6 +524,18 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-09, «
 
 Voir aussi, dans « Agents de code » : 2026-11-11, « Réponses de l'utilisateur, cinq points. Sous Windows, un programme qui… »
 
+- 2026-11-16 : Le menu Agent est distinct du menu des permissions, à la demande de l'utilisateur après essai
+  du build installé. Python seul, les limites des sous-agents et la revue adversariale pilotent les outils ou
+  l'orchestration ; les mêler à Accès complet et Supervisé rendait leur portée confuse. Les trois interfaces
+  gardent les mêmes actions et la palette, sans modifier le moteur, les permissions ou la mémoire.
+
+- 2026-11-16 : Après essai du build installé, l'utilisateur veut lire les outils et leurs actions au-delà
+  de leurs titres. La fenêtre ouvre leurs détails par défaut, avec une action texte pour replier chaque appel
+  et le résumé pour replier le groupe. Les zooms mémoire restent repliés par défaut. Les entrées et sorties
+  proviennent des pages déjà journalisées, référencées par ids, sans copie dans les résumés ni changement des
+  prompts ou de la mémoire ; seul leur rendu sélectionnable et copiable est gardé pour les pages chargées.
+  Raison : les détails transmis étaient conservés mais le fil ne donnait accès qu'à leur titre.
+
 ## Liste, palette, volets et pages
 
 - 2026-11-08 : La notice « Annuler » s'affiche dans la barre de titre, à la place du titre, sans ombre : elle ne couvre aucune commande, à aucune taille. Revue : flottante, elle cachait le sélecteur de modèle.
@@ -483,6 +580,66 @@ Voir aussi, dans « Agents de code » : 2026-11-11, « Réponses de l'utilisateu
 Voir aussi, dans « Orchestration des agents » : 2026-11-11, « Réponses de l'utilisateur, douze points d'un coup. « Toujours » écrit… »
 
 Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, « Réponses de l'utilisateur, neuf points. Une carte d'approbation ne… »
+
+- 2026-11-16 : Le panneau du navigateur partagé reçoit les dernières images CDP du même onglet que les outils de l'agent. Une image au plus est gardée par onglet, partagée par `Arc` entre moteur et fenêtre ; le téléphone ne reçoit le JPEG que s'il a changé. Des abonnements identifiés par interface rendent les commandes d'affichage idempotentes ; fermer le téléphone ne coupe pas la fenêtre. Le contrôle de l'utilisateur et les actions de l'agent passent par le même verrou d'onglet, avec réveil sans perte à la reprise. Le raccourci demandé Ctrl+Maj+J étant déjà celui de « Question à côté » depuis le 2026-11-08, le navigateur reçoit Ctrl+Alt+J (Cmd+Option+J sur macOS), conservant les habitudes et la personnalisation existantes.
+- 2026-11-16 : Un aperçu de serveur n'est proposé qu'après une adresse locale annoncée dans la sortie d'une commande et une connexion TCP réussie, ou la santé du service déclaré. `previewUrl` à la racine du fichier de scripts du projet ouvre son aperçu automatiquement ; `$A1PA_PORT` prend son port. Les propositions ne sont pas persistées. Une annotation ajoute au brouillon existant le PNG de la région et une pièce texte portant sa source, ses coordonnées et la remarque : le magasin de fichiers assure la déduplication et la durée de vie, sans galerie parallèle.
+- 2026-11-16 : La vidéo d'un onglet utilise l'encodeur MP4 de Chromium par CDP, à 30 ou 60 images par seconde, sans bibliothèque multimédia supplémentaire. Les clics et touches sont montrés seulement si l'utilisateur le choisit. La fin explicite, la fermeture de l'onglet et l'arrêt normal du moteur terminent le flux, lu par blocs de 64 Kio puis adopté dans le magasin des pièces jointes par renommage. L'annotation conserve le viewport pendant son édition et ajoute le défilement aux coordonnées de sa capture : le texte saisi ne change jamais la région retenue.
+
+- 2026-11-16 : Le navigateur garde son profil a1pa propre au défaut. L'import d'un profil installé
+  est explicite, hors du fil UI : découverte de métadonnées seulement, puis lecture SQLite en
+  transaction et copie des seuls cookies compatibles vers le navigateur partagé par CDP. Aucune
+  base déchiffrée ni liste de profils n'est écrite. Les cookies partitionnés, conteneurs Firefox
+  et autres attributs d'origine restent à la source plutôt que de fusionner leurs sessions.
+  Les valeurs chiffrées du schéma Chromium 24 vérifient le SHA-256 du domaine avant leur import.
+  Les valeurs App-Bound v20 ne sont pas transplantées ; leur compte et l'action de connexion
+  directe sont affichés. Formats vérifiés dans le source officiel Chromium (OSCrypt Linux,
+  macOS et Windows 130.0.6723.69, schéma SQLite actuel) et Mozilla (CookiePersistentStorage).
+  Les tests ne lisent que des profils synthétiques possédés par le test, jamais un compte.
+  Le profil choisi remplace les cookies qui ont la même identité dans a1pa, ce qui permet de
+  reprendre sa session ; les autres cookies restent. L'import n'ajoute pas de confirmation.
+
+- 2026-11-16 : Les images du screencast ne traversent aucun historique d'événements : le lecteur
+  CDP décode directement vers la seule image courante de la session, puis l'acquitte. Les événements
+  de texte restent partagés entre les tâches, sans recopier leurs paramètres par onglet. Un bail
+  d'affichage renouvelé toutes les deux secondes expire après quinze secondes sans interface ; le
+  dernier départ arrête l'aperçu et rend la main à l'agent. Une connexion CDP morte invalide ses
+  onglets et leurs images ; une nouvelle ouverture repart sur un navigateur neuf, sans rejouer une
+  frappe ou un clic dont l'effet serait incertain. Un import garde le processus jusqu'à son dernier
+  cookie, même si son dernier onglet ferme entre-temps. La fermeture normale demande Browser.close
+  et attend le processus avec une échéance avant le repli forcé : une mesure locale avec un cookie
+  synthétique a montré qu'un kill immédiat perdait le cookie, contrairement à la fermeture gracieuse.
+
+- 2026-11-16 : La fermeture normale prépare les brouillons, les vidéos et le profil navigateur
+  avant d'appeler la terminaison GPUI. La fenêtre se masque et un worker ferme l'hôte puis le moteur ;
+  le fil UI attend son message sans attente bloquante. Le hook final GPUI 0.2.2 n'accorde que 100 ms,
+  donc il ne porte plus cette sauvegarde synchrone. Un arrêt système qui passe directement par ce
+  hook démarre le même worker, attendu après le retour de la boucle sur Windows et Linux. La
+  terminaison native macOS qui ne rend pas cette boucle reste une limite de ce filet de secours,
+  sans prétention d'avoir vérifié cette plateforme. Les actions Quitter de l'app suivent la
+  préparation commune. Le banc local Rust sans compte conserve un cookie synthétique après
+  fermeture et réouverture, puis récupère après Browser.crash, en 3,33 s.
+
+- 2026-11-16 : Choix de l'utilisateur : « Garder a1pa discrètement actif tant que le banc contient
+  une fenêtre ». Cette exception s'applique aussi à Quitter : la fenêtre principale se masque mais
+  l'hôte et le moteur ne s'arrêtent pas, l'icône permet de revenir. Un inventaire léger du bureau
+  privé, hors UI, confirme la disparition de la dernière fenêtre avant la sauvegarde et la fin
+  demandées. Une panne de cet inventaire conserve l'app active. Réouvrir la fenêtre annule le
+  départ en attente pour ne pas interrompre la conversation reprise. Sans signe accepté ni
+  instance joignable, la fenêtre revient pour garder un accès visible ; un échec d'ouverture
+  se réessaie sans tuer le banc. Aucun champ nouveau dans le protocole n'est nécessaire : ce choix appartient au cycle de vie de la fenêtre hôte.
+
+- 2026-11-16 : Le zoom et l'apparence effectifs sont portés par chaque onglet du moteur, dans
+  ses snapshots locaux et distants, avec une mise à jour seulement après succès CDP. Les
+  actions relatives sont calculées sous le verrou d'onglet, pour que deux clics rapides ou
+  deux interfaces ne repartent pas d'un ancien pourcentage. Les valeurs locales de la fenêtre
+  et du téléphone sont retirées. Les dimensions fixes ne sont éditables que quand elles
+  s'appliquent, et le choix Fixe reprend leurs champs au lieu de les remettre à 1280 par 800.
+  Correction de la revue indépendante du navigateur partagé, sans nouvelle écriture disque.
+
+- 2026-11-16 : Le « + » global ouvre un choix Nouveau projet ou Nouvelle conversation, à la demande de
+  l'utilisateur après essai du build installé. Le projet demande un dossier avant de créer la conversation ;
+  annuler ne crée rien. Le choix conversation conserve les dossiers courants et Ctrl+N conserve sa création
+  directe. Le « + » des pièces jointes et celui d'un projet gardent leurs actions propres.
 
 ## Apparence et composants
 
@@ -595,6 +752,41 @@ Voir aussi, dans « Orchestration des agents » : 2026-11-12, « Scripts et serv
 - 2026-11-13 : Synchroniser sans geste, l'abandon sûr (point 52 de la liste de reprises, `alpaa_git::record`, `alpaa_git::take_back`, `docs/GIT.md` §8). Dès qu'une intégration de la synchronisation s'arrête, et à chaque arrêt suivant, son relevé est pris dans le même verrou (sa marque : `MERGE_HEAD` et son heure, ou un fichier écrit dans le dossier du rebase ; HEAD ; les entrées d'index qui diffèrent de HEAD ; l'empreinte des fichiers en conflit ; puis chaque écriture d'a1pa), gardé avec la note. L'abandon garde et réindexe tout chemin qui ne correspond plus au relevé, hors des écritures d'a1pa encore telles quelles, met de côté un fichier non suivi qui gênerait, et ne touche qu'une opération qui porte sa marque ; un conflit résolu à la main, un fichier illisible, HEAD qui a bougé, l'absence de relevé ou le refus de git laissent l'intégration en cours (« Intégration laissée en cours, pour ne rien perdre de ce qui a été écrit depuis. »), sans Annuler et sans nouvel essai tant que l'opération est là. Le crochet en cause est l'enfant `hook` de git sorti avec un autre code que 0 dans son journal trace2. La synchronisation s'arrête à toute étape (« Arrêter la synchronisation » au-dessus du bouton et dans la palette ; Échap seulement pendant sa résolution, Échap étant aussi le Stop du composer), entre deux étapes ou en coupant git pendant qu'il joint le distant, jamais au milieu d'une intégration. Raison : la quatrième revue a montré des pertes (ce qui est indexé pendant un conflit, une opération de l'utilisateur prise pour la sienne, un abandon refusé laissé sans mot), et un pre-push long ne s'arrêtait pas ; les choix de l'utilisateur du même jour.
 - 2026-11-14 : Synchroniser sans geste, chaque arrêt brutal (point 52 de la liste de reprises, `docs/GIT.md` §2 et §8, `docs/STORAGE.md`). Git va jusqu'au bout de ce qu'une fermeture ou un plantage laisserait à moitié (l'intégration, sa suite, l'abandon : ni tube ni arrêt à la chute, `alpaa_git::settled`), et a1pa attend à sa fermeture qu'une intégration soit relevée, quelques secondes au plus ; une fusion coupée avant son relevé est relevée de nouveau d'après ce que git a laissé (`merge-tree`), un rebase reste en cours. La liste de ce qu'un abandon garde dit ce qu'a1pa a laissé à chaque chemin et à chaque étape : rien n'est réécrit par-dessus ce que quelqu'un a écrit depuis, la version gardée va à côté (`nom.kept.ext`), dit. Le fetch et le push arrêtés sont terminés et attendus (sous Unix priés de finir), leurs verrous laissés retirés ; un push arrêté que le distant a peut-être reçu rend son Annuler prudent (il récupère d'abord). Le relevé garde l'entrée qu'a1pa pose en indexant : un chemin indexé ensuite par un autre fait abandonner l'intégration, son travail gardé, et la synchronisation attend un arbre propre. Les marques de conflit se lisent dans ce qui partirait, lignes ajoutées seulement ; `reference-transaction` compte dans tout état hors `committed` et `aborted` (dont git ignore le code) ; « Synchronisation arrêtée » n'est dit que par le panneau ; l'Annuler d'une publication défait aussi l'intégration qui l'a précédée. Raison : la seconde revue de l'abandon sûr et sa relecture (des pertes possibles à la fermeture, un travail d'agent commité dans la fusion, des verrous laissés), et la demande de l'utilisateur : git sans geste pousse seul, chaque arrêt brutal doit laisser un dépôt que la reprise sait finir ou rendre sans rien perdre.
 - 2026-11-16 : Synchroniser sans geste, la troisième revue (point 52, `docs/GIT.md` §8). Un rebase est abandonné par `reset --merge` vers son commit de départ, puis quitté, sa branche reprise, jamais par `rebase --abort` (un reset dur, qui écrit sur tout fichier) ; un abandon coupé après ce reset est fini au regard suivant. La liste de ce qu'un abandon garde dit d'avance ce que chaque étape écrira, et un chemin écrit pendant qu'il est gardé, ou un dossier fait d'un fichier, garde l'intégration telle quelle. Un git laissé seul (a1pa fermé, ou son temps dépassé) n'est jamais pris de vitesse : ses fichiers dans le dossier git disent qu'il travaille, et rien n'est abandonné ni réécrit sous lui. L'Annuler qui intègre de nouveau est noté comme une synchronisation. Le push porte la branche seule (quel que soit `push.default`), sauf sous des refspecs de push de l'utilisateur, qui décident seules ; le distant de push est récupéré avec celui que la branche suit ; le rebase de la synchronisation ne déplace jamais d'autre branche (`rebase.updateRefs` coupé) ; un verrou de référence vieux de plus de 10 minutes est retiré au début d'une synchronisation. Raison : la troisième revue et sa relecture (une perte possible pendant l'abandon d'un rebase, un push incertain vérifié au mauvais distant, des refspecs de revue trahies), et la même demande : chaque arrêt brutal laisse un dépôt que la reprise sait finir ou rendre sans rien perdre.
+
+- 2026-11-16 : Synchroniser sans geste, revue finale du point 52. Une copie de garde passe par un nom provisoire
+  publié seulement une fois entière ; un reçu avant le retour d'un fichier distingue son index encore à rendre
+  d'un fichier jamais gardé. Un checkout hors délai ne lance plus l'abandon sous le git vivant. Le push retrouve
+  sa pointe par les refspecs de fetch du distant, y compris hors de `refs/remotes`, pour garder son Annuler.
+  Raison : la revue a trouvé une copie tronquée réécrite après crash et un push sans Annuler sous fetch personnalisé.
+
+- 2026-11-16 : Intégrer une copie rejoint la synchronisation de son dépôt principal (fin du point 52).
+  Le point 45 étant disponible, sa fusion garde d'abord HEAD, se relève sous le verrou principal, et utilise
+  le résolveur, l'abandon prudent et les notes de reprise déjà en place. Le réglage de synchronisation coupé
+  garde la fusion explicitement demandée sans fetch ni push ; un tour du dépôt reporte les étapes distantes.
+  Le résultat garde son dossier principal en RAM pour les comparaisons, Annuler et Push ou Pull, dont les
+  événements reviennent aussi au panneau de la copie. Ce routage reste en mémoire ; la demande de reprise
+  explicite décrite ci-dessous ajoute seulement son coût transitoire à la note Git.
+  Raison : le point 52 demandait aussi cette intégration ; annuler ses conflits et ne regarder que la copie
+  laissaient ce chemin sans résolution ni synchronisation.
+
+- 2026-11-16 : Synchroniser sans geste, relecture des dernières corrections (point 52, quarante-huitième agent,
+  `docs/GIT.md` §8, `docs/STORAGE.md`). Un fichier gardé par l'abandon est déplacé dans le dossier git, sa place
+  vide, et git n'y remet la version de l'index que là où rien n'est venu : plus aucune écriture n'est écrasée
+  entre la garde et l'abandon ; copié seulement quand il ne se déplace pas. Une branche réécrite n'est jamais
+  intégrée quand elle va à celle qu'elle suit, même par un distant de push de l'utilisateur qui est celui-là ou des
+  refspecs qui y gardent son nom ; une première publication suit les refspecs de push du distant, et n'est pas une
+  publication quand le distant a déjà la branche. Un git qui dépasse son temps n'est jamais pris de vitesse (ni
+  étape relancée, ni relevé, ni synchronisation ou Annuler qui commence) et rien n'en est dit tant qu'il travaille,
+  dix minutes au plus : la synchronisation reprend une fois git fini ; un git ordinaire arrêté pour son temps est
+  dit, puis réessayé. Une étape refusée après le reset de
+  l'abandon d'un rebase le laisse en cours, dans les mots de git, au lieu de réessayer sans fin. La reprise ne
+  prend pour l'opération de l'utilisateur que la sienne, et dit toute autre erreur en gardant sa note ; un Annuler
+  n'écrit jamais par-dessus la note d'une synchronisation coupée. Ce qu'un abandon met à côté est dit aussi quand
+  il attend git (une ligne qui demande quelque chose passe avant). Raison : la relecture par un agent neuf (une branche réécrite intégrée puis poussée sur `main` sous
+  `remote.pushDefault = origin`, une reprise qui laissait une intégration à personne, un blocage sans fin sur un
+  refus de crochet) et la dernière fenêtre où l'abandon pouvait écraser un enregistrement.
+
+- 2026-11-16 : Revue du raccord Intégrer au dépôt principal. La note de reprise garde la demande explicite de copie et son HEAD demandé, publiés avec le nom de la sauvegarde avant mutation ; la fusion utilise ce hash, jamais la branche mobile. Une reprise rend d'abord l'opération interrompue par l'abandon prudent existant, puis rejoue seulement une copie dont HEAD correspond encore ; sinon elle explique qu'un nouvel Intégrer doit prendre son nouvel état. Un regard sur la copie réveille aussi cette reprise dans le principal. Le résultat et ses actions, dans la palette, au clavier et dans le panneau, ciblent le principal et tiennent compte de son travail en cours. Une intégration laissée en cours offre son panneau Git standard, par une navigation transitoire, avec retour à la copie au menu, sans changer les dossiers de travail de l'agent. Raison : la revue a trouvé une demande perdue après crash, des actions visant la copie, un résultat effacé par son regard et aucun accès au conflit principal. Le coût transitoire est mesuré dans `STORAGE.md` ; aucun changement au journal ni au format de mémoire.
 
 ## Plateformes et installation
 

@@ -229,6 +229,13 @@ pub(crate) fn merge_meta(base: Option<&Meta>, ours: &Meta, disk: &Meta) -> Merge
         &ours.auto_answers,
         &disk.auto_answers,
     );
+    m.subagents = pick(base.map(|b| &b.subagents), &ours.subagents, &disk.subagents);
+    m.python_only = pick(
+        base.map(|b| &b.python_only),
+        &ours.python_only,
+        &disk.python_only,
+    );
+    m.ended = pick(base.map(|b| &b.ended), &ours.ended, &disk.ended);
     m.to_project = pick(
         base.map(|b| &b.to_project),
         &ours.to_project,
@@ -246,6 +253,19 @@ pub(crate) fn merge_meta(base: Option<&Meta>, ours: &Meta, disk: &Meta) -> Merge
         &disk.unreleased,
     );
     m.ran = pick(base.map(|b| &b.ran), &ours.ran, &disk.ran);
+    // The agent's profile, the goal, the reviewer, the conversation this one carries on: each
+    // from the side that changed it since `base` (a meta known only as a fresh one at the start,
+    // `Conversations::load`, takes the disk's). The receipts of messages on their way stay this
+    // process's, the one that holds the conversation (`Conversations::adopt` for a meta read at
+    // last): two sides changing them at once would bring a logged message back.
+    m.profile = pick(base.map(|b| &b.profile), &ours.profile, &disk.profile);
+    m.goal = pick(base.map(|b| &b.goal), &ours.goal, &disk.goal);
+    m.reviewer = pick(base.map(|b| &b.reviewer), &ours.reviewer, &disk.reviewer);
+    m.carries_on = pick(
+        base.map(|b| &b.carries_on),
+        &ours.carries_on,
+        &disk.carries_on,
+    );
     m.draft = draft;
     m.queue = merge_queue(base.map_or(&empty, |b| &b.queue), &ours.queue, &disk.queue);
     Merged { meta: m, extra }
@@ -405,8 +425,9 @@ impl Merge for ConfigWrite {
             return;
         };
         if ours != written {
-            let now = inner.config.read().clone();
-            inner.take_config(merge_config(Some(&ours), &now, &written));
+            // Merged under the lock, and written again from there (`Merge::written`): a change
+            // made between a read and the take would be lost, in RAM and on disk.
+            inner.take_config_from(|now| merge_config(Some(&ours), now, &written));
         }
     }
 }
@@ -569,6 +590,8 @@ impl Merge for UsageWrite {
                 let mut usage = inner.usage.lock();
                 usage.by = merge_usage(Some(&ours), &usage.by, &written);
             }
+            // Written again from RAM, which holds what came in now (`Merge::written`).
+            inner.save_usage();
             inner.emit_connectors();
         }
     }
@@ -591,7 +614,8 @@ impl Inner {
             };
             let m = merge_meta(Some(&ours), &now, &written);
             let grew = m.meta.queue.len() > now.queue.len();
-            convs.set_quiet(m.meta);
+            // Written again from RAM, which holds what came in now (`Merge::written`).
+            convs.took_in(m.meta);
             (m.extra, grew)
         };
         self.took_meta(&id, extra, grew);
@@ -609,18 +633,29 @@ impl Inner {
         self.emit_conversations();
     }
 
-    /// The settings as they are now (merged, or another process's): connectors that changed
-    /// start afresh, and what waited on them goes.
-    pub(crate) fn take_config(self: &Arc<Self>, new: Config) {
-        let before = {
+    /// The settings as they are now (merged with another process's), made from the current ones
+    /// under the lock and queued to their file under it too (another process's change taken
+    /// in: bytes queued before it came in must not stay, `Merge::written`): connectors that
+    /// changed start afresh, and what waited on them goes.
+    pub(crate) fn take_config_from(self: &Arc<Self>, f: impl FnOnce(&Config) -> Config) {
+        let (before, new) = {
             let mut c = self.config.write();
+            let new = f(&c);
+            self.save_config(&new);
             if *c == new {
                 return;
             }
+            // Copied: the connectors before, to start afresh those that changed; the settings, one
+            // copy in RAM and one to compare after the lock.
             let before = c.connectors.clone();
             *c = new.clone();
-            before
+            (before, new)
         };
+        self.took_config(before, &new);
+    }
+
+    /// After the settings changed: connectors that changed start afresh.
+    fn took_config(self: &Arc<Self>, before: Vec<ConnectorConfig>, new: &Config) {
         if before == new.connectors {
             self.emit_connectors();
             return;

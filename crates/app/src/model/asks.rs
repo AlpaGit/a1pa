@@ -277,6 +277,9 @@ pub fn modes_apply(has_folders: bool, modes: &[Mode]) -> bool {
 impl Model {
     /// Whether conversation `id`'s mode has an effect (the mode picker shows only then).
     pub fn modes_apply(&self, id: &str) -> bool {
+        if self.python_only(id) {
+            return false;
+        }
         let Some(meta) = self.meta(id) else {
             return false;
         };

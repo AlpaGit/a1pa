@@ -118,8 +118,10 @@ pub async fn read_agent(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
     let new = json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {
         "cwd": cwd.to_string_lossy(), "mcpServers": [],
     }});
+    let mut out = BufReader::new(stdout).lines();
+    let mut closing = None;
+    let mut next_id = 3;
     let read = async {
-        let mut out = BufReader::new(stdout).lines();
         // The session is asked for only once `initialize` answered.
         send(&mut stdin, &init).await.map_err(said)?;
         let Some(result) = answer(&mut out, 1).await? else {
@@ -135,6 +137,10 @@ pub async fn read_agent(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
         let Some(session) = answer(&mut out, 2).await? else {
             return Err(ReadFailure::Silent);
         };
+        if caps.close {
+            // Owned: shutdown follows the read future, after its session answer is dropped.
+            closing = session["sessionId"].as_str().map(str::to_string);
+        }
         let models = Models::of(&session);
         let profiles = Profiles::of(&session);
         // Each model's efforts, which an agent offers with the model they go with: the current
@@ -151,6 +157,7 @@ pub async fn read_agent(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
                 _ if models.current.as_deref() == Some(c.id.as_str()) => Efforts::of(&session),
                 Some((option, sid)) if !late => {
                     let id = 3 + k as u64;
+                    next_id = id + 1;
                     let msg = json!({"jsonrpc": "2.0", "id": id,
                         "method": "session/set_config_option",
                         "params": {"sessionId": sid, "configId": option, "value": c.id}});
@@ -180,6 +187,7 @@ pub async fn read_agent(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
         if let (true, Some((option, sid)), Some(current)) = (moved, switch, &models.current) {
             // An id after the models' own.
             let id = 3 + list.len() as u64;
+            next_id = id + 1;
             let msg = json!({"jsonrpc": "2.0", "id": id, "method": "session/set_config_option",
                 "params": {"sessionId": sid, "configId": option, "value": current}});
             send(&mut stdin, &msg).await.map_err(said)?;
@@ -205,8 +213,23 @@ pub async fn read_agent(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
         })
     };
     let got = tokio::time::timeout(WAIT, read).await;
+    // Owned snapshot: close may end the agent before the look can stop its descendants.
+    let below = platform::below_now(&child).await;
+    if let Some(session) = closing {
+        // Owned JSON: one shutdown request; no prompt or model is called by this read.
+        let msg = json!({"jsonrpc": "2.0", "id": next_id, "method": "session/close",
+            "params": {"sessionId": session}});
+        let close = async {
+            if send(&mut stdin, &msg).await.is_ok() {
+                super::close::wait(&mut out, next_id).await;
+            }
+        };
+        // Includes the write: an agent not reading its input must not retain this look.
+        let _ = tokio::time::timeout(super::close::WAIT, close).await;
+    }
+    drop(stdin);
     // A look leaves nothing behind it (AGENTS.md §8): all it started ends with it.
-    platform::stop(&mut child).await;
+    platform::stop_with(&mut child, below).await;
     let errors = errors.take();
     match got {
         Ok(Ok(facts)) => Ok(facts),

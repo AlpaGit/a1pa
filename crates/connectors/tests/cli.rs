@@ -549,9 +549,7 @@ async fn claude_deaf() {
     std::fs::write(cfg.config_dir.join("deaf"), "").expect("its flag");
     let p = ClaudeCodeCli::new(cfg.clone());
     // Far more than a pipe holds: writing it all would wait on the CLI forever.
-    let view = "a view line
-"
-    .repeat(200_000);
+    let view = "a view line\n".repeat(200_000);
     let stopped = Stopped::default();
     let stopping = stopped.clone();
     let running = cfg.config_dir.join("running");

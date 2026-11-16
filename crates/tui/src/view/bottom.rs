@@ -145,17 +145,21 @@ impl Bottom {
         // A hard cutover on, said quietly (`alpaa_engine::cutover`).
         let cutover = alpaa_engine::cutover::reminder(app.cutover().cut)
             .map(|words| dock_line(words, theme::faint(), width));
-        for line in [
-            cutover,
-            lineage_line(app, width),
-            fresh_from,
-            fresh_next,
-            track_line(app, width),
-            app.room_members_line()
-                .map(|words| dock_line(&words, theme::faint(), width)),
-        ]
-        .into_iter()
-        .flatten()
+        for line in
+            [
+                cutover,
+                lineage_line(app, width),
+                fresh_from,
+                fresh_next,
+                track_line(app, width),
+                app.bench.windows.iter().any(|w| w.waiting).then(|| {
+                    dock_line(alpaa_engine::bench::said::waiting(), theme::faint(), width)
+                }),
+                app.room_members_line()
+                    .map(|words| dock_line(&words, theme::faint(), width)),
+            ]
+            .into_iter()
+            .flatten()
         {
             queue.push(on_surface(line, width, surface));
         }
@@ -360,7 +364,13 @@ fn track_line<P: Port>(app: &App<P>, width: usize) -> Option<Line<'static>> {
     let id = app.current.as_deref()?;
     // Allocated: the states, a few at most, once per drawing.
     let states: Vec<track::State> = app.track_of(id).into_iter().map(|(_, s)| s).collect();
-    let words = track::agents::line(track::line(&states), &app.agents_shown(id))?;
+    let limits = app
+        .subagent_limits
+        .as_ref()
+        .filter(|(target, _)| target == id)
+        .and_then(|(_, status)| alpaa_engine::subchats::limits::said::line(*status));
+    let words =
+        limits.or_else(|| track::agents::line(track::line(&states), &app.agents_shown(id)))?;
     Some(dock_line(&words, theme::text(), width))
 }
 

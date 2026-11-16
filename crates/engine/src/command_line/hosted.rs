@@ -199,10 +199,12 @@ pub fn main() -> i32 {
     let mut checked = false;
     loop {
         std::thread::sleep(LOOK);
+        let bench = !matches!(crate::bench::has_windows(), Ok(false));
         let keeps = match front.engine() {
             // Another front end runs the engine (a window took it over, or ran it already): it
             // is not needed.
-            None => break,
+            None if !bench => break,
+            None => true,
             Some(engine) => {
                 // What every host does once it holds the folder: the accounts' windows and
                 // their links, the keys' models, Git Bash, the scratch folders left behind.
@@ -215,7 +217,7 @@ pub fn main() -> i32 {
                     engine.keep_git_bash();
                     engine.tidy_scratch();
                 }
-                keeps(engine.background())
+                bench || keeps(engine.background())
             }
         };
         if keeps {

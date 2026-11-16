@@ -19,13 +19,16 @@ pub fn held(section: Section) -> &'static [&'static [Setting]] {
             ],
             &[Setting::HiddenModels],
         ],
-        Section::Appearance => &[&[
-            Setting::Theme,
-            Setting::Signature,
-            Setting::TextSize,
-            Setting::ThreadView,
-            Setting::Language,
-        ]],
+        Section::Appearance => &[
+            &[
+                Setting::Theme,
+                Setting::Signature,
+                Setting::TextSize,
+                Setting::ThreadView,
+                Setting::Language,
+            ],
+            &[Setting::Browser],
+        ],
         Section::Conversations => &[&[
             Setting::ListGrouping,
             Setting::PutAway,
@@ -38,11 +41,13 @@ pub fn held(section: Section) -> &'static [&'static [Setting]] {
             &[
                 Setting::DefaultMode,
                 Setting::AgentShell,
+                Setting::AgentApps,
                 Setting::Review,
                 Setting::AutoAnswers,
                 Setting::TidyCopies,
             ],
             &[Setting::ReadyAgents],
+            &[Setting::Subagents],
             &[Setting::OutsideAgents],
             &[Setting::McpServers],
         ],

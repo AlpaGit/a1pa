@@ -23,6 +23,7 @@ mod claude_run;
 mod claude_session;
 mod claude_stream;
 mod claude_subagents;
+mod claude_usage;
 pub(crate) mod codex;
 mod codex_app;
 mod codex_app_stream;

@@ -16,6 +16,74 @@ const HITS: usize = 30;
 const LISTING_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
 impl FrontPort {
+    pub(super) fn browser_profiles_asked(&self, owner: &str) {
+        // The host handle crosses threads; the small reply retains the requesting conversation.
+        let (front, tx, owner) = (Arc::clone(&self.front), self.tx.clone(), owner.to_owned());
+        self.asked("a1pa-browser-profiles", move || {
+            let profiles = front.browser_profiles();
+            let _ = tx.send(Msg::BrowserProfiles { owner, profiles });
+        });
+    }
+    pub(super) fn browser_import_asked(&self, owner: &str, profile: &str) {
+        // Both IDs and the reply channel outlive the keyboard callback on this worker.
+        let (front, tx, owner, profile) = (
+            Arc::clone(&self.front),
+            self.tx.clone(),
+            owner.to_owned(),
+            profile.to_owned(),
+        );
+        self.asked("a1pa-browser-import", move || {
+            // The response keeps the owner as well as the wire request.
+            let report = front.browser_import_profile(owner.clone(), profile);
+            let _ = tx.send(Msg::BrowserImported { owner, report });
+        });
+    }
+    pub(super) fn bench_asked(&self, owner: &str, command: alpaa_engine::bench::Command) {
+        // The worker owns its request id and shares the host/reply channel until the reply.
+        let (front, tx, owner) = (Arc::clone(&self.front), self.tx.clone(), owner.to_owned());
+        self.asked("a1pa-bench", move || {
+            // Wire request owns its identifier; matching the reply needs it as well.
+            let answer = front
+                .bench(owner.clone(), command)
+                .unwrap_or_else(|| Err(alpaa_engine::bench::said::offline().to_owned()));
+            let _ = tx.send(Msg::BenchState { owner, answer });
+        });
+    }
+    pub(super) fn python_asked(&self, id: &str, python_only: bool) {
+        // Shared across the worker thread; request and reply own the originating id.
+        let (front, tx, from) = (Arc::clone(&self.front), self.tx.clone(), id.to_owned());
+        self.asked("a1pa-python-branch", move || {
+            // The wire request owns its id; the reply keeps the origin to avoid stealing focus.
+            let made = front
+                .continue_with_python(from.clone(), python_only)
+                .flatten()
+                // The event queue owns the large metadata without enlarging every other message.
+                .map(Box::new);
+            let _ = tx.send(Msg::PythonContinued { from, made });
+        });
+    }
+    pub(super) fn browser_asked(&self, owner: &str) {
+        // Shared with the worker; the conversation identifier must outlive this call.
+        let (front, tx, owner) = (Arc::clone(&self.front), self.tx.clone(), owner.to_owned());
+        self.asked("a1pa-browser-state", move || {
+            // The request owns its identifier, the answer needs it for matching the dialog.
+            let tabs = front.browser_state(owner.clone(), None, 0);
+            let installing = front.browser_installing().flatten();
+            let _ = tx.send(Msg::BrowserState {
+                owner,
+                tabs,
+                installing,
+            });
+        });
+    }
+    pub(super) fn subagent_limits_asked(&self, n: u64, id: &str) {
+        // Shared host and reply channel, plus the owned target: the read outlives this call.
+        let (front, tx, id) = (Arc::clone(&self.front), self.tx.clone(), id.to_string());
+        self.asked("a1pa-subagent-limits", move || {
+            let status = front.subagent_status(id.clone());
+            let _ = tx.send(Msg::SubagentLimits { n, id, status });
+        });
+    }
     /// Runs `ask` on a thread of its own, named `name`: it waits for the host's answer off the
     /// screen's thread.
     fn asked(&self, name: &str, ask: impl FnOnce() + Send + 'static) {

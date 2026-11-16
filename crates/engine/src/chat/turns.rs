@@ -20,10 +20,70 @@ const RELOG: Duration = Duration::from_secs(5);
 /// Starts the turns if messages wait and none runs. A wake-up armed meanwhile is void: the
 /// turns ask now.
 pub(crate) fn kick(inner: &Arc<Inner>, chat: &Arc<Chat>) {
+    #[cfg(test)]
+    {
+        let gate = inner.subchats.kick_gate.lock().take();
+        if let Some((paused, resume)) = gate {
+            let _ = paused.send(());
+            resume.recv_timeout(Duration::from_secs(20)).unwrap();
+        }
+    }
+    // The durable end and the busy transition share this lock: no old wake can pass an end.
+    let launch = inner.subchats.launching.lock();
+    if inner.convs.lock().get(&chat.id).is_some_and(|m| m.ended) {
+        return;
+    }
     // A room starts no turn: the user's words logged there go to the members they name.
     if inner.is_room(&chat.id) {
+        drop(launch);
         crate::rooms::kicked(inner, chat);
         return;
+    }
+    {
+        let st = chat.st.lock();
+        if st.busy || st.wait.is_empty() || inner.leaving() || st.asking.is_some() {
+            return;
+        }
+    }
+    // A report or wake-up can restart an idle child after its former slot was reused. Admission
+    // and setting busy are one step, as a new child's admission and metadata creation are.
+    let parent = inner.convs.lock().get(&chat.id).and_then(|m| {
+        // Owned: admission takes the list's lock after this borrow is released.
+        m.launched_by.clone()
+    });
+    if let Some(parent) = parent {
+        let user = !chat.st.lock().outs.is_empty();
+        if !user && let Err(why) = inner.admit_subagent_except(&parent, Some(&chat.id)) {
+            let mut st = chat.st.lock();
+            if !st.busy {
+                // Reports remain whole for the user's next turn. No stale task is queued or
+                // retried silently after a slot frees; a new start still answers its refusal.
+                let wait = std::mem::take(&mut st.wait);
+                st.carry.extend(wait);
+                if let Some(wake) = st.wake.take() {
+                    wake.cancel();
+                }
+                st.limit_wait = false;
+                inner.waits.waiting(&chat.id, &[], &inner.saver);
+                tracing::trace!("automatic child continuation held: {why}");
+                drop(st);
+                // Owned: the track keeps a visible stop until the next admitted call.
+                inner.subchats.failing.lock().insert(chat.id.to_string());
+                // Owned: the report crosses the list's lock and reaches the parent by mail.
+                let title = inner.convs.lock().get(&chat.id).map(|m| m.title.clone());
+                if let Some(title) = title {
+                    let text = crate::subchats::prompt::failed(
+                        &title,
+                        &chat.id,
+                        crate::subchats::prompt::LIMIT_HELD,
+                    );
+                    drop(launch);
+                    inner.post_mail(&parent, text);
+                    inner.emit_conversations();
+                }
+            }
+            return;
+        }
     }
     let halt = {
         let mut st = chat.st.lock();
@@ -52,6 +112,7 @@ pub(crate) fn kick(inner: &Arc<Inner>, chat: &Arc<Chat>) {
         (halt, judged)
     };
     let (halt, judged) = halt;
+    drop(launch);
     if judged {
         crate::goal::edit(inner, &chat.id, |g| g.checking = false);
     }
@@ -210,6 +271,7 @@ fn wake_at(inner: &Arc<Inner>, chat: &Arc<Chat>, st: &mut ChatState, until: i64)
 /// approvals of a cut turn asked again. What waits and no model got goes back to the draft (the
 /// turn's own end does it if one runs).
 pub(crate) fn stop(inner: &Arc<Inner>, chat: &Arc<Chat>) {
+    inner.python.stop(&chat.id, &inner.rt);
     crate::resume::withdraw(inner, chat, false);
     // The goal pauses, never cleared; its reviewer stops.
     inner.goal_stopped(chat);

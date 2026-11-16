@@ -6,9 +6,12 @@
 //! screen, over what it covers.
 
 mod adds;
+mod agent_modes;
 mod agent_thread;
+mod bench;
 mod bottom;
 mod brand;
+mod browser;
 mod cards;
 mod decisions;
 mod dialogs;
@@ -43,6 +46,7 @@ mod skills;
 mod spread;
 mod status;
 mod steps;
+mod subagent_limits;
 mod switch;
 mod tasks;
 mod thread;

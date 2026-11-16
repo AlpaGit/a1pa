@@ -6,6 +6,90 @@ use alpaa_core::{Kind, Subagent};
 use crate::config::Paths;
 use crate::{Engine, EngineEvent, Options};
 
+/// A completion immediately followed by resumption and late output preserves request order,
+/// every counter and exactly one thread, both in the inspector and on disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_traffic_survives_late_completion_and_resumption() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, _rx) = Engine::start_on(
+        tokio::runtime::Handle::current(),
+        Options {
+            paths: Paths::in_dir(dir.path()),
+            factory: Arc::new(|_, _| None),
+            pricer: Arc::new(|_, _| 0),
+            features: Default::default(),
+        },
+    );
+    let id = engine.create().id;
+    let told = |s| engine.inner.cli_agent_told(&id, s);
+    told(Subagent::Started {
+        call: "child".into(),
+        what: "Find parser".into(),
+        kind: String::new(),
+        task: String::new(),
+        parent: None,
+        background: false,
+        cli: "Claude Code",
+    });
+    let usage = |input, output, request, completed| Subagent::Usage {
+        call: "child".into(),
+        model: "sonnet".into(),
+        usage: alpaa_core::Usage {
+            input,
+            output,
+            ..Default::default()
+        },
+        request,
+        completed,
+    };
+    told(usage(1000, 0, true, false));
+    told(Subagent::Ended {
+        call: "child".into(),
+        ok: true,
+    });
+    told(usage(0, 80, false, true));
+    told(Subagent::Resumed {
+        call: "child".into(),
+        task: "Continue".into(),
+        background: true,
+    });
+    told(usage(1200, 20, true, true));
+    told(Subagent::Ended {
+        call: "child".into(),
+        ok: true,
+    });
+    let file = dir
+        .path()
+        .join("data/conversations")
+        .join(&id)
+        .join("agents/child.zst");
+    let started = std::time::Instant::now();
+    loop {
+        if let Some((head, _)) = std::fs::read(&file)
+            .ok()
+            .and_then(|b| alpaa_memory::store::agents::decode(&b))
+            && let Some(model) = head.traffic.first()
+            && model.traffic.usage.output == 100
+        {
+            let t = model.traffic;
+            assert_eq!(
+                (t.requests, t.first, t.last, t.incomplete),
+                (2, 1000, 1200, 0)
+            );
+            assert_eq!(t.usage.input, 2200);
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "late counters were not persisted"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let rows = engine.cli_agents(&id).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].traffic[0].traffic.usage.output, 100);
+}
+
 /// A subagent's thread is told as it grows, held while it runs, then kept beside its
 /// conversation once it ends, read back whole; the conversation's journal never holds it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

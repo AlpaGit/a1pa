@@ -364,7 +364,8 @@ fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[How])
     let Some(&(first, _)) = ranges.first() else {
         return;
     };
-    let held = inner.subchats.held.lock().contains(&chat.id);
+    let ended = inner.convs.lock().get(&chat.id).is_some_and(|m| m.ended);
+    let held = ended || inner.subchats.held.lock().contains(&chat.id);
     // Read before the chat's lock, as a user's message is (`chat::send`): their texts and images
     // are read from the disk.
     let (running, mut reader, call) = {

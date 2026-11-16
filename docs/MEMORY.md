@@ -593,6 +593,42 @@ entière**, avec son journal, son arbre et sa vue, au lieu d'un journal à part 
 pas la vue de son parent (il ne la reçoit qu'en `context`, ses points clés, la vue des compactions). Rien ne change
 du modèle logique : chaque conversation reste celle de ce document.
 
+- **Limites choisies par l'utilisateur** (`subchats::limits`, 2026-11-16) : deux nombres, sans limite par défaut,
+  au total dans la famille (enfants et petits-enfants), et par agent pour ses propres enfants simultanés. Les
+  réglages globaux se remplacent par un choix dans la conversation ; toute borne de ses ancêtres reste applicable,
+  un choix d'enfant ne la desserre jamais. Un enfant au repos rend sa place ; un appel qui attend une panne ou un
+  accord, son objectif en relecture et son travail en arrière-plan la gardent. Chaque nouvelle admission est
+  vérifiée et réservée d'un seul geste ; au-delà, `start_chat` refuse immédiatement, en anglais, dit la borne et
+  les identifiants et titres au travail, propose d'attendre un rapport ou d'en arrêter un. Aucune tâche mise en
+  file. Cela vaut pour `message_chat` qui reprend un enfant au repos, les chantiers, leurs relecteurs et les tâches
+  planifiées d'un agent. Une reprise automatique qui n'a plus de place garde ses messages pour le prochain envoi
+  de l'utilisateur, sans file différée, et rapporte explicitement la limite à sa parente ; rien n'est perdu.
+  Son ancienne attente est retirée de `waits.json` et son alarme annulée : une place libérée ou une réouverture
+  ne la rejoue pas. Une occurrence planifiée refusée est signalée à sa parente et à l'utilisateur, consommée,
+  puis avancée à sa prochaine échéance ; elle n'attend jamais une place. L'absence de sa parente garde son
+  attente de restauration habituelle, distincte du refus de capacité.
+- **Une même admission** : tant qu'une borne est active, les outils natifs de délégation des CLI sont retirés au
+  prochain appel et toute nouvelle délégation passe par `start_chat`. Le choix « Sous-agents par a1pa seulement »
+  impose le même chemin même sans borne ; il est éteint par défaut et peut se remplacer dans une conversation.
+  Un appel CLI déjà ouvert finit avec ses outils d'avant : son travail natif observé occupe les places jusqu'à sa
+  fin. Aucun arrêt ni reprise ne coupe ce travail pour changer le réglage. Les modèles ne reçoivent aucun budget
+  ni état de la machine ; les bornes ne vont que dans leurs refus, jamais dans les descriptions fixes des outils.
+- **Terminer un enfant** : les conversations commencées depuis (`Meta::prompt` 14, `END_CHILD`) ont `end: true`
+  dans `stop_chat`. Cela termine l'enfant et ses descendants, arrête leurs tours, retire leurs réveils et met leurs
+  objectifs en pause, durablement. Aucun message d'agent, rapport, objectif ou redémarrage ne les relance. Leurs fils
+  restent lisibles, les mots de l'utilisateur qu'aucun modèle n'a reçus reviennent au brouillon. Seul un nouvel
+  envoi de l'utilisateur les reprend. Sans `end`, Stop garde son sens temporaire ; un agent ne termine que sa
+  descendance, pas une conversation quelconque. Une conversation antérieure garde sa définition octet pour octet.
+  Terminer et démarrer partagent une section critique. La file est retirée et rendue au brouillon dans la même
+  écriture de méta que l'arrêt et les reçus marqués des envois en cours de journalisation ; aucun retrait ne
+  précède l'écriture des mots dans le brouillon. Un envoi terminé ne repart ni à la fin de son attente de disque ni au
+  redémarrage, même si de nouveaux mots de l'utilisateur ont déjà rouvert le fil entretemps.
+  L'arrêt temporaire retire lui aussi la file et l'insère au brouillon dans une seule écriture de méta.
+  Mesure `cache_with_subagent_end` du §12 (3 000 messages, les versions 13 et 14 réelles, octets des définitions
+  comptés en tête du préfixe) : 237 octets fixes de plus, tours 98,3808 % avant et 98,3823 % après, coût du préfixe
+  multiplié par 1,001789 ; compactions 96,2390 % les deux fois, même coût. Aucun changement du prompt système,
+  de l'arbre, des vues ou de leur dent de scie.
+
 - **Outils** : `start_chat` (un titre, la tâche, et en option un agent par son nom, le connecteur, le modèle,
   l'effort, le mode, les dossiers, les points clés du parent ; rend l'identifiant tout de suite), `message_chat` (à
   n'importe quelle conversation par son identifiant), `list_chats`, `read_chat` (l'état, ce qu'a fait son dernier
@@ -1140,8 +1176,8 @@ n'est ouverte.
   commencées depuis le 2026-11-14 (`Meta::prompt` 13, `BROWSER_TOOLS`) ; une conversation commencée avant garde ses
   outils.
 - **Écart du §7.1** (validé par l'utilisateur le 2026-11-13, sur sa mesure) : trois outils de plus, 1 711 octets de
-  définition fixe, écrits dans le cache une fois par conversation. Mesuré au §12 (rejeu `cache_with_browser_tools`,
-  les outils comptés par leurs octets en tête du préfixe) : 98,37 % du préfixe des tours lu depuis le cache sans eux,
+  définition fixe, écrits dans le cache une fois par conversation. Mesuré au §12 (un rejeu à part, retiré une fois
+  la décision prise, les outils comptés par leurs octets en tête du préfixe) : 98,37 % du préfixe des tours lu depuis le cache sans eux,
   98,38 % avec, le coût du préfixe des tours multiplié par 1,013 ; les compactions n'ont pas d'outils (96,24 % avant
   comme après). Le test du §12.2 (les outils comptés dans la clé seulement) reste à 98,23 % et 96,24 %.
 

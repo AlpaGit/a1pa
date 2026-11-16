@@ -35,7 +35,7 @@ impl Inner {
         // Mended against its schema first: the local MCP server's calls come here as sent.
         let input = match SPECS
             // The schema with `agent`, read only where it is passed.
-            .get_or_init(|| prompt::specs(true))
+            .get_or_init(|| prompt::specs_with_end(true, true))
             .iter()
             .find(|s| s.name == name)
         {
@@ -112,6 +112,8 @@ impl Inner {
         // Its task, in its meta from its first write: a crash never leaves it made without it.
         let text = prompt::task(&parent.title, caller, task, context.as_deref());
         let child = {
+            let _launch = self.subchats.launching.lock();
+            self.admit_subagent(caller)?;
             let mut convs = self.convs.lock();
             // Owned: the meta keeps its title.
             let m = convs.create(Some(pick), None, title.to_string(), folders);
@@ -273,6 +275,20 @@ impl Inner {
         if id == caller {
             return Err(prompt::NOT_SELF.into());
         }
+        let _launch = self.subchats.launching.lock();
+        let (ended, parent, active) = {
+            let convs = self.convs.lock();
+            convs.get(id).map_or((false, None, false), |m| {
+                // Owned: an admission reads the list after this guard is released.
+                (m.ended, m.launched_by.clone(), self.subagent_active(m))
+            })
+        };
+        if ended {
+            return Err("That chat was ended by its parent. Only a new message from the user can restart it; start a new chat for new work.".into());
+        }
+        if !active && let Some(parent) = parent {
+            self.admit_subagent(&parent)?;
+        }
         // Copied: the titles outlive the list's lock.
         let (from_title, to) = {
             let convs = self.convs.lock();
@@ -325,6 +341,14 @@ impl Inner {
         let Some(id) = field(input, "id") else {
             return prompt::NEEDS_ID.into();
         };
+        if input.get("end").and_then(Value::as_bool) == Some(true)
+            && self.began(caller) >= crate::conversations::END_CHILD
+        {
+            return self.end_child(caller, id).map_or_else(
+                |why| why,
+                |()| "Ended. Only a new message from the user can restart this chat.".into(),
+            );
+        }
         match self.stop_other(caller, id) {
             Ok(said) => said.into(),
             Err(said) => said.into_owned(),

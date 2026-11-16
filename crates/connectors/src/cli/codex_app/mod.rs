@@ -123,7 +123,7 @@ pub(super) async fn turn(
     // A chat or a compaction has our tools only: the account's own MCP servers stay off. The
     // server of a1pa's conversations stays off in every call (`OUTSIDE`).
     let config = tokio::fs::read_to_string(codex.home().join("config.toml")).await;
-    let all = codex_args::their_servers(&config.unwrap_or_default());
+    let mut all = codex_args::their_servers(&config.unwrap_or_default());
     // A project's own settings may name it too (Codex reads them in the folder it works in).
     let project = match work {
         Some(w) => tokio::fs::read_to_string(w.cwd().join(".codex").join("config.toml"))
@@ -132,29 +132,64 @@ pub(super) async fn turn(
         None => None,
     };
     let named = |servers: &[String]| servers.iter().any(|name| name == crate::cli::OUTSIDE);
-    let outside = named(&all) || project.is_some_and(|c| named(&codex_args::their_servers(&c)));
+    let outside = named(&all)
+        || project
+            .as_ref()
+            .is_some_and(|c| named(&codex_args::their_servers(c)));
+    let python = ask.tools.as_ref().is_some_and(|t| t.python_only());
+    if python && let Some(project) = &project {
+        for server in codex_args::their_servers(project) {
+            if !all.contains(&server) {
+                all.push(server);
+            }
+        }
+    }
     // Copied: the servers its sub-agents' tidying turns off too, past the call's own list.
     let servers = all.clone();
-    let theirs = work.is_none().then_some(all);
-    let mut cmd = platform::command(&bin);
-    cmd.args(codex_args::app_args(
+    let theirs = (work.is_none() || python).then_some(all);
+    let mut harness = codex_args::app_args(
         native.is_none().then_some(prompt.as_path()),
         mcp.as_deref(),
         theirs.as_deref(),
         outside,
-    ))
-    // The user's own after ours (`app-server`'s options).
-    .args(&codex.config.args)
-    .env_clear()
-    .envs(codex.env())
-    // Git takes long paths in a working copy deep in the data folder.
-    .envs(crate::platform::deep_env(&cwd))
-    // a1pa's command line typed in its shell knows whose child it starts.
-    .envs(crate::platform::a1pa_env(work))
-    .current_dir(&cwd)
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    );
+    if python {
+        // Keep project instructions from the working folder while using the chat's tool set.
+        if let Some(at) = harness.iter().position(|s| s == "project_doc_max_bytes=0") {
+            harness.drain(at - 1..=at);
+        }
+    }
+    let mut cmd = match crate::bench::command(&bin, ask) {
+        Ok(command) => command,
+        Err(error) => {
+            return End::failed(
+                Stop::Down,
+                format!("Could not prepare the application bench: {error}"),
+            );
+        }
+    };
+    cmd.args(&harness)
+        // The user's own after ours (`app-server`'s options).
+        .args(&codex.config.args)
+        // Python's selected surface wins over the account's optional tool overrides.
+        .args(if python { &harness[1..] } else { &[] })
+        // Native and Python modes use the same tabs shown in a1pa, never a second browser.
+        .args(codex_args::browser_args())
+        // The user's family limit is enforced by a1pa's launch tool, across CLI processes. The
+        // flags follow the account's arguments so a native tool cannot evade that limit.
+        .args(codex_args::subagents_args(
+            ask.tools.as_ref().is_none_or(|t| t.native_subagents()),
+        ))
+        .env_clear()
+        .envs(codex.env())
+        // Git takes long paths in a working copy deep in the data folder.
+        .envs(crate::platform::deep_env(&cwd))
+        // a1pa's command line typed in its shell knows whose child it starts.
+        .envs(crate::platform::a1pa_env(work))
+        .current_dir(&cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {

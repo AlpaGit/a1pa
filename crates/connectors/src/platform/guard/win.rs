@@ -4,6 +4,10 @@
 use std::ffi::c_void;
 use std::io;
 
+#[path = "win/bench.rs"]
+mod bench;
+pub(crate) use bench::BenchProcesses;
+
 type Handle = *mut c_void;
 
 /// `JobObjectExtendedLimitInformation`.
@@ -434,7 +438,7 @@ impl Guard {
             Ok(call) => call,
             Err(e) => {
                 tracing::debug!("a process's own job could not be set up: {e}");
-                return Ok(());
+                return Err(e);
             }
         };
         // Those whose process and all it started ended go; one whose id is this one's ended
@@ -451,6 +455,20 @@ impl Guard {
     pub(super) fn take(&mut self, pid: u32) -> Option<Call> {
         let k = self.calls.iter().position(|c| c.pid == pid)?;
         Some(self.calls.swap_remove(k))
+    }
+
+    pub(super) fn prune_empty(&mut self) {
+        // An unread job remains owned; only a confirmed empty job releases its handles.
+        self.calls.retain(|call| !call.idle());
+    }
+
+    pub(in crate::platform) fn keep_survivors(&mut self, call: Call) {
+        self.prune_empty();
+        if !call.idle() {
+            // Move the original job owner back into its inventory. Reusing the call avoids
+            // duplicating handles or sharing mutable ownership merely to preserve attribution.
+            self.calls.push(call);
+        }
     }
 
     /// Each conversation's processes now, by the jobs of the calls that work for it: those

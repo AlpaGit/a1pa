@@ -61,9 +61,14 @@ pub(super) fn smart(
     // state, after the view, never in the system prompt (docs/MEMORY.md §6, §7). Whether it has
     // one is the connector's to say (docs/CONNECTORS.md §6.1), never its kind's.
     let offered = provider.modes(&pick.model);
-    let coding =
-        (!offered.is_empty()).then(|| crate::coding::Coding::of(inner, &chat.id, offered, plugin));
-    let work = coding.as_ref().and_then(|c| c.work.as_ref());
+    let coding = (!offered.is_empty())
+        .then(|| crate::coding::Coding::of(inner, &chat.id, pick, offered, plugin));
+    let python = inner.python_only(&chat.id);
+    // Python also gives API models local execution: their folders belong in the same turn state.
+    let python_work = python.then(|| inner.work_of(&chat.id)).flatten();
+    let work = python_work
+        .as_ref()
+        .or_else(|| coding.as_ref().and_then(|c| c.work.as_ref()));
     let mcp = if account {
         crate::mcp::url_for(inner, &chat.id)
     } else {
@@ -79,11 +84,26 @@ pub(super) fn smart(
     // block each turn while they stay the same. A coding agent of Claude Code or Codex that got
     // a1pa's plugin lists the offered ones itself; where no tool to load one reaches the model
     // (no tools, no local MCP server), the present ones only.
-    let loads = if account { mcp.is_some() } else { tools_here };
-    let reach = Reach::of(lister && work.is_some_and(|w| w.skills().is_some()), loads);
+    let loads = !python && if account { mcp.is_some() } else { tools_here };
+    let reach = Reach::of(
+        !python && lister && work.is_some_and(|w| w.skills().is_some()),
+        loads,
+    );
     // The turn's state (Smart-Compact on: it says the call is a turn), then the goal, if any,
     // after it: never in the system prompt (docs/MEMORY.md §6, §7).
     let mut state = crate::coding::state(work, true);
+    if inner.python_only(&chat.id) {
+        state.push_str("Python-only execution, full access. Your only execution tool is python(code). This chat has an external persistent Python kernel; it is fresh after restart or interruption, with no replay. Do not assume variables exist until you inspect them. The Smart-Compact view and zoom/date helpers remain your memory. Before acting in a project, use Python to read and follow its instruction files (AGENTS.md, CLAUDE.md and the instructions they reference), including applicable ancestor and subdirectory instructions.\n\n");
+        state.push_str(inner.python_state(&chat.id));
+        if inner
+            .config
+            .read()
+            .connector(&pick.connector)
+            .is_some_and(|c| c.kind == crate::config::ConnectorKind::ChatgptAccount)
+        {
+            state.push_str("Codex may expose exec and wait as transport tools. Use them only to reach the Python tool; perform all file, shell and other work through this chat's Python kernel.\n\n");
+        }
+    }
     if let Some(goal) = inner.goal_block(&chat.id, mcp.is_some() || goal_tool) {
         state.push_str(&goal);
     }
@@ -179,7 +199,9 @@ pub(super) fn smart(
     spread.add(Part::Skills, skills.as_ref().map_or(0, |w| w.text.len()));
     spread.add(
         Part::Tools,
-        if served {
+        if inner.python_only(&chat.id) {
+            crate::context::tool_bytes(&crate::python::specs())
+        } else if served {
             crate::context::tool_bytes(&crate::mcp::listed(
                 true,
                 inner.timed_tools(&chat.id),
@@ -187,6 +209,7 @@ pub(super) fn smart(
                 inner.scoped_tools(&chat.id),
                 inner.agent_param(&chat.id),
                 inner.browser_tools_offered(&chat.id),
+                inner.began(&chat.id),
             ))
         } else {
             tool_bytes

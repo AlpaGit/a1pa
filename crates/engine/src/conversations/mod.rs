@@ -2,7 +2,7 @@
 //! pick, branch parent, trash, draft), read at start so the sidebar never opens a memory. Changes
 //! apply in RAM at once; their files are written off the caller's thread.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -99,6 +99,7 @@ pub fn fresh(
         settled: false,
         back: None,
         mode: None,
+        python_only: false,
         smart: Default::default(),
         review: None,
         web: None,
@@ -119,6 +120,8 @@ pub fn fresh(
         prompt: PROMPT,
         questions: Vec::new(),
         auto_answers: None,
+        subagents: None,
+        ended: false,
         room: None,
         carries_on: None,
         plan: None,
@@ -132,6 +135,9 @@ pub struct Conversations {
     /// Each meta as this process last knew it on disk: what another process changed since is
     /// merged in, never overwritten (`sync`).
     base: HashMap<String, Meta>,
+    /// Metas there at the start that did not read: never written until one reads (`adopt`),
+    /// nothing of them being in RAM; their changes here meanwhile are merged in then.
+    unread: HashSet<String>,
     /// How a meta is written, merged with the disk's (none: written as it is, in unit tests).
     writer: Option<Arc<dyn Merge>>,
 }
@@ -140,12 +146,15 @@ impl Conversations {
     pub(crate) fn load(root: &Path, saver: Arc<Saver>) -> Conversations {
         let mut metas = BTreeMap::new();
         let mut base = HashMap::new();
+        let mut unread = HashSet::new();
         if let Ok(entries) = fs::read_dir(root) {
             for e in entries.flatten() {
                 let path = e.path().join("meta.json");
-                match fs::read(&path)
+                let read = crate::saver::read_tried(&path);
+                match read
+                    .as_ref()
                     .ok()
-                    .and_then(|b| serde_json::from_slice::<Meta>(&b).ok())
+                    .and_then(|b| serde_json::from_slice::<Meta>(b).ok())
                 {
                     Some(m) => {
                         base.insert(m.id.clone(), m.clone());
@@ -155,6 +164,18 @@ impl Conversations {
                         // A memory without its meta (a crash at creation): listed again.
                         let id = e.file_name().to_string_lossy().to_string();
                         let m = fresh(id.clone(), None, None, String::new(), Vec::new());
+                        // A meta there that did not read (or not as this version reads it): this
+                        // fresh one is all this process knows of it, so its first write or reading
+                        // keeps the disk's fields but those changed here since, never the fresh
+                        // ones over the user's (`merge_meta`); none goes while it can't be read.
+                        if !read.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                            tracing::warn!(
+                                "{}: not read; listed afresh until it reads",
+                                path.display()
+                            );
+                            base.insert(id.clone(), m.clone());
+                            unread.insert(id.clone());
+                        }
                         metas.insert(id, m);
                     }
                     None => {}
@@ -166,6 +187,7 @@ impl Conversations {
             metas,
             saver,
             base,
+            unread,
             writer: None,
         }
     }
@@ -180,8 +202,12 @@ impl Conversations {
         self.base.insert(m.id.clone(), m);
     }
 
-    /// `m` in RAM, not written (it holds nothing the disk lacks, or its write is under way).
-    pub(crate) fn set_quiet(&mut self, m: Meta) {
+    /// `m` in RAM, what another process wrote now in it, and written again from there
+    /// (`Merge::written`): bytes queued before it came in are replaced, and when it is what the
+    /// disk holds, the saver writes nothing.
+    pub(crate) fn took_in(&mut self, m: Meta) {
+        self.write(&m);
+        // Owned: the map keys each meta by its id.
         self.metas.insert(m.id.clone(), m);
     }
 
@@ -190,6 +216,8 @@ impl Conversations {
     /// if it holds something the disk lacks. None: nothing new on disk.
     pub(crate) fn adopt(&mut self, disk: Meta) -> Option<Merged> {
         let id = disk.id.clone();
+        // Read at last: written from now on, merged from the fresh meta it was known as.
+        let first = self.unread.remove(&id);
         if self.base.get(&id).is_some_and(|b| same_meta(b, &disk)) {
             return None;
         }
@@ -201,12 +229,18 @@ impl Conversations {
                 extra: String::new(),
             });
         };
-        let merged = merge_meta(self.base.get(&id), &ours, &disk);
+        let mut merged = merge_meta(self.base.get(&id), &ours, &disk);
+        // A meta read at last: its receipts (a launch that stopped with messages on their way)
+        // are the disk's, unless this process has its own since (`merge_meta` keeps ours).
+        if first && ours.sending.is_empty() {
+            // Cloned: the merged meta owns its receipts; the disk's stays the base.
+            merged.meta.sending = disk.sending.clone();
+        }
         self.base.insert(id.clone(), disk.clone());
         self.metas.insert(id, merged.meta.clone());
-        if !same_meta(&merged.meta, &disk) {
-            self.write(&merged.meta);
-        }
+        // Written even when it is the disk's (the saver then writes nothing): bytes queued from
+        // the RAM before the disk came in would write it over (`Merge::written`).
+        self.write(&merged.meta);
         Some(merged)
     }
 
@@ -290,6 +324,10 @@ impl Conversations {
     }
 
     fn write(&self, m: &Meta) {
+        if self.unread.contains(&m.id) {
+            tracing::debug!("{}: its meta not read yet, kept in RAM", m.id);
+            return;
+        }
         let bytes = match serde_json::to_vec(m) {
             Ok(bytes) => bytes,
             Err(e) => {

@@ -14,6 +14,7 @@
 //! line in every interface (`said`), and Undo takes it back (`alpaa_git::unsync`).
 
 mod ends;
+mod integrate;
 mod note;
 mod resume;
 mod run;
@@ -53,6 +54,10 @@ pub enum Syncing {
 /// How a sync ended. Shared (`Syncing::Done`), never copied.
 #[derive(Debug, PartialEq)]
 pub struct SyncEnd {
+    /// The repository this outcome's actions and resolved-file comparisons belong to, when
+    /// it differs from the panel's folder (a copy integrated into its main repository).
+    /// Only kept in memory with the outcome, never in a recovery note or on the host wire.
+    pub folder: Option<PathBuf>,
     /// What every interface says of it.
     pub said: SyncSaid,
     /// The files a model resolved, and the model that resolved the most.
@@ -89,6 +94,7 @@ impl SyncEnd {
     /// A sync taken back by the user (its Undo went through).
     pub(crate) fn undone() -> SyncEnd {
         SyncEnd {
+            folder: None,
             said: SyncSaid::Undone,
             resolved: Vec::new(),
             pick: None,
@@ -115,6 +121,9 @@ pub(crate) struct State {
     /// it.
     wanted: bool,
     running: bool,
+    /// Shared with a requested copy integration waiting for the current sync to end. A permit
+    /// survives the gap before it starts waiting; each ending run wakes the next request.
+    idle: Arc<tokio::sync::Notify>,
     /// The conversation whose commit it follows: a hook that says no goes back to its agent.
     pub(crate) by: Option<String>,
     /// Each conversation at work in the repository, and the commit HEAD was on when its turn
@@ -141,10 +150,10 @@ const HOOK_SENDS: u8 = 3;
 
 /// One of the sync's tasks at work, counted from before it is spawned until it ends
 /// (`GitLocks::sync_tasks`); it holds the engine the task works with.
-struct Task(Arc<Inner>);
+pub(crate) struct Task(Arc<Inner>);
 
 impl Task {
-    fn start(inner: &Arc<Inner>) -> Task {
+    pub(crate) fn start(inner: &Arc<Inner>) -> Task {
         inner.git.sync_tasks.fetch_add(1, Ordering::AcqRel);
         // Shared: the task's engine, moved into it.
         Task(Arc::clone(inner))
@@ -185,6 +194,11 @@ impl Inner {
         let (folder, root) = (folder.to_path_buf(), root.to_path_buf());
         self.rt.spawn(async move {
             let inner = &task.0;
+            // The interrupted copy receives its recovery's panel result and composer line in
+            // every interface. Only its path is moved out of the note; no UI routing is stored.
+            let panel = note::read_note(&inner.sync_note(&root))
+                .and_then(|note| note.copy)
+                .map(|request| request.copy.path);
             let end = run::run(inner, &folder, &root, by.as_deref()).await;
             // Where the repository is now (its counts, its changes), with how the sync ended:
             // not at the next look only.
@@ -194,7 +208,10 @@ impl Inner {
                 folder: folder.clone(),
                 update: crate::git::GitUpdate::Probe(probe),
             });
-            inner.synced(&folder, &root, end);
+            let end = inner.synced(&folder, &root, end);
+            if let Some(panel) = panel {
+                inner.tell_synced(&panel, &end);
+            }
         });
     }
 
@@ -342,7 +359,7 @@ impl Inner {
     /// A sync of the repository at `root` ended: what it came to is told (the panel, the line in
     /// every interface), and its state settled: tried again later when the network stopped it,
     /// at once when a commit came meanwhile.
-    fn synced(self: &Arc<Self>, folder: &Path, root: &Path, end: SyncEnd) {
+    fn synced(self: &Arc<Self>, folder: &Path, root: &Path, end: SyncEnd) -> Arc<SyncEnd> {
         // Shared: the panel's event and the interfaces' line hold the same end.
         let end = Arc::new(end);
         let again = {
@@ -350,6 +367,7 @@ impl Inner {
             // Owned: the map keys the repository.
             let st = syncs.entry(root.to_path_buf()).or_default();
             st.running = false;
+            st.idle.notify_one();
             st.parked = end.parked;
             if let Some(left) = &end.left {
                 // Cloned: the state keeps where HEAD was left, the outcome its own.
@@ -377,6 +395,7 @@ impl Inner {
         if again {
             self.start_sync(folder, root);
         }
+        end
     }
 
     /// Tells the panel how the sync ended, and every interface the line, under the composer of

@@ -88,6 +88,8 @@ impl<P: Port> App<P> {
         match &self.overlay {
             Some(Overlay::Presets(d)) => d.edit.is_some(),
             Some(Overlay::Ready(d)) => matches!(d.open, Some(Open::Note(_))),
+            Some(Overlay::SubagentLimits(d)) => d.field.is_some(),
+            Some(Overlay::Bench(d)) => d.field.is_some(),
             _ => false,
         }
     }

@@ -413,6 +413,7 @@ fn a_front_end_that_joins_sees_the_subagents_that_run() {
             ok: ended.is_some(),
             background: true,
             cli: "Codex".into(),
+            traffic: Vec::new(),
         },
     };
     mirror.see(&agent("a1", None));

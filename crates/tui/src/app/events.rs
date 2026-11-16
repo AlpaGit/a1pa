@@ -17,10 +17,20 @@ use crate::texts;
 impl<P: Port> App<P> {
     pub fn handle(&mut self, msg: Msg) {
         match msg {
+            Msg::BrowserProfiles { owner, profiles } => self.browser_profiles_came(owner, profiles),
+            Msg::BrowserImported { owner, report } => self.browser_import_came(owner, report),
+            Msg::PythonContinued { from, made } => self.python_continued(from, made),
+            Msg::BenchState { owner, answer } => self.bench_came(owner, answer),
+            Msg::BrowserState {
+                owner,
+                tabs,
+                installing,
+            } => self.browser_came(owner, tabs, installing),
             Msg::Term(ev) => self.input(ev),
             Msg::Engine(ev) => self.apply(*ev),
             Msg::Link(state) => self.linked(state),
             Msg::Found { query, found } => self.found(&query, found),
+            Msg::SubagentLimits { n, id, status } => self.subagent_limits_came(n, id, status),
             Msg::InputGone => self.quit = true,
             Msg::Colors(colors) => self.setup.colors = Some(colors),
             Msg::SystemDark(dark) => self.setup.system_dark = dark,
@@ -118,6 +128,7 @@ impl<P: Port> App<P> {
     fn take(&mut self, ev: EngineEvent) {
         match ev {
             EngineEvent::Conversations(list) => {
+                self.subagent_limits = None;
                 // A question that waits now, a goal met or blocked: may call the user back.
                 self.listed_moments(&list);
                 // The row the keys move stays on its conversation when the list moves.
@@ -195,9 +206,7 @@ impl<P: Port> App<P> {
                 let ended = t.running() && idle;
                 let failed = t.failure.is_some();
                 // How long it ran, from when the engine began it (none known: not long).
-                let ran_ms = t
-                    .began
-                    .map_or(0, |b| chrono::Utc::now().timestamp_millis() - b.at);
+                let ran_ms = t.began.map_or(0, |b| self.now_ms - b.at);
                 t.turn = Some(state);
                 t.mark_live();
                 if ended {
@@ -490,15 +499,17 @@ impl<P: Port> App<P> {
     /// Timers: a conversation another process holds tried again, drafts saved, drafts from
     /// another front end taken in once the user paused, a search asked once they paused.
     pub fn tick(&mut self, now: Instant) {
+        self.tick_browser(now);
+        self.tick_bench(now);
         self.now = now;
+        self.follow_subagent_limits();
         // A dialog closed over a conversation whose turn ended under it: seen now.
         if self.overlay.is_none()
             && let Some(id) = self.current.as_deref()
         {
             self.seen.looked(id);
         }
-        self.now_ms = chrono::Utc::now().timestamp_millis();
-        self.today = chrono::Local::now().date_naive();
+        (self.now_ms, self.today) = self.port.wall_clock();
         self.follow_look(now);
         if now >= self.next_retry {
             self.next_retry = now + RETRY;

@@ -28,11 +28,13 @@ pub(super) fn setting_of(does: &Does) -> Option<Setting> {
         Does::Change(Change::ThreadView(_)) => Setting::ThreadView,
         Does::Change(Change::AutoSwitch(_)) => Setting::AutoSwitch,
         Does::Change(Change::DefaultMode(_)) => Setting::DefaultMode,
+        Does::Change(Change::Subagents(_)) => Setting::Subagents,
         Does::Change(Change::SmartCompact(_)) => Setting::SmartCompact,
         Does::Change(Change::ResumeTurns(_)) => Setting::ResumeTurns,
         Does::Change(Change::LongCache(_)) => Setting::LongCache,
         Does::Change(Change::Notifications(_)) => Setting::Notifications,
         Does::Change(Change::AgentShell(_)) => Setting::AgentShell,
+        Does::Change(Change::AgentApps(_)) => Setting::AgentApps,
         Does::Change(Change::Review(_)) => Setting::Review,
         Does::Change(Change::AutoAnswers(_)) => Setting::AutoAnswers,
         Does::Change(Change::TidyCopies(_)) => Setting::TidyCopies,
@@ -127,6 +129,7 @@ pub(super) fn open(what: &str, setting: Setting) -> Entry {
 /// The settings' entries, in the settings page's order (its sections').
 pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
     let mut out = vec![open(s::connectors(), Setting::Connectors)];
+    out.push(open(s::browser_title(), Setting::Browser));
     // A server to add, from each preset or from nothing (docs/CONNECTORS.md §1.3).
     out.extend(alpaa_engine::servers::PRESETS.iter().map(|p| {
         entry(
@@ -378,6 +381,20 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
             ));
         }
     }
+    out.push(open(alpaa_engine::bench::said::apps(), Setting::AgentApps));
+    if alpaa_engine::bench::available() {
+        for (desktop, name) in [
+            (false, alpaa_engine::bench::said::in_bench()),
+            (true, alpaa_engine::bench::said::on_desktop()),
+        ] {
+            out.push(value(
+                alpaa_engine::bench::said::apps(),
+                name,
+                "banc bench bureau desktop",
+                Does::Change(Change::AgentApps(desktop)),
+            ));
+        }
+    }
     for mode in Mode::ALL {
         out.push(value(
             s::coding_agents(),
@@ -395,6 +412,10 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
     }
     super::images::images(cfg, &mut out);
     out.push(open(alpaa_engine::skills::said::title(), Setting::Skills));
+    out.push(open(
+        alpaa_engine::subchats::limits::said::settings(),
+        Setting::Subagents,
+    ));
     out.push(open(
         alpaa_engine::ready::said::ready_title(),
         Setting::ReadyAgents,

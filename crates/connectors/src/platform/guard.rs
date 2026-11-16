@@ -77,11 +77,16 @@ pub(crate) fn guard_for(child: &Child, conversation: Option<&str>) {
 /// The same for a process the app starts with the standard library (dictation's worker, which
 /// leads a process group of its own on Unix): it dies with the app, however the app ends.
 pub fn guard_process(child: &std::process::Child) {
+    guard_process_for(child, None);
+}
+
+/// An owned runtime of a conversation: its processes are also attributed in the process page.
+pub fn guard_process_for(child: &std::process::Child, conversation: Option<&str>) {
     #[cfg(windows)]
     let process = Some(std::os::windows::io::AsRawHandle::as_raw_handle(child));
     #[cfg(unix)]
     let process = Some(child.id());
-    add(process, None);
+    add(process, conversation);
 }
 
 /// A process guarded with `guard_process` that has ended: elsewhere than on Windows, the
@@ -111,6 +116,9 @@ pub(super) fn end(pid: u32) {
     let call = guard.lock().unwrap_or_else(|p| p.into_inner()).take(pid);
     if let Some(call) = call {
         call.end();
+        // Windowed survivors still belong to this conversation, including after their CLI
+        // exited. Return their job to the inventory, not an empty job's handles.
+        with(|guard| guard.keep_survivors(call));
     }
 }
 
@@ -127,6 +135,23 @@ pub(super) fn adopt(cli: u32, groups: &[u32]) {
     });
     for &group in groups {
         add(Some(group), of.as_deref());
+    }
+}
+
+/// An external runtime promises to stop its adopted groups on Stop, even if a shell exits
+/// before its commands. Its caller serializes adoption and Stop with the owned child handle.
+#[cfg(unix)]
+pub(super) fn adopt_owned(parent: u32, group: u32) {
+    adopt(parent, &[group]);
+    with(|guard| guard.own(parent, group));
+}
+
+#[cfg(unix)]
+pub(super) fn end_owned(parent: u32) {
+    if let Some(groups) = with(|guard| guard.take_owned(parent)) {
+        for group in groups {
+            super::unix_tree::end_now(group);
+        }
     }
 }
 
@@ -150,6 +175,44 @@ pub(super) fn started_by(cli: Option<u32>, process: RawHandle) -> bool {
 /// The app's guard: set up at the first process guarded.
 static GUARD: OnceLock<Option<Mutex<imp::Guard>>> = OnceLock::new();
 
+// Only owners whose OS attribution failed. Keep the failure visible for this run: a later
+// successful call cannot establish ownership of an earlier call's orphaned windows.
+#[cfg(windows)]
+static UNATTRIBUTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+#[cfg(windows)]
+fn missed(owner: Option<&str>) {
+    if let Some(owner) = owner {
+        let mut missed = UNATTRIBUTED.lock().unwrap_or_else(|p| p.into_inner());
+        if !missed.iter().any(|id| id == owner) {
+            // Owned diagnostic id only, never a process handle or a desktop per conversation.
+            missed.push(owner.to_owned());
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use imp::BenchProcesses;
+
+#[cfg(windows)]
+pub(crate) fn bench_processes(owner: &str) -> std::io::Result<BenchProcesses> {
+    if UNATTRIBUTED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .any(|id| id == owner)
+    {
+        return Err(std::io::Error::other(
+            "Windows could not attribute this conversation's application processes. Its bench windows cannot be listed.",
+        ));
+    }
+    with(|guard| {
+        guard.prune_empty();
+        guard.processes_for(owner)
+    })
+    .unwrap_or_else(|| Ok(BenchProcesses::default()))
+}
+
 /// A process to guard: its handle on Windows, the group it leads elsewhere. None: it has
 /// already exited.
 #[cfg(windows)]
@@ -166,11 +229,15 @@ fn add(process: Process, conversation: Option<&str>) {
             .ok()
             .map(Mutex::new)
     }) else {
+        #[cfg(windows)]
+        missed(conversation);
         return;
     };
     let mut guard = guard.lock().unwrap_or_else(|p| p.into_inner());
     if let Err(e) = guard.add(process, conversation) {
         tracing::debug!("a process tree could not be guarded: {e}");
+        #[cfg(windows)]
+        missed(conversation);
     }
 }
 

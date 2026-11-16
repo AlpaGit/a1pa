@@ -6,7 +6,7 @@ use alpaa_core::{Decision, Mode, Need};
 
 alpaa_engine::texts! {
     /// The mode picker's tooltip, its menu's title, and the palette's and settings' name for it.
-    agent_mode { fr: "Mode de l'agent", en: "Agent mode" }
+    agent_mode { fr: "Permissions", en: "Permissions" }
     mode_plan { fr: "Plan", en: "Plan" }
     mode_supervised { fr: "Supervisé", en: "Supervised" }
     mode_edits { fr: "Modifications acceptées", en: "Accept edits" }

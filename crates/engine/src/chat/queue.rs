@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use alpaa_core::Pick;
 
-use super::send::give_back;
+use super::send::returned;
 use crate::Inner;
 use crate::conversations::{Out, Queued, Sending};
 
@@ -50,16 +50,20 @@ impl Inner {
         cards: Vec<String>,
     ) {
         let elsewhere = self.shared.is_elsewhere(id);
+        let launch = self.subchats.launching.lock();
+        self.subchats.unhold(id);
         // A card that waits on the user, one of those the interface saw take the message, takes
         // it as its answer (docs/CONNECTORS.md §6.3): it goes to the running call now, never
         // behind the card in the queue.
         if !cards.is_empty() && !elsewhere && self.approvals.take_message(id, &cards) {
             self.approvals.mark(id, cards);
-            self.post_also(id, out, from, also);
+            self.post_also_locked(id, out, from, also);
             return;
         }
         let at_rest = {
             let mut convs = self.convs.lock();
+            // This is a new explicit user send, including one queued behind an old call.
+            convs.update(id, |m| m.ended = false);
             // At work, or held by another process: it waits in the queue.
             if self.at_work(id) || elsewhere {
                 convs.update(id, |m| {
@@ -73,16 +77,17 @@ impl Inner {
                 Some((out, also))
             }
         };
+        if let Some((out, also)) = at_rest {
+            // Register both the old queue and this explicit user send before an end can pass
+            // their admission decision. No later post can accidentally reopen an ended chat.
+            self.release_queue_locked(id);
+            self.post_also_locked(id, out, from, also);
+        }
+        drop(launch);
         if elsewhere {
             self.open_when_free(id);
         }
-        match at_rest {
-            None => self.emit_conversations(),
-            Some((out, also)) => {
-                self.release_queue(id);
-                self.post_also(id, out, from, also);
-            }
-        }
+        self.emit_conversations();
     }
 
     /// Sends what was queued, in order: the turn ended, the user sends again, or the
@@ -91,6 +96,9 @@ impl Inner {
         // Held by another a1pa process: the queue waits for it (or for this one to open it).
         // Letting the folder go: the next engine sends it.
         if self.shared.is_elsewhere(id) || self.leaving() {
+            return;
+        }
+        if self.convs.lock().get(id).is_some_and(|m| m.ended) {
             return;
         }
         // The answers to the agent's questions given meanwhile go too (`questions`).
@@ -103,10 +111,20 @@ impl Inner {
             self.settle(id);
         }
         // Queued no more and on their way, in one write: a crash never finds them in neither.
+        {
+            let _launch = self.subchats.launching.lock();
+            self.release_queue_locked(id);
+        }
+        self.emit_conversations();
+    }
+
+    /// The caller holds `launching`; no question settlement here can recursively send.
+    fn release_queue_locked(self: &Arc<Self>, id: &str) {
+        // Owned messages move to their lanes in the same write as their persistent receipts.
         let mut outs: Vec<(Out, Vec<Pick>)> = Vec::new();
         {
             let mut convs = self.convs.lock();
-            if convs.get(id).is_none_or(|m| m.queue.is_empty()) {
+            if convs.get(id).is_none_or(|m| m.ended || m.queue.is_empty()) {
                 return;
             }
             convs.update(id, |m| {
@@ -120,6 +138,8 @@ impl Inner {
                         at: None,
                         out,
                         from,
+                        returned: false,
+                        taken: false,
                     });
                 }
             });
@@ -129,7 +149,6 @@ impl Inner {
                 self.lane(id, out, also);
             }
         }
-        self.emit_conversations();
     }
 
     /// The conversations whose queue an earlier run left (it closed, or crashed, during a turn),
@@ -181,6 +200,7 @@ impl Inner {
     /// Queued message `q`, sent now: the running call takes it between two tool calls, else
     /// the next one does. Nothing if it already left.
     pub(crate) fn send_queued(self: &Arc<Self>, id: &str, q: u64) {
+        let _launch = self.subchats.launching.lock();
         // Queued no more and on their way, in one write.
         let mut sent = None;
         {
@@ -201,6 +221,8 @@ impl Inner {
                     at: None,
                     out: out.clone(),
                     from,
+                    returned: false,
+                    taken: false,
                 });
                 sent = Some((out, also));
             });
@@ -231,23 +253,27 @@ impl Inner {
 
     /// A stop gives the queue back to the draft, like everything no model got.
     pub(crate) fn queue_to_draft(self: &Arc<Self>, id: &str) {
-        let queued = self.take_queue(id);
-        if !queued.is_empty() {
-            give_back(self, id, queued.into_iter().map(Queued::out).collect());
-        }
-    }
-
-    fn take_queue(&self, id: &str) -> Vec<Queued> {
-        let queued = {
+        let text = {
             let mut convs = self.convs.lock();
             if convs.get(id).is_none_or(|m| m.queue.is_empty()) {
-                return Vec::new();
+                return;
             }
-            let mut queued = Vec::new();
-            convs.update(id, |m| queued = std::mem::take(&mut m.queue));
-            queued
+            // Owned: one draft event after the queue and draft have been saved together.
+            let mut text = String::new();
+            convs.update(id, |m| {
+                // Move the queued messages into the draft, with no copy or intermediate
+                // persisted state in which neither the queue nor the draft has their words.
+                let outs = std::mem::take(&mut m.queue)
+                    .into_iter()
+                    .map(Queued::out)
+                    .collect();
+                text = returned(m, outs);
+            });
+            text
         };
+        if !text.is_empty() {
+            self.draft_back(id, text);
+        }
         self.emit_conversations();
-        queued
     }
 }

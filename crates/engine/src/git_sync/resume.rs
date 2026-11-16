@@ -9,9 +9,36 @@ use std::sync::Arc;
 use alpaa_git::{GitError, Live, Synced};
 
 use super::ends::failure_said;
-use super::note::{Note, forget, note_under_way, read_note};
+use super::note::{CopyRequest, Note, forget, note_under_way, read_note};
 use super::{SyncEnd, SyncSaid, said_of};
 use crate::Inner;
+
+/// A clean merge may have completed before its final note update. Reuse its original backup
+/// only when git's latest marked transition proves it; an amend or later move is the user's.
+pub(super) async fn finished_copy(
+    folder: &Path,
+    cut: &Note,
+    request: &CopyRequest,
+    done: &mut Synced,
+) -> Option<String> {
+    let old = cut.copy.as_ref()?;
+    if old.head != request.head
+        || old.copy != request.copy
+        || alpaa_git::head_of(&request.copy.path).await.as_deref() != Some(request.head.as_str())
+    {
+        return None;
+    }
+    let branch = request.copy.target_branch()?;
+    let (before, head) =
+        alpaa_git::worktree::completed_integration(folder, branch, &cut.kept, &request.head)
+            .await?;
+    // Owned: Undo outlives the note and request. Reuse the returned commit ids directly.
+    done.kept = Some(cut.kept.clone());
+    done.branch = branch.to_owned();
+    done.head = Some(head);
+    done.integrated = true;
+    Some(before)
+}
 
 /// Takes up in `folder`'s repository the sync `cut` noted at `note`, under the repository's
 /// lock. Answers whether the run ends here, `end` said; each file someone wrote while a giving up
@@ -35,7 +62,8 @@ pub(super) async fn take_up(
                 "sync in {}: what it held is not back ({e})",
                 folder.display()
             );
-            end.said = failure_said(e, &mut end.words);
+            end.said = said_of_failure(folder, e, &mut end.words).await;
+            end.again = true;
             return true;
         }
     }
@@ -73,8 +101,8 @@ pub(super) async fn take_up(
             late.as_ref()
         }
     };
-    match alpaa_git::take_back(folder, &cut.kept, record).await {
-        Ok(put) => beside.extend(put),
+    match alpaa_git::take_back(folder, &cut.kept, record, beside).await {
+        Ok(()) => {}
         Err(GitError::Stays(words)) => {
             end.said = SyncSaid::Halfway;
             end.words = words;
@@ -82,16 +110,32 @@ pub(super) async fn take_up(
             note_under_way(note, &cut.kept, record, true);
             return true;
         }
-        // What it held not all back, or git still at work past its time: the note stays, and
-        // the next look tries again.
-        Err(e @ (GitError::NotBack(_) | GitError::Timeout)) => {
-            end.said = failure_said(e, &mut end.words);
+        // The user's operation: theirs, left alone.
+        Err(GitError::MidOperation) => {
+            tracing::debug!("sync in {}: the operation is the user's", folder.display());
+        }
+        // What it held not all back, git still at work past its time, or git that failed on the
+        // way (an index another program held an instant): said, the note stays, and the next
+        // look tries again.
+        Err(e) => {
+            tracing::warn!("sync in {}: not taken back ({e})", folder.display());
+            end.said = said_of_failure(folder, e, &mut end.words).await;
+            end.again = true;
             return true;
         }
-        // The user's operation (`MidOperation`): theirs, left alone.
-        Err(e) => tracing::debug!("sync in {}: not taken back ({e})", folder.display()),
     }
     false
+}
+
+/// A failure of the taking up in `folder`'s repository, said: a git still at work alone
+/// (`Timeout`: `take_back` and `restore_held` write nothing under it) is waited for in silence,
+/// ten minutes at most (a hook that waits for ever is said).
+async fn said_of_failure(folder: &Path, e: GitError, words: &mut Option<String>) -> SyncSaid {
+    let long = || alpaa_git::running_long(folder, super::run::LONG_ALONE);
+    match e {
+        GitError::Timeout if !long().await => super::ends::waiting(),
+        e => failure_said(e, words),
+    }
 }
 
 impl Inner {
@@ -105,22 +149,33 @@ impl Inner {
         done: &Synced,
         live: Live<'_>,
     ) -> Result<(), GitError> {
-        let stamp = alpaa_git::stamp_now();
-        let integrates = done.was.is_some() && (done.pushed || done.unsure.is_some());
-        if !integrates {
-            return alpaa_git::undo(folder, done, stamp, live).await;
+        // A git a1pa left to run on alone still at work: nothing is undone under it.
+        if !alpaa_git::settle(folder, std::time::Duration::ZERO).await {
+            return Err(GitError::Locked);
         }
+        // Owned: the repository's top, the key of its sync and its note, once an Undo.
         let root = self.git.root(folder);
         let note = self.sync_note(&root);
-        // The note of a sync at work, or of one left to the user, is never written over; one
-        // that waits only to write back what a giving up held is (that needs no note).
+        // A sync at work (between two of its steps), or one cut short whose note waits for the
+        // next look (what a giving up held to write back, a git at work past its time, an Undo
+        // cut short): this Undo waits for it, said as another git at work, and never writes over
+        // its note. One left to the user keeps its note too.
         let running = self
             .git
             .syncs
             .lock()
             .get(&root)
             .is_some_and(|st| st.running);
-        let noted = !running && read_note(&note).is_none_or(|n| !n.parked);
+        let waiting = read_note(&note);
+        if running || waiting.as_ref().is_some_and(|n| !n.parked) {
+            return Err(GitError::Locked);
+        }
+        let stamp = alpaa_git::stamp_now();
+        let integrates = done.was.is_some() && (done.pushed || done.unsure.is_some());
+        if !integrates {
+            return alpaa_git::undo(folder, done, stamp, live).await;
+        }
+        let noted = waiting.is_none();
         if noted {
             note_under_way(&note, &alpaa_git::kept_ref(stamp), None, false);
         }

@@ -99,7 +99,9 @@ branche par défaut. `/issue <n>` joint une issue ou une PR comme un fichier tex
   fusion retire une branche, et seulement celle que git dit fusionnée (`branch -d`). « Ranger une copie après sa
   fusion » est coupé par défaut (`tidy_copies`). Annuler refait une copie partie.
 - « Intégrer dans <base> » ne compte que les commits de la copie depuis son départ et ne fusionne que dans le dossier
-  d'où elle vient, sur sa branche de base ; sur des conflits, la fusion est défaite : rien n'est laissé à moitié.
+  d'où elle vient, sur sa branche de base. Cette fusion utilise les mêmes sauvegardes, relevés, résolveur,
+  arrêt et Annuler que la synchronisation du §8, puis synchronise le dépôt principal si son réglage le permet.
+  Un binaire indécidable garde la version du dépôt à sa place et celle de la copie à côté (`nom.copy.ext`).
 - Une sous-conversation travaille dans le dossier de sa parente ; elle n'a sa propre copie que si les instructions de
   l'utilisateur le demandent (choix de l'utilisateur).
 - Sous Windows, `core.longpaths` ne vaut que dans les copies, jamais dans les dépôts de l'utilisateur.
@@ -187,16 +189,23 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   jamais dans une copie de travail d'a1pa (son travail passe par Intégrer), jamais dans un dépôt qui est le dossier
   personnel (comparé partie par partie). Un à la fois par dépôt, sous le verrou du dépôt, que les actions du panneau
   prennent aussi depuis n'importe lequel de ses dossiers.
-- Un fetch par tour (et un pour le distant de push s'il est autre), sans fenêtre (`Mode::Background`, SSH en mode batch) ; l'intégration suit le dépôt :
+- Un fetch par tour (et un pour le distant de push s'il est autre ; aucun au tour qui suit la résolution des
+  conflits du tour d'avant, dont le fetch vaut encore : un push refusé parce que le distant a bougé en refait un), sans fenêtre (`Mode::Background`, SSH en mode batch) ; l'intégration suit le dépôt :
   `branch.<nom>.rebase`, sinon `pull.rebase` (rebase, `--rebase-merges` pour `merges`), sinon un merge, avec
   `pull.ff` (jamais `rebase.updateRefs` : seule la branche courante bouge, celle que l'Annuler reprend). Le push porte
   la branche seule (`refs/heads/<nom>`, quel que soit `push.default`), sauf sous des refspecs de push du distant où il va
-  (`remote.<nom>.push`), qui disent seules ce qui part et où (`HEAD:refs/for/main` d'une revue), et va à la branche du
+  (`remote.<nom>.push`), qui disent seules où elle va (`HEAD:refs/for/main` d'une revue : la branche seule, à chacune
+  de ses destinations, jamais une autre branche qu'elles pousseraient aussi, jamais de force), et va à la branche du
   même nom chez le distant : une branche qui en suit une d'un autre nom
   (`switch -c feature origin/main`) est publiée sous le sien, jamais poussée sur l'autre ; un distant de push ou des
   refspecs de l'utilisateur (`pushRemote`, `remote.pushDefault`, `remote.<nom>.push`) décident à sa place ; la
   première publication d'une branche va au `pushRemote` de la branche, sinon au `remote.pushDefault`, sinon au
-  premier distant. Un distant de push autre que celui qu'elle suit est récupéré à chaque tour aussi : ce qu'il a
+  distant qu'elle nomme, sinon au premier (celui que le tour récupère), sous les refspecs de ce distant quand il en a
+  (toutes celles qui la nomment, le premier motif qui la prend hors de ce qu'un `^` exclut, `:` seulement là où le
+  distant l'a déjà ; rien de poussé ni de dit quand aucune ne la prend), et la
+  branche ne suit que celle où elles l'envoient sous son nom. Une branche que le distant a déjà sous ce nom (faite
+  ailleurs, `--no-track`) n'est pas publiée par ce push : son Annuler la ramène où elle était ; un distant dont le
+  fetch ne montre pas la branche (un clone d'une seule branche) n'en dit rien et n'offre pas d'Annuler. Un distant de push autre que celui qu'elle suit est récupéré à chaque tour aussi : ce qu'il a
   dit où sa branche était avant le push, et si un push arrêté l'a atteint (l'Annuler le récupère aussi). Un push
   refusé parce que le distant a avancé recommence au fetch tant que chaque fetch apporte du neuf, sans plafond
   inventé. Jamais de push forcé de lui-même.
@@ -204,7 +213,8 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   dans une seule constante, `alpaa_git::KEPT`). Rien n'est intégré sous des modifications de fichiers suivis (un
   agent au travail, l'édition de l'utilisateur) : la ligne le dit, et la synchronisation reprend au regard où
   l'arbre est propre. Une branche que l'utilisateur a réécrite depuis qu'elle est sur le distant (la pointe du
-  distant dans son reflog), quand elle va à la branche qu'elle suit (son propre nom, sur ce distant), n'est ni
+  distant dans son reflog), quand elle va à la branche qu'elle suit (son propre nom, sur ce distant, que le distant
+  de push de l'utilisateur soit celui-là ou que ses refspecs y gardent son nom), n'est ni
   intégrée ni poussée : « Pousser par-dessus » devient l'action principale du panneau et pousse, sur son geste, à
   cette branche seulement, jamais à une branche d'un autre nom, avec `--force-with-lease` sur la pointe vue. Un dépôt qui signe ses commits
   (`commit.gpgSign`) n'intègre pas seul (gpg ouvrirait sa fenêtre) : la ligne propose Pull. Un dernier commit
@@ -234,17 +244,25 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   pour que git accepte d'abandonner, l'opération abandonnée, puis réécrit et réindexé tel qu'il l'était (jamais une
   entrée qu'a1pa a posée) ; un fichier que git ne suit pas à un chemin du commit gardé (recréé où l'autre côté l'avait
   supprimé ; git le dit, jamais un fichier de l'opération sous une autre casse) attend pendant ce temps. Ce qui est
-  gardé attend sur le disque, jamais en mémoire seulement : copié et listé dans le dossier git (`a1pa-sync-held`)
-  avant que l'arbre soit touché, retiré une fois tout réécrit ; un échec ou une fermeture d'a1pa le laisse là, et le
-  prochain abandon ou la reprise le réécrit d'abord. Sa liste dit, pour chaque chemin, ce que chaque étape y écrit,
-  su avant l'étape (la version de l'index remise, puis ce que l'abandon écrit) : les chemins sont remis par git juste
-  après les copies (une copie gardée réécrite, un absent écrit seulement s'il l'est encore), chacun encore tel que copié (sinon l'intégration reste en cours), et l'abandon n'écrit
+  gardé attend sur le disque, jamais en mémoire seulement : listé dans le dossier git (`a1pa-sync-held`) avant que
+  l'arbre soit touché, puis chaque fichier déplacé là tel quel (copié seulement s'il ne se déplace pas : le dossier
+  git sur un autre disque, un programme qui le tient), retiré une fois tout réécrit ; un échec ou une fermeture
+  d'a1pa le laisse là, et le prochain abandon ou la reprise le réécrit d'abord.
+  Une copie attend sous un nom provisoire jusqu'à sa fin ; seul le nom publié est repris. Un reçu posé avant de
+  rendre un fichier permet de finir son index après une coupure, sans prendre une copie jamais commencée pour un
+  fichier déjà rendu. Un checkout qui dépasse son délai laisse immédiatement la garde attendre sa fin.
+  Sa liste dit, pour chaque chemin, ce
+  que chaque étape y laisse, su avant l'étape (sa place vide, la version de l'index remise, puis ce que l'abandon
+  écrit) : les chemins sont remis par git juste après, seulement là où rien n'est venu depuis (un fichier déplacé
+  laisse sa place vide, et git n'écrit pas par-dessus ce que quelqu'un y écrit entre-temps ; une copie gardée n'est
+  réécrite que si le fichier est encore tel que copié, sinon l'intégration reste en cours ; un absent est écrit
+  seulement s'il l'est encore), et l'abandon n'écrit
   sur rien que l'opération n'a pas touché (un rebase revient à son commit de départ par `reset --merge`, qui refuse
   plutôt qu'écrire sur une modification, puis est quitté, sa branche reprise, là où `rebase --abort` réécrirait
   chaque fichier ; un abandon coupé après ce reset est fini au regard suivant, d'après sa marque dans le dossier du
   rebase) ; la version gardée n'est réécrite que par-dessus l'une d'elles, jamais par-dessus ce que quelqu'un a écrit depuis (a1pa fermé à moitié, puis un éditeur a enregistré le
   fichier), qui reste, la version gardée allant à côté (`nom.kept.ext`), et la ligne le dit ; un fichier qui ne se
-  réécrit pas (tenu par un autre programme) est nommé sur la ligne, sa copie attendant dans `.git/a1pa-sync-held`
+  réécrit pas (tenu par un autre programme) est nommé sur la ligne, sa version gardée attendant dans `.git/a1pa-sync-held`
   jusqu'au regard suivant. Git y va jusqu'au bout quoi qu'il arrive à a1pa, comme l'intégration et sa suite (ni
   tube ni arrêt à la chute : son entrée, sa sortie et ses mots passent par des fichiers du dossier git). Quand abandonner perdrait quelque chose (un conflit résolu à la
   main, indexé ou non, un fichier illisible, un dossier fait d'un fichier ou l'inverse, un fichier écrit pendant qu'il
@@ -267,11 +285,24 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   intégration ou de sa suite : il finit seul, et a1pa attend qu'elle soit relevée, et un abandon qu'il soit fini,
   quelques secondes au plus ; au-delà, ou a1pa planté, la reprise ne fait rien tant que ce git travaille (ses fichiers
   dans le dossier git le disent) : elle laisse le verrou du dépôt et réessaie au regard suivant. Un git qui dépasse
-  son temps n'est jamais pris de vitesse : rien n'est abandonné ni réécrit sous lui, et la note reste. Coupée entre l'arrêt de git et son relevé (a1pa
+  son temps n'est jamais pris de vitesse : rien n'est abandonné, réécrit, relevé ni relancé sous lui (ni une étape
+  essayée de nouveau, ni une synchronisation ou un Annuler qui commence), la note reste, et rien n'est dit tant
+  qu'il travaille, dix minutes au plus (au-delà, un crochet qui attend sans fin : la ligne le dit) : la
+  synchronisation reprend une fois git fini ; une intégration qui a dépassé son temps est relevée par ce regard
+  d'après ce que git a laissé. Un git ordinaire qui dépasse son temps (le status d'un très grand dépôt) est arrêté,
+  dit (« git a mis trop de temps à répondre ») et réessayé plus tard. Une étape de l'abandon d'un rebase que git
+  refuse après son reset (un verrou tenu, un crochet qui dit non) le laisse en cours, dit avec les mots de git, et ce
+  qui était gardé revient aussitôt ; une branche que quelqu'un a déplacée pendant la résolution reste la sienne, le
+  rebase gardé tel quel. Une marque illisible un instant n'est jamais prise pour l'opération de l'utilisateur. Coupée entre l'arrêt de git et son relevé (a1pa
   planté), une fusion est relevée de nouveau d'après ce que git a laissé (la même fusion refaite à part, `merge-tree`, qui ne touche ni l'arbre ni
   l'index), puis défaite comme ci-dessus ; un rebase reste alors en cours, dit, et seule l'opération partie de la
-  référence gardée reste sa pause. Une pause d'avant un redémarrage dont l'opération est finie ou abandonnée prend fin
-  sans rien dire. Au début de chaque synchronisation, un verrou de référence ou de `packed-refs` vieux de plus de
+  référence gardée, qui porte désormais la marque de la synchronisation, reste sa pause (un rebase que l'utilisateur
+  relance du même commit n'est pas le sien). Une pause d'avant un redémarrage dont l'opération est finie ou abandonnée prend fin
+  sans rien dire. Une erreur de git pendant la reprise (un index qu'un autre programme tient un instant) est dite, la
+  note gardée pour le regard suivant ; seule l'opération de l'utilisateur est laissée à lui. Un Annuler attend
+  qu'une synchronisation au travail finisse, ou qu'une synchronisation coupée soit reprise (« un autre git travaille
+  dans ce dépôt »), jamais par-dessus sa note.
+  Au début de chaque synchronisation, un verrou de référence ou de `packed-refs` vieux de plus de
   10 minutes (laissé par un fetch ou un push coupé à la fermeture) est retiré : un git ne le tient qu'un instant, et
   celui-là refuserait tous les suivants.
 - Un crochet de l'utilisateur qui refuse se reconnaît au journal trace2 de git (`GIT_TRACE2_EVENT` vers un fichier neuf
@@ -316,5 +347,27 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   prévu : seul le commit suivant relance. Une première publication part vers le distant de push de la branche,
   sinon celui du dépôt, sinon le premier, et son Annuler l'en retire, là même, avec l'intégration qui l'a précédée
   (une branche en retard sur celle qu'elle suit).
-- La synchronisation du dépôt principal après « Intégrer » une copie n'est pas encore faite : elle attend le
-  travail sur Intégrer lui-même (`TEMP:` dans `alpaa_engine::git`).
+- « Intégrer » une copie commence par sa fusion dans le dépôt principal, puis suit ce même chemin de
+  synchronisation. Son panneau garde le dossier principal dans le résultat, en mémoire seulement : ouvrir un
+  fichier résolu, Annuler, Push ou Pull visent ce dépôt, et leur progression revient aussi au panneau de la copie.
+  Le réglage coupé garde la fusion demandée et sa résolution, sans joindre le distant ; un tour au travail dans
+  le dépôt principal reporte ses seules étapes distantes à sa fin. Une copie n'est rangée qu'une fois son HEAD
+  intégré ; la réussite de cette fusion est retenue avant un éventuel rebase distant, qui peut réécrire ses
+  commits. Un commit nouveau dans la copie, une fusion défaite ou laissée en cours garde la copie entière.
+  La demande garde la révision de la copie qu'elle doit intégrer, avant d'attendre un autre travail Git.
+  Après une coupure, le relevé habituel rend d'abord la fusion interrompue sans perdre les écritures venues
+  depuis, puis la demande reprend sur cette même révision. Une copie dont HEAD a changé pendant l'attente
+  ou depuis la coupure n'est pas intégrée implicitement : le résultat l'explique, et un nouvel Intégrer
+  prend son nouvel état. Un regard sur la copie suffit à réveiller cette reprise dans le principal.
+  Une fusion entièrement achevée avant son dernier relevé retrouve sa sauvegarde et son Annuler initial
+  seulement si la dernière transition du reflog porte la marque de cette fusion et part du commit gardé.
+  Cette preuve couvre l'avance rapide et la fusion achevée par la commande initiale. Une continuation
+  résolue dont le commit a fini sans cette marque, un amend ou un reflog changé gardent le travail ;
+  la reprise ne leur invente pas un Annuler initial.
+  La révision fusionnée reste la même même si un commit est créé pendant que le modèle résout un conflit ;
+  la réussite de l'intégration ne dépend pas du rangement, qui vérifie encore cette révision avant de retirer
+  la copie et après son nettoyage.
+  Le résultat conservé dans la copie offre les mêmes actions depuis le clavier et la palette. Elles visent
+  le principal et attendent aussi ses actions en cours. Si une intégration y reste en cours, « Ouvrir le dépôt
+  principal » montre son panneau Git normal ; le menu des dossiers revient à la copie. Cette navigation est
+  transitoire, sans ajouter le principal aux dossiers de travail de la conversation ni déplacer son agent.

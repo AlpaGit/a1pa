@@ -12,6 +12,7 @@ mod approvals;
 mod attach;
 pub mod background;
 pub mod bang;
+pub mod bench;
 mod branch;
 pub mod browser;
 pub mod changes;
@@ -99,6 +100,7 @@ pub mod profile;
 pub mod project_icon;
 pub mod projects;
 pub mod providers;
+pub mod python;
 pub mod questions;
 pub mod reading;
 mod reads;
@@ -313,6 +315,8 @@ pub(crate) struct Inner {
     pub approvals: Arc<approvals::Approvals>,
     /// The work conversations' coding agents run in the background (`jobs`).
     pub(crate) jobs: jobs::Jobs,
+    /// External interpreters, deliberately kept only for this engine's lifetime.
+    pub(crate) python: python::Kernels,
     /// The CLIs' own subagents running, with their threads (`cli_agents`).
     pub(crate) cli_agents: cli_agents::Running,
     /// When a command of the command line last read each conversation it waits on
@@ -437,9 +441,11 @@ impl Engine {
         tests_without_disk_flush();
         let (tx, rx) = unbounded_channel();
         let saver = Saver::new(rt.clone());
-        let config = Config::load(&options.paths.config);
+        // The settings and the usage as read now are what the saver knows of them: what another
+        // process writes from here on is merged in, never written over.
+        let config = Config::load_known(&options.paths.config, &saver);
         let convs = Conversations::load(&options.paths.conversations(), saver.clone());
-        let usage = UsageBook::load(&options.paths.usage());
+        let usage = UsageBook::load_known(&options.paths.usage(), &saver);
         let tally = tally::Tally::load(&options.paths.data, rt.clone());
         let search = search::Search::new(&options.paths.data);
         let phones = phone::Phones::new(&options.paths.data);
@@ -522,6 +528,7 @@ impl Engine {
             cleared,
             approvals: Arc::default(),
             jobs: jobs::Jobs::default(),
+            python: python::Kernels::default(),
             cli_agents: Default::default(),
             cli_awaited: Default::default(),
             shells: bang::Shells::default(),
@@ -748,6 +755,7 @@ impl Engine {
     /// Stops everything the conversation does, at once: its turn, its wake-up to ask again.
     /// What no model got goes back to its draft.
     pub fn stop(&self, id: &str) {
+        self.inner.python.stop(id, &self.inner.rt);
         // Reports reaching it from now on wait for the user's next message (`subchats`).
         self.inner.subchats.hold(id);
         // The commands the user runs in it (`bang`).

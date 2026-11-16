@@ -450,14 +450,25 @@ pub async fn late_record(folder: &Path) -> Option<Record> {
 }
 
 /// What a checkout writes of `object` (`<tree-ish>:<path>`): its bytes through the repository's
-/// filters (line ends, attributes), read as git writes them (an image, a file in Latin-1);
-/// Absent when there is no such file.
+/// filters (line ends, attributes), read as git writes them (an image, a file in Latin-1), a
+/// piece at a time (a large file is never whole in memory); Absent when there is no such file.
 pub(crate) async fn checkout_print(root: &Path, object: &str) -> Print {
     let args = ["cat-file", "--filters", object];
-    match crate::run::run_bytes(root, &args, LOCAL, crate::run::Mode::Asked).await {
-        Ok(bytes) => Print::of(&bytes),
-        Err(_) => Print::Absent,
-    }
+    let mut cmd = crate::run::command(root, &args, crate::run::Mode::Asked);
+    // Its words are not read: an object that is not there says nothing more than its status.
+    cmd.stderr(std::process::Stdio::null());
+    let Ok(mut child) = cmd.spawn() else {
+        return Print::Absent;
+    };
+    let read = async {
+        let print = Print::read_from(child.stdout.take()?).await.ok()?;
+        child.wait().await.ok()?.success().then_some(print)
+    };
+    tokio::time::timeout(LOCAL, read)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(Print::Absent)
 }
 
 /// Whether a file git follows in `folder`'s repository holds changes not staged (someone's work

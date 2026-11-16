@@ -22,6 +22,37 @@ pub use front::FrontPort;
 /// What reaches the screen's loop: the terminal's input, the engine's events, where the link to
 /// the engine stands, a search's answer.
 pub enum Msg {
+    BrowserProfiles {
+        owner: String,
+        profiles: Option<Vec<alpaa_engine::browser::profiles::Profile>>,
+    },
+    BrowserImported {
+        owner: String,
+        report: Option<
+            Result<
+                alpaa_engine::browser::profiles::ImportReport,
+                alpaa_engine::browser::profiles::ImportError,
+            >,
+        >,
+    },
+    BenchState {
+        owner: String,
+        answer: Result<alpaa_engine::bench::Snapshot, String>,
+    },
+    PythonContinued {
+        from: String,
+        made: Option<Box<Meta>>,
+    },
+    BrowserState {
+        owner: String,
+        tabs: Option<Vec<alpaa_engine::browser::interface::WireTab>>,
+        installing: Option<alpaa_engine::browser::download::Progress>,
+    },
+    SubagentLimits {
+        n: u64,
+        id: String,
+        status: Option<alpaa_engine::subchats::limits::Status>,
+    },
     Term(crossterm::event::Event),
     Engine(Box<EngineEvent>),
     Link(LinkState),
@@ -213,6 +244,20 @@ pub enum Msg {
 }
 
 pub trait Port {
+    /// Browser metadata read asynchronously; the terminal never requests image bytes.
+    fn read_browser(&self, _owner: &str) {}
+    fn browser_profiles(&self, _owner: &str) {}
+    fn browser_import_profile(&self, _owner: &str, _profile: &str) {}
+    fn bench(&self, _owner: &str, _command: alpaa_engine::bench::Command) {}
+    /// The host's effective family limits, read off the screen's thread.
+    fn read_subagent_limits(&self, _n: u64, _id: &str) {}
+    fn continue_with_python(&self, _id: &str, _python_only: bool) {}
+    fn set_subagent_limits(
+        &self,
+        _id: &str,
+        _limits: Option<alpaa_engine::subchats::limits::Limits>,
+    ) {
+    }
     /// The terminal's dictation, with the microphone of this machine, made at its first use
     /// (the terminal asks for it before the first key); what it says comes back as
     /// `Msg::Heard`. None: it could not be made.
@@ -434,6 +479,13 @@ pub trait Port {
     fn set_project_dev(&self, key: &std::path::Path, dev: bool);
     /// After how many days without activity a conversation is put away (0: never).
     fn put_away_days(&self) -> u32;
+    /// The time on the wall clock (ms since the epoch) and the local day it falls in: what the
+    /// list, the cards and a snooze's end are measured from. A test's port gives its fixtures'
+    /// clock, so nothing it draws depends on the day it runs.
+    fn wall_clock(&self) -> (i64, chrono::NaiveDate) {
+        let now = chrono::Local::now();
+        (now.timestamp_millis(), now.date_naive())
+    }
     /// How the list is laid out: by project, or flat.
     fn list_grouping(&self) -> alpaa_engine::sections::Grouping;
     /// How a thread shows its turns: whole, or finished turns folded (`alpaa_engine::fold`).
@@ -454,6 +506,9 @@ pub trait Port {
     /// The shell coding agents run their commands in, on Windows, as the settings say; and the
     /// user's choice.
     fn agent_shell(&self) -> AgentShell;
+    fn apps_on_desktop(&self) -> bool {
+        true
+    }
     fn set_agent_shell(&self, shell: AgentShell);
     /// Looks for the account CLIs on the machine; the answer comes back as `Msg::Clis`.
     fn found_clis(&self);

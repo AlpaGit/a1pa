@@ -128,6 +128,26 @@ pub fn head(a: &CliAgent) -> String {
     format!("{}, {}", whose(a), agent_read_only())
 }
 
+/// Its own observed requests only: children keep their own models and counts.
+pub fn traffic(a: &CliAgent) -> String {
+    // Allocated: one diagnostic paragraph per model while its thread is open.
+    a.traffic
+        .iter()
+        .map(|m| {
+            use crate::context::said;
+            use crate::tally::said::tokens;
+            format!(
+                "{}: {} {} {}",
+                crate::words::plain(&m.model),
+                said::traffic_line(m.traffic),
+                said::first_context().replace("{n}", &tokens(m.traffic.first)),
+                said::last_context().replace("{n}", &tokens(m.traffic.last))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +162,7 @@ mod tests {
             ok: ended.is_some(),
             background,
             cli: "Codex".into(),
+            traffic: Vec::new(),
         }
     }
 
@@ -183,6 +204,7 @@ mod tests {
         assert_eq!(heading(&rows), "Codex subagents");
         let claude = CliAgent {
             cli: "Claude Code".into(),
+            traffic: Vec::new(),
             ..agent("c", 130, None, false)
         };
         assert_eq!(heading(&[rows[0], &claude]), "Subagents");

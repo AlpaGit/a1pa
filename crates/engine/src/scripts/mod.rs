@@ -505,7 +505,13 @@ async fn start(inner: &Arc<Inner>, id: &str, name: &str) -> Result<(Run, bool), 
     // Copied: the answer.
     let first = live.run.lock().clone();
     inner.emit_scripts();
-    run::watch(Arc::clone(inner), live, script.health.clone());
+    // The browser watcher owns this conversation's id until the script ends.
+    run::watch(
+        Arc::clone(inner),
+        live,
+        script.health.clone(),
+        id.to_owned(),
+    );
     Ok((first, true))
 }
 

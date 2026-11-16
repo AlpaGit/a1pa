@@ -52,6 +52,7 @@ impl Settings {
             rows::under(rows::hint_line(s::mode_body(current).into(), cx)).into_any_element(),
         ];
         parts.extend(self.render_shell(config, cx));
+        parts.push(self.render_agent_apps(config, cx).into_any_element());
         parts.extend([
             self.tagged(Setting::Review, self.render_review(config, cx))
                 .into_any_element(),

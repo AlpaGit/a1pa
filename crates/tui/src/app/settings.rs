@@ -236,6 +236,25 @@ impl<P: Port> App<P> {
                 Some(Act::Action(Action::Tasks)),
             )),
             Section::Agents => {
+                out.push(line(
+                    alpaa_engine::bench::said::apps(),
+                    Cow::Borrowed(if alpaa_engine::bench::available() {
+                        if self.port.apps_on_desktop() {
+                            alpaa_engine::bench::said::on_desktop()
+                        } else {
+                            alpaa_engine::bench::said::in_bench()
+                        }
+                    } else {
+                        alpaa_engine::bench::said::unavailable()
+                    }),
+                    alpaa_engine::bench::available()
+                        .then_some(Act::Change(Change::AgentApps(!self.port.apps_on_desktop()))),
+                ));
+                out.push(line(
+                    alpaa_engine::subchats::limits::said::settings(),
+                    Cow::Borrowed(""),
+                    Some(Act::Action(Action::GlobalSubagentLimits)),
+                ));
                 let mode = self.default_mode;
                 let at = Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
                 out.push(line(

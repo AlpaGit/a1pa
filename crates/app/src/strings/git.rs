@@ -3,6 +3,8 @@
 //! apart from `texts` only for the files' length.
 
 alpaa_engine::texts! {
+    git_open_main { fr: "Ouvrir le dépôt principal", en: "Open the main repository" }
+    git_return_copy { fr: "Revenir à la copie", en: "Return to the working copy" }
     git_write_message { fr: "Générer le message", en: "Generate the message" }
     git_write_stop { fr: "Arrêter", en: "Stop" }
     git_writing { fr: "Écriture du message…", en: "Writing the message…" }

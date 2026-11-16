@@ -20,6 +20,10 @@ use std::time::Duration;
 use parking_lot::Mutex;
 use tokio::runtime::Handle;
 
+mod disk;
+pub use disk::tests_without_disk_flush;
+pub(crate) use disk::{flushes, keep_aside, read_tried, sync, tested, write_atomic};
+
 /// How long a write that failed waits before it is tried again.
 const AGAIN: Duration = Duration::from_secs(2);
 /// How long a batch waits for more writes before it goes.
@@ -32,6 +36,9 @@ pub(crate) trait Merge: Send + Sync {
     fn merge(&self, base: &[u8], ours: &[u8], disk: &[u8]) -> Option<Vec<u8>>;
     /// After the write, or once the disk is found holding it already: the file now holds
     /// `written`, made from `ours` (the same bytes when nothing came from another process).
+    /// When they differ, the writer takes what came in into RAM and saves again from there:
+    /// bytes queued from the RAM before it came in (while this write was on its way) stand on
+    /// this write's result, merge no more, and would write over what came in.
     fn written(&self, ours: &[u8], written: &[u8]);
 }
 
@@ -65,6 +72,10 @@ pub(crate) struct Saver {
     /// read there since (`knew`). A write merges against this, never against a base taken when
     /// it was queued: one of its own writes landing meanwhile is not another process's change.
     known: Mutex<HashMap<PathBuf, Vec<u8>>>,
+    /// The files whose last write failed (a shared one that can't be read is never written over,
+    /// and tried every few seconds, maybe for long): said once at the error level, then
+    /// quietly, until a write goes.
+    failing: Mutex<std::collections::HashSet<PathBuf>>,
 }
 
 impl Saver {
@@ -75,6 +86,7 @@ impl Saver {
             rt: Some(rt),
             lock: Mutex::new(None),
             known: Mutex::new(HashMap::new()),
+            failing: Mutex::new(std::collections::HashSet::new()),
         })
     }
 
@@ -92,6 +104,7 @@ impl Saver {
             rt: None,
             lock: Mutex::new(None),
             known: Mutex::new(HashMap::new()),
+            failing: Mutex::new(std::collections::HashSet::new()),
         })
     }
 
@@ -195,9 +208,12 @@ impl Saver {
         let batch = std::mem::take(&mut self.pending.lock().files);
         let mut failed = Vec::new();
         for (path, entry) in batch {
-            if let Err(e) = self.write(&path, &entry) {
-                tracing::error!("writing {}: {e}; tried again in a moment", path.display());
-                failed.push((path, entry));
+            match self.write(&path, &entry) {
+                Ok(()) => self.went(&path),
+                Err(e) => {
+                    self.said(&path, &e);
+                    failed.push((path, entry));
+                }
             }
         }
         let any = !failed.is_empty();
@@ -233,10 +249,36 @@ impl Saver {
         let Some(entry) = self.pending.lock().files.remove(path) else {
             return;
         };
-        if let Err(e) = self.write(path, &entry) {
+        match self.write(path, &entry) {
+            Ok(()) => self.went(path),
+            Err(e) => {
+                self.said(path, &e);
+                // Owned: the pending map keeps it until the next batch.
+                self.keep(path.to_path_buf(), entry);
+            }
+        }
+    }
+
+    /// A write that failed: said at the error level the first time for its file, then quietly
+    /// until one goes (`failing`).
+    fn said(&self, path: &Path, e: &std::io::Error) {
+        let first = {
+            let mut failing = self.failing.lock();
+            // Owned: the set keeps the path until a write of it goes.
+            !failing.contains(path) && failing.insert(path.to_path_buf())
+        };
+        if first {
             tracing::error!("writing {}: {e}; tried again in a moment", path.display());
-            // Owned: the pending map keeps it until the next batch.
-            self.keep(path.to_path_buf(), entry);
+        } else {
+            tracing::debug!("writing {}: {e}; tried again in a moment", path.display());
+        }
+    }
+
+    /// A write that went: its file's failures, if any, are over.
+    fn went(&self, path: &Path) {
+        let mut failing = self.failing.lock();
+        if !failing.is_empty() {
+            failing.remove(path);
         }
     }
 
@@ -250,7 +292,8 @@ impl Saver {
     /// One file written; a shared one merged first with what another process wrote meanwhile,
     /// and left as it is when the disk already holds what it would be (the usage after a call
     /// that cost nothing, a meta changed back): the read that merges says so, and a write that
-    /// changes nothing would only cost a new file beside it and its move in place.
+    /// changes nothing would only cost a new file beside it and its move in place. A shared
+    /// file that can't be read is not written over: the write fails, and is tried again.
     fn write(&self, path: &Path, entry: &Entry) -> std::io::Result<()> {
         if entry.remove {
             return match std::fs::remove_file(path) {
@@ -262,7 +305,13 @@ impl Saver {
             return write_atomic(path, &entry.bytes);
         };
         let turn = self.take_turn();
-        let disk = std::fs::read(path).ok();
+        let disk = match read_tried(path) {
+            Ok(d) => Some(d),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // Never written over unseen: what another process wrote there, or the user's own
+            // file a read could not reach, would be lost. Tried again until it reads (`keep`).
+            Err(e) => return Err(e),
+        };
         // Merged only when another process changed the file since this one last knew it.
         let merged = match &disk {
             Some(d) if *d != entry.bytes => {
@@ -273,7 +322,26 @@ impl Saver {
                     let base = known.get(path).unwrap_or(base);
                     (d != base).then(|| base.clone())
                 };
-                other.and_then(|base| merge.merge(&base, &entry.bytes, d))
+                match other {
+                    None => None,
+                    Some(base) => match merge.merge(&base, &entry.bytes, d) {
+                        Some(merged) => Some(merged),
+                        // What another process or the user wrote there, not readable as one, on
+                        // a file this process never read (no base): nothing of it is in RAM,
+                        // never written over. Tried again (`keep`).
+                        None if base.is_empty() => {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "not readable as this version reads it, and never read before",
+                            ));
+                        }
+                        // On a file read before: kept aside, then written over.
+                        None => {
+                            keep_aside(path);
+                            None
+                        }
+                    },
+                }
             }
             _ => None,
         };
@@ -299,6 +367,11 @@ impl Saver {
         drop(turn);
         merge.written(&entry.bytes, out);
         Ok(())
+    }
+
+    /// Whether this process knows shared file `path` as it is on disk (read, or written).
+    pub fn knows(&self, path: &Path) -> bool {
+        self.known.lock().contains_key(path)
     }
 
     /// `bytes` is what this process just read in shared file `path`, and took in: the next
@@ -351,110 +424,6 @@ impl Saver {
     /// older than what this process knows it wrote (`Inner::reread_meta`).
     pub fn hold(&self) -> parking_lot::MutexGuard<'_, ()> {
         self.writing.lock()
-    }
-}
-
-/// `bytes` as `path`'s content: written beside it, then moved in place; the copy beside goes when
-/// either fails. The name beside it is this process's own: another process writing the same file
-/// never moves a half-written copy. Nothing is flushed to the disk itself here: the few writes a
-/// machine that stops must find do it after (`sync`). The folder is made only when the copy finds
-/// none: asked at each write, it cost a fifth of a small file's write on Windows.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    // Allocated: the copy's name beside the file, once per write.
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.new", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    let copied = match std::fs::write(&tmp, bytes) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match path.parent() {
-            Some(dir) => {
-                std::fs::create_dir_all(dir)?;
-                std::fs::write(&tmp, bytes)
-            }
-            None => Err(e),
-        },
-        copied => copied,
-    };
-    let written = copied.and_then(|()| std::fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
-}
-
-/// Set by tests: `sync` returns at once. What it guards against (a machine that stops) can't
-/// happen in a test, and each flush costs milliseconds on Windows, on every message sent.
-static NO_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Tests only: this process's writes skip the flush to the disk itself (`sync`), the
-/// memories' journals and the search index too, and the process is a test's (`tested`).
-#[doc(hidden)]
-pub fn tests_without_disk_flush() {
-    NO_SYNC.store(true, std::sync::atomic::Ordering::Relaxed);
-    alpaa_memory::store::tests_without_disk_flush();
-}
-
-/// `path`'s content on disk for good, not only in the system's cache: for the rare write a
-/// machine that stops must still find (a message on its way, `chat::send`). Windows flushes
-/// through a handle that may write; elsewhere the folder holds the move in place, flushed too.
-pub(crate) fn sync(path: &Path) -> std::io::Result<()> {
-    if !flushes() {
-        return Ok(());
-    }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .open(path)?
-        .sync_all()?;
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        std::fs::File::open(dir)?.sync_all()?;
-    }
-    Ok(())
-}
-
-/// Whether this process's writes are flushed to the disk itself: never in a test.
-pub(crate) fn flushes() -> bool {
-    !tested()
-}
-
-/// Whether this process runs tests: the engine's own, or those that set
-/// `tests_without_disk_flush` (the integration tests, the terminal's dictation); never a1pa
-/// itself. A test's search index closes at once, on the caller's thread (`Search::close`), its
-/// setup steps end sooner (`copies::setup`), a dictation of its own ends its tasks when dropped
-/// (`Dictation`): its temporary folder goes whole, and a stalled step never holds it; and the
-/// limits' clock follows its runtime's when that one is paused (`limits::now_ms`).
-pub(crate) fn tested() -> bool {
-    cfg!(test) || NO_SYNC.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Keeps an unreadable file aside (`<name>.bad`, else `<name>.bad.2`…) before anything is
-/// written over it: whatever it holds stays for the user, and for a later repair.
-pub(crate) fn keep_aside(path: &Path) -> bool {
-    let name = |k: u32| {
-        let mut s = path.as_os_str().to_owned();
-        s.push(if k == 1 {
-            ".bad".to_string()
-        } else {
-            format!(".bad.{k}")
-        });
-        PathBuf::from(s)
-    };
-    let Some(free) = (1..1000).map(name).find(|p| !p.exists()) else {
-        tracing::error!("{}: no free name to keep it aside", path.display());
-        return false;
-    };
-    match std::fs::copy(path, &free) {
-        Ok(_) => {
-            tracing::warn!(
-                "{} could not be read: kept as {}",
-                path.display(),
-                free.display()
-            );
-            true
-        }
-        Err(e) => {
-            tracing::error!("{} could not be read nor kept aside: {e}", path.display());
-            false
-        }
     }
 }
 

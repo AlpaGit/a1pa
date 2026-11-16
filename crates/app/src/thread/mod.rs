@@ -18,6 +18,7 @@ mod controls;
 mod copy_tests;
 mod cursor;
 mod decisions;
+pub(crate) mod element_menu;
 mod failure;
 mod find;
 mod flash;
@@ -35,6 +36,7 @@ mod shape;
 mod steps;
 mod sync;
 mod todos;
+mod tool_details;
 mod turned;
 mod user_row;
 mod waiting_line;
@@ -175,6 +177,7 @@ pub struct ThreadView {
     pub on_edit: MessageHook,
     /// Opens another conversation: a version of an edited message.
     pub on_open: IdHook,
+    pub on_browser: IdHook,
     /// Spends a banked reset of an account at its limit (its countdown first, `workspace`).
     pub on_reset: IdHook,
     /// The forks of every conversation (indexed once per list change), and the versions of the
@@ -186,14 +189,19 @@ pub struct ThreadView {
     pub on_regenerate: MessageHook,
     /// Text selected in a reply, used from its menu (quoted, asked about, searched).
     pub on_selection: SelectionHook,
-    /// The folded lines of steps unfolded, by their first message, in the conversation shown.
+    /// Reports whose default openness the reader toggled, by first message.
     open_steps: HashSet<u64>,
+    /// An explicit choice for a tool group survives its first ordinary call after memory work.
+    step_open: HashMap<u64, bool>,
     /// Finished turns folded (the setting "Thread"), and those opened (`folds`).
     folds: folds::Folds,
     /// The files the steps unfolded changed, by their first message, with the last message they
     /// were read to: read once per new call, not at each frame (`shown_changes`).
     step_changes: changes::Cache,
     step_lines: steps::Lines,
+    /// Tool details whose default openness the reader toggled, and their lazily parsed bodies.
+    tool_toggles: HashSet<u64>,
+    tool_details: tool_details::Cache,
     /// The web searches whose pages show all, past the first few (by the steps' first message
     /// and the call's place among them): the user asked.
     all_pages: HashSet<(u64, usize)>,
@@ -279,6 +287,7 @@ impl ThreadView {
             on_provider: None,
             on_edit: None,
             on_open: None,
+            on_browser: None,
             on_reset: None,
             forks,
             forks_rev,
@@ -286,9 +295,13 @@ impl ThreadView {
             on_regenerate: None,
             on_selection: None,
             open_steps: HashSet::new(),
+            // Empty until a reader folds or unfolds a tool group; the defaults need no entries.
+            step_open: HashMap::new(),
             folds: Default::default(),
             step_changes: Default::default(),
             step_lines: Default::default(),
+            tool_toggles: HashSet::new(),
+            tool_details: Default::default(),
             all_pages: HashSet::new(),
             copied: None,
             _copied_reset: None,

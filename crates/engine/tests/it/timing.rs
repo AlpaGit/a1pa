@@ -49,8 +49,9 @@ async fn a_build_counts_for_the_day_and_for_its_conversation() {
     engine.send(&chat.id, "hello".into());
     until(&mut rx, Duration::from_secs(20), idle).await;
 
+    // From the day before: a run that crosses midnight counts its calls on two days.
     let today = tally::today();
-    let by_build = engine.analytics(today, today, Rank::Build).await;
+    let by_build = engine.analytics(today - 1, today, Rank::Build).await;
     assert!(by_build.time.of(Part::Build) >= 40, "{:?}", by_build.time);
     assert_eq!(by_build.rank, Rank::Build);
     let ids: Vec<&str> = by_build.top.iter().map(|c| c.id.as_str()).collect();
@@ -63,7 +64,7 @@ async fn a_build_counts_for_the_day_and_for_its_conversation() {
         "the conversation's share is what the day counted"
     );
 
-    let by_tokens = engine.analytics(today, today, Rank::Tokens).await;
+    let by_tokens = engine.analytics(today - 1, today, Rank::Tokens).await;
     assert_eq!(by_tokens.top.len(), 2);
     let chat_time = by_tokens
         .top

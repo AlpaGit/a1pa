@@ -13,6 +13,8 @@ import { others } from "./mention.js";
 import { el, fill, icon, t } from "./ui.js";
 import { openWorklists } from "./worklists.js";
 import { openScripts } from "./scripts.js";
+import { openBrowser } from "./browser.js";
+import { openBench } from "./bench.js";
 
 /** A folder's name: its last part. */
 function folderName(path) {
@@ -80,6 +82,8 @@ export function openAdd(id, pickFiles, onOpen) {
     "div.actions",
     null,
     row("paperclip", t("plus_files"), "", pickFiles),
+    row("link", t("browser.browser_title"), "", () => openBrowser(id), false, true),
+    row("eye", t("bench.title"), "", () => openBench(id), false, true),
     hasOthers ? row("message-square", t("plus_context"), "", () => openContext(id), false, true) : null,
     row("folder-open", t("plus_folder"), folderWords(id), () => openFolders(id), false, true),
     plan ? row("eye", t("plus_plan"), "", () => setMode(id, planOn ? planOff(id) : "plan"), planOn) : null,

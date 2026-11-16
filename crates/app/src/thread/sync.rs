@@ -57,7 +57,9 @@ impl ThreadView {
     /// Whether the window's text selection is in one of its replies.
     pub(super) fn holds_selection(&self, cx: &App) -> bool {
         alpaa_ui::markdown::select::held(cx).is_some_and(|held| {
-            held == self.live || self.markdowns.shown().any(|(_, m)| *m == held)
+            held == self.live
+                || self.markdowns.shown().any(|(_, m)| *m == held)
+                || self.tool_details.borrow().values().any(|(_, m)| *m == held)
         })
     }
 
@@ -87,10 +89,13 @@ impl ThreadView {
             self.versions.clear();
             // Steps unfolded belong to the conversation left, and what its questions' block kept.
             self.open_steps.clear();
+            self.step_open.clear();
             self.folds.forget();
             self.forget_cards();
             self.step_changes.borrow_mut().clear();
             self.step_lines.borrow_mut().clear();
+            self.tool_toggles.clear();
+            self.tool_details.borrow_mut().clear();
             // The commands its replies offer: its own templates, its own CLI.
             self.sync_commands(cx);
         }
@@ -280,6 +285,15 @@ impl ThreadView {
         let refresh: Vec<(u64, SharedString)>;
         if full {
             self.rows.build(&shape);
+            // Windowed history gives back its details with its journal pages, never keeping
+            // tool bodies for the lifetime of a conversation.
+            self.tool_details
+                .borrow_mut()
+                .retain(|first, _| t.roots.contains_key(first));
+            self.tool_toggles
+                .retain(|first| t.roots.contains_key(first));
+            self.step_open
+                .retain(|first, _| t.roots.contains_key(first));
             // Replies kept from before: those no longer held go, the others are brought up to
             // date (their message may have grown meanwhile).
             self.markdowns

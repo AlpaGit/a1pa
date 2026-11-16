@@ -45,6 +45,7 @@ struct Call {
 /// What the stream told of the subagents so far.
 #[derive(Default)]
 pub(crate) struct Subagents {
+    pub usage: super::claude_usage::Counts,
     /// The calls that started one.
     calls: HashMap<String, Call>,
     /// Their tasks, by task id: the call each one runs for.
@@ -173,10 +174,13 @@ impl Subagents {
             .get(parent)
             .map_or(parent, String::as_str)
             .to_string();
+        self.start(&parent);
+        if let Some(usage) = self.usage.own(&parent, msg) {
+            self.told.push(usage);
+        }
         if !self.calls.contains_key(&parent) {
             return;
         }
-        self.start(&parent);
         let blocks = msg["message"]["content"].as_array().map(Vec::as_slice);
         for b in blocks.unwrap_or_default() {
             let entry = match (msg["type"].as_str(), b["type"].as_str()) {
@@ -232,6 +236,8 @@ impl Subagents {
 
     /// The process exited: the subagents still running went with it.
     pub(crate) fn cut(&mut self) {
+        self.told.extend(self.usage.cut());
+        self.told.extend(self.usage.finish());
         // Allocated: the calls still running, a few, once.
         let running: Vec<String> = self
             .calls

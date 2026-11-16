@@ -10,8 +10,10 @@
 
 import { S, call, thread } from "./state.js";
 import { render as markdown } from "./md.js";
+import { trafficLine } from "./context.js";
+import { limitLine, readLimits, openSubagentLimits } from "./subagent_limits.js";
 import { modeOf, openSheet, closeSheet, toast } from "./sheet.js";
-import { capitalized, clean, effortInForce, el, fill, icon, modeLabel, modelLabel, t } from "./ui.js";
+import { capitalized, clean, effortInForce, el, fill, icon, modeLabel, modelLabel, t, tokens } from "./ui.js";
 
 const BOOT = self.A1PA_BOOT || {};
 
@@ -335,10 +337,12 @@ export function drawLineage(box, id, onOpen) {
 export function drawTrack(box, id, onOpen) {
   const kids = id ? childrenOf(id) : [];
   const agents = id ? agentsShown(id) : [];
-  box.hidden = !kids.length && !agents.length;
+  const limits = id && readLimits(id, () => { if (box.isConnected && S.current === id) drawTrack(box, id, onOpen); });
+  const bounded = limitLine(limits);
+  box.hidden = !kids.length && !agents.length && !bounded;
   if (box.hidden) return box.replaceChildren();
-  const words = agentsLine(trackLine(kids.map((c) => c.state)), agents);
-  box.onclick = () => openTrack(id, onOpen);
+  const words = bounded || agentsLine(trackLine(kids.map((c) => c.state)), agents);
+  box.onclick = () => kids.length || agents.length ? openTrack(id, onOpen) : openSubagentLimits(id);
   fill(box, [icon("message-square"), el("span.goal-text", { text: words })]);
   box.setAttribute("aria-label", `${kids.length ? t("track_title") : agentsHeading(agents)}: ${words}`);
 }
@@ -429,9 +433,12 @@ function openAgent(id, a) {
   // Its one action, as the track's own "Stop all".
   const stop = el("button.secondary-btn", { type: "button", hidden: true }, icon("stop"), t("agent_stop"));
   const head = el("div.agent-head", null, title, state, stop);
+  const traffic = el("p.faint");
   const show = (row) => {
     state.textContent = agentState(row);
-    const job = row.background && row.ended == null ? th.jobs.find((j) => j.agent === row.call) : null;
+    traffic.textContent = (row.traffic || []).map((m) => `${clean(m.model)}: ${trafficLine(m.traffic)} ${t("context.first_context", { n: tokens(m.traffic.first) })} ${t("context.last_context", { n: tokens(m.traffic.last) })}`).join("\n");
+    traffic.hidden = !traffic.textContent;
+    const job = row.background && row.ended == null ? th.jobs?.find((j) => j.agent === row.call) : null;
     stop.hidden = !job;
     stop.onclick = job ? () => call("stop_jobs", { id, job: job.id }) : null;
   };
@@ -441,7 +448,7 @@ function openAgent(id, a) {
     if (row && head.isConnected) show(row);
   };
   show(a);
-  openSheet(`${t("agent_of", { cli: a.cli })}, ${t("agent_read_only")}`, el("div.goal-sheet", null, head, body));
+  openSheet(`${t("agent_of", { cli: a.cli })}, ${t("agent_read_only")}`, el("div.goal-sheet", null, head, traffic, body));
 }
 
 /** A child's row, under its title: what it does first, then its model and the effort it runs
@@ -494,7 +501,7 @@ export function openTrack(id, onOpen) {
       ),
     );
   }
-  const acts = [];
+  const acts = [el("button.secondary-btn", { type: "button", onclick: () => openSubagentLimits(id) }, t("subagents.settings"))];
   if (kids.some((c) => c.state === "rest")) acts.push(el("button.secondary-btn", { type: "button", onclick: () => { closeSheet(); tidy(id); } }, icon("archive"), t("track_tidy")));
   if (kids.some((c) => c.state === "working" || c.state === "waiting" || c.state === "below")) acts.push(el("button.secondary-btn", { type: "button", onclick: () => { closeSheet(); call("stop_all", { id }); } }, icon("stop"), t("track_stop_all")));
   openSheet(kids.length ? t("track_title") : agentsHeading(agents), el("div.goal-sheet", null, ...rows, acts.length ? el("div.goal-acts", null, ...acts) : null));

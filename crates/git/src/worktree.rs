@@ -11,6 +11,9 @@ use std::time::Duration;
 use crate::run::{Mode, git, run};
 use crate::{GitError, HOOKS, LOCAL};
 
+mod integrate;
+pub use integrate::{completed_integration, integrate_synced};
+
 /// Git told to take paths past 260 characters on Windows (a copy nests the repository's own
 /// tree under the data folder); nothing elsewhere.
 const LONG: [&str; 2] = ["-c", "core.longpaths=true"];

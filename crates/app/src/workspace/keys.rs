@@ -45,6 +45,7 @@ impl Workspace {
     pub(super) fn types_into_composer(&self) -> bool {
         self.page == Page::Thread
             && self.palette.is_none()
+            && self.create_choice.is_none()
             && self.side.is_none()
             && self.fresh.is_none()
             && self.import_pick.is_none()
@@ -131,6 +132,7 @@ impl Workspace {
     pub(super) fn paste_in_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Thread
             || self.palette.is_some()
+            || self.create_choice.is_some()
             || self.side.is_some()
             || self.fresh.is_some()
             || self.import_pick.is_some()

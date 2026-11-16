@@ -113,6 +113,10 @@ impl SyncSaid {
 }
 
 crate::texts! {
+    copy_changed {
+        fr: "La copie a changé depuis la demande d'intégration. Rien de nouveau n'a été intégré ; relance Intégrer pour prendre son nouvel état.",
+        en: "The copy changed since the integration request. No new work was integrated; run Integrate again to use its new state.",
+    }
     /// The setting, in the git panel's menu and the palettes.
     setting { fr: "Synchroniser après chaque commit", en: "Sync after each commit" }
     /// The palettes' gesture that turns it off.
@@ -211,9 +215,14 @@ crate::texts! {
         fr: "{n} fichiers ont changé entre-temps, l'ancienne version de chacun est à côté.",
         en: "{n} files changed meanwhile, the earlier version of each is beside it.",
     }
+    /// Git past its time and ended (a status of a very large repository, a network drive).
+    git_too_long {
+        fr: "git a mis trop de temps à répondre",
+        en: "git took too long to answer",
+    }
     not_back {
-        fr: "{file} pas encore remis en place, sa copie attend dans .git/a1pa-sync-held.",
-        en: "{file} not put back yet, its copy waits in .git/a1pa-sync-held.",
+        fr: "{file} pas encore remis en place, il attend dans .git/a1pa-sync-held.",
+        en: "{file} not put back yet, it waits in .git/a1pa-sync-held.",
     }
     /// The gesture that stops a sync at work, over the panel's main button and in the palette.
     stop { fr: "Arrêter la synchronisation", en: "Stop the sync" }

@@ -103,6 +103,7 @@ function build() {
   });
   // A project's sheet starts a conversation in it.
   hooks.openNew = newOne;
+  hooks.openConversation = openFromSheet;
   const search = makeSearch({ onBack: () => history.back(), onOpen: (id, at) => openConversation(id, at, true) });
   const threadView = makeThread({
     onBack: () => history.back(),

@@ -31,6 +31,7 @@ pub fn track<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, sel: usize) -> Sh
         false => said::subchat_open(),
     };
     keys.extend(hint(texts::key_enter(), open));
+    keys.extend(hint("L", alpaa_engine::subchats::limits::said::settings()));
     // Detach works on a child's row, not on a subagent's.
     if sel < rows.len() {
         keys.push(Span::raw("   "));

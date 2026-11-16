@@ -6,6 +6,8 @@
 mod acp;
 mod activity;
 mod agent;
+mod browser;
+mod create;
 mod dictation;
 mod diff;
 mod files;
@@ -43,6 +45,8 @@ pub use alpaa_engine::rotation::said::*;
 pub use alpaa_engine::sections::said::*;
 /// The settings' titles and values, the same in the window and the terminal.
 pub use alpaa_engine::setting_list::words::*;
+pub use browser::*;
+pub use create::*;
 pub use dictation::*;
 pub use diff::*;
 pub use files::*;

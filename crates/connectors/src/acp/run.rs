@@ -72,7 +72,15 @@ pub(super) async fn turn(
             Err(e) => return End::failed(Stop::Down, format!("Could not prepare the agent: {e}")),
         },
     };
-    let mut cmd = platform::command(&bin);
+    let mut cmd = match crate::bench::command(&bin, ask) {
+        Ok(command) => command,
+        Err(error) => {
+            return End::failed(
+                Stop::Down,
+                format!("Could not prepare the application bench: {error}"),
+            );
+        }
+    };
     cmd.args(&agent.args)
         .envs(agent.env.iter().map(|(k, v)| (k, v)))
         // Git takes long paths in a working copy deep in the data folder.
@@ -170,36 +178,57 @@ pub(super) async fn turn(
         tracing::debug!("acp: {stray} lines off the protocol");
     }
     // Read once: what follows ends the call one way or the other.
-    let stopped = stop.is_cancelled();
+    let mut stopped = stop.is_cancelled();
     // What is below the agent, read before it is told: on its input closed it exits, and what
     // it started is no longer below it (`platform::below_now`).
-    let below = match stopped {
-        true => Some(platform::below_now(&child).await),
-        false => None,
-    };
+    // The snapshot must precede session/close too: it may end the agent before a Stop arrives.
+    // Owned: the process list survives that exit; a later scan would lose detached descendants.
+    let below = platform::below_now(&child).await;
+    if !stopped {
+        // Adopt before closing the session, which may itself release the agent's process.
+        platform::adopt(&child).await;
+    }
     if stopped {
         // The agent is told (its waiting permissions answered, the prompt cancelled), what was
         // said written within a moment, then its tree ends: nothing it started outlives a stop.
         call.cancel();
+        call.close();
         call.hang_up();
         let _ = tokio::time::timeout(std::time::Duration::from_millis(200), &mut writing).await;
     } else {
-        // What it leaves running for the user (a dev server in a session of its own) dies with
-        // the app once it is gone (`platform::adopt`).
-        platform::adopt(&child).await;
+        if let Some(id) = call.close() {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => {}
+                _ = super::close::wait(&mut lines, id) => {}
+            }
+        }
+        stopped = stop.is_cancelled();
+        if stopped {
+            call.cancel();
+        }
+        call.hang_up();
+        // Finish the queued close before dropping the pipe, bounded as a Stop's cancel is.
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(200), &mut writing).await;
     }
     writing.abort();
     drop(lines);
     // A stop ends all the call started; a broken call, the agent and its tree.
-    match below {
-        Some(below) => platform::stop_with(&mut child, below).await,
-        None if broken.is_some() => platform::kill(&mut child).await,
-        None => {}
+    if stopped {
+        platform::stop_with(&mut child, below).await;
+    } else if broken.is_some() {
+        platform::kill(&mut child).await;
     }
     if stopped {
         log_cut(events, call.updates.seen(), "stopped", Halt::Lost);
         let mut end = lost();
         end.left = call.left();
+        // Messages can arrive while close is awaiting its acknowledgement. No prompt took
+        // those still in the inbox: move them into the existing returned-message buffer.
+        inbox.close();
+        while let Ok(say) = inbox.try_recv() {
+            end.left.push(say);
+        }
         return end;
     }
     // Its input closed, the agent ends its session and exits; what it started for the user (a

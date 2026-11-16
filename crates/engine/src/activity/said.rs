@@ -66,6 +66,10 @@ crate::texts! {
     act_declined { fr: "{act} (refus)", en: "{act} (declined)" }
     act_answered { fr: "{act} (refus : tu as répondu par un message)", en: "{act} (declined: you answered with a message)" }
     act_failed { fr: "{act} (échec)", en: "{act} (failed)" }
+    tool_details_show { fr: "Afficher les détails de l'outil", en: "Show tool details" }
+    tool_details_hide { fr: "Masquer les détails de l'outil", en: "Hide tool details" }
+    tool_input { fr: "Entrée", en: "Input" }
+    tool_output { fr: "Sortie", en: "Output" }
     changes_more { fr: "… {n} lignes de plus", en: "… {n} more lines" }
     /// The pages a web search read past those shown under its line.
     sources_more_one { fr: "et 1 autre page", en: "and 1 more page" }

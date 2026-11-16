@@ -5,6 +5,7 @@
 
 pub mod acp;
 pub mod image;
+mod monitor;
 pub mod native;
 pub mod pi;
 pub mod work;

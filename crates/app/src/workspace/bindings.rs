@@ -99,9 +99,27 @@ impl Workspace {
             this.composer
                 .update(cx, |c, cx| c.toggle_mode_menu(window, cx));
         }))
+        .on_action(cx.listener(|this, _: &OpenAgentMenu, window, cx| {
+            this.show(Page::Thread, window, cx);
+            this.composer
+                .update(cx, |c, cx| c.toggle_agent_menu(window, cx));
+        }))
         .on_action(cx.listener(|this, _: &ShowTrack, window, cx| {
             this.show(Page::Thread, window, cx);
             this.composer.update(cx, |c, cx| c.toggle_track(window, cx));
+        }))
+        .on_action(cx.listener(|this, _: &OpenSubagentLimits, window, cx| {
+            this.show(Page::Thread, window, cx);
+            this.composer
+                .update(cx, |c, cx| c.show_subagents(window, cx));
+        }))
+        .on_action(cx.listener(|this, _: &ContinueWithPython, _, cx| {
+            this.model
+                .update(cx, |m, cx| m.continue_with_python(true, cx));
+        }))
+        .on_action(cx.listener(|this, _: &ContinueWithUsualTools, _, cx| {
+            this.model
+                .update(cx, |m, cx| m.continue_with_python(false, cx));
         }))
         .on_action(cx.listener(|this, _: &TidyChildren, _, cx| this.tidy_children(cx)))
         .on_action(cx.listener(|this, _: &StopChildren, _, cx| this.stop_children(cx)))
@@ -134,6 +152,9 @@ impl Workspace {
         }))
         .on_action(
             cx.listener(|this, _: &NewConversation, window, cx| this.new_conversation(window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &OpenCreateChoice, window, cx| this.open_create(window, cx)),
         )
         .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
             let shown = this.sidebar_shown(window);
@@ -261,6 +282,10 @@ impl Workspace {
             }
         }))
         .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_git(window, cx)))
+        .on_action(
+            cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &ToggleBench, window, cx| this.toggle_bench(window, cx)))
         .on_action(cx.listener(|this, _: &OpenGit, _, cx| this.set_git(true, cx)))
         .on_action(
             cx.listener(|this, _: &ToggleWorklist, window, cx| this.toggle_worklist(window, cx)),

@@ -24,11 +24,12 @@ pub(crate) struct Weighed<'a> {
 
 /// What a call's provider counted, its first request's and its last one's, as it streams.
 #[derive(Default)]
-pub(crate) struct Counts(Option<(Usage, Usage)>);
+pub(crate) struct Counts(Option<(Usage, Usage)>, alpaa_core::Traffic);
 
 impl Counts {
     /// A usage the call told.
     pub(crate) fn see(&mut self, u: Usage) {
+        self.1.see(u);
         match &mut self.0 {
             Some((_, last)) => *last = u,
             None => self.0 = Some((u, u)),
@@ -54,6 +55,13 @@ impl Inner {
             }
             // An account's CLI adds its own beside what a1pa weighed.
             spread.count(&first, &last, !alone);
+            if self.counts_requests(pick)
+                && let Some(counted) = spread.counted.as_mut()
+            {
+                // Owned: one traffic record per context event, not in every engine event's size.
+                counted.traffic = Some(Box::new(counts.1));
+                counted.reported_only = !alone;
+            }
         }
         // A conversation not open this run (a commit message for its folder) has no average
         // yet: the call alone. Shared out of the map, whose lock goes before the state's.

@@ -15,9 +15,9 @@ use alpaa_ui::{
     TextSize, radius, size, space,
 };
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder, px,
+    AppContext, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::model::{Change, Model};
@@ -30,6 +30,8 @@ pub enum SideChatEvent {
     Settings,
     /// Words selected in an answer, searched for in the conversations (its menu).
     Search(String),
+    /// A reply's link follows the browser chosen in the window's settings.
+    OpenLink(String),
 }
 
 pub struct SideChatView {
@@ -41,10 +43,16 @@ pub struct SideChatView {
     /// rendered once each; the one being written.
     questions: Vec<(i64, SharedString)>,
     answers: HashMap<i64, Entity<Markdown>>,
+    /// One keyboard stop per answer, created with the exchange and removed with it.
+    answer_focus: HashMap<i64, FocusHandle>,
     live: Entity<Markdown>,
     scroll: ScrollHandle,
-    /// The menu of text selected in an answer, while open (`menu`).
+    /// The menu of an answer's selection, code block or link, while open (`menu`).
     menu: Option<alpaa_ui::PointerMenu>,
+    /// A selection's menu goes away when its selection does; other targets survive streaming.
+    menu_selection: bool,
+    /// Stable exchange id: the keyboard menu survives replacement of live Markdown at turn end.
+    menu_answer: Option<i64>,
     _subs: Vec<Subscription>,
 }
 
@@ -91,9 +99,17 @@ impl SideChatView {
             input,
             questions: Vec::new(),
             answers: HashMap::new(),
-            live: cx.new(|_| Markdown::new(String::new())),
+            // Owned by this dialog: stable focus handles follow the exchanges, never their rank.
+            answer_focus: HashMap::new(),
+            live: {
+                let view = cx.entity().downgrade();
+                // Owned by the Markdown entity; its empty source grows with the reply.
+                cx.new(|_| Markdown::new(String::new()).on_link(menu::reply_link(view)))
+            },
             scroll: ScrollHandle::new(),
             menu: None,
+            menu_selection: false,
+            menu_answer: None,
             _subs: subs,
         };
         // What another front end left here shows at once; the engine's answer follows.
@@ -213,15 +229,27 @@ impl SideChatView {
         // Exchanges brought back or cleared leave their rendering too.
         self.answers
             .retain(|k, _| questions.iter().any(|(at, _)| at == k));
+        self.answer_focus
+            .retain(|k, _| questions.iter().any(|(at, _)| at == k));
+        for (at, _) in &questions {
+            self.answer_focus
+                .entry(*at)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
         for (at, answer) in new {
-            let md = cx.new(|_| Markdown::new(answer));
+            let view = cx.entity().downgrade();
+            let md = cx.new(|_| Markdown::new(answer).on_link(menu::reply_link(view)));
             self.answers.insert(at, md);
         }
         self.questions = questions;
         self.live.update(cx, |m, cx| m.set_source(live, cx));
         // A selection's menu whose answer or selection is gone goes too (dropped: drawn no more).
-        if self.menu.is_some() && self.held_answer(cx).is_none() {
+        if self.menu.is_some()
+            && (self.questions.is_empty()
+                || (self.menu_selection && self.held_answer(cx).is_none()))
+        {
             self.menu = None;
+            self.menu_answer = None;
         }
         if follow {
             self.scroll.scroll_to_bottom();
@@ -255,8 +283,7 @@ impl Render for SideChatView {
             .menu
             .as_ref()
             .filter(|m| !m.at_pointer())
-            .and_then(|_| self.held_answer(cx))
-            .map(|(md, _)| md);
+            .and(self.menu_answer);
         let body = div()
             .id("side-body")
             .track_scroll(&self.scroll)
@@ -269,7 +296,7 @@ impl Render for SideChatView {
             .flex()
             .flex_col()
             .gap(space::S4)
-            // A right press on text selected in an answer: its menu, at the pointer.
+            // A selection, code block or link in an answer: its menu at the pointer.
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
@@ -294,9 +321,20 @@ impl Render for SideChatView {
                 let menu = self
                     .menu
                     .as_ref()
-                    .filter(|_| answer.is_some() && answer == menu_under)
+                    .filter(|_| Some(*at) == menu_under)
                     .map(|m| m.render());
                 div()
+                    .id(("side-answer", *at as u64))
+                    .key_context("SideAnswer")
+                    .when_some(self.answer_focus.get(at), |d, focus| d.track_focus(focus))
+                    .when(
+                        alpaa_ui::focus_visible(cx)
+                            && self
+                                .answer_focus
+                                .get(at)
+                                .is_some_and(|focus| focus.contains_focused(window, cx)),
+                        |d| d.bg(theme.bg_surface).rounded(radius::MD),
+                    )
                     .relative()
                     .flex()
                     .flex_col()
@@ -409,6 +447,11 @@ impl Render for SideChatView {
                             this.key_menu(window, cx)
                         },
                     ))
+                    .on_action(
+                        cx.listener(|this, _: &crate::actions::ContextMenu, window, cx| {
+                            this.key_menu(window, cx)
+                        }),
+                    )
                     .w(size::PALETTE_WIDTH)
                     .max_w_full()
                     .max_h(height)

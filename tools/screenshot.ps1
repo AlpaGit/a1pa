@@ -1,8 +1,8 @@
 # Launches a1pa on a reproducible scenario, captures its window, saves a PNG, closes it.
 #
-# It never disturbs the person using the machine: the window is sent off-screen without being
-# activated, input is played inside the app (A1PA_SCRIPT), and the system's keyboard, mouse and
-# foreground window are never touched.
+# The app and its descendants start on the bench's separate Win32 desktop, never switched to
+# the input desktop. Input is played inside the app (A1PA_SCRIPT); the system keyboard, pointer
+# and foreground window are never touched. Capture still uses the app's verified PrintWindow path.
 #
 # Usage:
 #   powershell -File tools/screenshot.ps1 -Scenario empty -Theme dark
@@ -63,7 +63,14 @@ New-Item -ItemType Directory -Force $outDir | Out-Null
 if (-not $Name) { $Name = "$Scenario-$Theme-${Width}x${Height}" }
 $out = Join-Path $outDir "$Name.png"
 $data = Join-Path $outDir "data-$Name"
-if ((Test-Path $data) -and -not $KeepData) { Remove-Item -Recurse -Force $data }
+if ((Test-Path $data) -and -not $KeepData) {
+    $resolvedData = [System.IO.Path]::GetFullPath($data)
+    $screenshotsRoot = [System.IO.Path]::GetFullPath($outDir).TrimEnd('\') + '\'
+    if (-not $resolvedData.StartsWith($screenshotsRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "The capture data directory must stay in target/screenshots"
+    }
+    Remove-Item -LiteralPath $resolvedData -Recurse -Force
+}
 $done = Join-Path $outDir "done-$Name"
 if (Test-Path $done) { Remove-Item -Force $done }
 
@@ -72,6 +79,63 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class Win {
+    static IntPtr desktop;
+    static bool ownsDesktop;
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct STARTUP {
+        public int size; public string reserved, desktop, title; public int x, y, width, height, charsX, charsY, fill, flags;
+        public short show, reservedLength; public IntPtr reservedBytes, input, output, error;
+    }
+    [StructLayout(LayoutKind.Sequential)] struct PROCESS { public IntPtr process, thread; public int pid, tid; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateDesktopW(string name, IntPtr device, IntPtr mode, uint flags, uint access, IntPtr attributes);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool EnumDesktopWindows(IntPtr desktop, EnumProc callback, IntPtr data);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateProcessW(string app, System.Text.StringBuilder line, IntPtr processAttributes, IntPtr threadAttributes, bool inherit, uint flags, IntPtr environment, string cwd, ref STARTUP startup, out PROCESS process);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(IntPtr process, uint code);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint thread);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetUserObjectInformationW(IntPtr handle, int index, System.Text.StringBuilder value, int length, out int needed);
+
+    // The same desktop kind as agents use in the bench. It is never activated or switched.
+    public static System.Diagnostics.Process Start(string exe) {
+        string name = "a1pa-bench-screenshot-" + System.Diagnostics.Process.GetCurrentProcess().Id;
+        IntPtr inherited = GetThreadDesktop(GetCurrentThreadId());
+        var currentName = new System.Text.StringBuilder(256); int needed;
+        if (GetUserObjectInformationW(inherited, 2, currentName, 512, out needed) && currentName.ToString().StartsWith("a1pa-bench-", StringComparison.Ordinal)) {
+            desktop = inherited; name = currentName.ToString(); ownsDesktop = false;
+        } else {
+            desktop = CreateDesktopW(name, IntPtr.Zero, IntPtr.Zero, 0, 0x1ff, IntPtr.Zero); ownsDesktop = true;
+            if (desktop == IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
+        }
+        var startup = new STARTUP(); startup.size = Marshal.SizeOf(startup); startup.desktop = name;
+        PROCESS process;
+        if (!CreateProcessW(exe, new System.Text.StringBuilder("\"" + exe + "\""), IntPtr.Zero, IntPtr.Zero, false, 0x08000004, IntPtr.Zero, null, ref startup, out process)) {
+            int error = Marshal.GetLastWin32Error(); Finish();
+            throw new System.ComponentModel.Win32Exception(error);
+        }
+        System.Diagnostics.Process started = null;
+        try {
+            // Pin its handle while suspended: even an immediate launcher exit keeps its code
+            // and identity available, and its pid cannot be reused during this capture.
+            started = System.Diagnostics.Process.GetProcessById(process.pid);
+            var pinned = started.Handle;
+            if (ResumeThread(process.thread) == uint.MaxValue) throw new System.ComponentModel.Win32Exception();
+            return started;
+        } catch {
+            try {
+                TerminateProcess(process.process, 1);
+                if (started != null) started.Dispose();
+            } finally { Finish(); }
+            throw;
+        } finally {
+            CloseHandle(process.thread); CloseHandle(process.process);
+        }
+    }
+    public static void Finish() {
+        if (desktop != IntPtr.Zero && ownsDesktop) CloseDesktop(desktop);
+        desktop = IntPtr.Zero; ownsDesktop = false;
+    }
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -92,7 +156,7 @@ public static class Win {
     // The app's own window (GPUI's window class), shown or not: never its console or a helper.
     public static IntPtr MainOf(uint pid) {
         IntPtr best = IntPtr.Zero; long area = 0;
-        EnumWindows((h, p) => {
+        EnumDesktopWindows(desktop, (h, p) => {
             uint owner; GetWindowThreadProcessId(h, out owner);
             if (owner != pid) return true;
             var name = new System.Text.StringBuilder(64);
@@ -210,22 +274,46 @@ $env:A1PA_SCRIPT_LOG = $log
 # The user's window in front now must still be in front at the end.
 $front = [Win]::GetForegroundWindow()
 
-# Started hidden (no console flashes either), then shown off-screen without activation.
-$proc = Start-Process -FilePath $Exe -PassThru -WindowStyle Hidden
+# STARTUPINFO.lpDesktop is set before any application code runs. Every descendant inherits it.
+$exeFull = (Resolve-Path -LiteralPath $Exe).Path
+$proc = [Win]::Start($exeFull)
 # The process whose window is captured: the one started, or, for a new version on trial in an
 # install (crates/engine/src/versions.rs), the run it starts at the same path once it has left.
 $app = $proc
-$exeFull = (Resolve-Path -LiteralPath $Exe).Path
+# Only direct children of our pinned launcher, born since it, at this exact executable. Pin
+# each candidate before comparing its creation time, so pid reuse cannot turn cleanup into a
+# request against an unrelated process. The window lookup below additionally checks our desktop.
+function Get-CaptureChildren {
+    Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id)" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -eq $exeFull -and $_.CreationDate -ge $proc.StartTime } |
+        ForEach-Object {
+            $record = $_
+            $candidate = Get-Process -Id $record.ProcessId -ErrorAction SilentlyContinue
+            if ($candidate) {
+                try {
+                    $pinned = $candidate.Handle
+                    if ([Math]::Abs(($candidate.StartTime - $record.CreationDate).TotalMilliseconds) -lt 1 -and $candidate.Path -eq $exeFull) {
+                        $candidate
+                    } else { $candidate.Dispose() }
+                } catch { $candidate.Dispose() }
+            }
+        }
+}
 try {
     $deadline = (Get-Date).AddSeconds(20)
     $hwnd = [IntPtr]::Zero
     while ((Get-Date) -lt $deadline) {
         if ($app.HasExited) {
             # Only the launcher's own run: another agent's capture of the same exe is never taken.
-            $next = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($proc.Id)" -ErrorAction SilentlyContinue |
-                ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue } |
-                Where-Object { try { $_.Path -eq $exeFull } catch { $false } } | Select-Object -First 1
-            if ($app -eq $proc -and $proc.ExitCode -eq 0 -and $next) { $app = $next } else { break }
+            $candidates = @(Get-CaptureChildren)
+            $next = $candidates | Where-Object { [Win]::MainOf([uint32]$_.Id) -ne [IntPtr]::Zero } | Select-Object -First 1
+            foreach ($candidate in $candidates) { if ($candidate -ne $next) { $candidate.Dispose() } }
+            if ($app -eq $proc -and $proc.ExitCode -eq 0) {
+                if ($next) {
+                    Write-Output "capture: following launcher $($proc.Id), child $($next.Id) on the private desktop"
+                    $app = $next
+                } else { Start-Sleep -Milliseconds 15; continue }
+            } else { break }
         }
         $hwnd = [Win]::MainOf([uint32]$app.Id)
         if ($hwnd -ne [IntPtr]::Zero -and [Win]::Sized($hwnd, $Width)) {
@@ -294,7 +382,18 @@ try {
     if ([Win]::GetForegroundWindow() -eq $hwnd) { Write-Warning "The app took the foreground" }
     elseif ([Win]::GetForegroundWindow() -ne $front) { Write-Output "note: the foreground changed during the capture (the user, or another app)" }
 } finally {
-    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
-    if ($app -ne $proc -and -not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+    # Find a child even when startup/following failed before $app adopted it. No process is
+    # selected by name or path alone, and an existing user's instance cannot be its child.
+    # Stop the launcher before the final child inventory: it cannot create a late child
+    # between that inventory and its own exit. Its pinned handle still guards its pid.
+    try { if (-not $proc.HasExited) { $proc.Kill(); $proc.WaitForExit(3000) | Out-Null } }
+    catch { Write-Warning "Could not stop the capture launcher: $_" }
+    $owned = @($proc, $app) + @(Get-CaptureChildren)
+    foreach ($child in ($owned | Sort-Object Id -Unique)) {
+        try { if (-not $child.HasExited) { $child.Kill(); $child.WaitForExit(3000) | Out-Null } }
+        catch { Write-Warning "Could not stop capture process $($child.Id): $_" }
+    }
+    foreach ($child in $owned) { $child.Dispose() }
+    [Win]::Finish()
     if (Test-Path $done) { Remove-Item -Force $done }
 }

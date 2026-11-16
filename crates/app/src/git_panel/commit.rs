@@ -150,11 +150,7 @@ mod tests {
     #[test]
     fn a_message_typed_while_the_commit_runs_stays() {
         assert!(sent_unchanged("fix the parser", "fix the parser"));
-        assert!(sent_unchanged(
-            "fix the parser
-",
-            "fix the parser"
-        ));
+        assert!(sent_unchanged("fix the parser\n", "fix the parser"));
         assert!(!sent_unchanged("next: the tests", "fix the parser"));
         // A commit without a message (one was written for it): the field was empty.
         assert!(sent_unchanged("", ""));

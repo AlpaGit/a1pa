@@ -1,6 +1,5 @@
-//! A turn's tool calls, folded into one calm line that says what they did ("4 files read,
-//! 2 files changed, 1 command"), unfolded by a click, or Enter on the keyboard's cursor: one
-//! line per call, what it did and on what.
+//! A turn's calls and their journaled details, open by default except memory lookups.
+//! The summary line folds the group; each call can fold its own details.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,6 +33,9 @@ pub(super) struct Shown {
     sources: Vec<(SharedString, SharedString, SharedString)>,
     /// The count of the pages past the first few (`SOURCES_MOST`).
     more: Option<SharedString>,
+    pub(super) input: (u64, u64),
+    pub(super) output: Option<(u64, u64)>,
+    pub(super) memory: bool,
 }
 
 impl ThreadView {
@@ -48,7 +50,12 @@ impl ThreadView {
     ) -> AnyElement {
         // The theme's colors outlive the borrow of `cx` the listener takes.
         let theme = cx.theme().clone();
-        let open = self.open_steps.contains(&first);
+        // An explicit choice stays put when a memory-only group gains an ordinary tool.
+        let open = self
+            .step_open
+            .get(&first)
+            .copied()
+            .unwrap_or(!activity.memory_calls_only());
         // Calls without their result run only in the turn at work, and only at its end; any
         // other was cut short (a stop, a failure, a crash).
         let live = self.steps_live(last, cx);
@@ -148,6 +155,9 @@ impl ThreadView {
                 })
                 .collect(),
             line: SharedString::from(step.line),
+            input: step.input,
+            output: step.output,
+            memory: step.memory,
         })
         .collect();
         self.step_lines
@@ -173,9 +183,41 @@ impl ThreadView {
 
     /// Folds or unfolds the steps starting at `first`.
     pub(super) fn toggle_steps(&mut self, first: u64, cx: &mut Context<Self>) {
-        if !self.open_steps.remove(&first) {
+        // A tool selection hidden by folding its whole group cannot remain Copy's target.
+        let group = self
+            .model
+            .read(cx)
+            .thread_of(self.id.as_deref())
+            .and_then(|t| {
+                let index = t.item_index(first)?;
+                match t.items.get(index)? {
+                    Item::Steps { last, activity, .. } => {
+                        Some((*last, !activity.memory_calls_only()))
+                    }
+                    _ => None,
+                }
+            });
+        if let Some((last, _)) = group
+            && let Some(selected) = alpaa_ui::markdown::select::held(cx)
+            && self
+                .tool_details
+                .borrow()
+                .iter()
+                .any(|(id, (_, md))| (first..=last).contains(id) && *md == selected)
+        {
+            alpaa_ui::markdown::clear_selection(cx);
+        }
+        if let Some((_, default_open)) = group {
+            let open = self.step_open.get(&first).copied().unwrap_or(default_open);
+            self.step_open.insert(first, !open);
+        } else if !self.open_steps.remove(&first) {
             self.open_steps.insert(first);
         }
+        self.steps_changed(cx);
+    }
+
+    /// A fold changed by the reader keeps the line they acted on in place.
+    pub(super) fn steps_changed(&mut self, cx: &mut Context<Self>) {
         // What unfolds grows downward from where it is, and nothing moves under the pointer
         // (AGENTS.md §3.5): a list that held its end, which would push the rows above it up and
         // the line clicked off the top, holds its place from the top instead.
@@ -273,6 +315,7 @@ impl ThreadView {
             .flex_col()
             // A share of the line read once.
             .child(quiet(div().id("line").pl(space::S6)).child(step.line.clone()))
+            .child(self.render_tool_details(step, cx))
             .children(pages)
             .children(more)
             .into_any_element()

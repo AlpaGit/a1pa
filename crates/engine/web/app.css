@@ -2719,3 +2719,10 @@ details.report > summary::-webkit-details-marker {
   font-size: var(--text-sm);
   color: var(--text-faint);
 }
+
+.browser-phone { display: flex; flex-direction: column; gap: var(--s2); }
+.bench-controls { display: flex; flex-direction: column; gap: var(--s2); }
+.browser-tabs, .browser-actions { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.browser-picture { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; }
+.browser-tabs button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-tabs button[aria-pressed="true"] { background: var(--bg-active); }

@@ -27,6 +27,32 @@ pub struct FrontPort {
 }
 
 impl Port for FrontPort {
+    fn browser_profiles(&self, owner: &str) {
+        self.browser_profiles_asked(owner);
+    }
+    fn browser_import_profile(&self, owner: &str, profile: &str) {
+        self.browser_import_asked(owner, profile);
+    }
+    fn bench(&self, owner: &str, command: alpaa_engine::bench::Command) {
+        self.bench_asked(owner, command);
+    }
+    fn read_browser(&self, owner: &str) {
+        self.browser_asked(owner);
+    }
+    fn read_subagent_limits(&self, n: u64, id: &str) {
+        self.subagent_limits_asked(n, id);
+    }
+    fn continue_with_python(&self, id: &str, python_only: bool) {
+        self.python_asked(id, python_only);
+    }
+    fn set_subagent_limits(
+        &self,
+        id: &str,
+        limits: Option<alpaa_engine::subchats::limits::Limits>,
+    ) {
+        // Owned: the command keeps its conversation until the host receives it.
+        self.front.set_subagents(id.to_string(), limits);
+    }
     fn dictation(&self) -> Option<&alpaa_engine::dictation::Dictation> {
         self.made_dictation()
     }
@@ -463,6 +489,9 @@ impl Port for FrontPort {
     }
     fn agent_shell(&self) -> AgentShell {
         self.front.settings().agent_shell
+    }
+    fn apps_on_desktop(&self) -> bool {
+        self.front.settings().apps_on_desktop()
     }
     fn set_agent_shell(&self, shell: AgentShell) {
         self.front

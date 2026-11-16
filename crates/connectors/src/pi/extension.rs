@@ -79,8 +79,7 @@ export default async function a1pa(pi: ExtensionAPI) {
           const content = result?.content ?? [];
           // A failed tool is thrown: Pi marks the call failed by that.
           if (result?.isError) {
-            throw new Error(content.map((c: any) => c.text ?? "").join("
-") || tool.name);
+            throw new Error(content.map((c: any) => c.text ?? "").join("\n") || tool.name);
           }
           return { content, details: {} };
         },

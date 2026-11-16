@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::{ConnectorConfig, ConnectorKind};
 use crate::{Engine, Factory};
 
+mod bench;
 mod bubbles;
 mod commands;
 mod cut;
@@ -819,6 +820,7 @@ pub fn seed(engine: &Engine, scenario: &str) {
         "image-made" => images::image_made(engine),
         "image-makers" => images::image_makers(engine),
         "heavy" => heavy::heavy(engine),
+        "bench" => bench::bench(engine),
         "tool-rules" => rules::tool_rules(engine),
         "shell-kept" => shell::shell_kept(engine),
         "jobs" => jobs::jobs(engine),

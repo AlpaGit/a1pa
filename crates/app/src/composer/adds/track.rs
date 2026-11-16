@@ -59,7 +59,11 @@ impl Composer {
         let model = self.model.read(cx);
         // Allocated: the children's states, a few, once per drawing.
         let states: Vec<State> = children_of(model, id).into_iter().map(|(_, s)| s).collect();
-        let line = track::agents::line(track::line(&states), &model.agents_shown(id))?;
+        let limits = alpaa_engine::subchats::limits::said::line(
+            self.subagent_counts.read(&model.engine, id),
+        );
+        let line = limits
+            .or_else(|| track::agents::line(track::line(&states), &model.agents_shown(id)))?;
         let open = self.adds.track.is_some();
         // Its menu floats above it, over the thread, never over the field. Shared, not copied:
         // the menu entity's handle.
@@ -155,12 +159,29 @@ impl Composer {
         let model = self.model.read(cx);
         let children = children_of(model, &id);
         let agents = model.agents_shown(&id);
-        if children.is_empty() && agents.is_empty() {
+        if children.is_empty()
+            && agents.is_empty()
+            && alpaa_engine::subchats::limits::said::line(model.engine.subagent_status(&id))
+                .is_none()
+        {
             return Vec::new();
         }
         let weak = cx.weak_entity();
         // Allocated: the menu's rows, made when it opens.
         let mut out: Vec<MenuEntry> = Vec::new();
+        // Weak: the deferred selection must not retain its composer or update it under the menu.
+        let controls = weak.clone();
+        out.push(
+            MenuItem::new(alpaa_engine::subchats::limits::said::settings())
+                .on_select(move |window, cx| {
+                    // Weak: the menu has gone before its owner's popover is opened.
+                    let controls = controls.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = controls.update(cx, |c, cx| c.show_subagents(window, cx));
+                    });
+                })
+                .into(),
+        );
         if !children.is_empty() {
             out.push(MenuEntry::Header(track::track_title().into()));
         }

@@ -123,6 +123,8 @@ impl<P: Port> App<P> {
         });
         if has {
             self.overlay = Some(super::overlay::Overlay::Track(TrackDialog { sel: 0 }));
+        } else {
+            self.open_subagent_limits(false);
         }
     }
 
@@ -158,6 +160,7 @@ impl<P: Port> App<P> {
         d.sel = d.sel.min(rows.len() - 1);
         let sel = d.sel;
         match k.code {
+            KeyCode::Char('l' | 'L') if !ctrl => self.open_subagent_limits(false),
             KeyCode::Up => d.sel = sel.saturating_sub(1),
             KeyCode::Down | KeyCode::Tab => d.sel = (sel + 1).min(rows.len() - 1),
             KeyCode::Enter if sel >= children => {

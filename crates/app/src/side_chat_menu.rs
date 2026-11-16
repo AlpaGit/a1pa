@@ -1,15 +1,31 @@
-//! The menu of text selected in a side question's answers (AGENTS.md §3: keyboard first): a right
-//! click on the selection opens it at the pointer; Shift+F10 and the Menu key open it under the
-//! answer that holds it, unless the question's field holds a selection of its own (then the
-//! field's menu opens, as anywhere). It copies, quotes in the question being written, or searches
-//! the conversations for the words.
+//! Context menus in a side question's answers: code and links use the conversation's same
+//! actions. A selection instead offers copy, quote in the question, and search. Shift+F10 and
+//! the Menu key open that selection's menu unless the question's field has its own selection.
 
 use alpaa_ui::markdown::clear_selection;
 use alpaa_ui::{IconName, Markdown, MenuEntry, MenuItem, Pointed, PointerMenu};
-use gpui::{ClipboardItem, Context, Entity, Pixels, Point, Window};
+use gpui::{App, ClipboardItem, Context, Entity, Focusable, Pixels, Point, WeakEntity, Window};
 
 use super::{SideChatEvent, SideChatView};
 use crate::strings as s;
+use crate::thread::element_menu;
+
+/// Both a click and the link's menu use the window's existing browser choice, after this
+/// entity's update has ended: opening the browser can close this dialog in turn.
+pub(super) fn reply_link(
+    view: WeakEntity<SideChatView>,
+) -> impl Fn(&str, &mut Window, &mut App) + 'static {
+    move |url, window, cx| {
+        // Owned by the deferred event; neither the click's URL nor the view is borrowed by it.
+        let url = url.to_owned();
+        // Weak handle: a closed dialog must not be kept alive by a link.
+        let view = view.clone();
+        window.defer(cx, move |_, cx| {
+            view.update(cx, |_, cx| cx.emit(SideChatEvent::OpenLink(url)))
+                .ok();
+        });
+    }
+}
 
 /// What the selection's menu does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,17 +55,25 @@ impl SideChatView {
         Some((held, text))
     }
 
-    /// A right press in the answers: on the selection (as the answer noted it), its menu.
+    /// What the rendered answer noted: the selection wins, otherwise code or link actions.
     pub(super) fn right_press(
         &mut self,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Pointed::Selection(text)) = alpaa_ui::pointed(at) {
-            alpaa_ui::focus::note_pointer(window, cx);
-            // Owned: the menu's items act on the words after the selection may have moved on.
-            self.open_selection_menu(Some(at), text.to_string(), window, cx);
+        let Some(pointed) = alpaa_ui::pointed(at) else {
+            return;
+        };
+        alpaa_ui::focus::note_pointer(window, cx);
+        match pointed {
+            Pointed::Selection(text) => {
+                // Owned: the selection's items outlive the rendered answer's borrow.
+                self.open_selection_menu(Some(at), text.to_string(), window, cx);
+            }
+            pointed @ (Pointed::Code(_) | Pointed::Link(_)) => {
+                self.open_elements_menu(Some(at), std::slice::from_ref(&pointed), window, cx);
+            }
         }
     }
 
@@ -63,8 +87,86 @@ impl SideChatView {
                 let at = held.read(cx).selection_end();
                 self.open_selection_menu(at, text, window, cx);
             }
-            _ => cx.propagate(),
+            _ if self
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx) =>
+            {
+                cx.propagate()
+            }
+            _ => {
+                let focused = self.answer_focus.iter().find_map(|(at, focus)| {
+                    if !focus.contains_focused(window, cx) {
+                        return None;
+                    }
+                    // Shared only while extracting targets; positioning keeps the stable row id.
+                    self.answers
+                        .get(at)
+                        .cloned()
+                        .or_else(|| {
+                            self.chat(cx)
+                                .filter(|chat| chat.live_of(*at).is_some())
+                                .map(|_| self.live.clone())
+                        })
+                        .map(|answer| (*at, answer))
+                });
+                let Some((at, answer)) = focused else {
+                    cx.propagate();
+                    return;
+                };
+                let targets = element_menu::targets(answer.read(cx).source());
+                if targets.is_empty() {
+                    cx.propagate();
+                    return;
+                }
+                cx.stop_propagation();
+                self.menu_answer = Some(at);
+                self.open_elements_menu(None, &targets, window, cx);
+            }
         }
+    }
+
+    fn open_elements_menu(
+        &mut self,
+        at: Option<Point<Pixels>>,
+        targets: &[Pointed],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(open) = self.menu.take() {
+            open.close(window, cx);
+        }
+        // Owned by the opened menu; text remains shared with the pointed target or parsed answer.
+        let mut entries = Vec::new();
+        for target in targets {
+            let text = match target {
+                Pointed::Code(text) | Pointed::Link(text) => text,
+                Pointed::Selection(_) => continue,
+            };
+            if !entries.is_empty() {
+                entries.push(MenuEntry::Separator);
+            }
+            for action in element_menu::actions(target) {
+                // Shared until selected, without copying the full code block for each action.
+                let text = text.clone();
+                entries.push(element_menu::entry(
+                    *action,
+                    text,
+                    at.is_none(),
+                    reply_link(cx.entity().downgrade()),
+                ));
+            }
+        }
+        self.menu_selection = false;
+        self.menu = Some(PointerMenu::open(entries, at, window, cx, |this, w, cx| {
+            if let Some(menu) = this.menu.take() {
+                menu.close(w, cx);
+            }
+            this.menu_answer = None;
+            cx.notify();
+        }));
+        cx.notify();
     }
 
     fn open_selection_menu(
@@ -77,6 +179,18 @@ impl SideChatView {
         if let Some(open) = self.menu.take() {
             open.close(window, cx);
         }
+        self.menu_selection = true;
+        // A row id survives the live Markdown being replaced by its finished answer.
+        self.menu_answer = self.held_answer(cx).and_then(|(answer, _)| {
+            self.answers
+                .iter()
+                .find_map(|(at, md)| (*md == answer).then_some(*at))
+                .or_else(|| {
+                    (answer == self.live)
+                        .then(|| self.questions.last().map(|(at, _)| *at))
+                        .flatten()
+                })
+        });
         let weak = cx.entity().downgrade();
         // The menu owns its items, each the words it acts on and a handle back (three per
         // opening).
@@ -127,6 +241,7 @@ impl SideChatView {
                 if let Some(menu) = this.menu.take() {
                     menu.close(window, cx);
                 }
+                this.menu_answer = None;
                 cx.notify();
             },
         ));

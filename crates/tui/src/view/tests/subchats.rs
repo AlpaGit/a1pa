@@ -63,8 +63,8 @@ fn a_review_reads_as_one_line_its_findings_under_it_unfolded() {
         in_lang(lang, || {
             let mut a = coding(alpaa_core::Mode::Full);
             let edit = r#"Edit {"file_path":"src/parse.rs","old_string":"a","new_string":"b"}"#;
-            let findings = "1. src/parse.rs:14 A blank input still fails.
-2. tests/parse.rs:31 The test checks nothing.";
+            let findings = "1. src/parse.rs:14 A blank input still fails.\n\
+                            2. tests/parse.rs:31 The test checks nothing.";
             a.apply(EngineEvent::Messages {
                 id: "a".into(),
                 from: 2,

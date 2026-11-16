@@ -23,7 +23,9 @@ impl Render for Workspace {
         let narrow = window.viewport_size().width < size::NARROW_WINDOW;
         // The work lists' panel takes the git panel's place while it is open (one at a time).
         let work_open = self.worklist.read(cx).is_open();
-        let git_open = self.git.read(cx).is_open() || work_open;
+        let browser_open = self.browser.read(cx).open;
+        let bench_open = self.bench.read(cx).open;
+        let git_open = self.git.read(cx).is_open() || work_open || browser_open || bench_open;
         // The git panel given the focus by F6 (itself, not one of its controls) says so too.
         let git_ring = self.zones.git.is_focused(window) && alpaa_ui::focus_visible(cx);
         let ring = |cx: &gpui::App| {
@@ -152,9 +154,14 @@ impl Render for Workspace {
                                         .h_full()
                                         .flex_none()
                                         .track_focus(&self.zones.git)
+                                        .when(browser_open, |d| d.child(self.browser.clone()))
+                                        .when(bench_open, |d| d.child(self.bench.clone()))
                                         .map(|d| match work_open {
                                             true => d.child(self.worklist.clone()),
-                                            false => d.child(self.git.clone()),
+                                            false if !browser_open && !bench_open => {
+                                                d.child(self.git.clone())
+                                            }
+                                            false => d,
                                         })
                                         .when(git_ring, |d| d.child(ring(cx))),
                                 )
@@ -168,9 +175,14 @@ impl Render for Workspace {
                                         .right_0()
                                         .shadow(theme.floating_shadow())
                                         .track_focus(&self.zones.git)
+                                        .when(browser_open, |d| d.child(self.browser.clone()))
+                                        .when(bench_open, |d| d.child(self.bench.clone()))
                                         .map(|d| match work_open {
                                             true => d.child(self.worklist.clone()),
-                                            false => d.child(self.git.clone()),
+                                            false if !browser_open && !bench_open => {
+                                                d.child(self.git.clone())
+                                            }
+                                            false => d,
                                         })
                                         .when(git_ring, |d| d.child(ring(cx))),
                                 )
@@ -180,6 +192,7 @@ impl Render for Workspace {
             // A row's card, over the thread beside the list (`side_card`).
             .when(sidebar, |d| d.children(self.render_card(window, cx)))
             .when_some(self.palette.clone(), |d, p| d.child(p))
+            .children(self.render_create(window, cx))
             // A share of the dialog for this frame.
             .when_some(self.side.as_ref().map(|(s, _)| s.clone()), |d, s| {
                 d.child(s)
@@ -201,6 +214,15 @@ impl Render for Workspace {
                 d.child(p)
             })
             .children(self.render_floating_asking(cx))
+            .when(self.browser.read(cx).preview && !browser_open, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(size::TITLEBAR + space::S2)
+                        .right(space::S4)
+                        .child(self.browser.clone()),
+                )
+            })
             .children(self.render_preview(window, cx))
             // Last: its paint ends the frame's time (`A1PA_FRAMES` only).
             .children(crate::frames::end())

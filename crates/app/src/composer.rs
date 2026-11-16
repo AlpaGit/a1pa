@@ -63,6 +63,7 @@ mod speed;
 mod stash;
 mod status;
 mod step;
+mod subagents;
 mod wakes;
 
 pub use adds::{FOLDER_KEYS, PLUS_KEYS};
@@ -151,6 +152,8 @@ pub struct Composer {
     inverted: bool,
     /// The coding agent's mode menu, while it is open (`mode`).
     mode_menu: mode::ModeMenu,
+    subagent_limits: Option<subagents::Open>,
+    subagent_counts: crate::subagent_limits::Counts,
     /// The "+" menu, the folder chip's menu, another conversation's picker (`adds`).
     adds: adds::Adds,
     /// Going round the conversation's recent models (`recent`).
@@ -304,6 +307,8 @@ impl Composer {
             room_width: Default::default(),
             inverted: false,
             mode_menu: Default::default(),
+            subagent_limits: None,
+            subagent_counts: Default::default(),
             adds: Default::default(),
             recent_models: Default::default(),
             also: Default::default(),

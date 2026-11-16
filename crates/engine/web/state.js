@@ -26,8 +26,18 @@ const KEPT_THREADS = 30;
 const LASTING = new Set(["create_as", "create_in", "set_snoozed", "set_settled", "set_project", "set_project_dev", "set_unreleased", "seen", "send", "send_answer", "send_now", "rename", "set_draft", "attach", "set_pick", "set_mode", "set_profile", "set_ready_agent", "trash", "restore", "goal"]);
 /** The commands that send the user's message. */
 const SENDS = new Set(["send", "send_answer", "send_now"]);
+LASTING.add("set_subagents");
+LASTING.add("continue_with_python");
+LASTING.add("apply_setting");
+LASTING.add("set_review");
 /** Commands that belong to their moment: a new engine is not asked them again. */
 const MOMENT = new Set(["open", "load", "search", "stop", "conversations", "connectors", "config", "check_accounts"]);
+MOMENT.add("browser_action");
+MOMENT.add("browser_state");
+MOMENT.add("browser_installing");
+MOMENT.add("browser_profiles");
+MOMENT.add("browser_import_profile");
+MOMENT.add("bench");
 
 export const S = {
   pairing: null,
@@ -528,6 +538,16 @@ function unlisted([meta, ids]) {
   // call that sent it may be asked again: the text first in each.
   m.queue = (meta.queue || []).map((q, k) => ({ id: ids && ids[k] !== undefined ? ids[k] : -1 - k, text: Array.isArray(q) ? q[0] : q }));
   return m;
+}
+
+/** A command's returned metadata uses the disk shape, as list events do before normalization. */
+export function acceptMeta(meta) {
+  const ids = S.list.get(meta.id)?.queue?.map((queued) => queued.id);
+  const normalized = unlisted([meta, ids]);
+  S.list.set(normalized.id, normalized);
+  S.local.delete(normalized.id);
+  saveSnapshot();
+  changed("list", "composer");
 }
 
 function listed(all) {
@@ -1209,6 +1229,7 @@ export function prepareCopy(id) {
 
 export function setMode(id, mode) {
   const m = S.list.get(id);
+  if (m?.python_only) return;
   const was = (m && m.mode) || null;
   // Plan's record follows on the list's copy, as the PC keeps it: [the mode it goes back to,
   // the plan's message]; one the settings' Plan made (no mode of its own) stays the same Plan.

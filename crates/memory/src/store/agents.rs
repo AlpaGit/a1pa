@@ -16,7 +16,7 @@ const MAGIC: &[u8; 4] = b"A1AG";
 /// Its zstd level: written once and never again, a thread is worth the slower level the sealed
 /// segments' background work cannot afford (`segment::LEVEL`).
 const LEVEL: i32 = 19;
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 /// The largest thread written and read back whole: a thread past it keeps its first entries (one
 /// written so is still read), a file that claims more is damage.
 const MAX: usize = 256 << 20;
@@ -40,6 +40,7 @@ pub struct Head {
     pub kind: String,
     /// Its CLI's name (`Claude Code`, `Codex`); empty in a file of version 1.
     pub cli: String,
+    pub traffic: Vec<alpaa_core::ModelTraffic>,
 }
 
 /// One entry of its thread: its kind, its date (ms since the epoch), its text.
@@ -73,6 +74,26 @@ pub fn encode<'a>(
     for s in [&head.what, &head.kind, &head.cli] {
         put_varint(&mut plain, s.len() as u64);
         plain.extend_from_slice(s.as_bytes());
+    }
+    put_varint(&mut plain, head.traffic.len() as u64);
+    for model in &head.traffic {
+        put_varint(&mut plain, model.model.len() as u64);
+        plain.extend_from_slice(model.model.as_bytes());
+        let t = model.traffic;
+        let u = t.usage;
+        for n in [
+            t.requests,
+            t.first,
+            t.last,
+            t.peak,
+            t.incomplete,
+            u.input,
+            u.cache_read,
+            u.cache_write,
+            u.output,
+        ] {
+            put_varint(&mut plain, n);
+        }
     }
     // Allocated: one record at a time, in one buffer reused for every entry.
     let mut rec = Vec::new();
@@ -120,6 +141,34 @@ fn read_head(plain: &[u8]) -> Option<(Head, &[u8])> {
         1 => String::new(),
         _ => string(&mut rest)?,
     };
+    // Allocated: one small record per model observed; old threads carry none.
+    let mut traffic = Vec::new();
+    if version >= 3 {
+        let count = varint(&mut rest)?;
+        // Each model needs a length and nine counters even when its name is empty.
+        if count > (rest.len() / 10) as u64 {
+            return None;
+        }
+        for _ in 0..count {
+            traffic.push(alpaa_core::ModelTraffic {
+                model: string(&mut rest)?,
+                traffic: alpaa_core::Traffic {
+                    requests: varint(&mut rest)?,
+                    first: varint(&mut rest)?,
+                    last: varint(&mut rest)?,
+                    peak: varint(&mut rest)?,
+                    incomplete: varint(&mut rest)?,
+                    usage: alpaa_core::Usage {
+                        input: varint(&mut rest)?,
+                        cache_read: varint(&mut rest)?,
+                        cache_write: varint(&mut rest)?,
+                        output: varint(&mut rest)?,
+                        ..Default::default()
+                    },
+                },
+            });
+        }
+    }
     let ending = match ending {
         0 => Ending::Done,
         1 => Ending::Failed,
@@ -132,6 +181,7 @@ fn read_head(plain: &[u8]) -> Option<(Head, &[u8])> {
         what,
         kind,
         cli,
+        traffic,
     };
     Some((head, rest))
 }
@@ -196,6 +246,23 @@ mod tests {
             what: "Find the parser".into(),
             kind: "Explore".into(),
             cli: "Codex".into(),
+            traffic: vec![alpaa_core::ModelTraffic {
+                model: "claude-sonnet".into(),
+                traffic: alpaa_core::Traffic {
+                    requests: 2,
+                    first: 1000,
+                    last: 1200,
+                    peak: 1200,
+                    incomplete: 1,
+                    usage: alpaa_core::Usage {
+                        input: 30,
+                        cache_read: 2100,
+                        cache_write: 70,
+                        output: 50,
+                        ..Default::default()
+                    },
+                },
+            }],
         };
         let entries = vec![
             Entry {
@@ -231,10 +298,18 @@ mod tests {
         // Version 1: the same head, the CLI's name (its length, 0 here) not written.
         let unnamed = Head {
             cli: String::new(),
+            traffic: Vec::new(),
             ..super::head(&path).unwrap()
         };
         let mut v1 = zstd::bulk::decompress(&encode(&unnamed, []).unwrap(), 1 << 20).unwrap();
         v1[4] = 1;
+        v1.pop(); // Version 3's empty traffic list.
+        let mut v2 = v1.clone();
+        v2[4] = 2;
+        assert_eq!(
+            decode(&zstd::bulk::compress(&v2, 1).unwrap()),
+            Some((unnamed.clone(), Vec::new()))
+        );
         v1.pop();
         assert_eq!(
             decode(&zstd::bulk::compress(&v1, 1).unwrap()),

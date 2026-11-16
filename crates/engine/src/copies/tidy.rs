@@ -20,6 +20,15 @@ use std::sync::Arc;
 use super::{BUSY, WorkCopy, setup, within};
 use crate::{Engine, Inner};
 
+/// A pull request's cleanup has no pinned integration. A copy merged locally is tidied only
+/// while it still holds that exact commit, including after cleanup scripts have run.
+async fn integrated_still_at(path: &Path, integrated: Option<&str>) -> bool {
+    match integrated {
+        Some(expected) => alpaa_git::head_of(path).await.as_deref() == Some(expected),
+        None => true,
+    }
+}
+
 impl Engine {
     /// The copies left behind with work in them that no conversation alive works in (found at
     /// the start, or kept when their conversation went to the trash): the user's to look at.
@@ -33,14 +42,23 @@ impl Inner {
     /// The copy in `path` was integrated, or its pull request merged: tidied if the setting says
     /// so and nothing of the user's would be lost, once nothing runs in it (a turn, a background
     /// job). `in_sync`: neither ahead nor behind its remote (always so for a copy just
-    /// integrated, which follows nothing).
-    pub(crate) fn tidy_copy(self: &Arc<Self>, path: PathBuf, in_sync: bool) {
+    /// integrated, which follows nothing). `integrated`: the exact HEAD merged before any
+    /// remote rebase; newer committed work keeps the copy and its conversations where they are.
+    pub(crate) fn tidy_copy(
+        self: &Arc<Self>,
+        path: PathBuf,
+        in_sync: bool,
+        integrated: Option<String>,
+    ) {
         if !self.config.read().tidy_copies() || !in_sync {
             return;
         }
         // Shared with the task, which outlives this call.
         let inner = Arc::clone(self);
+        // A sync's cleanup is settled before its test's folders can go, just like its git.
+        let task = crate::git_sync::Task::start(self);
         self.rt.spawn(async move {
+            let _task = task;
             inner.idle(&path).await;
             let _busy = BUSY.lock().await;
             if inner.copy_busy(&path) {
@@ -54,7 +72,9 @@ impl Inner {
                 .filter(|m| m.trashed.is_none())
                 .find_map(|m| m.in_copy().filter(|c| c.path == path).cloned());
             let Some(copy) = copy else { return };
-            if !alpaa_git::worktree::kept_by_branch(&copy.path).await {
+            if !alpaa_git::worktree::kept_by_branch(&copy.path).await
+                || !integrated_still_at(&copy.path, integrated.as_deref()).await
+            {
                 return;
             }
             // Torn down from here on: a copy kept after all is prepared again.
@@ -62,7 +82,10 @@ impl Inner {
             setup::clean_up(&inner, &copy).await;
             // Looked at again past the cleanup, which may run for a while: a turn begun meanwhile
             // keeps its copy, prepared again.
-            if inner.copy_busy(&path) || !alpaa_git::worktree::kept_by_branch(&copy.path).await {
+            if inner.copy_busy(&path)
+                || !alpaa_git::worktree::kept_by_branch(&copy.path).await
+                || !integrated_still_at(&copy.path, integrated.as_deref()).await
+            {
                 drop(_busy);
                 let failed = setup::prepare(&inner, &copy).await;
                 setup::said_aside(&inner, &copy, super::Aside::of(failed));

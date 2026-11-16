@@ -47,7 +47,20 @@ impl GitPanel {
         let m = self.model.read(cx);
         let shown = m.folder();
         let mut out: Vec<MenuEntry> = Vec::new();
-        for folder in m.folders() {
+        // Owned view-only choices: inspecting the main repository never changes the agent's
+        // working folders. The copy remains in this same menu for the return trip.
+        let mut folders = m.folders();
+        if let Some(main) = m
+            .current
+            .as_deref()
+            .and_then(|id| m.meta(id))
+            .and_then(|meta| meta.in_copy())
+            .map(|copy| &copy.repo)
+            .filter(|main| !folders.contains(main))
+        {
+            folders.push(main.clone());
+        }
+        for folder in folders {
             let repo = m.repos.get(&folder);
             let (detail, todo) = match repo.and_then(|r| r.probe.as_ref()) {
                 Some(Probe::Repo(st)) => (
@@ -92,7 +105,10 @@ impl GitPanel {
                 })
                 .into(),
         );
-        if shown.is_some() {
+        if shown
+            .as_ref()
+            .is_some_and(|folder| m.folders().contains(folder))
+        {
             let remove = weak.clone();
             out.push(
                 MenuItem::new(s::git_remove_folder())

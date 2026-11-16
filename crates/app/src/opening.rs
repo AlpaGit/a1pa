@@ -254,17 +254,10 @@ fn prepare(ready: Ready, started: Instant, cx: &mut App) -> (Rc<Shell>, Option<i
     background::listen(cx);
     // Closing quits as it always did, where the system would keep a windowless app (macOS).
     cx.on_window_closed(background::closed).detach();
-    cx.on_app_quit({
-        let engine = Arc::clone(&engine);
-        move |cx| {
-            // The drafts typed in the last moment first: shutdown writes them.
-            composer::flush_drafts(&engine, cx);
-            // No terminal's command runs once the engine stops: each is asked again of
-            // the terminal that takes the folder.
-            instance::close(background::quit_by_user());
-            engine.shutdown();
-            async {}
-        }
+    crate::quitting::install(&engine, cx);
+    cx.on_app_quit(|cx| {
+        crate::quitting::last_chance(cx);
+        async {}
     })
     .detach();
     // Shared on the app's thread: every window of the run opens from it, and the first frame's
@@ -309,8 +302,18 @@ fn open_window(
             // Shared: the handler outlives this call.
             let engine = Arc::clone(&shell.engine);
             move |window, cx| {
+                if crate::quitting::ready() {
+                    return true;
+                }
                 composer::flush_drafts(&engine, cx);
-                background::closing(&engine, window, cx)
+                if !background::closing(&engine, window, cx) {
+                    return false;
+                }
+                if cx.windows().len() > 1 {
+                    return true;
+                }
+                background::quit(cx);
+                false
             }
         });
         // "System" follows the operating system while the app runs (AGENTS.md §4), not only
@@ -437,5 +440,6 @@ pub(crate) fn background_main() -> i32 {
         // It hosts for the command line: what a first image is to the window, for its trial.
         alpaa_engine::versions::started();
     });
+    crate::quitting::finish_after_loop();
     0
 }

@@ -26,6 +26,36 @@ fn ended(id: &str, status: &str) -> Value {
     json!({"type": "system", "subtype": "task_notification", "task_id": id, "status": status, "summary": "Done"})
 }
 
+/// A live Monitor's observations must reach the conversation before its unseen follow-up is
+/// interrupted. Replays are silent; human input and peer/scheduled messages are not observations.
+#[test]
+fn a_live_monitors_observations_are_delivered_once() {
+    let mut jobs = held(&[json!({"subtype":"background_tasks_changed","tasks":[{
+        "task_id":"watch","run_id":"watch-run","task_type":"local_bash","shell_kind":"monitor","description":"Wait for tests"
+    }]})]);
+    let mut notice = json!({"type":"user","uuid":"notice-1","origin":{"kind":"task-notification","runId":"watch-run"},
+        "message":{"content":[{"type":"text","text":"Tests passed"}]}});
+    let report = jobs.observation(&notice).unwrap();
+    assert!(
+        report.contains("Tests passed")
+            && report.contains("not a message or approval from the user")
+    );
+    assert_eq!(jobs.observation(&notice), None);
+    assert_eq!(jobs.live().len(), 1); // An observation is not a job's completion.
+    let mut other = notice.clone();
+    other["uuid"] = json!("other-run-notice");
+    other["origin"]["runId"] = json!("command-run");
+    assert_eq!(jobs.observation(&other), None);
+    notice["uuid"] = json!("notice-2");
+    notice["origin"]["kind"] = json!("human");
+    assert_eq!(jobs.observation(&notice), None);
+    notice["origin"] = json!({"kind":"task-notification","subkind":"peer-send-message"});
+    assert_eq!(jobs.observation(&notice), None);
+    jobs.read(&ended("watch", "completed"), 2000);
+    jobs.read(&ended("watch", "completed"), 2001);
+    assert_eq!(jobs.ended.len(), 1);
+}
+
 /// A notification that comes after the set that no longer has its job still knows the job's
 /// words; one of work never told in the background is the turn's own; a stop by Claude Code
 /// itself is reported, one by the user never; a stop's output file is kept to end what it left

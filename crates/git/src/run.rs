@@ -243,7 +243,7 @@ pub enum GitError {
     Stopped,
     /// What a sync's giving up held could not all be written back (this path, or the list of it
     /// that could not be read): it waits in the git folder, written back at the next try.
-    #[error("{0} is not written back yet: its copy waits in the git folder")]
+    #[error("{0} is not written back yet: it waits in the git folder")]
     NotBack(String),
     /// What a sync's Undo committed goes with the next sync.
     #[error("it goes with the next sync")]

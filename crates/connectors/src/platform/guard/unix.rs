@@ -44,6 +44,9 @@ pub(in crate::platform) struct Guard {
     /// When each group's leader started, where the system says (Linux): a process of that
     /// number started at another time is another program's, its group no longer ours.
     started: Vec<(u32, u64)>,
+    /// Owned runtime groups, including an orphan whose intermediate parent already exited.
+    /// Each pair is the still-owned runtime's process number and its adopted group.
+    owned: Vec<(u32, u32)>,
 }
 
 /// When process `pid` started, in clock ticks since the machine did (Linux's `stat`, its 22nd
@@ -86,6 +89,7 @@ impl Guard {
             groups: Vec::new(),
             of: Vec::new(),
             started: Vec::new(),
+            owned: Vec::new(),
         })
     }
 
@@ -164,7 +168,29 @@ impl Guard {
         self.groups.retain(|&g| g != group);
         self.of.retain(|(g, _)| *g != group);
         self.started.retain(|(g, _)| *g != group);
+        self.owned.retain(|(_, g)| *g != group);
         writeln!(self.pipe, "-{group}")?;
         self.pipe.flush()
+    }
+
+    pub(super) fn own(&mut self, parent: u32, group: u32) {
+        if self.groups.contains(&group) {
+            self.owned.retain(|(_, g)| *g != group);
+            self.owned.push((parent, group));
+        }
+    }
+
+    pub(super) fn take_owned(&mut self, parent: u32) -> Vec<u32> {
+        // A reused group number must never be signaled. A leader gone while its group still
+        // has members does not free that number, so its orphaned commands remain ours.
+        self.forget_gone();
+        // Owned: the kill runs outside the watchdog lock, on its caller's blocking worker.
+        let groups = self
+            .owned
+            .iter()
+            .filter_map(|(p, g)| (*p == parent).then_some(*g))
+            .collect();
+        self.owned.retain(|(p, _)| *p != parent);
+        groups
     }
 }

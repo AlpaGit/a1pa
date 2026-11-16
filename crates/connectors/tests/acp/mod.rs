@@ -16,9 +16,18 @@ use serde_json::Value;
 
 use crate::{SYSTEM, Test, call, entries};
 
+mod lifecycle;
 pub mod logged;
 
 pub const TESTS: &[Test] = &[
+    (
+        "acp: reads and turns close a negotiated active session",
+        || Box::pin(lifecycle::closed()),
+    ),
+    (
+        "acp: stopping a closing call returns messages it never prompted",
+        || Box::pin(lifecycle::stopped_while_closing()),
+    ),
     (
         "acp: a supervised turn asks the user, logs each step in its order",
         || Box::pin(supervised()),

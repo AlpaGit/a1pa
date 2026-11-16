@@ -62,9 +62,14 @@ impl ClaudeStream {
             let mut usage = Usage::default();
             read_usage(&mut usage, &msg["usage"]);
             if usage.prefix() + usage.output > 0 {
+                self.usage_pending = false;
+                // Without per-request stream counters the total cannot be assigned to the last
+                // model: the CLI may have fallen back to another one during this turn.
+                self.subagents.usage.main("", usage);
                 self.send(Event::Usage(usage));
             }
         }
+        self.subagents.usage.result(msg);
         if ok && self.text.is_empty() && !result.is_empty() {
             self.send(Event::Entry {
                 kind: Kind::Agent,

@@ -198,6 +198,9 @@ mod imp {
         let calls = guard::with(|g| g.take_conversation(id)).unwrap_or_default();
         for call in calls {
             call.end();
+            // A Stop leaves GUI processes and their descendants running. Keep their job's
+            // conversation attribution until its last survivor exits.
+            guard::with(|guard| guard.keep_survivors(call));
         }
     }
 

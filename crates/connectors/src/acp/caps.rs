@@ -23,6 +23,8 @@ pub(super) struct AgentCaps {
     pub load: bool,
     /// `session/resume`: the session goes on without its history replayed.
     pub resume: bool,
+    /// Frees the active session without deleting its persisted history.
+    pub close: bool,
     pub http: bool,
     pub dirs: bool,
     pub system: System,
@@ -44,6 +46,7 @@ impl AgentCaps {
             images: caps["promptCapabilities"]["image"] == true,
             load: caps["loadSession"] == true,
             resume: session["resume"].is_object(),
+            close: session["close"].is_object(),
             http: caps["mcpCapabilities"]["http"] == true,
             dirs: session["additionalDirectories"].is_object(),
             system,

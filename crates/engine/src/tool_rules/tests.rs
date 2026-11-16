@@ -283,13 +283,7 @@ fn a_light_model_judges_once_which_rules_the_shared_file_lacks() {
         "{second}"
     );
 
-    write(
-        &folder.join(SHARED),
-        "# Rules
-
-Keep the lines short.
-",
-    );
+    write(&folder.join(SHARED), "# Rules\n\nKeep the lines short.\n");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let shown = loop {
         let rules = look();

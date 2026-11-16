@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use super::ThreadView;
+use super::element_menu::{self, TextAction};
 use crate::hooks::SelectionUse;
 use crate::model::{Item, Model};
 use crate::strings as s;
@@ -38,9 +39,7 @@ pub(super) enum MessageAction {
     QuoteSelection,
     AskAside,
     SearchSelection,
-    CopyCode,
-    OpenLink,
-    CopyLink,
+    Element(TextAction),
     ViewImage,
     CopyImage,
     SaveImage,
@@ -72,8 +71,9 @@ pub(super) fn message_actions(
         Some(Pointed::Selection(_)) => {
             out.extend([CopySelection, QuoteSelection, AskAside, SearchSelection])
         }
-        Some(Pointed::Code(_)) => out.push(CopyCode),
-        Some(Pointed::Link(_)) => out.extend([OpenLink, CopyLink]),
+        Some(pointed @ (Pointed::Code(_) | Pointed::Link(_))) => {
+            out.extend(element_menu::actions(pointed).iter().copied().map(Element));
+        }
         None if image => out.extend([ViewImage, CopyImage, SaveImage, AttachImage]),
         None => {}
     }
@@ -269,6 +269,18 @@ impl ThreadView {
 /// One item of a message's menu, and what it does.
 fn entry(action: MessageAction, target: &Arc<Target>) -> MenuEntry {
     use MessageAction::*;
+    if let Element(action) = action {
+        if let Some(Pointed::Code(text) | Pointed::Link(text)) = &target.pointed {
+            // Shared: the entry survives the reply's borrow, without copying its text.
+            let text = text.clone();
+            // Weak handle: opening a link must not keep a closed thread alive.
+            let view = target.view.clone();
+            return element_menu::entry(action, text, false, move |url, window, cx| {
+                super::commands::open_address(&view, url, window, cx)
+            });
+        }
+        return MenuEntry::Separator;
+    }
     if action == Separator {
         return MenuEntry::Separator;
     }
@@ -289,12 +301,6 @@ fn entry(action: MessageAction, target: &Arc<Target>) -> MenuEntry {
         QuoteSelection => (s::menu_quote(), IconName::TextQuote),
         AskAside => (s::menu_ask_aside(), IconName::Sparkles),
         SearchSelection => (s::menu_search_conversations(), IconName::Search),
-        CopyCode => (
-            alpaa_ui::strings::word(alpaa_ui::strings::Word::CopyCode),
-            IconName::Copy,
-        ),
-        OpenLink => (s::menu_open_link(), IconName::ExternalLink),
-        CopyLink => (s::menu_copy_link(), IconName::Link),
         ViewImage => (s::menu_image_view(), IconName::Maximize),
         CopyImage => (s::menu_image_copy(), IconName::Copy),
         SaveImage => (s::menu_image_save(), IconName::Download),
@@ -307,7 +313,7 @@ fn entry(action: MessageAction, target: &Arc<Target>) -> MenuEntry {
             alpaa_engine::subchats::said::subchat_open(),
             IconName::MessageSquare,
         ),
-        PutCommand(_) | Separator => return MenuEntry::Separator,
+        Element(_) | PutCommand(_) | Separator => return MenuEntry::Separator,
     };
     // Shared: each item's handler holds what the menu acts on.
     let t = Arc::clone(target);
@@ -343,19 +349,13 @@ fn run(action: MessageAction, t: &Arc<Target>, window: &mut Window, cx: &mut App
                 window.defer(cx, move |window, cx| hook(used, text, window, cx));
             }
         }
-        CopySelection | CopyCode | CopyLink => {
-            if let Some(Pointed::Selection(text) | Pointed::Code(text) | Pointed::Link(text)) =
-                &t.pointed
-            {
+        CopySelection => {
+            if let Some(Pointed::Selection(text)) = &t.pointed {
                 // Owned by the clipboard.
                 cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
             }
         }
-        OpenLink => {
-            if let Some(Pointed::Link(url)) = &t.pointed {
-                cx.open_url(url);
-            }
-        }
+        Element(_) => {}
         ViewImage => {
             if let Some((ids, k)) = &t.image {
                 // Allocated: the preview owns the ids of the message's images it goes through.
@@ -488,6 +488,7 @@ fn image_action(action: MessageAction, t: &Arc<Target>, cx: &mut App) {
 mod tests {
     use super::*;
     use MessageAction::*;
+    use TextAction::{CopyCode, CopyLink, OpenLink};
 
     /// What the press fell on comes first, then the message's own items; a reply is asked again
     /// only when it can be, a user's message is edited.
@@ -513,7 +514,7 @@ mod tests {
         let code = Pointed::Code("fn x() {}".into());
         assert_eq!(
             message_actions(Shown::Agent, Some(&code), false, true, 0),
-            vec![CopyCode, Separator, Copy, Regenerate]
+            vec![Element(CopyCode), Separator, Copy, Regenerate]
         );
         let selection = Pointed::Selection("some words".into());
         assert_eq!(
@@ -530,7 +531,7 @@ mod tests {
         let link = Pointed::Link("https://example.org".into());
         assert_eq!(
             message_actions(Shown::Other, Some(&link), false, false, 0),
-            vec![OpenLink, CopyLink, Separator, Copy]
+            vec![Element(OpenLink), Element(CopyLink), Separator, Copy]
         );
         assert_eq!(
             message_actions(Shown::User, None, true, false, 0),

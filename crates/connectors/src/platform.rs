@@ -21,8 +21,10 @@ use unix_tree::{below, kill_group};
 
 /// The watchdog of the CLIs (Windows): what has a window outlives the app.
 pub use guard::{ARG as GUARD_ARG, serve as serve_guard, watchdog as guard_watchdog};
+#[cfg(windows)]
+pub(crate) use guard::{BenchProcesses, bench_processes};
 pub(crate) use guard::{guard, guard_for};
-pub use guard::{guard_process, release_process};
+pub use guard::{guard_process, guard_process_for, release_process};
 
 /// A child process with no console window of its own (Windows), killed with its call; on Unix
 /// it leads a process group of its own, so whatever it starts can be killed with it.
@@ -203,6 +205,25 @@ pub fn end_tree(pid: u32) {
     tree::kill(pid, false);
     #[cfg(unix)]
     unix_tree::end_now(pid);
+}
+
+/// Stop an owned, guarded runtime as a unit, including commands whose intermediate parent
+/// already exited. Its child handle must still be held, so the process number cannot be reused.
+pub fn end_guarded_process(pid: u32) {
+    #[cfg(windows)]
+    guard::end(pid);
+    #[cfg(unix)]
+    guard::end_owned(pid);
+    end_tree(pid);
+}
+
+/// A process group created by an owned runtime (Unix). It remains guarded even after its
+/// intermediate parent exits, using the same watchdog as native CLI commands.
+pub fn adopt_process_group(parent: u32, group: u32) {
+    #[cfg(unix)]
+    guard::adopt_owned(parent, group);
+    #[cfg(not(unix))]
+    let _ = (parent, group);
 }
 
 /// Ends a CLI and its tree (its group elsewhere than on Windows), for a call that ends otherwise

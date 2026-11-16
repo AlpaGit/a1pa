@@ -68,6 +68,9 @@ impl Inner {
     fn leave(self: &Arc<Self>) {
         self.leaving.store(true, Ordering::SeqCst);
         self.halt_all();
+        // The worker saves MP4 streams, then asks Chromium to flush its owned profile before
+        // process cleanup. Both network waits and child polling run on the engine runtime.
+        self.browser_finish_recordings();
         // A turn stopped logs what it wrote before its memory closes; a message being logged
         // goes to the queue instead.
         let start = Instant::now();
@@ -89,6 +92,7 @@ impl Inner {
     /// What works stops where it is, at once, without waiting for it: the turns, the
     /// wake-ups, the commands the user runs, an import (`leave`, `let_go`).
     fn halt_all(self: &Arc<Self>) {
+        self.python.stop_all(&self.rt);
         // The commands the user runs stop, their ends kept in the metas (`bang`).
         self.shells.leave(self);
         for chat in self.chats.lock().values() {

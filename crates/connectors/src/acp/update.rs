@@ -260,21 +260,58 @@ fn result_text(u: &Value) -> String {
     show(&u["rawOutput"])
 }
 
-/// Tokens as an agent counts them (`inputTokens`, `outputTokens`, `cachedReadTokens`,
-/// `cachedWriteTokens`); None: no count at all.
+/// The draft does not settle whether input includes cache or output includes thoughts. Keep a
+/// breakdown only when the total uniquely identifies those categories. It cannot establish
+/// whether the agent counted one turn or its whole session.
 pub(crate) fn usage_of(v: &Value) -> Option<Usage> {
     let n = |k: &str| v[k].as_u64();
     let input = n("inputTokens")?;
-    let read = n("cachedReadTokens").unwrap_or(0);
-    let write = n("cachedWriteTokens").unwrap_or(0);
-    Some(Usage {
-        input: input.saturating_sub(read + write),
-        cache_read: read,
-        cache_write: write,
-        output: n("outputTokens").unwrap_or(0) + n("thoughtTokens").unwrap_or(0),
-        web_searches: 0,
-        cache_write_long: 0,
-    })
+    let output = n("outputTokens")?;
+    let total = n("totalTokens")?;
+    let optional = |key: &str| match v.get(key) {
+        None | Some(Value::Null) => Some(0),
+        Some(value) => value.as_u64(),
+    };
+    let read = optional("cachedReadTokens")?;
+    let write = optional("cachedWriteTokens")?;
+    let thought = optional("thoughtTokens")?;
+    let cache = read.checked_add(write)?;
+    let mut matched = None;
+    // Read and write may each be included independently. Equal amounts merely repeat the
+    // same candidate, which is compared by value below without allocating a set.
+    for included_cache in [0, read, write, cache] {
+        let Some(fresh) = input.checked_sub(included_cache) else {
+            continue;
+        };
+        for included_thought in [true, false] {
+            let produced = match included_thought {
+                true if thought <= output => Some(output),
+                true => None,
+                false => output.checked_add(thought),
+            };
+            let Some(produced) = produced else { continue };
+            if fresh
+                .checked_add(cache)
+                .and_then(|n| n.checked_add(produced))
+                != Some(total)
+            {
+                continue;
+            }
+            let usage = Usage {
+                input: fresh,
+                cache_read: read,
+                cache_write: write,
+                output: produced,
+                web_searches: 0,
+                cache_write_long: 0,
+            };
+            if matched.as_ref().is_some_and(|previous| previous != &usage) {
+                return None;
+            }
+            matched = Some(usage);
+        }
+    }
+    matched
 }
 
 #[cfg(test)]
@@ -380,5 +417,12 @@ mod tests {
             })
         );
         assert_eq!(usage_of(&json!({"used": 5})), None);
+        for field in ["cachedReadTokens", "cachedWriteTokens", "thoughtTokens"] {
+            for invalid in [json!(-1), json!(1.5), json!("3")] {
+                let mut usage = json!({"inputTokens": 50, "outputTokens": 3, "totalTokens": 53});
+                usage[field] = invalid;
+                assert_eq!(usage_of(&usage), None);
+            }
+        }
     }
 }

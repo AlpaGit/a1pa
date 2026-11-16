@@ -7,6 +7,16 @@ use alpaa_engine::sections::{Grouping, Placed, Section};
 
 use super::*;
 
+/// The tests' moment, 2026-11-08 at 10:00 local time (ms since the epoch): nothing they lay out
+/// depends on the day they run.
+fn now() -> i64 {
+    use chrono::TimeZone;
+    chrono::Local
+        .with_ymd_and_hms(2026, 11, 8, 10, 0, 0)
+        .single()
+        .map_or(0, |d| d.timestamp_millis())
+}
+
 fn family(id: &str, updated: i64) -> Family {
     Family {
         root: id.into(),
@@ -31,6 +41,7 @@ fn family(id: &str, updated: i64) -> Family {
             settled: false,
             back: None,
             mode: None,
+            python_only: false,
             smart: Default::default(),
             review: None,
             web: None,
@@ -51,6 +62,8 @@ fn family(id: &str, updated: i64) -> Family {
             prompt: 0,
             questions: Vec::new(),
             auto_answers: None,
+            subagents: None,
+            ended: false,
             room: None,
             carries_on: None,
             plan: None,
@@ -94,7 +107,7 @@ fn rows(families: &[Family], projects: &[Option<PathBuf>], grouping: Grouping) -
     let layout = Layout {
         grouping,
         days: 7,
-        now: chrono::Utc::now().timestamp_millis(),
+        now: now(),
         open: &open,
         more: &Default::default(),
     };
@@ -107,7 +120,7 @@ fn rows(families: &[Family], projects: &[Option<PathBuf>], grouping: Grouping) -
 #[test]
 fn the_list_takes_its_sections_and_its_days_where_no_section_heads() {
     let _lang = crate::strings::tests::in_lang(alpaa_engine::lang::Lang::En);
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = now();
     let pinned = Family {
         pinned: Some(1),
         ..family("p", now - 5)
@@ -232,7 +245,7 @@ fn a_held_list_keeps_a_folded_section_folded() {
 /// key to the next turn ended unseen goes into folded ones).
 #[test]
 fn the_unfolded_order_reaches_folded_sections() {
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = now();
     let list = [
         family("a", now),
         family("b", now - 1),

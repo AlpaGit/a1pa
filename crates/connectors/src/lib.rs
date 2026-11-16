@@ -23,6 +23,7 @@
 mod acp;
 mod agent;
 mod anthropic;
+pub mod bench;
 mod classify;
 mod cli;
 mod fetch;
@@ -72,8 +73,9 @@ pub use pi::{PiAgent, read_pi};
 pub use platform::machine;
 pub use platform::program as find_program;
 pub use platform::{
-    GUARD_ARG, add_deep_root, deep_env, end_tree, env_var, guard_process, guard_watchdog,
-    login_env, release_process, serve_guard, set_login_env, vars_os as env_vars,
+    GUARD_ARG, add_deep_root, adopt_process_group, deep_env, end_guarded_process, end_tree,
+    env_var, guard_process, guard_process_for, guard_watchdog, login_env, release_process,
+    serve_guard, set_login_env, vars_os as env_vars,
 };
 pub use price::{Rate, cost, rate, searches_cost, speed_times};
 pub use server::{

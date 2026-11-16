@@ -6,6 +6,8 @@
 mod actions;
 mod appearance;
 mod background;
+mod bench_panel;
+mod browser_panel;
 mod clear;
 mod cli_agent_view;
 mod clock;
@@ -33,12 +35,14 @@ mod palette;
 mod phone;
 mod phone_code;
 mod providers;
+mod quitting;
 mod screen;
 mod script;
 mod settings;
 mod side_chat;
 mod spend;
 mod strings;
+mod subagent_limits;
 mod thread;
 mod trash;
 mod user_keys;
@@ -112,6 +116,13 @@ fn claim(paths: &Paths, scripted: bool) -> Option<Claimed> {
 }
 
 fn main() {
+    // A private-desktop CLI launcher: no window, engine or reads of the user's data.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == alpaa_engine::bench::ARG)
+    {
+        std::process::exit(alpaa_engine::bench::launch());
+    }
     // Run by the user's login shell to print the environment it gives (`login_env`): no window,
     // no engine, nothing else.
     if std::env::args_os()
@@ -151,6 +162,7 @@ fn main() {
         std::process::exit(alpaa_engine::guard::watchdog());
     }
     // The CLIs this run starts get the watchdog.
+    alpaa_engine::bench::serve();
     alpaa_engine::guard::serve();
     // Started by the command line when no engine ran: a1pa's background mode, hosting with no
     // window until its sign, a second launch or the Dock opens one (`opening`). On trial as the
@@ -204,6 +216,7 @@ fn main() {
         }
         Claimed::Later(knocking) => wait_then_open(paths, knocking, started),
     }
+    quitting::finish_after_loop();
     // A start that failed past the claim (the engine, the window) ends as a failure: a version
     // on trial that cannot start is never taken for a second launch.
     if START_FAILED.load(std::sync::atomic::Ordering::SeqCst) {

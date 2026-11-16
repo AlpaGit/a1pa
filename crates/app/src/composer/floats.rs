@@ -75,6 +75,10 @@ impl Composer {
             );
         }
         out.extend(
+            self.render_subagents(window, cx)
+                .map(|menu| float(menu, lift)),
+        );
+        out.extend(
             self.render_dictation_offer(cx)
                 .map(|offer| above(offer, lift)),
         );

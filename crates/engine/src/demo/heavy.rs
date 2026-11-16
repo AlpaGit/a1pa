@@ -21,11 +21,7 @@ pub(super) fn heavy(engine: &Engine) {
                 Kind::Tool,
                 r#"Bash {"command":"tar czf .cache/evidence-1108.tar.gz traces/"}"#,
             ),
-            NewMsg::new(
-                Kind::Echo,
-                "traces/sync-0412.log
-traces/sync-0413.log",
-            ),
+            NewMsg::new(Kind::Echo, "traces/sync-0412.log\ntraces/sync-0413.log"),
             NewMsg::new(
                 Kind::Agent,
                 "Les traces sont dans `.cache/evidence-1108.tar.gz`.",

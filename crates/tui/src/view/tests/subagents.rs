@@ -23,6 +23,7 @@ fn agent(call: &str, what: &str, kind: &str, ended: Option<i64>, background: boo
         ok: ended.is_some(),
         background,
         cli: "Claude Code".into(),
+        traffic: Vec::new(),
     }
 }
 

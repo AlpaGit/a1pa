@@ -14,6 +14,19 @@ use crate::conversations::Out;
 /// summary ends its output).
 const WORDS_MOST: usize = 8 * 1024;
 
+/// What a sync that waits for a git still at work alone says: nothing, the line before stays
+/// (`did_nothing`), and it is tried again a while later.
+pub(super) fn waiting() -> SyncSaid {
+    SyncSaid::Synced {
+        integrated: false,
+        pushed: false,
+        published: false,
+        resolved: 0,
+        both: Vec::new(),
+        kept: Vec::new(),
+    }
+}
+
 /// Git's words for a sync that stopped, said: a remote out of reach that asks the user to sign
 /// in, one only out of reach (tried again later: whatever git's words, in whatever language, a
 /// fetch or a push that got no answer is a delay), or git's words.
@@ -31,8 +44,9 @@ pub(super) fn failure_said(e: GitError, words: &mut Option<String>) -> SyncSaid 
             other => (other.to_string(), false),
         },
         GitError::Failed(w) => (w, false),
-        // Git at work here past its time (no remote in it: a fetch's or a push's is `Offline`).
-        GitError::Timeout => (e.to_string(), false),
+        // Git here past its time and ended (no remote in it: a fetch's or a push's is
+        // `Offline`); one still at work alone is waited for, said nowhere (`waiting`).
+        GitError::Timeout => (super::said::git_too_long().to_string(), false),
         other => (other.to_string(), false),
     };
     // What a credential helper, SSH or the server say of a sign-in, in lower case: SSH's words

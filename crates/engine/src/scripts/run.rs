@@ -265,7 +265,7 @@ pub(super) fn keep(out: &mut Vec<u8>, more: &[u8]) {
 
 /// The run's end, and a service's health, looked at on a thread of its own until it ends; each
 /// change told to every front end.
-pub(super) fn watch(inner: Arc<Inner>, live: Arc<Live>, health: Option<String>) {
+pub(super) fn watch(inner: Arc<Inner>, live: Arc<Live>, health: Option<String>, owner: String) {
     std::thread::spawn(move || {
         let (service, port) = {
             let r = live.run.lock();
@@ -278,7 +278,23 @@ pub(super) fn watch(inner: Arc<Inner>, live: Arc<Live>, health: Option<String>) 
         let since = Instant::now();
         let mut next_look = since + EARLY;
         let mut answered = false;
+        let mut seen = 0;
+        // A project's optional preview URL is read on this background thread, once per run.
+        let preview = live.run.lock().root.join(crate::copies::setup::FILE);
+        let preview = std::fs::read_to_string(preview).ok().and_then(|text| {
+            let value: toml::Value = toml::from_str(&text).ok()?;
+            value
+                .get("previewUrl")
+                .or_else(|| value.get("preview_url"))?
+                .as_str()
+                .map(str::to_owned)
+        });
         loop {
+            let output = live.output(seen);
+            seen = output.seq;
+            if let Some(text) = output.text {
+                inner.browser_discover(&owner, &text);
+            }
             let ended = live.child.lock().as_mut().map_or(Ok(Some(None)), |c| {
                 c.try_wait().map(|s| s.map(|s| s.code()))
             });
@@ -316,6 +332,14 @@ pub(super) fn watch(inner: Arc<Inner>, live: Arc<Live>, health: Option<String>) 
             {
                 let up = answers(port, health.as_deref());
                 answered |= up;
+                if up {
+                    // Owned address lives in the browser's in-memory proposal list.
+                    let url = preview
+                        .as_ref()
+                        .map(|s| s.replace("$A1PA_PORT", &port.to_string()))
+                        .unwrap_or_else(|| format!("http://127.0.0.1:{port}/"));
+                    inner.browser_propose(&owner, url, preview.is_some());
+                }
                 let state = match (up, answered) {
                     (true, _) => State::Healthy,
                     (false, true) => State::Unhealthy,

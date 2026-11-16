@@ -569,7 +569,7 @@ impl Inner {
                     alpaa_git::Probe::Repo(s) => s.ahead == 0 && s.behind == 0,
                     _ => false,
                 };
-                self.tidy_copy(copy.path, in_sync);
+                self.tidy_copy(copy.path, in_sync, None);
             }
             _ => {}
         }

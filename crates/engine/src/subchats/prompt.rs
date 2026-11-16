@@ -29,6 +29,11 @@ const START_AGENT_ABOUT: &str = "Start another chat on a task, working in the ba
 /// The tools, in a fixed order: the same bytes in every prefix (docs/MEMORY.md §6). `agents`:
 /// `start_chat` takes `agent` (a conversation that began with it, `AGENT_PARAM`).
 pub fn specs(agents: bool) -> Vec<ToolSpec> {
+    specs_with_end(agents, false)
+}
+
+/// The explicit durable end is only offered to conversations that began with its schema.
+pub fn specs_with_end(agents: bool, end: bool) -> Vec<ToolSpec> {
     let id = json!({ "type": "string", "description": "A chat's id." });
     let mut start = json!({
         "type": "object",
@@ -53,7 +58,7 @@ pub fn specs(agents: bool) -> Vec<ToolSpec> {
         );
     }
     // Allocated: the list, once per call that lists the tools.
-    vec![
+    let mut tools = vec![
         ToolSpec {
             name: START.into(),
             description: match agents {
@@ -103,7 +108,12 @@ pub fn specs(agents: bool) -> Vec<ToolSpec> {
             description: "The connectors and models a chat can start on, each model with its reasoning efforts, and the modes a connector's coding agent takes in folders.".into(),
             schema: json!({ "type": "object", "additionalProperties": false, "properties": {} }),
         },
-    ]
+    ];
+    if end && let Some(stop) = tools.iter_mut().find(|s| s.name == STOP) {
+        stop.description.push_str(" Pass end: true to permanently end a chat you started or one of its descendants: stop its turn, wake-ups and goal; only a new message from the user restarts it. Its thread and the user's unsent messages are kept.");
+        stop.schema["properties"]["end"] = json!({ "type": "boolean" });
+    }
+    tools
 }
 
 /// A chat's name in a message: its title, or words that say it has none.
@@ -148,6 +158,9 @@ pub const NEEDS_ID: &str = "This tool takes a chat's id, from list_chats.";
 pub const NEEDS_TEXT: &str = "message_chat takes an id and a text.";
 pub const STOPPED: &str = "Stopped.";
 pub const AT_REST: &str = "That chat was not working: nothing to stop.";
+/// An automatic continuation has no admission: its existing messages stay for the user's next
+/// turn rather than becoming delayed work on a stale request.
+pub const LIMIT_HELD: &str = "the user's simultaneous subagent limit is reached. This automatic continuation did not start; its messages are kept for the user's next turn. No task was queued";
 pub const NO_CONNECTOR: &str = "No connector can run a chat: the user adds one in the settings.";
 
 pub fn unknown_connector(connector: &str) -> String {

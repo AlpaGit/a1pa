@@ -139,7 +139,7 @@ impl Inner {
         chat: &Chat,
         pick: &Pick,
         mut spread: Spread,
-        (first, last): (&Usage, &Usage),
+        (first, last, traffic): (&Usage, &Usage, alpaa_core::Traffic),
         coding: bool,
         fresh: bool,
         files: bool,
@@ -154,6 +154,11 @@ impl Inner {
             self.rates.learn(&key, bytes, tokens);
         }
         spread.count(first, last, !alone && fresh);
+        if let Some(counted) = spread.counted.as_mut() {
+            // Owned: one traffic record per context event, keeping the shared event enum small.
+            counted.traffic = Some(Box::new(traffic));
+            counted.reported_only = !alone;
+        }
         let setting = (fresh && !alone).then(|| self.cli_setting(chat, pick, coding));
         spread.average = {
             let mut st = chat.st.lock();

@@ -54,6 +54,8 @@ pub(crate) struct ClaudeStream {
     /// The turn's replies, joined.
     text: String,
     usage: Usage,
+    usage_pending: bool,
+    model: String,
     told: bool,
     stop_reason: String,
     /// The API answered: the session works.
@@ -99,6 +101,8 @@ impl ClaudeStream {
             streamed: false,
             text: String::new(),
             usage: Usage::default(),
+            usage_pending: false,
+            model: String::new(),
             told: false,
             stop_reason: String::new(),
             began: false,
@@ -119,6 +123,14 @@ impl ClaudeStream {
 
     fn send(&self, ev: Event) {
         self.live.send(ev);
+    }
+
+    /// A stop between stream deltas preserves the input and partial output actually received.
+    pub(crate) fn flush_usage(&mut self) {
+        if std::mem::take(&mut self.usage_pending) {
+            self.subagents.usage.main(&self.model, self.usage);
+            self.send(Event::Usage(self.usage));
+        }
     }
 
     /// What streamed since the last finished message, to log, cut, when the call ends early.
@@ -258,6 +270,12 @@ impl ClaudeStream {
                 self.streamed = true;
                 self.began = true;
                 self.usage = Usage::default();
+                self.usage_pending = true;
+                // Owned: the model actually serving the main request, for reconciliation.
+                self.model = ev["message"]["model"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
                 read_usage(&mut self.usage, &ev["message"]["usage"]);
             }
             "message_delta" => {
@@ -268,7 +286,7 @@ impl ClaudeStream {
             }
             "message_stop" => {
                 self.told = true;
-                self.send(Event::Usage(self.usage));
+                self.flush_usage();
             }
             _ => {}
         }
@@ -276,6 +294,10 @@ impl ClaudeStream {
     }
 
     fn assistant(&mut self, msg: &Value) {
+        if let Some(model) = msg["message"]["model"].as_str() {
+            // Owned: a non-streaming response also identifies the model it used.
+            model.clone_into(&mut self.model);
+        }
         if let Some(error) = msg["error"].as_str() {
             // A message Claude Code writes about an API error is not the model's reply: the
             // call's end tells it. Nor does it show the session works.
@@ -341,7 +363,7 @@ impl ClaudeStream {
     }
 }
 
-fn read_usage(usage: &mut Usage, u: &Value) {
+pub(super) fn read_usage(usage: &mut Usage, u: &Value) {
     let get = |k: &str| u.get(k).and_then(Value::as_u64);
     usage.input = get("input_tokens").unwrap_or(usage.input);
     usage.cache_write = get("cache_creation_input_tokens").unwrap_or(usage.cache_write);

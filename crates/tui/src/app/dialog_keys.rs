@@ -48,6 +48,8 @@ impl<P: Port> App<P> {
             Some(Overlay::Tasks(d)) => d.sel = k,
             Some(Overlay::Presets(d)) if d.edit.is_none() => d.sel = k,
             Some(Overlay::Settings(d)) => d.sel = k,
+            Some(Overlay::SubagentLimits(d)) if d.field.is_none() => d.sel = k,
+            Some(Overlay::SubagentLimits(_)) => return,
             Some(Overlay::Ready(d)) => match &mut d.open {
                 None => d.sel = k,
                 Some(super::ReadyOpen::Choices { sel, .. }) => *sel = k,
@@ -81,6 +83,8 @@ impl<P: Port> App<P> {
             | Some(Overlay::Analytics(_))
             | Some(Overlay::Spread(..))
             | Some(Overlay::Machine(_))
+            | Some(Overlay::Browser(_))
+            | Some(Overlay::Bench(_))
             | None => {
                 return;
             }
@@ -113,6 +117,7 @@ impl<P: Port> App<P> {
                     | Overlay::EditSent(_)
                     | Overlay::Presets(_)
                     | Overlay::Ready(_)
+                    | Overlay::Bench(_)
             )
         )
     }
@@ -142,6 +147,8 @@ impl<P: Port> App<P> {
         }
         // The dialogs of what the window's "+" menu adds (`adds`).
         match self.overlay {
+            Some(Overlay::Browser(_)) => return self.browser_key(k),
+            Some(Overlay::Bench(_)) => return self.bench_key(k),
             Some(Overlay::Context(_)) => return self.context_key(k, ctrl),
             Some(Overlay::Folders(_)) => return self.folders_key(k, ctrl),
             Some(Overlay::Import(_)) => return self.import_key(k, ctrl),
@@ -152,6 +159,8 @@ impl<P: Port> App<P> {
             _ => {}
         }
         match &mut self.overlay {
+            Some(Overlay::Browser(_)) => {}
+            Some(Overlay::Bench(_)) => {}
             Some(Overlay::Picker(p)) => match k.code {
                 KeyCode::Up => p.step(-1, &self.connectors),
                 KeyCode::Down | KeyCode::Tab => p.step(1, &self.connectors),
@@ -243,10 +252,27 @@ impl<P: Port> App<P> {
             Some(Overlay::Modes(m)) => match k.code {
                 KeyCode::Up => m.step(-1),
                 KeyCode::Down | KeyCode::Tab => m.step(1),
+                KeyCode::Home => m.sel = 0,
+                KeyCode::End => m.sel = m.rows().saturating_sub(1),
                 KeyCode::Enter => {
                     let mode = m.list.get(m.sel).copied();
+                    let review = m.agent && m.review.is_some() && m.sel == 0;
+                    let review_on = m.review;
+                    let after_review = usize::from(m.review.is_some());
+                    let limits = m.agent && !m.python_only && m.sel == after_review;
+                    let python = m.agent && m.sel == after_review + usize::from(!m.python_only);
                     self.overlay = None;
-                    if let Some(mode) = mode {
+                    if review {
+                        self.run(if review_on == Some(true) {
+                            super::Action::ReviewOffHere
+                        } else {
+                            super::Action::ReviewOnHere
+                        });
+                    } else if limits {
+                        self.open_subagent_limits(false);
+                    } else if python {
+                        self.continue_with_python(!self.python_only());
+                    } else if let Some(mode) = mode {
                         self.set_mode(mode);
                     }
                 }
@@ -336,6 +362,7 @@ impl<P: Port> App<P> {
             Some(Overlay::Presets(_)) => self.presets_key(k, ctrl),
             Some(Overlay::Settings(_)) => self.settings_key(k, ctrl),
             Some(Overlay::Ready(_)) => self.ready_key(k, ctrl),
+            Some(Overlay::SubagentLimits(_)) => self.subagent_limits_key(k, ctrl),
             Some(Overlay::Worklists(_)) => self.worklists_key(k, ctrl),
             // Its rows scroll where they do not all fit (the drawing keeps them in range).
             Some(Overlay::Spread(top, call)) => match k.code {

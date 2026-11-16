@@ -97,8 +97,39 @@ pub(super) fn reply_link(
     move |url, window, cx| match url.strip_prefix(COMMAND_LINK) {
         // Owned: the field takes it.
         Some(command) => put_command(&thread, command.to_string(), window, cx),
-        None => cx.open_url(url),
+        None => open_address(&thread, url, window, cx),
     }
+}
+
+/// A message's ordinary link follows the user's browser choice at the instant of the click.
+pub(super) fn open_address(
+    thread: &gpui::WeakEntity<ThreadView>,
+    url: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let integrated = thread
+        .read_with(cx, |t, cx| {
+            t.model.read(cx).engine.config().browser.integrated_links()
+        })
+        .unwrap_or(false);
+    if !integrated {
+        cx.open_url(url);
+        return;
+    }
+    // Owned by a deferred callback, so the thread's click update has finished first.
+    let url = url.to_owned();
+    // A weak thread handle cannot keep a closed conversation alive.
+    let thread = thread.clone();
+    window.defer(cx, move |window, cx| {
+        thread
+            .update(cx, |t, cx| {
+                if let Some(open) = &t.on_browser {
+                    open(url, window, cx);
+                }
+            })
+            .ok();
+    });
 }
 
 /// Puts `command` in the composer's field, through the thread's hook, once no view is being

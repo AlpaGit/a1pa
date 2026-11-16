@@ -154,21 +154,21 @@ pub struct Anthropic {
     /// How long an entry lives past its last read: `TTL`, or another life (an hour, thirty
     /// minutes, twelve hours) for the longer caches it is measured against.
     ttl: Duration,
-    /// The tools a turn's requests carry, counted in its prefix by their bytes (first, as
-    /// Anthropic's prefix holds them), with these definitions more (None: counted in the key
-    /// only, as the replay does by default).
-    tools: Option<String>,
+    /// Whether the tools a turn's requests carry are counted in its prefix by their bytes
+    /// (first, as Anthropic's prefix holds them); else in the key only, as the replay does by
+    /// default.
+    tools: bool,
 }
 
 impl Anthropic {
     /// Its entries living `ttl` past their last read (docs/CONNECTORS.md §6.20).
     pub fn lasting(scale: u32, ttl: Duration) -> Arc<Anthropic> {
-        Anthropic::with_tools(scale, ttl, None)
+        Anthropic::with_tools(scale, ttl, false)
     }
 
-    /// The same, a turn's tools counted by their bytes, `more` definitions added to them (a
-    /// deviation measured before it is offered: docs/MEMORY.md §7).
-    pub fn with_tools(scale: u32, ttl: Duration, more: Option<String>) -> Arc<Anthropic> {
+    /// The same, a turn's tools counted by their bytes when `by_bytes` (a deviation measured
+    /// before it is offered: docs/MEMORY.md §7).
+    pub fn with_tools(scale: u32, ttl: Duration, by_bytes: bool) -> Arc<Anthropic> {
         Arc::new(Anthropic {
             rounds: AtomicUsize::new(0),
             unplanned: AtomicUsize::new(0),
@@ -179,7 +179,7 @@ impl Anthropic {
             seed: RandomState::new(),
             scale,
             ttl,
-            tools: more,
+            tools: by_bytes,
         })
     }
 
@@ -424,11 +424,11 @@ impl Anthropic {
             let prefix = Prefix::of(&ask, &tools);
             let sent = self.units(&ask, TURNS);
             let mut units = sent.clone();
-            if let Some(more) = &self.tools {
+            if self.tools {
                 let defs = serde_json::to_string(&tools.iter().map(|t| {
                     serde_json::json!({ "name": t.name, "description": t.description, "input_schema": t.schema })
                 }).collect::<Vec<_>>()).unwrap_or_default();
-                units.insert(0, Unit::of(&format!("{defs}{more}"), false));
+                units.insert(0, Unit::of(&defs, false));
             }
             let seed = units.last().map_or([0; 16], |u| u.digest);
             let steps = plan.entries.iter().filter(|e| e.1 == Kind::Tool).count();

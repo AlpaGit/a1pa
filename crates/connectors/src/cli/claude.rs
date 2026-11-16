@@ -142,10 +142,7 @@ impl Claude {
                         .into_iter()
                         .filter(|t| !t.is_empty())
                         .collect();
-                    AccountStatus::Unknown(said.join(
-                        "
-",
-                    ))
+                    AccountStatus::Unknown(said.join("\n"))
                 }
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => AccountStatus::Missing,

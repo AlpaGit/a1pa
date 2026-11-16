@@ -78,6 +78,17 @@ pub enum Subagent {
         kind: crate::Kind,
         text: String,
     },
+    /// A native request's newly observed counters, deduplicated by message id by the connector.
+    /// `request`: first observation; later messages can correct its output. An empty call is
+    /// internal CLI work known only from a fresh session's cumulative per-model result.
+    Usage {
+        call: String,
+        model: String,
+        usage: crate::Usage,
+        request: bool,
+        /// This observation supplies the request's final output for the first time.
+        completed: bool,
+    },
     /// It ended; `ok`: it did not fail.
     Ended { call: String, ok: bool },
 }

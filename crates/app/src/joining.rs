@@ -3,13 +3,16 @@
 //! another thread (`alpaa_engine::host::Knocking`). Then it becomes the workspace (this window
 //! hosts) or closes (the running window came to the front). Never two engines on one folder.
 
-use alpaa_ui::{ActiveTheme, StyledExt, TextSize, size};
+use alpaa_ui::{ActiveTheme, StyledExt, TextSize, size, space};
 use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div};
 
 use crate::strings as s;
 use crate::workspace::MovesWindow;
 
-pub struct Joining;
+#[derive(Default)]
+pub struct Joining {
+    pub bench: bool,
+}
 
 impl Render for Joining {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -36,9 +39,19 @@ impl Render for Joining {
                     .justify_center()
                     // The bar's height again below, so the line sits in the window's middle.
                     .pb(size::TITLEBAR)
+                    .px(space::S4)
                     .text_scale(TextSize::Md)
                     .text_color(muted)
-                    .child(s::joining_running()),
+                    .child(
+                        div()
+                            .w(size::PALETTE_WIDTH)
+                            .max_w_full()
+                            .child(if self.bench {
+                                alpaa_engine::bench::said::transfer_wait()
+                            } else {
+                                s::joining_running()
+                            }),
+                    ),
             )
             .into_any_element();
         // Where the window decorates itself, a frame around it holds its shadow and its edges.

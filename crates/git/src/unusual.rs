@@ -17,6 +17,12 @@ pub const BYTES: u64 = 50_000_000;
 /// A commit older than this, in seconds, is no news any more.
 const RECENT: i64 = 24 * 3600;
 
+/// The commits weighed lately in this process, the latest last: what a commit carries never
+/// changes, and a sync weighs the commit a look has just weighed (two git processes each).
+static WEIGHED: std::sync::Mutex<Vec<Carried>> = std::sync::Mutex::new(Vec::new());
+/// The weighings kept at most: a few repositories' last commits.
+const WEIGHED_KEPT: usize = 16;
+
 /// The last commit, when it is unusual.
 // Clone: the window keeps it with the repository's weighing, and its Undo button holds a copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +114,11 @@ async fn last(
     if let Some(known) = known.filter(|k| k.oid == oid) {
         return Some((root, known));
     }
+    let weighed = || WEIGHED.lock().unwrap_or_else(|e| e.into_inner());
+    // Cloned: the caller keeps its own, the list its own (an id and two numbers).
+    if let Some(known) = weighed().iter().find(|k| k.oid == oid).cloned() {
+        return Some((root, known));
+    }
     let raw = git(
         &root,
         &[
@@ -132,6 +143,13 @@ async fn last(
         files,
         bytes,
     };
+    let mut kept = weighed();
+    if kept.len() >= WEIGHED_KEPT {
+        kept.remove(0);
+    }
+    // Cloned: as above.
+    kept.push(carried.clone());
+    drop(kept);
     Some((root, carried))
 }
 

@@ -16,6 +16,9 @@ use parking_lot::Mutex;
 use super::registry::{Listed, Start, home};
 use crate::servers::Unfetched;
 
+mod stage;
+pub(crate) use stage::Stage;
+
 /// The places being fetched now, each with the lock its fetch holds.
 fn places() -> &'static Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>> {
     static PLACES: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
@@ -132,7 +135,7 @@ pub(crate) fn is_stage(name: &str) -> bool {
 
 /// Unpacks archive `from` into `into` by what its first bytes say: a tar.gz, a zip, else the
 /// program itself (`name`, its path under `into`).
-fn unpack(from: &Path, into: &Path, name: &Path) -> io::Result<()> {
+pub(crate) fn unpack(from: &Path, into: &Path, name: &Path) -> io::Result<()> {
     fs::create_dir_all(into)?;
     let mut magic = [0u8; 2];
     let read = fs::File::open(from)?.read(&mut magic)?;

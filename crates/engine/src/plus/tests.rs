@@ -12,7 +12,7 @@ use crate::lang::Lang;
 fn the_menu_shows_only_what_applies() {
     assert_eq!(
         entries(Facts::default()),
-        [Entry::Files, Entry::Folder, Entry::Goal]
+        [Entry::Files, Entry::Folder, Entry::Goal, Entry::Browser]
     );
     let all = Facts {
         editor: true,
@@ -27,6 +27,7 @@ fn the_menu_shows_only_what_applies() {
             Entry::Context,
             Entry::Folder,
             Entry::Goal,
+            Entry::Browser,
             Entry::Plan
         ]
     );

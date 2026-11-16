@@ -240,7 +240,7 @@ async fn a_message_is_logged_answered_and_names_the_conversation() {
     assert_eq!(first.len(), 2);
     assert!(first[0].counted.is_none());
     assert!(first[0].tokens_of(alpaa_engine::context::Part::Messages) > 0);
-    assert_eq!(first[1].counted.map(|c| c.first), Some(100));
+    assert_eq!(first[1].counted.as_ref().map(|c| c.first), Some(100));
     engine.send(&meta.id, "Et toi ?".into());
     let evs = until(&mut rx, Duration::from_secs(20), idle).await;
     let next = spreads(&evs);

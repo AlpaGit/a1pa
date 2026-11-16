@@ -362,8 +362,7 @@ fn engine_pass(dir: &Path) -> Res<()> {
         std::thread::sleep(Duration::from_millis(10));
     }
     println!(
-        "
-engine: caught up with the journal in {:.0} ms; index {:.0} KB",
+        "\nengine: caught up with the journal in {:.0} ms; index {:.0} KB",
         t.elapsed().as_secs_f64() * 1e3,
         index_bytes(&data) as f64 / 1e3
     );

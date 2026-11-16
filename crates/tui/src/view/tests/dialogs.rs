@@ -7,8 +7,8 @@ use alpaa_engine::search::{Found, Hit};
 use crossterm::event::KeyCode;
 
 use super::{ctrl, draw, has, in_lang, key, row_of, show};
-use crate::app::Overlay;
 use crate::app::tests::{app, at, type_text};
+use crate::app::{Entry, Overlay};
 
 #[test]
 fn the_model_picker_filters_as_one_types() {
@@ -71,14 +71,39 @@ fn the_palette_offers_actions_conversations_and_messages() {
         in_lang(l, || {
             let mut a = app();
             a.input(ctrl('k'));
-            // Tall enough for every action and the conversations after them.
-            let (lines, _) = draw(&mut a, 120, 64);
-            show(&format!("{l:?} 120x64 palette"), &lines);
+            let (lines, _) = draw(&mut a, 120, 40);
+            show(&format!("{l:?} 120x40 palette"), &lines);
             assert!(has(&lines, title));
             assert!(has(&lines, "Actions"));
             let row = row_of(&lines, action).expect("an action");
             assert!(lines[row].contains("Ctrl+N"));
-            assert!(has(&lines, "Conversations"));
+            // Reach the first conversation through the actual entries: more actions must not
+            // require a taller terminal, and the selection must scroll its group into view.
+            let (conversation, name) = match &a.overlay {
+                Some(Overlay::Palette(s)) => s
+                    .entries(&a.list, &a.actions(), &a.model_entries())
+                    .into_iter()
+                    .enumerate()
+                    .find_map(|(k, entry)| match entry {
+                        Entry::Conversation(meta) => Some((k, crate::items::title(&meta))),
+                        _ => None,
+                    })
+                    .expect("a conversation after the actions"),
+                _ => panic!("the palette stays open"),
+            };
+            for _ in 0..conversation {
+                a.input(key(KeyCode::Down));
+            }
+            assert!(matches!(&a.overlay, Some(Overlay::Palette(s)) if s.sel == conversation));
+            for (w, h) in [(80, 24), (120, 40)] {
+                let (lines, _) = draw(&mut a, w, h);
+                show(
+                    &format!("{l:?} {w}x{h} palette conversation reached"),
+                    &lines,
+                );
+                assert!(has(&lines, "Conversations"), "{lines:#?}");
+                assert!(has(&lines, &name), "{lines:#?}");
+            }
 
             type_text(&mut a, "flux");
             if let Some(Overlay::Palette(s)) = &mut a.overlay {

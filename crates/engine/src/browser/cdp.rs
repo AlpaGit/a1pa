@@ -3,8 +3,8 @@
 //! call answered by its number, the events apart, to whoever listens.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::Message;
 /// How long a call may wait for its answer: a page that loads takes its time, a browser gone
 /// says so at once.
 const ANSWER: Duration = Duration::from_secs(30);
-/// Events kept for a listener that lags (a page's frames and console lines): past them, it
+/// Metadata events kept for a listener that lags (never page images): past them, it
 /// skips the oldest.
 const EVENTS: usize = 256;
 
@@ -36,6 +36,7 @@ pub enum CdpError {
 
 /// An event the browser sent: the session of the page it is about (None: the browser's own),
 /// its method and its parameters.
+// Metadata can be copied by external callers; the internal bus shares it instead.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CdpEvent {
     pub session: Option<String>,
@@ -46,12 +47,35 @@ pub struct CdpEvent {
 /// Calls waiting for their answer, by number.
 type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CdpError>>>>>;
 
+/// Weak destinations do not keep closed tabs or any former image alive.
+type Frames = Arc<Mutex<HashMap<String, Weak<Mutex<super::interface::Presentation>>>>>;
+
+pub(super) struct FrameRoute {
+    frames: Frames,
+    session: String,
+}
+
+impl FrameRoute {
+    pub(super) fn session(&self) -> &str {
+        &self.session
+    }
+}
+
+impl Drop for FrameRoute {
+    fn drop(&mut self) {
+        // One listener per unique attached CDP session. Closed tabs leave no registry history.
+        self.frames.lock().remove(&self.session);
+    }
+}
+
 /// A connection to the browser.
 pub struct Cdp {
     out: mpsc::UnboundedSender<Message>,
     waiting: Waiting,
-    next: AtomicU64,
-    events: broadcast::Sender<CdpEvent>,
+    next: Arc<AtomicU64>,
+    events: broadcast::Sender<Arc<CdpEvent>>,
+    alive: Arc<AtomicBool>,
+    frames: Frames,
 }
 
 impl Cdp {
@@ -71,32 +95,66 @@ impl Cdp {
         // Shared with the reader, which answers the calls as their answers come.
         let waiting: Waiting = Arc::default();
         let (events, _) = broadcast::channel(EVENTS);
+        // Shared by the socket halves and callers: closure is visible before any later call.
+        let alive = Arc::new(AtomicBool::new(true));
+        // One weak destination per page; the reader replaces its latest decoded image directly.
+        let frames: Frames = Arc::default();
+        // Writer failure must wake pending calls even if the read half has not ended yet.
+        let writer_alive = Arc::clone(&alive);
+        let writer_waiting = Arc::clone(&waiting);
         tokio::spawn(async move {
             while let Some(m) = outgoing.recv().await {
                 if sink.send(m).await.is_err() {
                     break;
                 }
             }
+            disconnected(&writer_alive, &writer_waiting);
         });
+        // Each socket task shares metadata/state, never a copy of an image payload.
         let (answers, told) = (Arc::clone(&waiting), events.clone());
+        let reader_alive = Arc::clone(&alive);
+        let destinations = Arc::clone(&frames);
+        let acknowledgements = out.clone();
+        // Both ordinary calls and fire-and-forget frame acknowledgements need unique wire ids.
+        let next = Arc::new(AtomicU64::new(1));
+        let acknowledged = Arc::clone(&next);
         tokio::spawn(async move {
             while let Some(Ok(m)) = source.next().await {
                 let Message::Text(text) = m else { continue };
                 let Ok(v) = serde_json::from_str::<Value>(&text) else {
                     continue;
                 };
+                if v.get("method").and_then(Value::as_str) == Some("Page.screencastFrame") {
+                    let session = v.get("sessionId").and_then(Value::as_str);
+                    if let Some(session) = session {
+                        let mut destinations = destinations.lock();
+                        if let Some(shown) = destinations.get(session).and_then(Weak::upgrade) {
+                            super::frames::image(&shown, &v["params"]);
+                        } else {
+                            destinations.remove(session);
+                        }
+                    }
+                    if let Some(id) = v.pointer("/params/sessionId") {
+                        // Acknowledgements need no answer or retained waiter. The browser limits
+                        // in-flight frames until this goes out, independently of metadata consumers.
+                        let ack = json!({"id":acknowledged.fetch_add(1, Ordering::Relaxed),
+                            "method":"Page.screencastFrameAck", "sessionId":session,
+                            "params":{"sessionId":id}});
+                        let _ = acknowledgements.send(Message::text(ack.to_string()));
+                    }
+                    continue;
+                }
                 landed(&answers, &told, v);
             }
-            // The browser went away: every call still waiting hears it.
-            for (_, waiter) in answers.lock().drain() {
-                let _ = waiter.send(Err(CdpError::Gone("the connection closed".into())));
-            }
+            disconnected(&reader_alive, &answers);
         });
         Ok(Cdp {
             out,
             waiting,
-            next: AtomicU64::new(1),
+            next,
             events,
+            alive,
+            frames,
         })
     }
 
@@ -114,7 +172,14 @@ impl Cdp {
             ask["sessionId"] = json!(s);
         }
         let (tx, rx) = oneshot::channel();
-        self.waiting.lock().insert(id, tx);
+        {
+            let mut waiting = self.waiting.lock();
+            // Under the same lock as disconnect draining, so a new waiter cannot miss closure.
+            if !self.is_alive() {
+                return Err(CdpError::Gone("the connection closed".into()));
+            }
+            waiting.insert(id, tx);
+        }
         if self.out.send(Message::text(ask.to_string())).is_err() {
             self.waiting.lock().remove(&id);
             return Err(CdpError::Gone("the connection closed".into()));
@@ -130,13 +195,42 @@ impl Cdp {
     }
 
     /// The events from now on.
-    pub fn events(&self) -> broadcast::Receiver<CdpEvent> {
+    pub fn events(&self) -> broadcast::Receiver<Arc<CdpEvent>> {
         self.events.subscribe()
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
+    pub(super) fn frames(
+        &self,
+        session: String,
+        shown: &Arc<Mutex<super::interface::Presentation>>,
+    ) -> FrameRoute {
+        // A session key must survive registration; only a weak cross-task destination is retained.
+        self.frames
+            .lock()
+            .insert(session.clone(), Arc::downgrade(shown));
+        // The listener's guard removes its key on cancellation, without keeping a tab alive.
+        FrameRoute {
+            frames: Arc::clone(&self.frames),
+            session,
+        }
+    }
+}
+
+fn disconnected(alive: &AtomicBool, waiting: &Waiting) {
+    let mut waiting = waiting.lock();
+    alive.store(false, Ordering::Release);
+    for (_, waiter) in waiting.drain() {
+        // Each waiting caller owns its actionable error after the connection has gone.
+        let _ = waiter.send(Err(CdpError::Gone("the connection closed".into())));
     }
 }
 
 /// A message from the browser: the answer to a call, or an event.
-fn landed(waiting: &Waiting, events: &broadcast::Sender<CdpEvent>, mut v: Value) {
+fn landed(waiting: &Waiting, events: &broadcast::Sender<Arc<CdpEvent>>, mut v: Value) {
     if let Some(id) = v.get("id").and_then(Value::as_u64) {
         let Some(waiter) = waiting.lock().remove(&id) else {
             return;
@@ -168,5 +262,6 @@ fn landed(waiting: &Waiting, events: &broadcast::Sender<CdpEvent>, mut v: Value)
         params: v.get_mut("params").map(Value::take).unwrap_or(Value::Null),
     };
     // Nobody listens: nothing to tell.
-    let _ = events.send(event);
+    // Metadata is shared between listener tasks; frames never enter this bounded event bus.
+    let _ = events.send(Arc::new(event));
 }

@@ -71,9 +71,16 @@ pub async fn unsync(
             {
                 // Nothing left halfway: the remote's new commits stay out, the undoing one in,
                 // and it goes with the next sync (whose models resolve the conflicts).
-                went = crate::give_up::take_back(folder, kept, undone.record.as_ref())
-                    .await
-                    .and(Err(GitError::NextSync));
+                // The held versions someone wrote over meanwhile go beside their files; the Undo's
+                // own line says it goes with the next sync (no room for them there).
+                went = crate::give_up::take_back(
+                    folder,
+                    kept,
+                    undone.record.as_ref(),
+                    &mut Vec::new(),
+                )
+                .await
+                .and(Err(GitError::NextSync));
             }
             if !undone.pushed {
                 // Boxed: the error carries its words.

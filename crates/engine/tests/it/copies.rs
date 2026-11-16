@@ -61,6 +61,15 @@ async fn copies_are_made_kept_integrated_and_made_again() {
         )]
     };
     let (e, _rx) = engine(&data, fakes());
+    // This scenario checks local copy lifecycle and tidying. Remote synchronization has its
+    // own integration tests; fetching and publishing here would repeat that separate work.
+    e.set_project(
+        &repo,
+        alpaa_engine::projects::ProjectState {
+            sync_off: true,
+            ..Default::default()
+        },
+    );
     let meta = |e: &alpaa_engine::Engine, id: &str| {
         e.conversations().into_iter().find(|m| m.id == id).unwrap()
     };

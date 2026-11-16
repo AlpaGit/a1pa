@@ -74,7 +74,8 @@ plus) ; un paquet manquant, abîmé ou déployé à moitié est un 404, jamais u
 pas dans le manifeste aussi (aucun chemin ne sort du dossier du paquet : ni `/`, ni `..`, ni `%`). En-têtes : le
 type exact, `ETag` (tiré de l'empreinte) et 304, `Cache-Control: public, max-age=31536000, immutable,
 no-transform` (rien sur le chemin ne peut réécrire un fichier : `no-transform` coupe les réécritures de
-Cloudflare), une politique de contenu stricte (`alpaa_relay::app::CSP` : scripts, styles et images de l'origine
+Cloudflare), une politique de contenu stricte (`alpaa_relay::app::CSP` : scripts et styles de l'origine,
+images de l'origine ou Blob décodé localement pour le navigateur partagé,
 seulement, rien en ligne, rien en cadre, `ws:` et `wss:` pour le lien), `nosniff`, `Referrer-Policy: no-referrer` ;
 `sw.js` porte `Service-Worker-Allowed: ../`. Un 404 est `no-store`. Le PC sert le même paquet, avec la même
 politique, sur son réseau local.

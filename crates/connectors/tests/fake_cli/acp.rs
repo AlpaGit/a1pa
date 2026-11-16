@@ -95,6 +95,9 @@ pub fn run(modern: bool) -> i32 {
                     caps["sessionCapabilities"] =
                         json!({"resume": {}, "systemPrompt": {"mode": {"override": {}}}});
                 }
+                if std::env::var_os("FAKE_ACP_CLOSE").is_some() {
+                    caps["sessionCapabilities"]["close"] = json!({});
+                }
                 // An agent of another version, when its environment says so.
                 let version: u64 = std::env::var("FAKE_ACP_VERSION")
                     .ok()
@@ -110,6 +113,19 @@ pub fn run(modern: bool) -> i32 {
                     &id,
                     json!({"protocolVersion": version, "agentCapabilities": caps, "authMethods": auth}),
                 );
+            }
+            "session/close" => {
+                let path = std::env::var_os("FAKE_ACP_CLOSE").expect("close negotiated");
+                std::fs::write(path, p["sessionId"].as_str().expect("the active session")).unwrap();
+                if std::env::var_os("FAKE_ACP_CLOSE_WAIT").is_some() {
+                    continue;
+                }
+                if std::env::var("FAKE_ACP_CLOSE_GONE").as_deref() == Ok("true") {
+                    out(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32002,
+                        "message": "Session already closed"}}));
+                } else {
+                    result(&id, json!({}));
+                }
             }
             "session/new" => {
                 let cwd = p["cwd"].as_str().unwrap_or_default();
@@ -262,7 +278,7 @@ pub fn run(modern: bool) -> i32 {
                     say(&session, "Done.");
                     result(
                         &id,
-                        json!({"stopReason": "end_turn", "usage": {"inputTokens": 50, "cachedReadTokens": 40, "outputTokens": 3}}),
+                        json!({"stopReason": "end_turn", "usage": {"inputTokens": 50, "cachedReadTokens": 40, "outputTokens": 3, "totalTokens": 53}}),
                     );
                     continue;
                 }

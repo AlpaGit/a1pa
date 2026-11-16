@@ -31,6 +31,7 @@ mod items;
 mod modes;
 mod optimize;
 mod panes;
+mod python;
 pub mod rooms;
 mod scripts;
 mod send;
@@ -315,6 +316,8 @@ pub struct Model {
     /// (`optimize`), and the line it said under a conversation's composer, until a send.
     instructions: Option<(String, alpaa_engine::optimize::Instructions)>,
     pub optimize_said: Option<(String, String)>,
+    /// One continuation request per originating conversation, until the actual result arrives.
+    python_switches: std::collections::HashSet<String>,
     /// What `/issue` says under the composer of a conversation (its id): an issue or a pull
     /// request being read, or why it could not be (`forge_item`).
     pub forge_said: Option<(String, String)>,
@@ -470,6 +473,7 @@ impl Model {
                 context_empty: None,
                 instructions: None,
                 optimize_said: None,
+                python_switches: Default::default(),
                 forge_said: None,
                 copy_said: Default::default(),
                 sync_said: Default::default(),

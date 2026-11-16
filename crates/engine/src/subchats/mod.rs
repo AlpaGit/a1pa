@@ -13,7 +13,8 @@
 //! Reports and messages to one conversation gather for a moment of quiet, then go together
 //! (`mail`). The parent never waits nor polls: the tools say so.
 //!
-//! No police: no cap on children, on depth, nor any budget told to an agent.
+//! No invented cap on children or depth: simultaneous limits are the user's own choice, and
+//! the model hears them only when its new admission is refused, never as a usage budget.
 
 /// The texts of this module's interfaces, as functions in the interface's language, and the same
 /// table by name for the phone's page (`phone::web`).
@@ -34,6 +35,7 @@ macro_rules! words {
     };
 }
 
+pub mod limits;
 pub(crate) mod mail;
 pub mod prompt;
 mod reads;
@@ -54,9 +56,23 @@ use crate::{Engine, FailureKind, Inner, TurnState};
 
 pub use mail::{tests_deliver, tests_delivering, tests_quiet};
 
+#[cfg(test)]
+type SendGate = (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+);
+#[cfg(test)]
+type KickGate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
 /// What the engine holds of conversations that launch conversations, in memory only.
 #[derive(Default)]
 pub(crate) struct Book {
+    /// Starting and counting a child is one step across all launch paths.
+    pub(crate) launching: Mutex<()>,
+    #[cfg(test)]
+    pub(crate) send_gate: Mutex<Option<SendGate>>,
+    #[cfg(test)]
+    pub(crate) kick_gate: Mutex<Option<KickGate>>,
     /// Per conversation, the last arming of its mail's quiet: only the last one delivers.
     quiet: Mutex<HashMap<String, u64>>,
     next: AtomicU64,

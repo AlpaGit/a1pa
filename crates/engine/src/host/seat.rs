@@ -93,6 +93,7 @@ pub fn claim(data: &Path, who: Who) -> Claim {
         Who::Window => Knocking {
             data: data.to_path_buf(),
             lock,
+            bench: false,
         }
         .wait(),
     }
@@ -111,15 +112,31 @@ pub enum WindowClaim {
 pub struct Knocking {
     data: PathBuf,
     lock: File,
+    bench: bool,
 }
 
 impl Knocking {
     /// Knocks until this window hosts (the other quit, or let the folder go for it) or the
     /// running window comes to the front (`Claim::Shown`): never a second engine. It blocks.
     pub fn wait(self) -> Claim {
+        self.wait_with_status(|_| {})
+    }
+
+    pub fn waiting_for_bench(&self) -> bool {
+        self.bench
+    }
+
+    /// The waiting window can explain a terminal's retained private desktop without starting
+    /// a second engine or disconnecting that host's existing clients.
+    pub fn wait_with_status(self, mut status: impl FnMut(bool)) -> Claim {
         let mut lock = self.lock;
         loop {
-            match window_knocks(&self.data, lock, Instant::now() + Duration::from_secs(60)) {
+            match window_knocks(
+                &self.data,
+                lock,
+                Instant::now() + Duration::from_secs(60),
+                &mut status,
+            ) {
                 Ok(claim) => return claim,
                 Err(still) => lock = still,
             }
@@ -139,12 +156,14 @@ pub fn claim_window(data: &Path, patience: Duration) -> WindowClaim {
             return WindowClaim::Decided(Claim::Alone);
         }
     }
-    match window_knocks(data, lock, Instant::now() + patience) {
+    let mut bench = false;
+    match window_knocks(data, lock, Instant::now() + patience, |held| bench = held) {
         Ok(claim) => WindowClaim::Decided(claim),
         Err(lock) => WindowClaim::Busy(Knocking {
             // Owned: the knocking goes on on another thread.
             data: data.to_path_buf(),
             lock,
+            bench,
         }),
     }
 }
@@ -221,7 +240,12 @@ fn token() -> String {
 /// A window found the folder held: the host shows itself (a window), or lets it go (a terminal).
 /// It knocks again until it hosts or is shown, or `until` (the lock back, to go on later): never
 /// a second engine on the folder.
-fn window_knocks(data: &Path, lock: File, until: Instant) -> Result<Claim, File> {
+fn window_knocks(
+    data: &Path,
+    lock: File,
+    until: Instant,
+    mut status: impl FnMut(bool),
+) -> Result<Claim, File> {
     let mut knocked: Option<Instant> = None;
     let mut told = false;
     loop {
@@ -237,10 +261,13 @@ fn window_knocks(data: &Path, lock: File, until: Instant) -> Result<Claim, File>
             knocked = Some(Instant::now());
             // A host that answers does so in a moment: the knock waits no longer than `until`.
             let answer = ANSWER.min(left).max(Duration::from_millis(50));
-            match knock_within(data, Who::Window, 0, answer) {
+            let answer = knock_within(data, Who::Window, 0, answer);
+            status(matches!(&answer, Some((Answer::BenchHeld, _))));
+            match answer {
                 Some((Answer::Shown, _)) => return Ok(Claim::Shown),
                 // The terminal lets the folder go: the lock frees in a moment.
                 Some((Answer::Leaving, _)) => {}
+                Some((Answer::BenchHeld, _)) => {}
                 _ if !told => {
                     told = true;
                     tracing::info!("host: the running a1pa does not answer yet; waiting for it");

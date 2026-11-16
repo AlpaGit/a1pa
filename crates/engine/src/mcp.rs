@@ -290,9 +290,12 @@ pub(crate) fn listed(
     scoped: bool,
     agents: bool,
     browser: bool,
+    began: u8,
 ) -> std::sync::Arc<[alpaa_core::ToolSpec]> {
     use crate::tools::kit;
     kit::specs(kit::Kit::Served(kit::Served {
+        bench: began >= crate::conversations::BENCH_TOOLS,
+        end: began >= crate::conversations::END_CHILD,
         compacts,
         timed,
         images,
@@ -326,7 +329,12 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
             let browser = inner
                 .upgrade()
                 .is_some_and(|i| i.browser_tools_offered(conv));
-            let specs = listed(compacts, timed, images, scoped, agents, browser);
+            let began = inner.upgrade().map_or(0, |i| i.began(conv));
+            let specs = if inner.upgrade().is_some_and(|i| i.python_only(conv)) {
+                crate::python::specs()
+            } else {
+                listed(compacts, timed, images, scoped, agents, browser, began)
+            };
             json!({
                 "tools": specs.iter().map(|s| json!({ "name": s.name, "description": s.description, "inputSchema": s.schema })).collect::<Vec<_>>()
             })
@@ -343,6 +351,47 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
                 None => None,
             };
             match found {
+                Some((chat, i)) if i.python_only(conv) => {
+                    // The cancellation token outlives the state lock; dropping the cell kills its kernel.
+                    let halt = chat.st.lock().halt.clone();
+                    let call = async {
+                        if name == crate::python::NAME {
+                            i.python_call(conv, &args).await
+                        } else {
+                            alpaa_core::Say::text("This conversation offers only python(code).")
+                        }
+                    };
+                    let said = match halt {
+                        Some(halt) => tokio::select! {
+                            biased;
+                            _ = halt.cancelled() => alpaa_core::Say::text("The user stopped Python. Its kernel is fresh on the next call; no cell was replayed."),
+                            said = call => said,
+                        },
+                        None => call.await,
+                    };
+                    // One content array for the cell's text and its actual image bytes.
+                    let mut content = vec![json!({"type":"text","text":said.text})];
+                    for img in said.imgs {
+                        use base64::Engine as _;
+                        let data = base64::engine::general_purpose::STANDARD.encode(&img.data);
+                        content.push(json!({"type":"image","data":data,"mimeType":img.mime}));
+                    }
+                    json!({"content":content,"isError":false})
+                }
+                Some((_, i))
+                    if crate::bench::tools::is_ours(&name)
+                        && i.began(conv) >= crate::conversations::BENCH_TOOLS =>
+                {
+                    let said = i.bench_answer(conv, &name, &args).await;
+                    // One MCP payload, containing its text and actual image, built per action.
+                    let mut content = vec![json!({"type":"text","text":said.text})];
+                    for image in said.imgs {
+                        use base64::Engine as _;
+                        let data = base64::engine::general_purpose::STANDARD.encode(&image.data);
+                        content.push(json!({"type":"image","data":data,"mimeType":image.mime}));
+                    }
+                    json!({"content":content,"isError":false})
+                }
                 Some((_, i)) if name == crate::goal::prompt::NAME => {
                     let text = i.goal_tool(conv, &args);
                     json!({ "content": [{ "type": "text", "text": text }], "isError": false })
@@ -398,10 +447,20 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
                     let failed = text.starts_with("error:");
                     json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
                 }
-                Some((_, i))
+                Some((chat, i))
                     if crate::browser::tools::is_ours(&name) && i.browser_tools_offered(conv) =>
                 {
-                    let said = i.browser.answer(&i.browser_tabs, conv, &name, &args).await;
+                    // Counted cancellation handle: Stop also releases a tool waiting for control.
+                    let halt = chat.st.lock().halt.clone();
+                    let answer = i.browser_answer(conv, &name, &args);
+                    let said = match halt {
+                        Some(halt) => tokio::select! {
+                            biased;
+                            _=halt.cancelled()=>alpaa_core::Say::text("The user stopped the browser call."),
+                            said=answer=>said,
+                        },
+                        None => answer.await,
+                    };
                     // The text, then each image (a capture), as MCP carries them. Built once a
                     // call.
                     let mut content = vec![json!({ "type": "text", "text": said.text })];
@@ -564,6 +623,10 @@ mod tests {
                 .any(|t| t["name"] == crate::browser::tools::OPEN)
         };
         assert!(browses(&new) && !browses(&old));
+        let bench = |tools: &[serde_json::Value]| {
+            tools.iter().any(|t| t["name"] == crate::bench::tools::LIST)
+        };
+        assert!(bench(&new) && !bench(&old));
         engine.shutdown();
     }
 }

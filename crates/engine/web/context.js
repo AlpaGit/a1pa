@@ -57,10 +57,26 @@ function under(s) {
     // Nothing written to the cache said as nothing: an implicit cache never writes it.
     line = t(c.wrote > 0 ? "context.counted" : "context.counted_read", { all: tokens(c.first), read: tokens(c.read), wrote: tokens(c.wrote) });
     if (c.last > c.first) line += " " + t("context.steps", { n: tokens(c.last - c.first) });
+    line += " " + t("context.last_context", { n: tokens(c.last) });
+    if (c.traffic) line += " " + t("context.main_traffic", { traffic: trafficLine(c.traffic) });
+    if (c.reported_only) line += " " + t("context.reported_only");
     if (share(s, "agent").tokens === 0) line += " " + t("context.weighed_was", { n: tokens(weighed(s)) });
   }
   const rate = s.rate || { centi: 330, learned: false };
   return line + " " + t(rate.learned ? "context.rate_learned" : "context.rate_start", { n: hundredths(rate.centi) });
+}
+
+/** Observed request volume (`context::said::traffic_line`), never a quota estimate. */
+export function trafficLine(totals) {
+  const u = totals.usage;
+  const input = u.input + u.cache_read + u.cache_write;
+  let line = t("context.traffic", {
+    requests: totals.requests,
+    input: tokens(u.input), read: tokens(u.cache_read), write: tokens(u.cache_write), output: tokens(u.output),
+    percent: input ? Math.floor(u.cache_read * 100 / input) : 0, peak: tokens(totals.peak),
+  });
+  if (totals.incomplete > 0) line += " " + t("context.incomplete_output", { n: totals.incomplete });
+  return line;
 }
 
 /** A level's name (`said::level_name`). */

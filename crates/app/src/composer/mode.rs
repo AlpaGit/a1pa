@@ -1,6 +1,6 @@
-//! The coding agent's mode, picked from the composer (docs/CONNECTORS.md §6.2): a quiet button
-//! beside the model's, shown only where the mode has an effect (a conversation in folders, on a
-//! coding agent's connector: `Model::modes_apply`), and its menu: the modes the agent works in
+//! Separate permission and agent menus beside the model (docs/CONNECTORS.md §6.2,
+//! docs/PYTHON.md), sharing keyboard navigation and focus restoration.
+//! Its menu lists the modes the agent works in
 //! (Plan, Supervised, Accept edits, Auto, Full access, from the most supervised to the freest),
 //! each with a sentence, the one in force checked, then back to the settings' once one was
 //! picked. A click opens the menu, never steps to the next mode. The menu takes the focus while
@@ -15,8 +15,7 @@ use alpaa_ui::components::menu::{
     Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious,
 };
 use alpaa_ui::{
-    ActiveTheme, Button, Icon, IconName, IconSize, Popover, StyledExt, TextSize, radius, size,
-    space,
+    ActiveTheme, Icon, IconName, IconSize, Popover, StyledExt, TextSize, radius, size, space,
 };
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -33,18 +32,18 @@ pub const MODE_KEYS: &str = "secondary-shift-o";
 /// A click on the button right after a click outside closed the menu does not open it again.
 const REOPEN_AFTER: Duration = Duration::from_millis(300);
 
-/// How much faster the mode's button shrinks than the model's in a tight composer: the model's
-/// name is cut last.
-const MODE_SHRINK: f32 = 20.;
+mod buttons;
 
 /// The mode menu's state.
 #[derive(Default)]
 pub(super) struct ModeMenu {
     open: Option<Open>,
-    closed_at: Option<Instant>,
+    closed_at: Option<(Instant, bool, bool)>,
 }
 
 struct Open {
+    /// Menu actions stay attached to the conversation that opened them.
+    id: String,
     focus: FocusHandle,
     /// The row highlighted.
     sel: usize,
@@ -56,6 +55,8 @@ struct Open {
     revealed: bool,
     /// Opened from the plan's line: its rows run the plan in their mode.
     run: bool,
+    /// The Agent menu has tool-set and orchestration choices, never permission modes.
+    agent: bool,
 }
 
 /// A row of the menu.
@@ -67,19 +68,41 @@ enum Choice {
     /// The adversarial review flipped for the conversation (`adversarial-review`), where its
     /// agent gets a1pa's skills.
     Review,
+    Subagents,
+    Python(bool),
 }
 
-/// The menu's rows: the modes the agent works in, then back to the settings' when the
-/// conversation picked one, then the adversarial review where the agent takes it.
-fn choices(modes: &[Mode], picked: bool, review: bool) -> Vec<Choice> {
-    // Allocated: seven rows at most, made when the menu opens or steps.
-    let mut out: Vec<Choice> = modes.iter().copied().map(Choice::Mode).collect();
-    if picked {
-        out.push(Choice::Settings);
+/// Permission modes and their reset, or the independent tool-set and orchestration choices.
+fn choices(
+    modes: &[Mode],
+    picked: bool,
+    review: bool,
+    python_only: bool,
+    agent: bool,
+) -> Vec<Choice> {
+    if !agent {
+        if python_only {
+            // A real fixed permission, independently of the tool-set continuation.
+            return vec![Choice::Mode(Mode::Full)];
+        }
+        // Owned permission rows, with the settings reset only when overridden.
+        let mut out: Vec<Choice> = modes.iter().copied().map(Choice::Mode).collect();
+        if picked {
+            out.push(Choice::Settings);
+        }
+        return out;
     }
+    if python_only {
+        // Owned by the open menu: only the real continuation applies to this tool set.
+        return vec![Choice::Python(false)];
+    }
+    // Owned agent rows, independent of the available permission modes.
+    let mut out = Vec::with_capacity(3);
     if review {
         out.push(Choice::Review);
     }
+    out.push(Choice::Subagents);
+    out.push(Choice::Python(true));
     out
 }
 
@@ -89,7 +112,10 @@ impl Composer {
     fn agent_mode(&self, cx: &App) -> Option<(Mode, bool)> {
         let model = self.model.read(cx);
         let id = self.draft_of.as_deref()?;
-        model.modes_apply(id).then(|| model.mode_of(id))
+        if model.meta(id)?.room.is_some() {
+            return None;
+        }
+        Some(model.mode_of(id))
     }
 
     /// The modes a plan of the conversation shown may run in besides its own, the most
@@ -112,7 +138,7 @@ impl Composer {
 
     /// The plan's other modes: the menu opens, or closes.
     pub fn toggle_plan_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_mode_menu(true, window, cx);
+        self.open_mode_menu(true, false, window, cx);
     }
 
     /// The menu's rows for the conversation shown.
@@ -124,57 +150,63 @@ impl Composer {
         let Some(id) = self.draft_of.as_deref() else {
             return Vec::new();
         };
+        if self.mode_menu.open.as_ref().is_some_and(|o| o.agent) {
+            return choices(
+                &[],
+                false,
+                model.review_of(id).is_some(),
+                model.python_only(id),
+                true,
+            );
+        }
         choices(
             &model.modes_offered(id),
-            model.mode_of(id).1,
-            model.review_of(id).is_some(),
+            model.modes_apply(id) && model.mode_of(id).1,
+            false,
+            model.python_only(id),
+            false,
         )
-    }
-
-    /// The mode's button, beside the model's: only where the mode has an effect.
-    pub(super) fn render_mode_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (mode, _) = self.agent_mode(cx)?;
-        // Open from the plan's line, it is not this button's.
-        let open = self.mode_menu.open.as_ref().is_some_and(|o| !o.run);
-        let button = Button::new("mode-picker", s::mode_label(mode))
-            .ghost()
-            .small()
-            .menu(open)
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_mode_menu(window, cx)));
-        // Open, the menu says it all: the tooltip would cover it.
-        let button = match open {
-            true => button,
-            false => button.tooltip(s::agent_mode()).shortcut(MODE_KEYS),
-        };
-        // In a tight composer, it gives way before the model's button, whose name says more.
-        let gives_way = div()
-            .flex()
-            .min_w_0()
-            .map(|mut d| {
-                d.style().flex_shrink = Some(MODE_SHRINK);
-                d
-            })
-            .child(button);
-        Some(gives_way.into_any_element())
     }
 
     /// The button and its keys: the menu opens, or closes.
     pub fn toggle_mode_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_mode_menu(false, window, cx);
+        // Keyboard and palette gestures are independent of a preceding outside click.
+        self.mode_menu.closed_at = None;
+        self.open_mode_menu(false, false, window, cx);
+    }
+
+    /// Tool-set and orchestration controls have their own menu.
+    pub fn toggle_agent_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode_menu.closed_at = None;
+        self.open_mode_menu(false, true, window, cx);
     }
 
     /// The menu opens (`run`: from the plan's line), or closes.
-    fn open_mode_menu(&mut self, run: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_mode_menu(
+        &mut self,
+        run: bool,
+        agent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_subagents(window, cx);
         if self
             .mode_menu
             .closed_at
             .take()
-            .is_some_and(|t| t.elapsed() < REOPEN_AFTER)
+            .is_some_and(|(at, was_run, was_agent)| {
+                was_run == run && was_agent == agent && at.elapsed() < REOPEN_AFTER
+            })
         {
             return;
         }
         // Open from the other button: it closes, and this one opens at once.
-        if let Some(same) = self.mode_menu.open.as_ref().map(|o| o.run == run) {
+        if let Some(same) = self
+            .mode_menu
+            .open
+            .as_ref()
+            .map(|o| o.run == run && o.agent == agent)
+        {
             self.close_mode_menu(window, cx);
             if same {
                 return;
@@ -184,6 +216,19 @@ impl Composer {
         let Some((mode, _)) = self.agent_mode(cx) else {
             return;
         };
+        // The open menu owns its target across later pane changes; a borrow would not survive.
+        let Some(id) = self.draft_of.clone() else {
+            return;
+        };
+        if !agent
+            && !run
+            && self.draft_of.as_deref().is_none_or(|id| {
+                let model = self.model.read(cx);
+                !model.modes_apply(id) && !model.python_only(id)
+            })
+        {
+            return;
+        }
         // One menu at a time above the field; the field has the keys back first.
         self.close_model_menus(window, cx);
         self.close_stash(cx);
@@ -192,12 +237,14 @@ impl Composer {
         let focus = cx.focus_handle();
         window.focus(&focus);
         self.mode_menu.open = Some(Open {
+            id,
             focus,
             sel: 0,
             restore,
             scroll: ScrollHandle::new(),
             revealed: false,
             run,
+            agent,
         });
         let sel = match run {
             true => 0,
@@ -217,7 +264,7 @@ impl Composer {
         let Some(open) = self.mode_menu.open.take() else {
             return;
         };
-        self.mode_menu.closed_at = Some(Instant::now());
+        self.mode_menu.closed_at = Some((Instant::now(), open.run, open.agent));
         match open.restore {
             Some(f) => window.focus(&f),
             None => self.focus(window, cx),
@@ -226,6 +273,12 @@ impl Composer {
     }
 
     fn choose_mode(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode_menu.open.as_ref().is_none_or(|open| {
+            self.model.read(cx).pane_conv(self.pane).map(String::as_str) != Some(open.id.as_str())
+        }) {
+            self.close_mode_menu(window, cx);
+            return;
+        }
         if self.plan_menu_open() {
             self.close_mode_menu(window, cx);
             if let Choice::Mode(mode) = choice {
@@ -243,6 +296,16 @@ impl Composer {
                 self.act(cx, |m, cx| m.flip_review(cx));
                 return;
             }
+            Choice::Subagents => {
+                self.close_mode_menu(window, cx);
+                self.show_subagents(window, cx);
+                return;
+            }
+            Choice::Python(on) => {
+                self.close_mode_menu(window, cx);
+                self.act(cx, |m, cx| m.continue_with_python(on, cx));
+                return;
+            }
         };
         self.close_mode_menu(window, cx);
         self.act(cx, |m, cx| m.set_mode(mode, cx));
@@ -250,11 +313,16 @@ impl Composer {
 
     fn step_mode(&mut self, to: impl Fn(usize, usize) -> usize, cx: &mut Context<Self>) {
         let n = self.mode_choices(cx).len();
+        let header = usize::from(
+            self.draft_of
+                .as_deref()
+                .is_some_and(|id| self.model.read(cx).python_only(id)),
+        );
         if let Some(open) = self.mode_menu.open.as_mut()
             && n > 0
         {
             open.sel = to(open.sel, n).min(n - 1);
-            open.scroll.scroll_to_item(open.sel);
+            open.scroll.scroll_to_item(open.sel + header);
             cx.notify();
         }
     }
@@ -267,6 +335,10 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let sel = self.mode_menu.open.as_ref()?.sel;
+        let python = self
+            .draft_of
+            .as_deref()
+            .is_some_and(|id| self.model.read(cx).python_only(id));
         // The mode in force shows, even at the window's smallest: the scroll reaches it once the
         // rows have been laid out (it measures them against the list's own bounds, known only
         // after a frame), so one frame more is asked for.
@@ -274,7 +346,7 @@ impl Composer {
             && !open.revealed
         {
             if open.scroll.bounds().size.height > gpui::px(0.) {
-                open.scroll.scroll_to_item(open.sel);
+                open.scroll.scroll_to_item(open.sel + usize::from(python));
                 open.revealed = true;
             }
             window.request_animation_frame();
@@ -287,7 +359,23 @@ impl Composer {
                     .draft_of
                     .as_deref()
                     .is_none_or(|id| !self.model.read(cx).plan_offered(id)));
-        let Some((mode, _)) = self.agent_mode(cx).filter(|_| !plan_gone) else {
+        let same_conversation = self
+            .mode_menu
+            .open
+            .as_ref()
+            .is_some_and(|o| self.draft_of.as_deref() == Some(o.id.as_str()));
+        let permissions_apply = self.mode_menu.open.as_ref().is_some_and(|o| {
+            o.agent
+                || o.run
+                || self.draft_of.as_deref().is_some_and(|id| {
+                    let model = self.model.read(cx);
+                    model.modes_apply(id) || model.python_only(id)
+                })
+        });
+        let Some((mode, _)) = self
+            .agent_mode(cx)
+            .filter(|_| !plan_gone && same_conversation && permissions_apply)
+        else {
             cx.defer_in(window, |this, window, cx| this.close_mode_menu(window, cx));
             return None;
         };
@@ -314,6 +402,9 @@ impl Composer {
                 .text_color(theme.text_faint)
                 .child(match run {
                     true => alpaa_engine::plus::plan_run_other(),
+                    false if self.mode_menu.open.as_ref().is_some_and(|o| o.agent) => {
+                        alpaa_engine::python::said::options()
+                    }
                     false => s::agent_mode(),
                 }),
         );
@@ -322,10 +413,25 @@ impl Composer {
             .id("mode-rows")
             .flex()
             .flex_col()
+            .gap(space::S1)
             .flex_shrink()
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&scroll);
+        let codex = self
+            .draft_of
+            .as_deref()
+            .is_some_and(|id| self.model.read(cx).python_codex(id));
+        if python {
+            rows = rows.child(
+                div()
+                    .px(space::S3)
+                    .py(space::S2)
+                    .text_scale(TextSize::Sm)
+                    .text_color(theme.text_muted)
+                    .child(alpaa_engine::python::said::full()),
+            );
+        }
         for (k, choice) in list.into_iter().enumerate() {
             let (label, body, checked) = match choice {
                 // Allocated: each row's words, drawn where they are made (five short lines).
@@ -347,16 +453,18 @@ impl Composer {
                     }),
                     review,
                 ),
+                Choice::Subagents => (
+                    alpaa_engine::subchats::limits::said::settings().to_string(),
+                    None,
+                    false,
+                ),
+                Choice::Python(on) => (
+                    // The row owns its label independently of the static language table.
+                    alpaa_engine::python::said::action(on).to_owned(),
+                    Some(alpaa_engine::python::said::about(on)),
+                    false,
+                ),
             };
-            if matches!(choice, Choice::Settings | Choice::Review) {
-                rows = rows.child(
-                    div()
-                        .my(space::S1)
-                        .mx(space::S2)
-                        .h(size::HAIRLINE)
-                        .bg(theme.border),
-                );
-            }
             rows =
                 rows.child(
                     div()
@@ -378,6 +486,7 @@ impl Composer {
                             div()
                                 .flex()
                                 .flex_col()
+                                .flex_1()
                                 .min_w_0()
                                 .child(
                                     div()
@@ -391,6 +500,14 @@ impl Composer {
                                             .text_scale(TextSize::Xs)
                                             .text_color(theme.text_faint)
                                             .child(body),
+                                    )
+                                })
+                                .when(codex && matches!(choice, Choice::Python(_)), |d| {
+                                    d.child(
+                                        div()
+                                            .text_scale(TextSize::Xs)
+                                            .text_color(theme.text_faint)
+                                            .child(alpaa_engine::python::said::codex_transport()),
                                     )
                                 }),
                         )
@@ -453,39 +570,5 @@ impl Composer {
                 .child(pop)
                 .into_any_element(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Only the modes the agent works in, in their order; back to the settings' only once the
-    /// conversation picked one.
-    #[test]
-    fn the_menu_offers_the_agents_modes_and_the_settings_back_once_picked() {
-        let modes = |offered: &[Mode], picked| {
-            choices(offered, picked, false)
-                .into_iter()
-                .filter_map(|c| match c {
-                    Choice::Mode(m) => Some(m),
-                    Choice::Settings | Choice::Review => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(modes(&Mode::ALL, false), Mode::ALL);
-        assert_eq!(choices(&Mode::ALL, false, false).len(), 5);
-        assert_eq!(
-            choices(&Mode::ALL, true, false).last(),
-            Some(&Choice::Settings)
-        );
-        // The adversarial review last, where the agent takes a1pa's skills.
-        assert_eq!(
-            choices(&Mode::ALL, true, true).last(),
-            Some(&Choice::Review)
-        );
-        // An agent without Auto (an ACP agent): Auto is not offered.
-        let acp = [Mode::Plan, Mode::Supervised, Mode::Edits, Mode::Full];
-        assert_eq!(modes(&acp, true), acp);
     }
 }

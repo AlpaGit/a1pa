@@ -321,7 +321,9 @@ impl Inner {
         let soonest = {
             let convs = self.convs.lock();
             soonest_run(&list, |by| {
-                convs.get(by).is_some_and(|m| m.trashed.is_none())
+                convs
+                    .get(by)
+                    .is_some_and(|m| m.trashed.is_none() && !m.ended)
             })
         };
         self.emit(EngineEvent::Schedules(list));
@@ -332,7 +334,9 @@ impl Inner {
     pub(crate) fn soonest_task(&self, metas: &[crate::conversations::Meta]) -> Option<i64> {
         let list = self.schedules.list.lock();
         soonest_run(&list, |by| {
-            metas.iter().any(|m| m.id == by && m.trashed.is_none())
+            metas
+                .iter()
+                .any(|m| m.id == by && m.trashed.is_none() && !m.ended)
         })
     }
 
@@ -395,11 +399,18 @@ impl Inner {
         let Some(due) = s.next else {
             return;
         };
-        if s.until.is_none_or(|u| now <= u) && self.start_run(s, due).is_none() && s.by.is_some() {
-            // The conversation that scheduled it is gone: it waits for it to come back.
-            return;
-        }
-        let late = due < self.schedules.since && now - due > LATE_MS;
+        let refused = if s.until.is_none_or(|u| now <= u) {
+            match self.start_run(s, due) {
+                // The conversation that scheduled it is gone: it waits for it to come back.
+                Ok(None) if s.by.is_some() => return,
+                // This occurrence is explicitly refused, never held for a later free slot.
+                Err(why) => Some(why),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let late = refused.is_none() && due < self.schedules.since && now - due > LATE_MS;
         let (next, left) = after_run(s, due, now, &cadence::System);
         self.schedules.change(|list| {
             // Changed meanwhile (edited, removed): left as it is now.
@@ -414,23 +425,44 @@ impl Inner {
                 None => (false, ()),
             }
         });
+        // The occurrence is advanced before reporting the refusal; a report never precedes
+        // the state that prevents an immediate or delayed replay of that instruction.
+        if let Some(why) = refused {
+            self.run_refused(s, &why);
+        }
     }
 
     /// Opens the conversation of task `s`'s run due at `at` and hands it the instruction: the
     /// user's own as the user's message, an agent's as its child's task. The run of that moment
     /// already opened (an engine that stopped before its task was written again) is that one,
-    /// never opened twice. None: the conversation that scheduled it is gone.
-    pub(crate) fn start_run(self: &Arc<Self>, s: &Schedule, at: i64) -> Option<String> {
+    /// never opened twice. Ok(None): its owner is gone. Err: this occurrence was refused.
+    pub(crate) fn start_run(
+        self: &Arc<Self>,
+        s: &Schedule,
+        at: i64,
+    ) -> Result<Option<String>, String> {
+        // Owner lookup, admission and creation share the durable end's lock.
+        let launch = self.subchats.launching.lock();
+        let done = self
+            .convs
+            .lock()
+            .iter()
+            .find(|m| m.run.as_ref().is_some_and(|r| r.of == s.id && r.at == at))
+            // Owned: the receipt's id outlives this metadata borrow.
+            .map(|m| m.id.clone());
+        if done.is_some() {
+            return Ok(done);
+        }
         let owner = s.by.as_deref().map(|by| {
             self.convs
                 .lock()
                 .get(by)
-                .filter(|m| m.trashed.is_none())
+                .filter(|m| m.trashed.is_none() && !m.ended)
                 // Copied: the title goes into the child's task.
                 .map(|m| m.title.clone())
         });
         let owner = match owner {
-            Some(None) => return None,
+            Some(None) => return Ok(None),
             Some(Some(title)) => Some(title),
             None => None,
         };
@@ -459,15 +491,10 @@ impl Inner {
         };
         // Looked for and made under one lock: two callers never both open it.
         let id = {
-            let mut convs = self.convs.lock();
-            let done = convs
-                .iter()
-                .find(|m| m.run.as_ref().is_some_and(|r| r.of == s.id && r.at == at))
-                // Copied: the id outlives the list's lock.
-                .map(|m| m.id.clone());
-            if done.is_some() {
-                return done;
+            if let Some(by) = s.by.as_deref() {
+                self.admit_subagent(by)?;
             }
+            let mut convs = self.convs.lock();
             // Cloned: the run's meta keeps its own folders.
             let m = convs.create(pick, None, said::run_title(&s.name, at), s.folders.clone());
             convs.update(&m.id, |m| {
@@ -498,13 +525,30 @@ impl Inner {
             });
             m.id
         };
+        drop(launch);
         self.emit_conversations();
         if owner.is_some() && s.by.is_some() {
             crate::subchats::mail::arm(self, &id, Duration::ZERO);
         } else {
             self.release_queue(&id);
         }
-        Some(id)
+        Ok(Some(id))
+    }
+
+    /// Both a durable report for the scheduling agent and an immediate line for the user.
+    fn run_refused(self: &Arc<Self>, s: &Schedule, why: &str) {
+        let Some(by) = s.by.as_deref() else { return };
+        // Owned: the mail survives a restart and includes the exact admission reason.
+        self.post_mail(by, format!("Scheduled task \"{}\" did not start. This occurrence was skipped, not queued for later.\n{why}", s.name));
+        self.emit(EngineEvent::Failure {
+            // Owned: the event crosses to each interface.
+            id: by.to_string(),
+            failure: crate::Failure {
+                kind: crate::FailureKind::Unknown,
+                text: said::schedule_capacity_refused().replace("{name}", &s.name),
+                connector: None,
+            },
+        });
     }
 
     /// The user wrote in conversation `id`: a run of a task is theirs from now on, never put
@@ -800,7 +844,13 @@ impl Engine {
         if s.text.trim().is_empty() {
             return None;
         }
-        let conv = self.inner.start_run(&s, now_ms())?;
+        let conv = match self.inner.start_run(&s, now_ms()) {
+            Ok(conv) => conv?,
+            Err(why) => {
+                self.inner.run_refused(&s, &why);
+                return None;
+            }
+        };
         // Copied: the run's meta, for its title where it is said.
         self.inner.convs.lock().get(&conv).cloned()
     }

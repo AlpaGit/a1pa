@@ -28,6 +28,21 @@ impl Inner {
         let Probe::Repo(s) = probe else { return };
         // The folder's repository, for the lock its actions and its sync share.
         self.git.root_of(folder, &s.root);
+        // A conversation may have only its copy open after a crash. Its look must also wake
+        // the explicitly requested merge in the main repository, whose folder no panel polls.
+        if let Some(copy) = self.copy_at(&s.root)
+            && self.cut_short(&copy.repo)
+        {
+            let free = self
+                .git
+                .syncs
+                .lock()
+                .get(&copy.repo)
+                .is_none_or(|state| !state.running && !state.parked);
+            if free {
+                self.want_sync(&copy.repo, &copy.repo);
+            }
+        }
         let (running, parked) = self
             .git
             .syncs
@@ -91,10 +106,16 @@ impl Inner {
         self.rt.spawn(async move {
             let inner = &task.0;
             let note = inner.sync_note(&root);
-            let Some(record) = note::read_note(&note).and_then(|n| n.record) else {
+            let Some(cut) = note::read_note(&note) else {
                 return;
             };
-            if record.holds(&folder).await {
+            // Without its record, the sync's while it started where HEAD was kept and bears its
+            // mark (a rebase the user started again from the same commit has none).
+            let ours = match &cut.record {
+                Some(record) => record.holds(&folder).await,
+                None => alpaa_git::from_kept(&folder, &cut.kept).await,
+            };
+            if ours {
                 return;
             }
             note::forget(&note);

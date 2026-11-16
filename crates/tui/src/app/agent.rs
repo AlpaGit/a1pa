@@ -26,6 +26,9 @@ impl<P: Port> App<P> {
     /// The modes the conversation shown can work in: its connector's agent's, once it works in
     /// folders; none: the mode has no effect there (a chat, or a connector that only chats).
     pub fn modes(&self) -> Vec<Mode> {
+        if self.python_only() {
+            return Vec::new();
+        }
         if self.folders().is_empty() {
             return Vec::new();
         }
@@ -37,6 +40,9 @@ impl<P: Port> App<P> {
 
     /// How freely the conversation shown's coding agent acts.
     pub fn mode(&self) -> Mode {
+        if self.python_only() {
+            return Mode::Full;
+        }
         self.current
             .as_ref()
             .and_then(|id| self.meta(id))
@@ -46,6 +52,9 @@ impl<P: Port> App<P> {
 
     /// Whether the conversation shown chose its mode (else it works as the settings say).
     pub fn mode_picked(&self) -> bool {
+        if self.python_only() {
+            return false;
+        }
         self.current
             .as_ref()
             .and_then(|id| self.meta(id))
@@ -56,6 +65,9 @@ impl<P: Port> App<P> {
     /// chosen (the window keeps it so too), even when it is the settings' own; None: back to
     /// what the settings say, as they change.
     pub fn set_mode(&mut self, mode: Option<Mode>) {
+        if self.python_only() {
+            return;
+        }
         let Some(id) = self.current.clone() else {
             return;
         };

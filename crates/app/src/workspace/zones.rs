@@ -79,7 +79,11 @@ impl Workspace {
             shown.push(Zone::Page);
         }
         // The git panel's place: the work lists' panel takes it while it is open.
-        if self.git.read(cx).is_open() || self.worklist.read(cx).is_open() {
+        if self.git.read(cx).is_open()
+            || self.worklist.read(cx).is_open()
+            || self.browser.read(cx).open
+            || self.bench.read(cx).open
+        {
             shown.push(Zone::Git);
         }
         shown

@@ -211,13 +211,7 @@ fn a_long_conversation_shown_writes_its_latest_lines_and_says_the_rest() {
         let mut a = app();
         let roots: Vec<_> = (0..200u64)
             .map(|i| {
-                let text = format!(
-                    "Reply {i}.
-
-With a second paragraph, and a third.
-
-End."
-                );
+                let text = format!("Reply {i}.\n\nWith a second paragraph, and a third.\n\nEnd.");
                 root(i, if i % 2 == 0 { Kind::User } else { Kind::Agent }, &text)
             })
             .collect();

@@ -39,6 +39,54 @@ const SETTINGS: &str = r#"{"disableAllHooks":true}"#;
 /// model (`with_head`).
 const TASKS: &str = "TaskCreate";
 
+/// Enforce the selected execution surface after account arguments. Project instructions still
+/// load from the actual working directory; their hooks and MCP servers do not become tools.
+pub(crate) fn python_only(line: &mut Vec<String>, mcp: Option<&str>) {
+    const FLAGS: &[&str] = &[
+        "--tools",
+        "--setting-sources",
+        "--settings",
+        "--allowedTools",
+        "--allowed-tools",
+        "--permission-mode",
+        "--permission-prompt-tool",
+        "--plugin-dir",
+        "--strict-mcp-config",
+        "--mcp-config",
+    ];
+    let mut at = 0;
+    while at < line.len() {
+        let flag = line[at]
+            .split_once('=')
+            .map_or(line[at].as_str(), |(f, _)| f);
+        if FLAGS.contains(&flag) {
+            let value = flag != "--strict-mcp-config" && !line[at].contains('=');
+            line.remove(at);
+            if value && at < line.len() {
+                line.remove(at);
+            }
+        } else {
+            at += 1;
+        }
+    }
+    // Owned fixed arguments form this call's command line, rather than editing user settings.
+    line.extend([
+        "--tools".into(),
+        String::new(),
+        "--strict-mcp-config".into(),
+        "--mcp-config".into(),
+        json!({"mcpServers":{SERVER:{"type":"http","url":mcp,"alwaysLoad":true}}}).to_string(),
+        "--setting-sources".into(),
+        "user,project,local".into(),
+        "--settings".into(),
+        SETTINGS.into(),
+        "--permission-mode".into(),
+        "dontAsk".into(),
+        "--allowedTools".into(),
+        format!("{PREFIX}{}", "python"),
+    ]);
+}
+
 /// Claude Code's permission mode for a mode: `plan` reads and proposes, changing nothing (its
 /// plan mode, code.claude.com, Permission modes); Manual asks before edits,
 /// commands and the network (reads in the folders go); `acceptEdits` lets edits and common file

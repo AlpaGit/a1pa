@@ -56,6 +56,7 @@ pub(crate) fn hold(mut held: Held) {
         // Since when nothing runs while a job gone from the set has not said how it ended.
         let mut grace: Option<Instant> = None;
         let mut exited = false;
+        let mut reaped = false;
         loop {
             for e in std::mem::take(&mut jobs.ended) {
                 // Shared with the report's task: the control reads the output when no file
@@ -76,33 +77,39 @@ pub(crate) fn hold(mut held: Held) {
             }
             let idle = jobs.live().is_empty();
             if idle {
-                let unsaid = !jobs.unsaid.is_empty();
-                let waited = match (unsaid, grace) {
-                    (false, _) => true,
-                    (true, Some(at)) => at.elapsed() >= GRACE,
-                    (true, None) => {
+                // Completion can precede the last stream counters and result too. Give those
+                // lines the same grace as a notification that follows the live set's removal.
+                let waited = match grace {
+                    Some(at) => at.elapsed() >= GRACE,
+                    None => {
                         grace = Some(Instant::now());
                         false
                     }
                 };
                 if waited && reports.is_empty() && !asking.waiting() {
-                    break;
+                    // Finish the process, then drain stdout to EOF: a ready wait() must not
+                    // discard buffered deltas or the final cumulative usage snapshot.
+                    if !reaped {
+                        crate::platform::adopt(&child).await;
+                        let _ = child.start_kill();
+                        let _ = child.wait().await;
+                        reaped = true;
+                    }
                 }
             } else {
                 grace = None;
             }
             let line = tokio::select! {
                 l = lines.next_line() => l,
-                _ = child.wait() => {
-                    exited = true;
-                    jobs.cut();
+                _ = child.wait(), if !reaped => {
+                    reaped = true;
                     continue;
                 }
                 Some((id, tag, decision)) = asking.next(), if asking.busy() => {
                     let _ = control.input.send(claude_ask::answer(&id, &tag, decision));
                     continue;
                 }
-                _ = tokio::time::sleep(LOOK), if idle => continue,
+                _ = tokio::time::sleep(LOOK), if idle && !reaped => continue,
             };
             let Ok(Some(line)) = line else {
                 exited = true;
@@ -129,6 +136,11 @@ pub(crate) fn hold(mut held: Held) {
                 continue;
             }
             match msg["type"].as_str().unwrap_or_default() {
+                "user" => {
+                    if let Some(report) = jobs.observation(&msg) {
+                        tools.job_ended(report);
+                    }
+                }
                 "system" => {
                     jobs.read(&msg, now_ms());
                     jobs.end_left_over(child.id());
@@ -139,17 +151,25 @@ pub(crate) fn hold(mut held: Held) {
                     }
                 }
                 // A turn of its own began: nobody would see it, so it stops at once.
-                "stream_event" | "assistant" if !interrupted => {
-                    control.interrupt();
-                    interrupted = true;
+                "stream_event" | "assistant" => {
+                    if let Some(usage) = subagents.usage.own("", &msg) {
+                        tools.subagent(usage);
+                    }
+                    if !interrupted {
+                        control.interrupt();
+                        interrupted = true;
+                    }
                 }
-                "result" => interrupted = false,
+                "result" => {
+                    subagents.usage.result(&msg);
+                    interrupted = false;
+                }
                 _ => {}
             }
         }
         // Itself alone: what a command of its work left running lives on, and dies with the app
         // (`platform::adopt`, while it is still below the process).
-        if !exited {
+        if !reaped {
             crate::platform::adopt(&child).await;
             let _ = child.start_kill();
             let _ = child.wait().await;

@@ -265,6 +265,8 @@ impl Inner {
     ) -> Option<String> {
         let named = turn.named();
         let child = {
+            let _launch = self.subchats.launching.lock();
+            self.admit_subagent(&chat.id).ok()?;
             let mut convs = self.convs.lock();
             let m = convs.get(&chat.id)?;
             let parent_title = crate::subchats::prompt::name(&m.title);

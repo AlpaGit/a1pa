@@ -10,6 +10,9 @@ impl Model {
     /// Whether conversation `id` summarizes, and whether that is its own choice (else the
     /// settings').
     pub fn smart_of(&self, id: &str) -> (bool, bool) {
+        if self.python_only(id) {
+            return (true, true);
+        }
         match self.meta(id).and_then(|m| m.smart.on) {
             Some(on) => (on, true),
             None => (self.engine.config().smart_compact(), false),
@@ -28,6 +31,13 @@ impl Model {
 
     /// Smart-Compact for the conversation shown; None: as the settings say.
     pub fn set_compact(&mut self, on: Option<bool>, cx: &mut Context<Model>) {
+        if self
+            .current
+            .as_deref()
+            .is_some_and(|id| self.python_only(id))
+        {
+            return;
+        }
         // Cloned: the id outlives the borrow of `self` the update below takes.
         let Some(id) = self.current.clone() else {
             return;

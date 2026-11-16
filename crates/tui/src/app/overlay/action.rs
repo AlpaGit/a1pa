@@ -8,6 +8,8 @@ use crate::texts;
 /// What the palette can do, beside opening a conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    Browser,
+    Bench,
     /// Where the conversation's context goes (`view::spread`).
     Spread,
     /// The Analytics and Usage pages (`usage`).
@@ -26,6 +28,10 @@ pub enum Action {
     /// The speed of the model shown: the next one it runs at, then normal.
     CycleSpeed,
     Mode,
+    AgentOptions,
+    SubagentLimits,
+    ContinueWithPython(bool),
+    GlobalSubagentLimits,
     List,
     Previous,
     Next,
@@ -241,6 +247,8 @@ impl Action {
 
     pub fn label(self) -> &'static str {
         match self {
+            Action::Browser => alpaa_engine::browser::said::browser_title(),
+            Action::Bench => alpaa_engine::bench::said::open(),
             Action::New => texts::action_new(),
             Action::Model => texts::pick_model(),
             Action::NextModel => texts::recent_model_next(),
@@ -249,6 +257,10 @@ impl Action {
             Action::StepBackModel => texts::step_model_previous(),
             Action::CycleSpeed => texts::speed_next(),
             Action::Mode => texts::action_mode(),
+            Action::AgentOptions => alpaa_engine::python::said::options(),
+            Action::SubagentLimits => alpaa_engine::subchats::limits::said::settings(),
+            Action::ContinueWithPython(on) => alpaa_engine::python::said::action(on),
+            Action::GlobalSubagentLimits => alpaa_engine::subchats::limits::said::title(),
             Action::List => texts::action_list(),
             Action::Previous => texts::action_previous(),
             Action::Next => texts::action_next(),
@@ -387,8 +399,10 @@ impl Action {
             Action::Folders => "Ctrl+D",
             Action::Recall => "Ctrl+R",
             Action::Goto => "Ctrl+G",
+            Action::Bench => "Alt+B",
             // No key of their own: the palette reaches them.
             Action::TerminalColors
+            | Action::Browser
             | Action::OwnColors
             | Action::Inline
             | Action::FullScreen
@@ -480,6 +494,10 @@ impl Action {
             | Action::Presets
             | Action::Settings
             | Action::ReadyAgents
+            | Action::SubagentLimits
+            | Action::AgentOptions
+            | Action::ContinueWithPython(_)
+            | Action::GlobalSubagentLimits
             | Action::ReadyAgent(_)
             | Action::Export => "",
             Action::Quit => "Ctrl+Q",

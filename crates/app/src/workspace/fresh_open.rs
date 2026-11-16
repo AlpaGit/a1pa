@@ -11,6 +11,7 @@ use crate::fresh::{FreshEvent, FreshView};
 impl Workspace {
     /// Opens the dialog for the conversation shown (or closes it, open).
     pub(super) fn open_fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_create(window, cx);
         if self.close_fresh(cx) {
             self.composer.read(cx).focus(window, cx);
             cx.notify();

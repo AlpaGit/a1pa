@@ -58,7 +58,17 @@ pub(super) fn meta_line<P: Port>(app: &App<P>, width: usize) -> (Vec<Span<'stati
             }
         }
     }
-    let right: Vec<Span<'static>> = if app.modes().is_empty() {
+    let right: Vec<Span<'static>> = if app.python_only() {
+        // Owned by this frame, as the ordinary mode label below is.
+        vec![Span::styled(
+            format!(
+                "{}, {}",
+                alpaa_engine::python::said::title(),
+                mode_label(alpaa_core::Mode::Full)
+            ),
+            theme::faint(),
+        )]
+    } else if app.modes().is_empty() {
         Vec::new()
     } else {
         vec![Span::styled(

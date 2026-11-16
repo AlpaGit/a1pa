@@ -83,6 +83,15 @@ pub struct ToolSpec {
 /// Where a call's tools run: in our loop (API connectors) or behind a local MCP server (CLI
 /// connectors).
 pub trait ToolHost: Send + Sync {
+    /// Whether apps started by a coding agent use the user's desktop. A host that implements
+    /// a private application bench opts in explicitly; other hosts keep normal process launch.
+    fn apps_on_desktop(&self) -> bool {
+        true
+    }
+    /// A Python-only harness: the CLI must not add its native file, shell or MCP tools.
+    fn python_only(&self) -> bool {
+        false
+    }
     /// The call's tools, the same bytes each time it asks (docs/MEMORY.md §6). Shared: a list
     /// made once is handed out as it is (the engine makes each kind of conversation's once).
     fn specs(&self) -> Arc<[ToolSpec]>;
@@ -103,6 +112,12 @@ pub trait ToolHost: Send + Sync {
     /// conversation linked to folders. None: no tools of the CLI's own, a pure chat.
     fn work(&self) -> Option<Work> {
         None
+    }
+
+    /// Whether the CLI may offer its own subagent tools. User-selected family limits use
+    /// the host's conversations so every launch shares one admission check.
+    fn native_subagents(&self) -> bool {
+        true
     }
 
     /// Asks the user about an action of the CLI's own tools; resolves with their answer, however

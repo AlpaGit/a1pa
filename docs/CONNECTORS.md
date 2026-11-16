@@ -488,7 +488,15 @@ Protocol : JSON-RPC 2.0 sur l'entrée et la sortie standard de l'agent, une lign
   le donne, son entrée et les fichiers qu'il touche ; le résultat quand il finit, `error:` en tête s'il échoue). Le
   résumé des étapes d'un tour lit ces mots comme ceux des autres agents. L'usage en tokens est lu quand l'agent le
   donne (champ `usage` de la réponse, encore instable dans le protocole) ; `usage_update` ne dit que le contexte occupé,
-  sans partage entre cache et entrée : il n'est pas compté.
+  sans partage entre cache et entrée : il n'est pas compté. Le brouillon officiel de l'usage de fin de tour reste
+  ambigu sur l'inclusion du cache dans l'entrée, des pensées dans la sortie et sur la période mesurée (un tour ou
+  toute la session). a1pa ne compte le champ `usage` que si `totalTokens`, `inputTokens` et `outputTokens` permettent
+  une seule décomposition cohérente entre entrée neuve, cache et sortie, et seulement pour le premier prompt d'une
+  session neuve, où le cumul de session et celui du tour coïncident. Sans total, avec plusieurs décompositions ou
+  des nombres contradictoires, dans une session reprise ou à partir de son deuxième prompt, l'usage reste non mesuré.
+  Aucun delta cumulatif n'est inventé. Sources relues le
+  2026-11-16 : [brouillon de l'usage de fin de tour](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/rfds/end-turn-token-usage.mdx),
+  [discussion ouverte sur ses ambiguïtés](https://github.com/agentclientprotocol/agent-client-protocol/issues/1860).
 - **Les demandes** (`session/request_permission`) : le mode de la conversation répond selon ce que l'outil fait
   (`kind`), jamais selon le nom de l'agent. Une lecture (`read`, `search`, `think`) passe toujours ; en accès complet
   tout passe ; en Modifications acceptées, les modifications (`edit`, `delete`, `move`) passent et le reste est
@@ -509,7 +517,15 @@ Protocol : JSON-RPC 2.0 sur l'entrée et la sortie standard de l'agent, une lign
 - **Message transmis en cours d'appel** : le protocole ne permet pas d'en glisser un dans un tour ; il part dans un
   prompt suivant de la même session, à la fin du tour. Un message jamais pris revient au moteur (`End::left`).
 - **Stop** : chaque demande en attente reçoit `cancelled`, `session/cancel` est envoyé (écrit en 200 ms au plus),
-  puis l'arbre de processus est tué.
+  puis l'arbre de processus est tué. Si la fermeture est annoncée, `session/close` est aussi envoyé dans ce même
+  délai, sans attendre sa réponse.
+- **Fermer une session active** : avant de fermer l'entrée du processus ou de terminer une lecture de l'agent,
+  a1pa demande `session/close` seulement si `agentCapabilities.sessionCapabilities.close` est un objet. Il attend
+  sa réponse au plus une seconde, interrompue par Stop, puis ferme l'entrée. La réponse vide et `-32002` valent
+  réussite ; une fermeture refusée ou silencieuse ne change pas la réponse du tour. Cette fermeture libère la session
+  active, sans supprimer son historique persistant. Le protocole v1 ne définit pas `session/delete` ; aucune
+  suppression n'est demandée. Source relue le 2026-11-16 :
+  [fermeture des sessions en ACP v1](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/docs/protocol/v1/session-setup.mdx#closing-active-sessions).
 - **Une compaction** passe par l'agent comme un tour sans outils de notre part ; ses propres outils restent là (le
   protocole ne permet pas de les couper), et toute demande est refusée. Un agent ne déclare aucun palier : sans
   compacteur réglé, le modèle léger de chaque autre connecteur passe d'abord, l'agent de la conversation en dernier
@@ -1260,6 +1276,13 @@ Cinq modes, du plus surveillé au plus libre, avec pour défaut l'**accès compl
   `thread/start` éphémère) puis `turn/start` avec les politiques du mode, nos blocs en entrée, tels que le moteur
   les met bout à bout (les images en `localImage`). Un processus par appel, tué avec son arbre à l'arrêt (l'hôte
   du mode code, que Codex lance au premier appel d'`exec`, en fait partie).
+- **Un seul navigateur** : chaque tour utilise celui partagé dans a1pa. Les surfaces natives de Codex
+  `browser_use`, `browser_use_external`, `in_app_browser` et `computer_use` sont coupées avec `--disable`,
+  y compris si les arguments du compte les allument. Codex replie ses `--enable`, puis ses `--disable`, après
+  les `-c` ; un `-c features.<nom>=false` seul ne l'emporterait donc pas sur un `--enable` du compte.
+  Vérifié sans modèle par `features list` de Codex 0.169 et son source. Les limites de sous-agents utilisent
+  le même mécanisme pour `multi_agent` et `multi_agent_v2`, avec `agents.enabled=false`.
+  Voir la [référence officielle de configuration](https://developers.openai.com/codex/config-reference).
 - **Un chat ou une compaction** : un dossier vide et fixe (`a1pa-codex-chat` dans le dossier temporaire), les outils
   propres de Codex coupés (`--disable` pour chacun), la recherche web et les instructions de projet coupées
   (`web_search="disabled"`, `project_doc_max_bytes=0`), jamais de demande (`approval_policy="never"`, sandbox en
@@ -1694,7 +1717,7 @@ dossiers et de la conversation (menu du dossier de la fenêtre, feuille du dossi
 une marque qui vient de la conversation qui l'a lancée s'y montre, sans s'y changer) ; un tour d'a1pa les reçoit comme
 un agent de code, jamais une compaction ;
 `adversarial-review` (la revue adversariale) présent tant que la revue est active pour la conversation (réglage
-« Revue adversariale », actif par défaut, et le choix de la conversation, qui l'emporte : menu du mode de l'agent,
+« Revue adversariale », actif par défaut, et le choix de la conversation, qui l'emporte : menu Agent distinct des permissions,
 palette, terminal), absent sinon ; ni consigne dans le prompt système ni bloc après la vue. Depuis le point 23 de la
 liste Paseo, c'est une consigne : a1pa relit lui-même le travail d'un tour (`alpaa_engine::review`), après tout tour
 qui a modifié des fichiers ou lancé des commandes, quoi qui l'ait ouvert (l'utilisateur, un réveil, une tâche planifiée,
@@ -1876,6 +1899,18 @@ rapport arrivait entre deux appels d'outils peut se dire envoyé.
 
 ### 6.14 Où part le contexte d'un appel
 
+Depuis le 2026-11-16, le diagnostic sépare le contexte des première et dernière requêtes du trafic cumulé
+du fil principal : requêtes observées, entrées neuves, lectures et écritures du cache, sorties et pic de
+contexte. Le pourcentage de cache accompagne son volume absolu. La dernière requête reste dite quand
+elle est plus petite après une compaction. Ces compteurs vivent en mémoire avec la répartition, sans
+écriture supplémentaire. Les appels internes du CLI peuvent être partiellement mesurés après une
+reprise ou une interruption ; le diagnostic le dit.
+
+Le skill d'instructions suit l'optimiseur : aucun plafond arbitraire de taille, aucune règle perdue ni
+affaiblie. Son bilan compare les octets réellement chargés par le CLI avant et après, lectures imposées
+par les renvois comprises : déplacer un texte toujours lu ne vaut pas un gain. Il distingue les octets
+exacts, les tokens estimés et les compteurs du fournisseur, sans promettre un gain de quota d'abonnement.
+
 Chaque appel dit où va son contexte (`crates/engine/src/context`, point 41 de la liste de reprises) : un tour, une
 compaction, un résumé de l'historique (Smart-Compact coupé : celui d'une API quand sa fenêtre se remplit, et la
 compaction au repos d'une session de Claude Code), un titre, un message de commit, une question à côté, une relecture
@@ -2008,8 +2043,13 @@ de ce qu'il écrit et un moyen de l'arrêter (`alpaa_engine::jobs`, `alpaa_core:
 - **Smart-Compact coupé**, le processus gardé tient encore la session native pendant que le tour suivant la reprend
   dans un autre processus : il n'y fait plus de tour (chacun est interrompu), mais Claude Code peut y noter la fin de
   son travail, et `--resume` pourrait suivre cette branche (à vérifier avec un vrai CLI). Limites dites telles
-  quelles, comme deux autres : une surveillance qui se déclenche après le tour réveille un tour de Claude Code, qui
-  est interrompu, si bien que la conversation ne voit pas encore ce qu'elle a vu.
+  quelles. Depuis le 2026-11-16, l'observation d'une surveillance est livrée au courrier avant l'interruption
+  du tour invisible : un message `user`, `origin.kind = task-notification`, sans `subkind`, dont
+  `origin.runId` nomme un `run_id` de Monitor connu et encore vivant. Son `uuid` déduplique la livraison ;
+  une fin de commande voisine ne devient pas une observation. Le rapport dit que c'est une sortie de tâche,
+  jamais un message ni un accord de l'utilisateur. Sans cette provenance, une ancienne version garde le
+  rapport de fin habituel. Les fins sont dédupliquées par `run_id`, sinon `task_id`. La sortie du processus
+  vide son flux jusqu'à sa fin avant de fermer les fils et leurs compteurs.
 - **Le tour suivant**, Smart-Compact actif, lit dans l'état du tour, après la vue, ce qu'un tour précédent a laissé
   tourner et qui tourne encore, une ligne par travail (son genre et ce qu'il fait), et rien quand rien ne tourne
   (`jobs::still_running`, `docs/MEMORY.md` §7.2) : un second serveur de dev ne se heurte plus au premier sans que
@@ -2297,6 +2337,46 @@ vaut dès le tour suivant, sans redémarrage (les connecteurs sont construits de
 
 ### 6.21 Les sous-agents propres à un CLI
 
+**Limites de la famille et délégation par a1pa** (2026-11-16, `MEMORY.md` §7.2) : dès qu'une limite choisie par
+l'utilisateur est active, les nouveaux appels de code retirent les outils natifs de délégation et passent par les
+sous-conversations d'a1pa. Même chemin sans limite avec « Sous-agents par a1pa seulement ». Un appel déjà ouvert
+achève son travail avec ses outils d'avant ; les sous-agents observés restent comptés jusqu'à leur fin. Aucun
+arrêt ni redémarrage de cet appel pour changer le réglage. Claude Code reçoit `--disallowedTools Agent Task` ;
+Codex reçoit `agents.enabled=false`, `features.multi_agent=false` et `features.multi_agent_v2=false`, après les
+arguments du compte pour que sa configuration ne contourne pas le choix de l'utilisateur. Les outils d'a1pa et le
+prompt système restent inchangés. Le changement des outils natifs réécrit leur préfixe au premier appel réglé ;
+aucune entrée de cache n'est réécrite par une limite qui n'a pas changé. Les plafonds documentés par session
+(`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`, et `agents.max_concurrent_threads_per_session`, ancien nom `max_threads`)
+ne garantissent pas une limite commune à plusieurs processus : ils ne servent donc pas à promettre cette garantie.
+Sources officielles relues : [sous-agents de Claude Code](https://code.claude.com/docs/en/sub-agents),
+[options du CLI](https://code.claude.com/docs/en/cli-reference),
+[configuration de Codex](https://github.com/openai/codex/blob/main/codex-rs/config/src/config_toml.rs).
+
+**Usage observé (2026-11-16, Claude Code).** Les requêtes d'un enfant sont attribuées au compte du
+processus qui l'a lancé et au modèle nommé par la réponse, même après le tour ou un changement de compte.
+Le relevé existant les compte une fois. Les copies des blocs `assistant` sont dédupliquées par `message.id` ;
+leur sortie provisoire ne vaut pas une mesure. Le flux détaillé donne la sortie ; une interruption garde
+seulement les compteurs reçus. Chaque fil affiche, par modèle, ses requêtes observées, son trafic, ses
+premiers et derniers contextes, son pic et les requêtes dont la sortie reste incomplète. Ces compteurs,
+propres au fil sans ses enfants, sont gardés dans sa tête compressée, versions anciennes lisibles
+(`STORAGE.md` §8). Une correction après la fin s'applique dans l'ordre du flux, pendant une reprise ou
+une écriture aussi, puis le fichier est réécrit. La vitesse du parent ne devient pas celle de l'enfant.
+
+Les agrégats `result.modelUsage` sont un livre distinct : cumulatifs de session, enfants et appels internes
+compris, à la différence de `result.usage` (fil principal du tour). Ils ne valent ni contexte ni nombre de
+requêtes. À la fin du processus seulement, un dernier agrégat couvrant les observations complète le relevé,
+après normalisation des alias explicitement donnés par le SDK. Sans attribution fiable du modèle racine,
+ou si des compteurs sont arrivés après cet agrégat, seul l'observé est retenu : le complément interne est
+inconnu. Sur reprise sans snapshot antérieur, le premier agrégat sert de base, compteurs déjà reçus des
+requêtes en vol compris ; son intervalle ne récupère que l'observé. Les suivants peuvent compléter la suite,
+jamais recompter le passé. Ce sont des mesures partielles, sans conversion en quota d'abonnement.
+Source : [compteurs du SDK](https://code.claude.com/docs/en/agent-sdk/cost-tracking), lue le 2026-11-16.
+
+Le skill de travail parallèle demande un périmètre, un livrable, une preuve de fin et les règles applicables,
+sans recopier systématiquement le contexte du parent. Quand seul un résultat reste attendu, l'agent rend
+la main au moteur, qui le livre ; il ne boucle pas sur un état inchangé. Une reprise regarde les résultats
+et fichiers existants avant de recommencer. Aucun budget ni conseil d'économie ne passe dans son prompt.
+
 Les sous-agents que Claude Code lance lui-même (son outil `Agent`, `Task` avant) sont suivis dans leur conversation,
 en direct puis au rejeu (point 3 de la liste tirée de Paseo, `alpaa_connectors::cli::claude_subagents`,
 `alpaa_engine::cli_agents`) ; lu dans le binaire de Claude Code 2.1.322 et essayé en vrai avec lui (2026-11-12).
@@ -2464,6 +2544,53 @@ pas suivi : seul l'endroit par défaut est lu.
   règles sont jugées et proposées comme partout. Rien n'est jugé d'avance pour les dossiers d'un import : un dossier
   que l'utilisateur n'ouvre pas ne coûte rien.
 - La mémoire de Codex (`CODEX_HOME/memories`) est globale, pas propre à un projet : elle n'en est pas.
+
+### 6.23 Python seul
+
+Cette variante garde les connecteurs et leurs comptes, et remplace la surface d'exécution par un
+noyau Python persistant par conversation, en Accès complet, avec Smart-Compact conservé.
+Son contrat de mémoire, d'instructions, de vie des processus, d'outils et de transport est dans
+[`PYTHON.md`](PYTHON.md). Les API et Claude exposent une définition Python ; Codex peut garder
+`exec` et `wait` comme transport, écart accepté explicitement par l'utilisateur le 2026-11-16.
+
+### 6.24 Le banc d'applications
+
+Sous Windows, les appels de Claude Code, Codex, des agents ACP et de Pi liés à des dossiers
+partent sur le bureau séparé d'a1pa. Un seul bureau sert l'application ; la liste des fenêtres est
+filtrée par les PID des jobs de la conversation, descendants compris après la fin du CLI. Un
+échec d'attribution Windows est dit sur place, sans exposer les fenêtres d'un autre fil. Le noyau
+Python y part aussi ; ses sous-processus
+l'héritent. La connexion d'un compte et la lecture de son état gardent leur lancement normal.
+Un agent joint sur un serveur HTTP déjà lancé ne peut pas hériter du bureau d'a1pa : ses apps
+restent là où ce serveur tourne. Le réglage `agent_apps_on_desktop = true` choisit le bureau
+habituel pour les prochains appels ; absent, le banc sous Windows, le bureau habituel ailleurs.
+Une forme inconnue de ce réglage est conservée telle quelle.
+
+Stable Rust ne fournit pas le champ `STARTUPINFO.lpDesktop`. Le binaire d'a1pa sert donc de
+petit lanceur (`--a1pa-bench-launch`) : il crée sa deuxième étape sur le bureau nommé, avec les
+mêmes pipes, puis cette étape lance le CLI par `std::process::Command`. Les règles de Rust
+pour les arguments et les fichiers `.cmd` ou `.bat` sont ainsi conservées. Le lanceur attend
+le CLI et rend son code de sortie ; tout reste dans la garde des processus du même appel.
+Un hôte qui emploie seulement la bibliothèque et n'enregistre pas ce point d'entrée conserve
+son lancement normal. Aucun message de plus ne demande au modèle de choisir un bureau.
+
+Six outils fixes du serveur MCP local, pour les conversations commencées avec `Meta::prompt`
+16 ou plus : `bench_windows`, `bench_capture`, `bench_click`, `bench_type`, `bench_key`,
+`bench_close`. Une conversation plus ancienne garde ses outils. La conversation est celle de
+l'URL du serveur : aucun paramètre ne permet d'en viser une autre. Les captures sont des PNG
+en mémoire, leurs coordonnées des pixels de la capture, cadre de fenêtre compris. Les clics et
+touches ne visent que la fenêtre vérifiée sur ce bureau. Une capture qui ne revient pas en
+deux secondes le dit ; elle ne crée pas d'autres fils en attendant la précédente. Le panneau,
+ses limites de compatibilité et les autres plateformes sont décrits dans `INTERFACE.md`.
+
+Les contrôles Win32 et WinForms vérifiés reçoivent les clics et les touches simples par leur
+propre file, sans état de modificateur temporaire. Les mnémoniques Alt avec une lettre ou un
+chiffre passent par `WM_SYSCHAR`, même si la pompe de messages tarde à reprendre. Maj+Tab
+emploie `WM_NEXTDLGCTL` dans un vrai dialogue Win32 (`#32770`) ; WinForms ne traite pas ce
+message, donc cette combinaison y rend une erreur explicite, avec Tab ou le clic comme
+alternatives. Un clic ou Tab dont le changement de focus n'est pas encore observé rend aussi
+un état explicite. Le texte suivant attend cette observation ou un nouveau clic au lieu
+d'entrer dans l'ancien champ. Aucun délai augmenté ni fil abandonné ne simule une réussite.
 
 ## 7. La vitesse d'un modèle
 

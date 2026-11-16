@@ -35,6 +35,7 @@ pub(crate) struct Turn {
 /// settings offer it (the `Inner` method of each says which). `Copy`: part of a `Kit`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Ours {
+    pub end: bool,
     /// `start_chat` takes `agent`.
     pub agents: bool,
     /// The wake-ups' and the scheduled tasks'.
@@ -55,6 +56,8 @@ pub(crate) struct Ours {
 /// is). `Copy`: part of a `Kit`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Served {
+    pub bench: bool,
+    pub end: bool,
     pub compacts: bool,
     pub timed: bool,
     pub images: Option<u8>,
@@ -92,7 +95,7 @@ fn of_turn(kit: Turn) -> Vec<ToolSpec> {
     }
     if let Some(o) = kit.ours {
         specs.push(crate::skills::turn::spec());
-        specs.extend(crate::subchats::prompt::specs(o.agents));
+        specs.extend(crate::subchats::prompt::specs_with_end(o.agents, o.end));
         // Only for a conversation that began with them: one that began before keeps its tools.
         if o.timed {
             specs.extend(crate::wake::prompt::specs());
@@ -128,7 +131,7 @@ fn of_server(kit: Served) -> Vec<ToolSpec> {
     let mut specs = super::specs_for(kit.compacts);
     specs.push(crate::goal::prompt::spec());
     specs.push(crate::skills::turn::spec());
-    specs.extend(crate::subchats::prompt::specs(kit.agents));
+    specs.extend(crate::subchats::prompt::specs_with_end(kit.agents, kit.end));
     specs.extend(crate::wake::prompt::specs());
     specs.push(crate::questions::prompt::spec());
     specs.extend(crate::rooms::prompt::specs());
@@ -146,6 +149,9 @@ fn of_server(kit: Served) -> Vec<ToolSpec> {
     // The browser built in, for a chat that began with its tools.
     if kit.browser {
         specs.extend(crate::browser::tools::specs());
+    }
+    if kit.bench {
+        specs.extend(crate::bench::tools::specs());
     }
     specs
 }

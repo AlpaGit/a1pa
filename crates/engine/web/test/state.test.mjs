@@ -43,17 +43,22 @@ test("linked again to the same engine run, what waited goes as it was; to anothe
   run(5);
   const went = call("send_queued", { id: "c", q: 7 });
   const stop = call("stop", { id: "c" });
+  const moment = [stop,
+    call("browser_profiles", {}),
+    call("browser_import_profile", { owner: "c", profile: "chosen" }),
+    call("bench", { owner: "c", command: { Click: { window: 1, x: 10, y: 20 } } }),
+  ];
   linkState("connecting");
   run(5);
   const same = lines.filter((l) => l.n === went);
   assert.equal(same.length, 2);
   assert.equal("again" in same[1], false, "the same run: as it was");
-  assert.equal(lines.filter((l) => l.n === stop).length, 2, "a stop lost on the way still stops");
+  for (const n of moment) assert.equal(lines.filter((l) => l.n === n).length, 2, "the same engine deduplicates a lost reply");
   linkState("connecting");
   run(6);
   const other = lines.filter((l) => l.n === went).at(-1);
   assert.ok("again" in other, "another run: as sent again");
-  assert.equal(lines.filter((l) => l.n === stop).length, 2, "a stop belongs to its moment");
+  for (const n of moment) assert.equal(lines.filter((l) => l.n === n).length, 2, "a transient action is not replayed on another engine");
   line(JSON.stringify({ Reply: { n: went, value: null } }));
 });
 

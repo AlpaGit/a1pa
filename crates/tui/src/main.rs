@@ -35,6 +35,13 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 fn main() {
+    // The same private-desktop launcher when a terminal hosts the engine.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == alpaa_engine::bench::ARG)
+    {
+        std::process::exit(alpaa_engine::bench::launch());
+    }
     // Run by Claude Code as the hook that repairs its long Bash commands: no screen, no engine.
     if std::env::args_os()
         .nth(1)
@@ -80,6 +87,7 @@ fn main() {
         std::process::exit(alpaa_tui::command_line::main(words));
     }
     // The CLIs this run starts get the watchdog.
+    alpaa_engine::bench::serve();
     alpaa_engine::guard::serve();
     // Started by a command line when no engine ran: the folder's host, with no screen, as long
     // as work goes on (`command_line::hosted`).
@@ -241,22 +249,31 @@ fn main() {
     // already); hosting, the turns stop where they are and the files are written, and a client
     // takes over the folder.
     app.save_drafts();
+    let epilogue = (matches!(&result, Ok(Ok(_))) && scenario_none)
+        .then(|| app.epilogue())
+        .flatten();
+    term::stop_input();
+    // The terminal has no consumer now. Drop its view and event queue before preserving only
+    // the live Front; engine events then fail to send instead of accumulating during the wait.
+    drop(app);
+    drop(rx);
+    drop(tx);
+    term::give_back();
+    if result.is_ok() {
+        keep_private_bench();
+    }
     // The user's own quit (its keys), unless a panic ended the run: a command that waits on
     // this host stops there (`Out::QuitByUser`).
     match &result {
         Ok(Ok(_)) => front.quit_by_user(),
         _ => front.quit(),
     }
-    term::give_back();
     let Ok(result) = result else {
         std::process::exit(101);
     };
     // The conversation shown, and how to come back to it, where the shell takes over (never for
     // a demo's throwaway folder; a stdout gone takes nothing down).
-    if result.is_ok()
-        && scenario_none
-        && let Some(line) = app.epilogue()
-    {
+    if let Some(line) = epilogue {
         use std::io::Write;
         let _ = writeln!(io::stdout(), "{line}");
     }
@@ -269,6 +286,23 @@ fn main() {
     }
     // The engine's runtime is not waited for: what had to reach the disk did.
     std::process::exit(0);
+}
+
+/// A terminal host owns its private desktop and jobs for this whole process. A new terminal
+/// or the phone can still reach this Front while the original terminal waits after Quit.
+fn keep_private_bench() {
+    let mut told = false;
+    while !matches!(alpaa_engine::bench::has_windows(), Ok(false)) {
+        if !std::mem::replace(&mut told, true) {
+            use std::io::Write;
+            let _ = writeln!(
+                io::stderr(),
+                "{}",
+                alpaa_engine::bench::said::terminal_keeps_open()
+            );
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// One screen as text: the engine's events of the first moments, then a drawing.

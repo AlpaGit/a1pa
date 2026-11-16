@@ -39,6 +39,8 @@ pub(crate) enum How<'a> {
     /// To its end whatever becomes of a1pa (`settled`): an integration, its going on, which a
     /// kill would leave halfway, its index locked.
     Settled,
+    /// Settled, with this command's own reflog action proving its completed reference move.
+    SettledAs(&'a str),
     /// Ended with its run when it is dropped (a1pa closing), or as soon as `halt` says so (the
     /// user's Stop), and the locks it left then taken away: a push, which reaches the remote.
     Halting(Halt<'a>),
@@ -73,8 +75,13 @@ pub(crate) async fn traced(
     // The run is a session of its own (a1pa started from a hook would nest it in another's).
     cmd.env("GIT_TRACE2_EVENT", &trace.0)
         .env_remove("GIT_TRACE2_PARENT_SID");
+    if let How::SettledAs(action) = &how {
+        cmd.env("GIT_REFLOG_ACTION", *action);
+    }
     let went = match how {
-        How::Settled => crate::settled::run_settled(cmd, git_dir, None, limit, live).await,
+        How::Settled | How::SettledAs(_) => {
+            crate::settled::run_settled(cmd, git_dir, None, limit, live).await
+        }
         How::Halting(halt) => {
             let started = std::time::SystemTime::now();
             let went = run_halting(cmd, limit, live, Some(halt)).await;

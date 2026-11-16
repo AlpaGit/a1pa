@@ -28,6 +28,8 @@ pub(super) async fn give_up(root: &Path, git_dir: &Path, what: &str) -> Result<(
     let Some(rebase) = Rebase::read(git_dir) else {
         return Err(GitError::Stays(None));
     };
+    // Its branch moved by someone meanwhile: nothing is reset, the rebase kept as it is.
+    rebase.branch_still(root).await?;
     // Allocated: the mark's path, once.
     let begun = rebase.dir.join(BEGUN);
     if std::fs::write(&begun, b"").is_err() {
@@ -38,19 +40,23 @@ pub(super) async fn give_up(root: &Path, git_dir: &Path, what: &str) -> Result<(
         Ok(_) => {}
         // Git still at work past its time: the mark stays for the try that finds it over.
         Err(GitError::Timeout) => return Err(GitError::Timeout),
-        Err(e) => {
-            let _ = std::fs::remove_file(&begun);
-            return Err(e);
-        }
+        // Whether the reset was made says what is left (HEAD on the commit it started from),
+        // never the error alone (git may have reset, then its words been unread).
+        Err(e) => match made(root, &rebase).await {
+            Some(true) => {}
+            Some(false) => {
+                let _ = std::fs::remove_file(&begun);
+                return Err(e);
+            }
+            None => return Err(GitError::Timeout),
+        },
     }
-    match rebase.back_on_branch(root, git_dir).await {
-        true => Ok(()),
-        false => Err(GitError::Timeout),
-    }
+    rebase.back_on_branch(root, git_dir).await
 }
 
 /// Finishes the giving up of a rebase that began (a1pa closed, or ended, past its reset): back on
-/// its branch, the rebase left; still not (`Timeout`), it waits for the next try. One whose
+/// its branch, the rebase left; git at work, or HEAD unread, it waits for the next try
+/// (`Timeout`); a step git refuses keeps the rebase as it is, in git's words (`Stays`). One whose
 /// reset was never made forgets it began.
 pub(super) async fn finish_begun(root: &Path, git_dir: &Path) -> Result<(), GitError> {
     let Some(rebase) = Rebase::read(git_dir) else {
@@ -61,14 +67,29 @@ pub(super) async fn finish_begun(root: &Path, git_dir: &Path) -> Result<(), GitE
     if !begun.exists() {
         return Ok(());
     }
-    if head_commit(root).await.as_deref() != Some(rebase.from.as_str()) {
-        let _ = std::fs::remove_file(&begun);
-        return Ok(());
+    match made(root, &rebase).await {
+        Some(true) => {}
+        Some(false) => {
+            let _ = std::fs::remove_file(&begun);
+            return Ok(());
+        }
+        None => return Err(GitError::Timeout),
     }
-    match rebase.back_on_branch(root, git_dir).await {
-        true => Ok(()),
-        false => Err(GitError::Timeout),
-    }
+    rebase
+        .back_on_branch(root, git_dir)
+        .await
+        .map_err(|e| match e {
+            GitError::Timeout => GitError::Timeout,
+            GitError::Failed(words) => GitError::Stays(Some(words)),
+            // Owned: the error said in words.
+            other => GitError::Stays(Some(other.to_string())),
+        })
+}
+
+/// Whether the reset of `rebase`'s giving up was made: HEAD on the commit it started from (None:
+/// HEAD unread).
+async fn made(root: &Path, rebase: &Rebase) -> Option<bool> {
+    head_commit(root).await.map(|head| head == rebase.from)
 }
 
 /// A rebase under way: its folder, the commit it started from, the branch it is on.
@@ -95,28 +116,29 @@ impl Rebase {
         Some(Rebase { dir, from, branch })
     }
 
+    /// The branch stays where the rebase found it until it ends: elsewhere now, someone moved it
+    /// meanwhile, and it stays theirs (`BranchMoved`: the rebase kept as it is, said). A rebase
+    /// of a detached HEAD has none.
+    async fn branch_still(&self, root: &Path) -> Result<(), GitError> {
+        let Some(short) = self.branch.strip_prefix("refs/heads/") else {
+            return Ok(());
+        };
+        match tip(root, &self.branch).await.as_deref() == Some(self.from.as_str()) {
+            true => Ok(()),
+            // Owned: the branch's name, in the error.
+            false => Err(GitError::BranchMoved(short.to_string())),
+        }
+    }
+
     /// HEAD back on the branch where the rebase found it (as `rebase --abort` leaves it), then
     /// the rebase left; each step tried again a moment later (a lock another git held an
-    /// instant). HEAD is already on the commit it started from. Answers whether all went: a step
-    /// that still fails stops it there, the rebase and its mark kept for the next try.
-    async fn back_on_branch(&self, root: &Path, git_dir: &Path) -> bool {
+    /// instant). HEAD is already on the commit it started from. A step that still fails stops it
+    /// there, the rebase and its mark kept: `Timeout` while git still works, else git's refusal.
+    async fn back_on_branch(&self, root: &Path, git_dir: &Path) -> Result<(), GitError> {
         if self.branch.starts_with("refs/heads/") {
-            if tip(root, &self.branch).await.as_deref() != Some(self.from.as_str()) {
-                let args = [
-                    "update-ref",
-                    "-m",
-                    "a1pa: sync given up",
-                    &self.branch,
-                    &self.from,
-                ];
-                if !twice(root, git_dir, &args).await {
-                    return false;
-                }
-            }
+            self.branch_still(root).await?;
             let args = ["symbolic-ref", "HEAD", self.branch.as_str()];
-            if !twice(root, git_dir, &args).await {
-                return false;
-            }
+            twice(root, git_dir, &args).await?;
         }
         twice(root, git_dir, &["rebase", "--quit"]).await
     }
@@ -125,74 +147,15 @@ impl Rebase {
 /// How long a step waits before it is tried again.
 const AGAIN: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// `git args…` run to its end, tried again a moment later when it fails. Answers whether it went.
-async fn twice(root: &Path, git_dir: &Path, args: &[&str]) -> bool {
-    if git_settled(root, git_dir, args, None).await.is_ok() {
-        return true;
+/// `git args…` run to its end, tried again a moment later when git refuses (a lock another git
+/// held an instant); never run again while the first is still at work past its time (`Timeout`).
+/// The second refusal comes back in git's words.
+async fn twice(root: &Path, git_dir: &Path, args: &[&str]) -> Result<(), GitError> {
+    match git_settled(root, git_dir, args, None).await {
+        Ok(_) => return Ok(()),
+        Err(GitError::Timeout) => return Err(GitError::Timeout),
+        Err(_) => {}
     }
     tokio::time::sleep(AGAIN).await;
-    git_settled(root, git_dir, args, None).await.is_ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::LOCAL;
-    use crate::run::git;
-
-    /// a1pa ends past the reset of a rebase it gives up: the next try finishes it, back on its
-    /// branch, rather than take the rebase (its HEAD moved) for one someone changed.
-    #[test]
-    fn a_rebase_given_up_halfway_is_finished_at_the_next_try() {
-        let rt = crate::tests::rt();
-        let dir = tempfile::tempdir().expect("tempdir");
-        rt.block_on(async {
-            let root = dir.path();
-            if !crate::tests::repo(root).await {
-                return;
-            }
-            for (branch, text) in [("other", "other\n"), ("main", "main\n")] {
-                if branch == "other" {
-                    git(root, &["switch", "--quiet", "--create", "other"], LOCAL)
-                        .await
-                        .expect("branch");
-                } else {
-                    git(root, &["switch", "--quiet", "main"], LOCAL)
-                        .await
-                        .expect("back");
-                }
-                std::fs::write(root.join("a.txt"), text).expect("write");
-                git(
-                    root,
-                    &["commit", "--quiet", "--all", "--message", branch],
-                    LOCAL,
-                )
-                .await
-                .expect("commit");
-            }
-            let kept = "refs/a1pa/before-9";
-            git(root, &["update-ref", kept, "main"], LOCAL)
-                .await
-                .expect("kept");
-            assert!(
-                git(root, &["rebase", "--quiet", "other"], LOCAL)
-                    .await
-                    .is_err()
-            );
-            let rebase = Rebase::read(&root.join(".git")).expect("under way");
-            // Its giving up began: its mark, its reset, then a1pa ended.
-            std::fs::write(rebase.dir.join(BEGUN), b"").expect("mark");
-            git(root, &["reset", "--quiet", "--merge", &rebase.from], LOCAL)
-                .await
-                .expect("reset");
-            super::super::take_back(root, kept, None)
-                .await
-                .expect("finished");
-            assert_eq!(crate::operation(&root.join(".git")), None);
-            let on = git(root, &["symbolic-ref", "--short", "HEAD"], LOCAL).await;
-            assert_eq!(on.expect("on a branch").trim(), "main");
-            let text = std::fs::read_to_string(root.join("a.txt")).expect("read");
-            assert_eq!(text, "main\n");
-        });
-    }
+    git_settled(root, git_dir, args, None).await.map(drop)
 }

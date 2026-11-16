@@ -244,8 +244,14 @@ fn knock(
             knocked(Knocked::Show);
         }
         (Who::Window, Who::Terminal) => {
-            let _ = wire::send(&mut stream, &Answer::Leaving);
-            knocked(Knocked::TakeOver);
+            if matches!(crate::bench::has_windows(), Ok(false)) {
+                let _ = wire::send(&mut stream, &Answer::Leaving);
+                knocked(Knocked::TakeOver);
+            } else {
+                // A live private desktop stays with its current process; clients and phones
+                // remain connected, and the window explains why takeover is waiting.
+                let _ = wire::send(&mut stream, &Answer::BenchHeld);
+            }
         }
         (Who::Terminal, _) if knock.build != BUILD => {
             let other = Answer::OtherBuild {

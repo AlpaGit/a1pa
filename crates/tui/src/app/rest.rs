@@ -55,7 +55,11 @@ impl<P: Port> App<P> {
 
     /// The conversation shown snoozed until `preset`'s time (None: woken), with an undo.
     pub(super) fn snooze(&mut self, preset: Option<Snooze>) {
-        let until = preset.map(|p| snooze_until(p, &chrono::Local::now()));
+        // From the list's own clock, in the local time zone (a moment out of chrono's range,
+        // which no clock gives: the wall clock's).
+        let now = chrono::DateTime::from_timestamp_millis(self.now_ms)
+            .map_or_else(chrono::Local::now, |t| t.with_timezone(&chrono::Local));
+        let until = preset.map(|p| snooze_until(p, &now));
         self.rest_shown(Some(until), None);
     }
 

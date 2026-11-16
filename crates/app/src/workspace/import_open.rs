@@ -12,6 +12,7 @@ use crate::import_pick::{ImportPick, ImportPickEvent};
 impl Workspace {
     /// Opens the dialog (or closes it, open).
     pub(super) fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_create(window, cx);
         if self.close_import() {
             self.focus_page(window, cx);
             cx.notify();

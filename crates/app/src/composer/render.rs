@@ -201,6 +201,9 @@ impl Render for Composer {
                                         (!room && !narrow)
                                             .then(|| self.render_mode_button(cx))
                                             .flatten(),
+                                    )
+                                    .children(
+                                        (!room).then(|| self.render_agent_button(cx)).flatten(),
                                     ),
                             )
                             .child(

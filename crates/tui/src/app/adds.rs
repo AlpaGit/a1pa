@@ -86,6 +86,9 @@ impl<P: Port> App<P> {
     /// Whether the conversation shown offers "Run the plan": the plan a turn in Plan answered
     /// is its last message (`alpaa_engine::plus::plan`).
     pub fn plan_offered(&self) -> bool {
+        if self.python_only() {
+            return false;
+        }
         let Some(id) = self.current.as_deref() else {
             return false;
         };

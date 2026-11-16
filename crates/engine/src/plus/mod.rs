@@ -30,9 +30,8 @@ pub enum Entry {
     Context,
     Folder,
     Goal,
+    Browser,
     Plan,
-    // TEMP: the browser (item 53) joins the menu here, after Goal, once it exists (waits for:
-    // item 53).
 }
 
 /// What the menu knows of where it opens.
@@ -58,6 +57,7 @@ pub fn entries(facts: Facts) -> Vec<Entry> {
     }
     out.push(Entry::Folder);
     out.push(Entry::Goal);
+    out.push(Entry::Browser);
     if facts.plan {
         out.push(Entry::Plan);
     }
@@ -72,6 +72,7 @@ pub fn label(entry: Entry) -> &'static str {
         Entry::Context => plus_context(),
         Entry::Folder => plus_folder(),
         Entry::Goal => crate::goal::said::goal_title(),
+        Entry::Browser => crate::browser::said::browser_title(),
         Entry::Plan => plus_plan(),
     }
 }

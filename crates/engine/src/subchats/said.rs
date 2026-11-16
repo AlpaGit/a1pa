@@ -55,6 +55,7 @@ words! {
     subchat_refused { fr: "le modèle a refusé", en: "the model refused" }
     subchat_signed_out { fr: "son connecteur est déconnecté", en: "its connector is signed out" }
     subchat_no_credit { fr: "sa clé n'a plus de crédit", en: "its key has no credit left" }
+    subchat_limit_held { fr: "la limite de sous-agents est atteinte, ses messages attendent ton prochain envoi", en: "the subagent limit is reached, its messages await your next send" }
     subchat_not_installed {
         fr: "le programme de son connecteur n'est pas installé",
         en: "its connector's program is not installed",
@@ -333,6 +334,7 @@ pub fn line(r: &Report<'_>) -> String {
 pub(crate) const REASONS: &[(&str, &str)] = &[
     (prompt::SIGNED_OUT, "subchat_signed_out"),
     (prompt::NO_CREDIT, "subchat_no_credit"),
+    (prompt::LIMIT_HELD, "subchat_limit_held"),
     (prompt::NOT_INSTALLED, "subchat_not_installed"),
     (prompt::NONE_CAN, "subchat_none_can"),
 ];
@@ -361,6 +363,7 @@ fn why(body: &str) -> &'static str {
     match body {
         prompt::SIGNED_OUT => subchat_signed_out(),
         prompt::NO_CREDIT => subchat_no_credit(),
+        prompt::LIMIT_HELD => subchat_limit_held(),
         prompt::NOT_INSTALLED => subchat_not_installed(),
         prompt::NONE_CAN => subchat_none_can(),
         _ => subchat_refused(),
@@ -416,9 +419,8 @@ mod tests {
         let r = read(Kind::Work, &task).unwrap();
         assert_eq!((r.said, r.body), (Said::Task, "Review the parser."));
         // As a task's head read before (still in the journals).
-        let before = "[Plan] Chat p1 started you on this task; when your turn ends, your last reply goes back to it as your report:
-
-Review the parser.";
+        let before = "[Plan] Chat p1 started you on this task; when your turn ends, your last reply \
+                      goes back to it as your report:\n\nReview the parser.";
         let r = read(Kind::Work, before).unwrap();
         assert_eq!((r.said, r.body), (Said::Task, "Review the parser."));
         let failed = prompt::failed("Migration", "c2", prompt::NO_CREDIT);

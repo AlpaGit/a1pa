@@ -144,6 +144,8 @@ commands! {
     fn set_pick(id: String, pick: Pick);
     /// How freely the conversation's coding agent acts; None: as the settings say.
     fn set_mode(id: String, mode: Option<Mode>);
+    /// Continue with Python alone or the usual tools, returning the actual conversation.
+    fn continue_with_python(id: String, python_only: bool) -> Option<Meta>;
     /// The agent's own profile for the conversation (`profile`); None: the agent's default.
     fn set_profile(id: String, profile: Option<String>);
     /// The user's presets (`presets`): the conversation's choice saved as one (its name), one
@@ -207,6 +209,14 @@ commands! {
     fn always(id: String, n: u32, k: usize) -> Result<crate::questions::always::Rule, crate::questions::always::Refused>;
     fn always_undo(rule: crate::questions::always::Rule) -> bool;
     fn set_auto_answers(id: String, on: Option<bool>);
+    fn set_subagents(id: String, limits: Option<crate::subchats::limits::Limits>);
+    fn subagent_status(id: String) -> crate::subchats::limits::Status;
+    fn browser_state(owner: String, page: Option<u32>, serial: u64) -> Vec<crate::browser::interface::WireTab>;
+    fn browser_installing() -> Option<crate::browser::download::Progress>;
+    fn browser_profiles() -> Vec<crate::browser::profiles::Profile>;
+    fn browser_import_profile(owner: String, profile: String) -> Result<crate::browser::profiles::ImportReport, crate::browser::profiles::ImportError>;
+    fn browser_action(owner: String, command: crate::browser::interface::Command) -> Result<(), String>;
+    fn bench(owner: String, command: crate::bench::Command) -> Result<crate::bench::Snapshot, String>;
     /// Rooms (`rooms`): a conversation's room, to show it (made for its project when it has
     /// none); a room made with conversations in it; a change of its members; one merged into
     /// another, and put back as it was (an undo).
@@ -415,6 +425,14 @@ impl Command {
                 | Command::file { .. }
                 | Command::found_clis {}
                 | Command::ready_now {}
+                | Command::subagent_status { .. }
+                | Command::browser_state { .. }
+                | Command::bench {
+                    command: crate::bench::Command::List | crate::bench::Command::Capture { .. },
+                    ..
+                }
+                | Command::browser_installing {}
+                | Command::browser_profiles {}
                 | Command::forge_item { .. }
                 | Command::check_accounts {}
                 | Command::read_usage {}
@@ -483,6 +501,12 @@ impl Command {
                 | Command::cli_agents { .. }
                 | Command::cli_agent { .. }
                 | Command::open_at { .. }
+                | Command::browser_state { .. }
+                | Command::browser_action { .. }
+                | Command::bench { .. }
+                | Command::browser_installing {}
+                | Command::browser_profiles {}
+                | Command::browser_import_profile { .. }
         )
     }
 
@@ -505,6 +529,7 @@ impl Command {
                 | Command::attach { .. }
                 | Command::set_pick { .. }
                 | Command::set_mode { .. }
+                | Command::continue_with_python { .. }
                 | Command::set_profile { .. }
                 | Command::save_preset { .. }
                 | Command::apply_preset { .. }
@@ -533,6 +558,7 @@ impl Command {
                 | Command::accept_questions { .. }
                 | Command::change_question { .. }
                 | Command::set_auto_answers { .. }
+                | Command::set_subagents { .. }
                 | Command::set_snoozed { .. }
                 | Command::set_settled { .. }
                 | Command::set_project { .. }
@@ -599,6 +625,14 @@ impl Deref for At<'_> {
 }
 
 impl At<'_> {
+    fn browser_import_profile(
+        &self,
+        owner: &str,
+        profile: &str,
+    ) -> Result<crate::browser::profiles::ImportReport, crate::browser::profiles::ImportError> {
+        block_on(self.engine.browser_import_profile(owner, profile))
+    }
+
     fn open(&self, id: &str) -> String {
         self.engine.open_as(self.writer, id)
     }
@@ -769,6 +803,31 @@ impl At<'_> {
             }
         }
         self.engine.fresh_start(id, brief)
+    }
+
+    /// Reconnecting after a host restart must return the continuation already made.
+    fn continue_with_python(&self, id: &str, python_only: bool) -> Option<Meta> {
+        if let Some(since) = self.again {
+            // The metadata snapshot is owned only for the rare replay, after releasing its lock.
+            let made = self
+                .engine
+                .inner
+                .convs
+                .lock()
+                .list()
+                .into_iter()
+                .find(|meta| {
+                    meta.created >= since
+                        && meta.python_only == python_only
+                        && meta.prompt == crate::conversations::PYTHON
+                        && meta.parent.as_ref().is_some_and(|parent| parent.id == id)
+                });
+            if made.is_some() {
+                return made;
+            }
+        }
+        block_on(self.engine.cli_count(id))?;
+        self.engine.continue_with_python(id, python_only)
     }
 
     /// Sent again, a question the side chat already answered since it was first sent is not

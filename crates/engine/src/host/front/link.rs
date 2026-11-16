@@ -452,6 +452,11 @@ impl Link {
     /// turn stops where it is, every memory is closed, the files are written; then the folder
     /// goes, and this front end comes back as the window's client.
     pub(super) fn hand_over(self: &Arc<Self>) {
+        // This process owns the desktop and the job handles. Keep serving it until a zero
+        // inventory is confirmed; another process cannot inherit these live bench objects.
+        if !matches!(crate::bench::has_windows(), Ok(false)) {
+            return;
+        }
         let (engine, serving) = {
             let mut st = self.st.lock();
             let Role::Host { engine, serving } = std::mem::replace(&mut st.role, Role::Off) else {

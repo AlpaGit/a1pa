@@ -289,7 +289,7 @@ impl Engine {
             // Copied: the new conversation takes these from the old one (a few short values),
             // and its note names the old one by its title.
             let (pick, folders, title) = (old.pick.clone(), old.folders.clone(), old.title.clone());
-            let (mode, on, review, answers, by_hand, unreleased, web) = (
+            let (mode, on, review, answers, by_hand, unreleased, web, subagents) = (
                 old.mode,
                 old.smart.on,
                 old.review,
@@ -297,6 +297,7 @@ impl Engine {
                 old.by_hand,
                 old.unreleased,
                 old.web,
+                old.subagents,
             );
             // Plan as the user turned it on goes on with the mode it goes back to; its plan stays
             // with the old conversation.
@@ -317,6 +318,7 @@ impl Engine {
                 // The feature not yet in production goes on with its work.
                 m.unreleased = unreleased;
                 m.auto_answers = answers;
+                m.subagents = subagents;
                 m.by_hand = by_hand;
                 m.profile = profile;
                 // Owned: the link names the old one by its id.

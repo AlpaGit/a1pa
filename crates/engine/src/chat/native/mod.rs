@@ -111,8 +111,8 @@ pub(super) async fn ask(
     // The skills read before the call: judged, and the plugin folder moved into the work.
     let crate::skills::turn::ForTurn { judged, plugin } = skills;
     let offered = provider.modes(&pick.model);
-    let coding =
-        (!offered.is_empty()).then(|| crate::coding::Coding::of(inner, &chat.id, offered, plugin));
+    let coding = (!offered.is_empty())
+        .then(|| crate::coding::Coding::of(inner, &chat.id, pick, offered, plugin));
     // Allocated: the folder as the session is kept with it (empty: a chat, no folder).
     let folder = coding
         .as_ref()

@@ -6,6 +6,7 @@ mod agent_open;
 mod bindings;
 mod call_back;
 mod chrome;
+mod create;
 mod diff_page;
 mod export_open;
 mod fresh_open;
@@ -134,6 +135,9 @@ pub struct Workspace {
     /// Closes the pairing a moment after its code stopped showing (`view::PAIRING_LINGERS`).
     _pairing_close: Option<gpui::Task<()>>,
     git: Entity<GitPanel>,
+    /// The native browser uses the same right-hand place as the other panels.
+    browser: Entity<crate::browser_panel::BrowserPanel>,
+    bench: Entity<crate::bench_panel::BenchPanel>,
     /// The work lists' panel, in the git panel's place when it is open (`worklist_panel`).
     worklist: Entity<crate::worklist_panel::WorklistPanel>,
     /// A changed file's lines, as `git diff` shows them (`Page::Diff`).
@@ -155,6 +159,8 @@ pub struct Workspace {
     /// Starting fresh from the conversation shown, while its brief's dialog is open, and what it
     /// tells (`fresh_open`).
     fresh: Option<(Entity<crate::fresh::FreshView>, gpui::Subscription)>,
+    /// The global plus button's choice, without creating a conversation on opening.
+    create_choice: Option<create::CreateChoice>,
     /// The conversation shown being exported, while its dialog is open (`export_open`).
     export: Option<(Entity<crate::export::ExportView>, gpui::Subscription)>,
     /// What was typed in a brief's field, by conversation, while its dialog is closed.
@@ -259,6 +265,11 @@ impl Workspace {
         let spend = cx.new(|cx| Spend::new(model.clone(), cx));
         let git_open = model.read(cx).engine.config().git_panel;
         let git = cx.new(|cx| GitPanel::new(model.clone(), git_open, window, cx));
+        // A counted handle to the shared model; the panel never owns a second browser.
+        let browser =
+            cx.new(|cx| crate::browser_panel::BrowserPanel::new(model.clone(), window, cx));
+        // Counted handle to the same model, without a second engine or app desktop.
+        let bench = cx.new(|cx| crate::bench_panel::BenchPanel::new(model.clone(), window, cx));
         let worklist =
             cx.new(|cx| crate::worklist_panel::WorklistPanel::new(model.clone(), window, cx));
         let diff = cx.new(|cx| DiffView::new(model.clone(), cx));
@@ -295,6 +306,12 @@ impl Workspace {
                 window,
                 |this: &mut Workspace, _, ev: &SettingsEvent, window, cx| match ev {
                     SettingsEvent::Close => this.show(Page::Thread, window, cx),
+                    SettingsEvent::Browser => {
+                        this.show(Page::Thread, window, cx);
+                        if !this.browser.read(cx).open {
+                            this.toggle_browser(window, cx);
+                        }
+                    }
                     SettingsEvent::Remove(id) => this.remove_connector(id, cx),
                     SettingsEvent::UndoImport => this.undo_import(cx),
                     SettingsEvent::RemovePhone(key) => this.remove_phone(key, cx),
@@ -541,6 +558,37 @@ impl Workspace {
                     }
                 },
             ),
+            cx.subscribe_in(
+                &browser,
+                window,
+                |this: &mut Workspace,
+                 _,
+                 event: &crate::browser_panel::BrowserEvent,
+                 window,
+                 cx| {
+                    match event {
+                        crate::browser_panel::BrowserEvent::Close => {
+                            this.browser.update(cx, |b, cx| b.set_open(false, cx));
+                            this.composer.read(cx).focus(window, cx);
+                        }
+                        crate::browser_panel::BrowserEvent::Open => this.toggle_browser(window, cx),
+                        crate::browser_panel::BrowserEvent::Preview => {}
+                    }
+                    cx.notify();
+                },
+            ),
+            cx.subscribe_in(
+                &bench,
+                window,
+                |this: &mut Workspace, _, event: &crate::bench_panel::BenchEvent, window, cx| {
+                    if matches!(event, crate::bench_panel::BenchEvent::Close) {
+                        this.bench.update(cx, |b, cx| b.set_open(false, cx));
+                        this.composer.read(cx).focus(window, cx);
+                    }
+                    // A waiting dialog updates its quiet affordance without taking keyboard focus.
+                    cx.notify();
+                },
+            ),
             // Back to the window, the repository may have moved meanwhile (a commit in a terminal).
             cx.subscribe_in(
                 &diff,
@@ -665,6 +713,8 @@ impl Workspace {
             pairing: false,
             _pairing_close: None,
             git,
+            browser,
+            bench,
             worklist,
             diff,
             palette: None,
@@ -673,6 +723,7 @@ impl Workspace {
             side_typed: Default::default(),
             import_pick: None,
             fresh: None,
+            create_choice: None,
             export: None,
             fresh_typed: Default::default(),
             page: Page::Thread,

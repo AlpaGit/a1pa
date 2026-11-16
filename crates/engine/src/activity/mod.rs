@@ -61,6 +61,13 @@ pub fn act(call: &str) -> Act {
         "Write" | "Edit" | "MultiEdit" => Act::Change(vec![field("file_path")]),
         "NotebookEdit" => Act::Change(vec![field("notebook_path")]),
         "Bash" | "PowerShell" | "commandExecution" => Act::Command(field("command")),
+        crate::python::NAME => {
+            // A cell can call functions with arbitrary full-access effects. Treat execution as
+            // a command for the existing review preference; never pretend it only read files.
+            let mut code = field("code");
+            code.insert_str(0, "Python cell:\n");
+            Act::Command(code)
+        }
         "Grep" | "Glob" => Act::Search(field("pattern")),
         "WebSearch" | "webSearch" => Act::Web(field("query")),
         // The provider's own: a search names its query, a page it opened its address.
@@ -238,12 +245,17 @@ pub struct Activity {
     /// The calls whose result has not come yet, the oldest first (a CLI may call several at
     /// once, and their results come in that order).
     pending: VecDeque<Act>,
+    /// Classification at admission, independent of completion counts: a frame need not parse
+    /// the journal or walk pending calls to keep memory groups folded while they run.
+    memory_calls: Option<bool>,
 }
 
 impl Activity {
     /// A call logged (its `tool` message): running until its result comes.
     pub fn call(&mut self, text: &str) {
-        self.pending.push_back(act(text));
+        let action = act(text);
+        self.memory_calls = Some(self.memory_calls != Some(false) && matches!(action, Act::Memory));
+        self.pending.push_back(action);
     }
 
     /// A result logged (an `echo`, its first page): the oldest call running is done. A change
@@ -304,6 +316,12 @@ impl Activity {
     /// The calls still waiting for their result.
     pub fn running(&self) -> usize {
         self.pending.len()
+    }
+
+    /// At least one call, all memory lookups, including those still awaiting a result.
+    /// Unlike `only_memory`, this classifies the group without claiming any call finished.
+    pub fn memory_calls_only(&self) -> bool {
+        self.memory_calls == Some(true)
     }
 
     /// Whether every call opened the memory, and nothing else: the memory's own quiet line.
@@ -449,8 +467,37 @@ mod tests {
 
     #[test]
     fn the_memory_alone_keeps_its_own_line() {
-        let a = turn(&[(r#"zoom {"id":1}"#, true), ("date {}", true)]);
+        let mut a = Activity::default();
+        assert!(!a.memory_calls_only(), "no calls yet");
+        a.call(r#"zoom {"id":1}"#);
+        assert!(
+            a.memory_calls_only(),
+            "a running zoom is already a memory lookup"
+        );
+        assert!(
+            !a.only_memory(),
+            "the summary still counts only finished calls"
+        );
+        assert_eq!(a.memory, 0);
+        a.result("ok");
+        a.call("date {}");
+        assert!(
+            a.memory_calls_only(),
+            "another pending lookup keeps the group folded"
+        );
+        assert_eq!(a.memory, 1);
+        a.result("ok");
         assert!(a.only_memory());
         assert_eq!(a.memory, 2);
+        a.call(r#"Bash {"command":"echo next"}"#);
+        assert!(
+            !a.memory_calls_only(),
+            "an ordinary tool opens a mixed group"
+        );
+        a.result("ok");
+        assert!(
+            !a.memory_calls_only(),
+            "completion never changes the classification"
+        );
     }
 }

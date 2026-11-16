@@ -110,7 +110,14 @@ impl Claude {
                 }
             },
         };
-        let mut line = claude_args::call_args(ask, native.as_ref(), &prompt, mcp.as_deref(), work);
+        let python = ask.tools.as_ref().is_some_and(|t| t.python_only());
+        let mut line = claude_args::call_args(
+            ask,
+            native.as_ref(),
+            &prompt,
+            mcp.as_deref(),
+            if python { None } else { work },
+        );
         // Git Bash kept: its long commands are repaired by a hook of ours (docs/CONNECTORS.md
         // §6.10), writing to a folder of the call's, gone with it.
         let shell = &self.config.shell;
@@ -124,10 +131,28 @@ impl Claude {
         claude_args::fast_mode(&mut line, ask.pick.speed.as_deref());
         // The user's own last (`--chrome`): copied, the call's line owns its words.
         line.extend(self.config.args.iter().cloned());
-        let mut cmd = platform::command(&bin);
+        if python {
+            claude_args::python_only(&mut line, mcp.as_deref());
+            // The fixed Python settings retain the speed the conversation requested.
+            claude_args::fast_mode(&mut line, ask.pick.speed.as_deref());
+        }
+        if ask.tools.as_ref().is_some_and(|t| !t.native_subagents()) {
+            // Owned: appended after the account's arguments so its subagent settings cannot
+            // bypass a family limit the user chose in a1pa. Both historical tool names work.
+            line.extend(["--disallowedTools".into(), "Agent".into(), "Task".into()]);
+        }
+        let mut cmd = match crate::bench::command(&bin, ask) {
+            Ok(command) => command,
+            Err(error) => {
+                return Err(End::failed(
+                    Stop::Down,
+                    format!("Could not prepare the application bench: {error}"),
+                ));
+            }
+        };
         cmd.args(line)
             .env_clear()
-            .envs(self.env_for(work.is_some()))
+            .envs(self.env_for(work.is_some() && !python))
             .env(crate::cli::HOOK_DIR, scratch.path().join("hook"))
             // Git takes long paths in a working copy deep in the data folder.
             .envs(crate::platform::deep_env(&cwd))

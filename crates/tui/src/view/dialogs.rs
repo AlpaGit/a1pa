@@ -1,7 +1,6 @@
 //! Small dialogs: the keys (F1), each with what it does; the coding agent's modes, each with what
 //! it lets the agent do; the signature colors, each as it would be drawn.
 
-use alpaa_core::Mode;
 use alpaa_engine::palette::{Signature, signature};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -9,8 +8,7 @@ use ratatui::text::{Line, Span};
 
 use super::highlighted;
 use super::overlay::{Shown, dialog};
-use crate::app::{Action, App, Modes, Signatures, mode_detail, mode_label};
-use crate::port::Port;
+use crate::app::{Action, Signatures};
 use crate::{texts, theme, wrap};
 
 /// Every key, with what it does.
@@ -96,58 +94,6 @@ pub fn help(f: &mut Frame, area: Rect, top: usize) -> Shown {
         .collect();
     super::draw_lines(f.buffer_mut(), room.area, &lines);
     (room.rect, Vec::new())
-}
-
-pub fn modes<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, m: &Modes) -> Shown {
-    let room = dialog(f, area, 86, m.list.len(), texts::action_mode());
-    let w = room.area.width as usize;
-    let current = app.mode();
-    // Back to the settings' reads as what they say now.
-    let as_settings = texts::mode_as_settings().replace("{mode}", mode_label(app.default_mode));
-    let label = |mode: &Option<Mode>| match mode {
-        Some(mode) => mode_label(*mode).to_string(),
-        None => as_settings.clone(),
-    };
-    let label_w = m
-        .list
-        .iter()
-        .filter(|m| m.is_some())
-        .map(|m| wrap::width(&label(m)))
-        .max()
-        .unwrap_or(0);
-    let lines: Vec<Line<'static>> = m
-        .list
-        .iter()
-        .enumerate()
-        .map(|(k, mode)| {
-            let mark = if *mode == Some(current) { "* " } else { "  " };
-            let label = label(mode);
-            let pad = label_w.saturating_sub(wrap::width(&label)) + 3;
-            let detail = mode.map_or("", mode_detail);
-            let detail = wrap::truncate(detail, w.saturating_sub(2 + label_w + 3));
-            let mark_style = if k == m.sel {
-                theme::text()
-            } else {
-                theme::accent()
-            };
-            let line = Line::from(vec![
-                Span::styled(mark, mark_style),
-                Span::styled(label, theme::text()),
-                Span::raw(" ".repeat(pad)),
-                Span::styled(detail, theme::faint()),
-            ]);
-            if k == m.sel {
-                highlighted(line, w)
-            } else {
-                line
-            }
-        })
-        .collect();
-    super::draw_lines(f.buffer_mut(), room.area, &lines);
-    let rows = (0..lines.len().min(room.area.height as usize))
-        .map(|k| (room.area.y + k as u16, k))
-        .collect();
-    (room.rect, rows)
 }
 
 /// The signature colors, each with its swatch as this terminal would draw it; the one in use in

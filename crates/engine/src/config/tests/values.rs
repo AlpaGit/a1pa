@@ -4,6 +4,25 @@
 use super::*;
 
 #[test]
+fn newer_subagent_options_and_shapes_survive_changing_a_known_count() {
+    let mut c =
+        Config::parse("[subagents]\ntotal = 3\neach = 'automatic'\nfuture = 'keep'\n").unwrap();
+    assert_eq!(c.subagents.total.map(std::num::NonZeroU32::get), Some(3));
+    assert_eq!(c.subagents.each, None);
+    let table: toml::Table =
+        toml::from_str(&String::from_utf8(c.to_bytes().unwrap()).unwrap()).unwrap();
+    assert_eq!(table["subagents"]["each"].as_str(), Some("automatic"));
+    assert_eq!(table["subagents"]["future"].as_str(), Some("keep"));
+    c.subagents.total = std::num::NonZeroU32::new(2);
+    c.unknown.forget_subagents();
+    let table: toml::Table =
+        toml::from_str(&String::from_utf8(c.to_bytes().unwrap()).unwrap()).unwrap();
+    assert_eq!(table["subagents"]["total"].as_integer(), Some(2));
+    assert!(table["subagents"].get("each").is_none());
+    assert_eq!(table["subagents"]["future"].as_str(), Some("keep"));
+}
+
+#[test]
 fn the_switch_has_one_default_whether_built_or_read() {
     let built = SwitchConfig::default();
     let read: SwitchConfig = toml::from_str("enabled = true").unwrap();
@@ -22,6 +41,7 @@ fn the_known_keys_are_the_written_ones() {
         language: crate::lang::LanguageChoice::English,
         git_panel: true,
         agent_shell: crate::config::AgentShell::PowerShell,
+        agent_apps_on_desktop: Some(true),
         default_pick: Some(Pick {
             connector: "a".into(),
             model: "m".into(),
@@ -36,6 +56,12 @@ fn the_known_keys_are_the_written_ones() {
         long_cache: Some(true),
         tidy_copies: Some(true),
         auto_answers: Some(true),
+        browser: crate::browser::preferences::Preferences(Some(toml::Value::Boolean(false))),
+        subagents: crate::subchats::limits::Limits {
+            total: std::num::NonZeroU32::new(3),
+            each: std::num::NonZeroU32::new(1),
+            a1pa_only: true,
+        },
         handoff: Some(20_000),
         rules: "r".into(),
         compactor: vec![Pick {

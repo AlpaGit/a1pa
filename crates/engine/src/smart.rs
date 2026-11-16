@@ -156,7 +156,7 @@ pub fn shown(turned: &[Turned]) -> Vec<Turned> {
 
 /// Whether a conversation of meta `m` summarizes, with the settings' `global`.
 pub fn compacts(m: &Meta, global: bool) -> bool {
-    m.smart.on.unwrap_or(global)
+    m.python_only || m.smart.on.unwrap_or(global)
 }
 
 /// How a conversation's memory opens: off if it is off, or was when it last changed (the

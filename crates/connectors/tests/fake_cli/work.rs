@@ -291,6 +291,7 @@ pub fn claude(args: &[String], dir: &Path) -> i32 {
                 }
                 return 0;
             }
+            "background monitor" => return super::monitor::run(dir, &mut lines),
             "background two" => {
                 // Two commands left running; the tests end first (the set that no longer has them
                 // before their notification), then Claude Code begins a turn of its own, which

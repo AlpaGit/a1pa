@@ -32,6 +32,10 @@ pub fn thread<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, d: &AgentDialog)
             theme::faint(),
         ));
         head.push(Line::default());
+        if !a.traffic.is_empty() {
+            head.extend(markdown::render_linked(&w::traffic(a), text_w).0);
+            head.push(Line::default());
+        }
     }
     // The thread's lines, rendered again only when what they show changed.
     let len = d.entries.as_ref().map_or(0, Vec::len);

@@ -1,19 +1,26 @@
-//! The browser built in, shared by the user and the agents (item 53 of the list, its first part:
-//! the engine's side). A Chromium of the machine, driven without a window through its DevTools
+//! The browser built in, shared by the user and the agents. A Chromium of the machine or its
+//! private fallback, driven without a window through its DevTools
 //! protocol (`cdp`): pages opened, read, clicked, typed into, captured. Nothing runs while no
 //! page is open: the browser starts with the first and ends with the last (AGENTS.md §8).
 
-// TEMP: the rest of item 53: the window's panel and its screencast, taking control, the floating
-// preview, the port scanner, profiles, links, the search engine, annotations and recording, the
-// terminal and the phone, the settings (the agents' access among them), Codex's own browser tools
-// turned off in favour of these, the Chrome downloaded when the machine has none (waits for: the
-// next agents of the list, plan in the Journal of the forty-fifth agent).
-
+mod address;
+mod annotations;
 pub mod answer;
 pub mod cdp;
+pub mod download;
+mod events;
 pub mod find;
+mod frames;
+pub mod interface;
 pub mod launch;
+pub mod preferences;
+mod presentation;
+pub mod previews;
+pub mod profiles;
+mod recording;
+pub mod said;
 pub mod tools;
+mod viewers;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,24 +41,106 @@ pub struct Page {
 /// The browser while pages are open: the process (None when a1pa did not start it: a test's
 /// endpoint), the connection, the pages.
 struct Open {
-    _process: Option<launch::Running>,
-    /// Shared with each call under way: one page's call never waits on another's answer.
-    cdp: Arc<Cdp>,
+    live: Arc<Live>,
     pages: Vec<Page>,
+}
+
+/// An import lease keeps the process alive when the last page is closed concurrently.
+struct Live {
+    process: Option<Mutex<launch::Running>>,
+    cdp: Arc<Cdp>,
+    leases: std::sync::atomic::AtomicUsize,
+}
+
+struct Lease {
+    live: Arc<Live>,
+    state: Arc<Mutex<Option<Open>>>,
+}
+
+impl std::ops::Deref for Lease {
+    type Target = Cdp;
+    fn deref(&self) -> &Cdp {
+        &self.live.cdp
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.live
+            .leases
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        // Async cleanup never holds the state lock during import IO. Ownership, rather than a
+        // timer or GC, makes the last import release an otherwise empty browser.
+        let state = Arc::clone(&self.state);
+        let live = Arc::clone(&self.live);
+        tokio::spawn(async move {
+            let mut state = state.lock().await;
+            if state.as_ref().is_some_and(|open| {
+                open.pages.is_empty()
+                    && Arc::ptr_eq(&open.live, &live)
+                    && live.leases.load(std::sync::atomic::Ordering::Acquire) == 0
+            }) {
+                live.finish().await;
+                *state = None;
+            }
+        });
+    }
+}
+
+impl Live {
+    async fn finish(&self) {
+        // Chromium must flush cookies and profile data before process ownership is released.
+        // A broken peer cannot delay shutdown indefinitely; Drop remains the kill fallback.
+        if self.cdp.is_alive() {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                self.cdp.call(None, "Browser.close", json!({})),
+            )
+            .await;
+        }
+        if let Some(process) = &self.process {
+            process.lock().await.finish().await;
+        }
+    }
 }
 
 /// The browser built in: started on the first page, ended with the last.
 pub struct Browser {
     /// Where its profile lives (cookies, storage): a1pa's own, under the data folder.
     profile: PathBuf,
-    state: Mutex<Option<Open>>,
+    state: Arc<Mutex<Option<Open>>>,
+    preferences: parking_lot::RwLock<preferences::Preferences>,
+    previews: previews::Previews,
+    recordings: recording::Recordings,
+    install: download::Installer,
 }
 
 impl Browser {
+    pub(super) fn needs_shutdown(&self) -> bool {
+        // Never wait on an async lock from a synchronous quit. An idle engine (including a
+        // fixture with no owned child) has nothing to flush; a pending launch is conservatively
+        // handled by the runtime worker after it acquires the lock.
+        self.state.try_lock().map_or(true, |state| {
+            state
+                .as_ref()
+                .is_some_and(|open| open.live.process.is_some())
+        })
+    }
+
+    /// Transient download state only: no disk, process or network access on the UI thread.
+    pub fn installing(&self) -> Option<download::Progress> {
+        self.install.progress()
+    }
+
     pub fn new(data: &Path) -> Browser {
         Browser {
             profile: data.join("browser").join("profile"),
-            state: Mutex::new(None),
+            // Shared only with asynchronous lease cleanup after the requesting future ends.
+            state: Arc::new(Mutex::new(None)),
+            preferences: parking_lot::RwLock::default(),
+            previews: previews::Previews::default(),
+            recordings: recording::Recordings::new(data),
+            install: download::Installer::default(),
         }
     }
 
@@ -60,8 +149,11 @@ impl Browser {
     async fn attach(&self, port: u16, path: &str) -> Result<(), CdpError> {
         let cdp = Cdp::connect(port, path).await?;
         *self.state.lock().await = Some(Open {
-            _process: None,
-            cdp: Arc::new(cdp),
+            live: Arc::new(Live {
+                process: None,
+                cdp: Arc::new(cdp),
+                leases: std::sync::atomic::AtomicUsize::new(0),
+            }),
             pages: Vec::new(),
         });
         Ok(())
@@ -69,26 +161,41 @@ impl Browser {
 
     /// Whether a browser runs now (a page is open).
     pub async fn running(&self) -> bool {
-        self.state.lock().await.is_some()
+        let mut open = self.state.lock().await;
+        discard_dead(&mut open);
+        open.is_some()
     }
 
     /// Opens `url` in a new page, the browser started first if none runs.
     pub async fn open(&self, url: &str) -> Result<Page, CdpError> {
         let mut open = self.state.lock().await;
+        discard_dead(&mut open);
         if open.is_none() {
-            let exe = find::installed()
-                .ok_or_else(|| CdpError::Gone("no browser on this machine".into()))?;
+            let exe = match find::installed() {
+                Some(exe) => exe,
+                None => {
+                    self.install
+                        .executable(self.profile.parent().expect("profile parent"))
+                        .await?
+                }
+            };
             let process = launch::launch(&exe, &self.profile).await?;
             let cdp = Cdp::connect(process.port, &process.path).await?;
             *open = Some(Open {
-                _process: Some(process),
-                cdp: Arc::new(cdp),
+                // Shared across runtime tasks only while a profile import is in flight.
+                live: Arc::new(Live {
+                    process: Some(Mutex::new(process)),
+                    cdp: Arc::new(cdp),
+                    leases: std::sync::atomic::AtomicUsize::new(0),
+                }),
                 pages: Vec::new(),
             });
         }
         // INVARIANT: set just above when it was not.
         let o = open.as_mut().expect("the browser is open");
-        let page = new_page(&o.cdp, url).await?;
+        // Never replay createTarget after a lost answer: its effect is uncertain. A later new
+        // request discards a dead connection before launching a replacement.
+        let page = new_page(&o.live.cdp, url).await?;
         // Cloned: the caller names the page by it too.
         o.pages.push(page.clone());
         Ok(page)
@@ -101,6 +208,7 @@ impl Browser {
             return Ok(());
         };
         let closed = o
+            .live
             .cdp
             .call(
                 None,
@@ -109,7 +217,8 @@ impl Browser {
             )
             .await;
         o.pages.retain(|p| p != page);
-        if o.pages.is_empty() {
+        if o.pages.is_empty() && o.live.leases.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            o.live.finish().await;
             *open = None;
         }
         closed.map(drop)
@@ -118,12 +227,38 @@ impl Browser {
     /// The connection to the browser while it runs: held only to take it, never while a call
     /// waits for its answer (a page that loads would hold every other page's calls).
     async fn cdp(&self) -> Result<Arc<Cdp>, CdpError> {
-        let open = self.state.lock().await;
+        let mut open = self.state.lock().await;
+        discard_dead(&mut open);
         let o = open
             .as_ref()
             .ok_or_else(|| CdpError::Gone("no page is open".into()))?;
         // Shared: the call holds the connection, the state lets it go.
-        Ok(Arc::clone(&o.cdp))
+        Ok(Arc::clone(&o.live.cdp))
+    }
+
+    async fn lease(&self) -> Result<Lease, CdpError> {
+        let mut state = self.state.lock().await;
+        discard_dead(&mut state);
+        let open = state
+            .as_ref()
+            .ok_or_else(|| CdpError::Gone("no page is open".into()))?;
+        open.live
+            .leases
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        // Only profile imports share process ownership; event listeners share the CDP alone.
+        Ok(Lease {
+            live: Arc::clone(&open.live),
+            state: Arc::clone(&self.state),
+        })
+    }
+
+    /// Flush the owned profile before normal engine shutdown or handover.
+    pub async fn shutdown(&self) {
+        let mut state = self.state.lock().await;
+        if let Some(open) = state.as_ref() {
+            open.live.finish().await;
+        }
+        *state = None;
     }
 
     /// Calls `method` on `page`, the browser running.
@@ -184,6 +319,13 @@ impl Browser {
         base64::engine::general_purpose::STANDARD
             .decode(data)
             .map_err(|e| CdpError::Said(e.to_string()))
+    }
+}
+
+fn discard_dead(open: &mut Option<Open>) {
+    if open.as_ref().is_some_and(|open| !open.live.cdp.is_alive()) {
+        tracing::warn!("restarting the shared browser after its CDP connection closed");
+        *open = None;
     }
 }
 

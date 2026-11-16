@@ -64,6 +64,10 @@ impl Settings {
                     Setting::Theme,
                     self.render_appearance(config, cx).into_any_element(),
                 );
+                push(
+                    Setting::Browser,
+                    self.render_browser(config, cx).into_any_element(),
+                );
             }
             Section::Conversations => {
                 let card = self.render_conversations(config, cx);
@@ -86,6 +90,17 @@ impl Settings {
                 push(
                     Setting::ReadyAgents,
                     self.render_ready(config, cx).into_any_element(),
+                );
+                // Shared: the editor is retained while other settings sections are shown.
+                let editor = rows::block(
+                    alpaa_engine::subchats::limits::said::settings(),
+                    None,
+                    self.subagents.clone(),
+                    cx,
+                );
+                push(
+                    Setting::Subagents,
+                    self.tagged(Setting::Subagents, editor).into_any_element(),
                 );
                 push(
                     Setting::OutsideAgents,

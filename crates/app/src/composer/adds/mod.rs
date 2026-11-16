@@ -173,6 +173,9 @@ impl Composer {
                         None => item.icon(IconName::FolderOpen).shortcut(FOLDER_KEYS),
                     },
                     Entry::Goal => item.icon(IconName::Flag),
+                    Entry::Browser => item
+                        .icon(IconName::Link)
+                        .shortcut(crate::browser_panel::TOGGLE_KEYS),
                     Entry::Plan => item.icon(IconName::Eye).checked(plan_on),
                 };
                 item.on_select(move |window, cx| {
@@ -191,6 +194,9 @@ impl Composer {
             Entry::Context => self.open_context(window, cx),
             Entry::Folder => self.open_folder_menu(window, cx),
             Entry::Goal => self.open_goal(window, cx),
+            Entry::Browser => window.defer(cx, |window, cx| {
+                window.dispatch_action(Box::new(crate::actions::ToggleBrowser), cx)
+            }),
             // Plan, or back to the mode before it: a shortcut, the mode's menu keeps the mode.
             Entry::Plan => self.act(cx, |m, cx| m.toggle_plan(cx)),
         }

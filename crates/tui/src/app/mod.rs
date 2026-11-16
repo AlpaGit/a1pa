@@ -10,6 +10,8 @@
 mod actions;
 pub mod adds;
 mod agent;
+pub mod bench;
+pub mod browser;
 mod colors;
 mod copies;
 pub mod decisions;
@@ -44,6 +46,7 @@ mod phone;
 mod picker;
 mod presets;
 mod providers;
+mod python;
 mod ready;
 mod recall;
 mod registry;
@@ -58,6 +61,7 @@ mod side;
 mod skills;
 pub mod slash;
 mod start;
+pub mod subagent_limits;
 mod subagents;
 mod switch;
 mod synced;
@@ -260,6 +264,12 @@ pub struct App<P: Port> {
     /// The settings' dialog, kept aside while a dialog it opened shows: its Escape comes
     /// back to it (`settings`).
     pub settings_back: Option<SettingsDialog>,
+    pub subagent_limits: Option<(String, alpaa_engine::subchats::limits::Status)>,
+    pub bench: bench::BenchState,
+    /// Requests in flight, keyed by the source conversation to suppress repeated gestures.
+    python_switches: HashSet<String>,
+    subagent_limits_asked: u64,
+    subagent_limits_at: Option<Instant>,
     /// What the coding agents wait on the user for, by conversation, in the order asked.
     pub approvals: HashMap<String, Vec<Approval>>,
     /// The answer highlighted on the card shown (an index in `ANSWERS`).
@@ -446,6 +456,7 @@ impl<P: Port> App<P> {
         let look = port.look();
         let signature = port.signature();
         let language = port.language();
+        let (now_ms, today) = port.wall_clock();
         let now = Instant::now();
         let mut app = App {
             port,
@@ -486,6 +497,11 @@ impl<P: Port> App<P> {
             found_at: None,
             overlay: None,
             settings_back: None,
+            subagent_limits: None,
+            bench: bench::BenchState::default(),
+            python_switches: Default::default(),
+            subagent_limits_asked: 0,
+            subagent_limits_at: None,
             approvals: HashMap::new(),
             choice: 0,
             default_mode,
@@ -516,8 +532,8 @@ impl<P: Port> App<P> {
             recent_cycle: Default::default(),
             quit: false,
             areas: Areas::default(),
-            today: chrono::Local::now().date_naive(),
-            now_ms: chrono::Utc::now().timestamp_millis(),
+            today,
+            now_ms,
             other_build: None,
             put_back: false,
             git_bash: Default::default(),

@@ -136,7 +136,11 @@ pub fn run(mem: &Memory, name: &str, input: &Value) -> String {
 
 /// A message zoomed whole (`n` 1, its first page): its images, as many as one request takes
 /// (docs/MEMORY.md §7.1: "gives message id whole, with its images").
-fn zoomed_images(mem: &Memory, store: &crate::files::Store, input: &Value) -> Vec<alpaa_core::Img> {
+pub(crate) fn zoomed_images(
+    mem: &Memory,
+    store: &crate::files::Store,
+    input: &Value,
+) -> Vec<alpaa_core::Img> {
     let (Some(id), Some(1), Some(0)) = (
         num(input, "id", u64::MAX),
         num(input, "n", 1),
@@ -158,12 +162,21 @@ fn zoomed_images(mem: &Memory, store: &crate::files::Store, input: &Value) -> Ve
 }
 
 impl MemoryTools {
+    fn python_context(&self) -> Option<(&Arc<crate::Inner>, &str)> {
+        let (inner, id) = match (&self.coding, &self.ours, &self.goal) {
+            (Some(c), _, _) => (&c.inner, c.id.as_str()),
+            (_, Some((inner, id)), _) | (_, _, Some((inner, id))) => (inner, id.as_str()),
+            _ => return None,
+        };
+        inner.python_only(id).then_some((inner, id))
+    }
     /// What this call's tools are made of, as its conversation stands now.
     fn kit(&self) -> kit::Kit {
         kit::Kit::Turn(kit::Turn {
             compacts: self.off.is_none(),
             goal: self.goal.is_some(),
             ours: self.ours.as_ref().map(|(inner, id)| kit::Ours {
+                end: inner.began(id) >= crate::conversations::END_CHILD,
                 agents: inner.agent_param(id),
                 timed: inner.timed_tools(id),
                 ask: inner.ask_tool_offered(id),
@@ -180,11 +193,37 @@ impl MemoryTools {
 }
 
 impl ToolHost for MemoryTools {
+    fn python_only(&self) -> bool {
+        self.python_context().is_some()
+    }
+    fn native_subagents(&self) -> bool {
+        if self.python_context().is_some() {
+            return false;
+        }
+        self.coding
+            .as_ref()
+            .is_none_or(|c| c.inner.native_subagents(&c.id))
+    }
+
     fn specs(&self) -> Arc<[ToolSpec]> {
+        if self.python_context().is_some() {
+            return crate::python::specs();
+        }
         kit::specs(self.kit())
     }
 
     fn call(&self, name: String, input: Value) -> BoxFuture<'static, Say> {
+        if let Some((inner, id)) = self.python_context() {
+            // Shared with the asynchronous cell, owned id survives this host borrow.
+            let (inner, id) = (Arc::clone(inner), id.to_string());
+            return Box::pin(async move {
+                if name == crate::python::NAME {
+                    inner.python_call(&id, &input).await
+                } else {
+                    Say::text("This conversation offers only python(code).")
+                }
+            });
+        }
         if let Some((inner, id)) = &self.goal
             && name == crate::goal::prompt::NAME
         {
@@ -311,12 +350,7 @@ impl ToolHost for MemoryTools {
         {
             // Shared with the answer, which drives the browser; the id copied for it.
             let (inner, id) = (std::sync::Arc::clone(inner), id.clone());
-            return Box::pin(async move {
-                inner
-                    .browser
-                    .answer(&inner.browser_tabs, &id, &name, &input)
-                    .await
-            });
+            return Box::pin(async move { inner.browser_answer(&id, &name, &input).await });
         }
         if let Some((inner, id)) = &self.ours
             && name == crate::skills::turn::NAME
@@ -344,11 +378,17 @@ impl ToolHost for MemoryTools {
     }
 
     fn web_search(&self) -> bool {
-        self.web
+        self.python_context().is_none() && self.web
     }
 
     fn work(&self) -> Option<Work> {
         self.coding.as_ref()?.work.clone()
+    }
+
+    fn apps_on_desktop(&self) -> bool {
+        self.coding
+            .as_ref()
+            .is_none_or(|c| c.inner.config.read().apps_on_desktop())
     }
 
     fn approve(&self, approval: Approval) -> BoxFuture<'static, Decision> {
@@ -420,6 +460,26 @@ impl ToolHost for MemoryTools {
 
     fn subagent(&self, told: alpaa_core::Subagent) {
         if let Some(c) = &self.coding {
+            if let alpaa_core::Subagent::Usage { model, usage, .. } = &told {
+                // Owned: the subagent may use another model, on the call's original account.
+                let mut pick = c.pick.clone();
+                model.clone_into(&mut pick.model);
+                // A parent's speed does not establish the speed of a native child or internal call.
+                pick.speed = None;
+                let micros = c.inner.cost_at(&pick, pick.speed.as_deref(), usage);
+                c.inner.count(
+                    &pick,
+                    pick.speed.as_deref(),
+                    *usage,
+                    micros,
+                    crate::tally::About {
+                        conversation: Some(&c.id),
+                        purpose: crate::tally::Purpose::Turn,
+                    },
+                );
+                c.inner.save_usage();
+                c.inner.emit_connectors();
+            }
             c.inner.cli_agent_told(&c.id, told);
         }
     }

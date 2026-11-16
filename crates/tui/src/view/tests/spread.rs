@@ -65,6 +65,8 @@ fn turn() -> Spread {
             read: 61_000,
             wrote: 5_060,
             last: 70_000,
+            traffic: None,
+            reported_only: false,
         }),
         rate: Rate {
             centi: 300,

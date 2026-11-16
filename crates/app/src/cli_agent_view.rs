@@ -197,6 +197,8 @@ impl Render for CliAgentView {
         // Allocated: whose it is and that it is read only, once per drawing (its CLI's name in
         // them).
         let head = row.map_or_else(|| w::agent_read_only().to_string(), w::head);
+        // Allocated: observed traffic is drawn only in this read-only dialog, with its model.
+        let traffic = row.map(w::traffic).unwrap_or_default();
         // A subagent at work in the background: its background work, which stops it.
         let job = row
             .filter(|a| a.ended.is_none() && a.background)
@@ -230,6 +232,14 @@ impl Render for CliAgentView {
             .flex()
             .flex_col()
             .gap(space::S3)
+            .when(!traffic.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_scale(TextSize::Sm)
+                        .text_color(faint)
+                        .child(traffic),
+                )
+            })
             .when(self.unreadable, |d| {
                 d.child(
                     div()

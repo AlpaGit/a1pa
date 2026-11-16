@@ -7,7 +7,11 @@
 //! touching them (AGENTS.md §3).
 
 mod about;
+mod agent_apps;
 mod agents;
+mod browser;
+mod browser_fields;
+mod browser_import;
 mod connectors;
 mod dictation;
 mod dictation_sheet;
@@ -84,6 +88,8 @@ pub(crate) fn wrapping(text: impl gpui::IntoElement) -> gpui::Div {
 
 pub enum SettingsEvent {
     Close,
+    /// Return to the conversation and reveal the shared browser for direct sign-in.
+    Browser,
     /// A connector to remove: the window removes it and offers to undo it.
     Remove(String),
     /// The last import undone: the window puts what it made in the trash, and offers to undo it.
@@ -153,6 +159,7 @@ pub struct Settings {
     presets: presets::PresetRows,
     /// The ready-made agents' card: the one opened, its note (`ready`).
     ready: ready::ReadyRows,
+    subagents: Entity<crate::subagent_limits::Editor>,
     /// The scheduled tasks' rows (`schedules`).
     tasks: schedules::TaskRows,
     /// Dictation's section: its words' field, its models shown (`dictation`).
@@ -161,6 +168,8 @@ pub struct Settings {
     own: Entity<TextArea>,
     /// The two colors of a theme of one's own (`own_theme`).
     own_theme: own_theme::ThemeFields,
+    browser_fields: browser_fields::Fields,
+    browser_import: browser_import::State,
     /// A server of the user's own being chosen, added or edited (`servers`).
     server_fields: servers::ServerFields,
     server_panel: servers::ServerPanel,
@@ -235,6 +244,8 @@ impl Settings {
         let (own, mut subs) = signature::own_field(&model, window, cx);
         let (own_theme, theme_subs) = own_theme::ThemeFields::new(&model, window, cx);
         subs.extend(theme_subs);
+        let (browser_fields, browser_subs) = browser_fields::Fields::new(&model, window, cx);
+        subs.extend(browser_subs);
         let (server_fields, server_subs) = servers::ServerFields::new(window, cx);
         subs.extend(server_subs);
         let (agents, agents_subs) = agents::AgentPanel::new(window, cx);
@@ -303,6 +314,9 @@ impl Settings {
         ));
         let index = index::Index::new(cx);
         let outside = outside::commands(&model.read(cx).engine.paths().data);
+        // Shared: the embedded editor follows the same model as the settings page.
+        let subagents =
+            cx.new(|cx| crate::subagent_limits::Editor::new(model.clone(), None, window, cx));
         let mut this = Settings {
             model,
             adding: None,
@@ -323,10 +337,13 @@ impl Settings {
             rules_save: None,
             presets: Default::default(),
             ready: Default::default(),
+            subagents,
             tasks: Default::default(),
             dictation,
             own,
             own_theme,
+            browser_fields,
+            browser_import: browser_import::State::new(),
             server_fields,
             server_panel: servers::ServerPanel::Closed,
             agents,

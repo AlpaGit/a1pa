@@ -5,6 +5,7 @@
 
 mod claude;
 mod codex;
+mod monitor;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +58,10 @@ pub const TESTS: &[Test] = &[
     (
         "claude: work that ends by itself after its turn is reported once",
         || Box::pin(claude::background_ends()),
+    ),
+    (
+        "claude: live monitor observations are delivered once and final usage is drained",
+        || Box::pin(monitor::observations()),
     ),
     (
         "claude: work ended first is reported at once, a turn of its own interrupted",
@@ -313,6 +318,7 @@ impl Coding {
                 S::Resumed { call, .. } => format!("resumed {call}"),
                 S::Entry { call, text, .. } => format!("entry {call}: {text}"),
                 S::Ended { call, ok } => format!("ended {call} {ok}"),
+                S::Usage { call, .. } => format!("usage {call}"),
             })
             .collect()
     }

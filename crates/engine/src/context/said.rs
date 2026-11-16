@@ -73,6 +73,27 @@ words! {
     weighed_was { fr: "Estimé avant l'envoi : {n}.", en: "Weighed before sending: {n}." }
     /// The call's own tool steps, on top of the first request.
     steps { fr: "Étapes de l'appel : {n} de plus.", en: "The call's steps: {n} more." }
+    last_context {
+        fr: "Contexte de la dernière requête : {n}.",
+        en: "Last request's context: {n}.",
+    }
+    first_context {
+        fr: "Contexte de la première requête : {n}.",
+        en: "First request's context: {n}.",
+    }
+    main_traffic { fr: "Fil principal : {traffic}", en: "Main thread: {traffic}" }
+    reported_only {
+        fr: "Les appels internes du CLI peuvent être partiellement mesurés après une reprise ou une interruption.",
+        en: "Internal CLI calls may be partially measured after resuming or interruption.",
+    }
+    incomplete_output {
+        fr: "Requêtes dont la sortie est partiellement mesurée : {n}.",
+        en: "Requests with partially measured output: {n}.",
+    }
+    traffic {
+        fr: "{requests} requêtes observées : {input} tokens entrants neufs, {read} lus depuis le cache ({percent} % des entrées), {write} écrits, {output} sortants. Pic de contexte : {peak}.",
+        en: "{requests} observed requests: {input} fresh input tokens, {read} cache reads ({percent}% of input), {write} cache writes, {output} output. Peak context: {peak}.",
+    }
     /// Before a count: the weights are estimates.
     estimated { fr: "Estimé avant l'envoi.", en: "Weighed before sending." }
     /// The rate the bytes were made tokens at: the start, or learned on the model's counts.
@@ -202,7 +223,7 @@ pub fn level_name(l: u8) -> String {
 
 /// The context in tokens: counted when the provider counted it, else weighed.
 pub fn used(s: &Spread) -> u64 {
-    s.counted.map_or(s.weighed(), |c| c.first)
+    s.counted.as_ref().map_or(s.weighed(), |c| c.first)
 }
 
 /// The one line said over the gauge.
@@ -258,7 +279,7 @@ fn rate_figure(r: Rate) -> String {
 /// then the rate the bytes were made tokens at.
 pub fn under(s: &Spread) -> String {
     // Allocated: the line, made where it is drawn.
-    let mut line = match s.counted {
+    let mut line = match s.counted.as_ref() {
         None => estimated().to_string(),
         Some(c) => {
             // Nothing written to the cache said as nothing: a provider that never writes it
@@ -276,6 +297,16 @@ pub fn under(s: &Spread) -> String {
                 line.push(' ');
                 line.push_str(&steps().replace("{n}", &tokens(c.last - c.first)));
             }
+            line.push(' ');
+            line.push_str(&last_context().replace("{n}", &tokens(c.last)));
+            if let Some(t) = c.traffic.as_deref() {
+                line.push(' ');
+                line.push_str(&main_traffic().replace("{traffic}", &traffic_line(*t)));
+            }
+            if c.reported_only {
+                line.push(' ');
+                line.push_str(reported_only());
+            }
             if s.tokens_of(Part::Agent) == 0 {
                 line.push(' ');
                 line.push_str(&weighed_was().replace("{n}", &tokens(s.weighed())));
@@ -290,5 +321,29 @@ pub fn under(s: &Spread) -> String {
     };
     line.push(' ');
     line.push_str(&rate.replace("{n}", &rate_figure(s.rate)));
+    line
+}
+
+/// Observed volume, distinct from context size and subscription quota. Shared by all views.
+pub fn traffic_line(t: alpaa_core::Traffic) -> String {
+    let u = t.usage;
+    let percent = u
+        .cache_read
+        .saturating_mul(100)
+        .checked_div(u.prefix())
+        .unwrap_or(0);
+    // Allocated: one diagnostic paragraph, only while the inspector is open.
+    let mut line = traffic()
+        .replace("{requests}", &t.requests.to_string())
+        .replace("{input}", &tokens(u.input))
+        .replace("{read}", &tokens(u.cache_read))
+        .replace("{percent}", &percent.to_string())
+        .replace("{write}", &tokens(u.cache_write))
+        .replace("{output}", &tokens(u.output))
+        .replace("{peak}", &tokens(t.peak));
+    if t.incomplete > 0 {
+        line.push(' ');
+        line.push_str(&incomplete_output().replace("{n}", &t.incomplete.to_string()));
+    }
     line
 }

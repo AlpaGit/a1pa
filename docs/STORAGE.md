@@ -261,6 +261,30 @@ Dépendances candidates, soumises aux règles d'`AGENTS.md` et à vérifier au m
 
 ## 8. État de la v0 (provisoire, non gelée)
 
+**Banc d'applications** (2026-11-16) : aucune capture ni liste de fenêtres n'est écrite sur
+disque. Le panneau et les outils gardent seulement leurs images courantes en mémoire, partagées
+dans le processus, encodées en base64 pour une interface distante. Le défaut n'écrit rien dans
+la config ; choisir le bureau habituel ajoute la ligne `agent_apps_on_desktop = true` (29 octets
+avec son saut de ligne). Les journaux, arbres, vues et magasins de fichiers ne changent pas.
+Un seul bureau privé Windows est retenu pour l'application, indépendamment du nombre de
+conversations. UOI_HEAPSIZE rapporte 20 480 Kio sur ce poste (taille du tas de bureau annoncée
+par Windows, pas une mesure d'octets effectivement engagés). Les handles des processus d'une
+énumération sont relâchés à sa fin ; aucune ressource de bureau n'est ajoutée par conversation.
+
+**Limites des sous-agents** (2026-11-16, `MEMORY.md` §7.2) : un choix de conversation dans `meta.json`
+(`subagents`, absent quand elle hérite), deux nombres positifs facultatifs et `a1pa_only` (absent quand faux).
+Un choix complet (`total = 3`, `each = 1`, `a1pa_only = true`) ajoute 50 octets à la méta ; un arrêt durable par
+son parent, `ended = true`, 13 octets, rien tant qu'il n'est pas arrêté. Ces champs suivent la fusion des métas
+partagées ; les mots non envoyés restent dans le brouillon existant. La config garde le choix global sans rien
+écrire au défaut. Un reçu transitoire `sending` rendu au brouillon pendant sa journalisation prend la forme
+`[at, texte, fichiers, appel, true]`, au lieu des formes courtes inchangées au cas normal. Le marqueur garantit
+qu'un redémarrage ou un nouvel envoi ne rejoue pas ces mots ; il disparaît avec le reçu. Le bit RAM qui dit
+qu'une lane l'a déjà remis au tour n'est jamais écrit. Le surcoût du reçu marqué est de 5 octets avec un appel,
+10 sans appel avec fichiers, 13 sans appel ni fichiers. La config préserve les options et formes d'une version
+ultérieure. Aucun changement des journaux ou
+des vues. `disk-report` au même corpus synthétique (CRC-32C `94138832`) : 34 621 882 octets avant et après,
+soit 1 154,1 octets par message (messages 21 936 391, arbre 12 235 464, index 449 995, vues 32).
+
 Implémentée dans `crates/memory/src/store`. Revue le 2026-11-08 après une revue adversariale ; aucune donnée
 d'utilisateur n'existait encore, le format a donc changé sans migration.
 
@@ -316,6 +340,19 @@ et la prochaine ouverture par le moteur répare comme d'habitude. `ls` lit de m�
   même). Mesuré sur le rejeu du §12.2 de `MEMORY.md`, où le faux fournisseur dit un usage nul : 386 des 387
   écritures de `usage.json` ne partent plus. En usage réel, l'usage change à chaque appel : ce qui ne part plus, ce
   sont les métas et les réglages réécrits sans changement.
+- Ce qu'un autre processus a écrit n'est jamais perdu, ni le fichier de l'utilisateur remplacé par des défauts. Le
+  moteur connaît les réglages et l'usage par les octets mêmes qu'il a lus au démarrage, une méta par ce qu'il en a
+  lu, et chaque fichier partagé par ce qu'il y a écrit depuis : une écriture fusionne avec tout ce qui a changé
+  après. Une lecture qui échoue autrement que par l'absence du fichier est refaite (trois lectures au plus, 20 ms
+  entre deux), au démarrage comme avant une écriture. Au démarrage, le moteur part alors des défauts sans rien
+  connaître du fichier : pour les réglages et l'usage, une écriture fusionnée de sa RAM part tout de suite, attend
+  que le fichier se lise, et ce qu'il tient revient en RAM ; une méta est listée neuve, jamais écrite tant qu'elle
+  ne s'est pas lue (elle est relue à l'ouverture de sa conversation), puis fusionnée depuis cette méta neuve. Un fichier partagé qui ne se lit pas n'est jamais
+  réécrit : l'écriture échoue, journalisée une fois, et repart deux secondes après, jusqu'à ce qu'il se lise. Un
+  fichier qui se lit mais pas comme le sien (une erreur de syntaxe, une version plus récente) est copié de côté
+  (`<nom>.bad`) avant d'être réécrit s'il avait été lu ; jamais lu, il n'est pas réécrit. Ce qui vient d'un autre
+  processus est pris en RAM, puis réécrit de là, et chaque écriture est mise en file sous le verrou de sa RAM : une
+  modification mise en file avant son arrivée ne l'écrit jamais par-dessus.
 
 **Ouverture et descripteurs** : seul le segment actif est relu en entier ; des autres, on ne lit que l'en-tête
 (et la table pour un scellé). Les lectures ouvrent les segments à la demande, `FDS` = 8 au plus par journal (LRU),
@@ -500,21 +537,98 @@ relevé (`alpaa_git::Record`, des champs finis par un octet nul : la marque de l
 chaque chemin qui diffère de HEAD, l'empreinte de chaque fichier en conflit et de chaque fichier qu'a1pa y écrit ;
 environ 400 octets pour un conflit sur un fichier et deux fichiers apportés, de 50 à 150 de plus par chemin), écrit
 d'un coup (`write_atomic`) ; il part à la fin, et celui qu'une fermeture d'a1pa a laissé fait reprendre la
-synchronisation au regard suivant. Une intégration laissée en cours pour ne rien perdre garde le sien jusqu'au regard
+synchronisation au regard suivant. Une demande d'intégration de copie ajoute dans la première ligne
+`\tcopy=` puis un objet JSON compact : sa méta de copie, son HEAD demandé et, s'il est connu, l'id de la
+conversation qui l'a demandée. La référence prévue et la demande sont publiées ensemble avant toute fusion ;
+une panne de cette écriture empêche la mutation. La demande reste jusqu'à la fin de cette première fusion,
+et pendant un retard de son résolveur, afin de reprendre la même révision après une coupure ; elle ne garde
+aucune nouvelle image ni copie de fichier. Exemple ASCII mesuré : pour `refs/a1pa/before-1910000000000`,
+les chemins `D:\main` et `D:\copy`, la branche `a1pa/task`, la base `main`, `at` vide, `pr` nul,
+un HEAD de 40 caractères et l'id `chat`, la première ligne passe de 30 à 197 octets, soit 167 de plus.
+Avec `\tparked`, les deux tailles passent à 37 et 204 octets ; le relevé binaire et sa séparation ne
+changent pas. Le coût réel suit la longueur des chemins et de la méta, en UTF-8. La lecture qui conserve
+cette demande ne décode que la première ligne, sans réallouer le relevé de conflits. Tout part avec la
+note, rien au repos. La commande de fusion épinglée porte aussi son propre `GIT_REFLOG_ACTION` :
+`a1pa-copy <référence gardée> <HEAD demandé>`. Avec la référence de 30 octets ci-dessus et un HEAD
+SHA-1 de 40 caractères, ce marqueur fait 81 octets contre 46 pour `merge <HEAD>` : 35 octets de plus
+par entrée de reflog, généralement 70 au total (HEAD et branche). Git garde ces entrées selon ses règles
+habituelles d'expiration. Ce coût prouve la fusion achevée après une coupure, sans nouveau fichier ;
+une dernière entrée changée ou absente ne permet pas de reconstruire son Annuler initial.
+Le `disk-report` mémoire reste à 34 621 882 octets : cette note transitoire Git en
+est distincte et son coût est compté ici. Une intégration laissée en cours pour ne rien perdre garde le sien jusqu'au regard
 qui la voit finie ou abandonnée, même après un redémarrage, et celui d'un abandon dont ce qu'il gardait n'a pas pu
 être réécrit, jusqu'à ce qu'il le soit. Rien au repos. Dans le dossier git du dépôt, le temps d'un appel : le journal
 trace2 de git (`a1pa-trace2-<processus>-<n>-<moment>`, retiré après sa lecture ; un laissé par une coupure part une
 heure plus tard), l'entrée, la sortie et les mots d'un git qui doit finir quoi qu'il arrive à a1pa (une intégration,
 sa suite, un abandon : `a1pa-run-<processus>-<n>-<moment>.in`, `.out`, `.err`, retirés à sa fin ; laissés par une
-coupure, partis une heure plus tard), ce qu'un abandon garde (`a1pa-sync-held` : une copie de chaque fichier gardé et
-sa liste, `manifest`, forme 2 : par chemin son genre, le chemin, l'entrée d'index à remettre et l'empreinte de ce
-qu'a1pa y a laissé à chaque étape, environ 80 octets par chemin plus le chemin, réécrite après chaque étape ; retiré
-une fois tout réécrit, laissé par un échec ou une fermeture jusqu'au prochain regard), et la marque d'un rebase de la synchronisation (`rebase-merge/a1pa-sync`, une
-trentaine d'octets, que git retire avec le rebase). La référence gardée vit dans le dépôt de
+coupure, partis une heure plus tard), ce qu'un abandon garde (`a1pa-sync-held` : chaque fichier gardé, déplacé là tel
+quel, sa place vide le temps de l'abandon, et copié seulement quand il ne se déplace pas, le dossier git sur un autre
+disque ou un programme qui le tient : aucun octet de plus sur le disque, là où une copie doublait le fichier ; et sa
+liste, `manifest`, forme 3 : par chemin son genre, le chemin, l'entrée d'index à remettre et l'empreinte de ce qu'a1pa
+y a laissé à chaque étape, sa place vide d'abord pour un fichier déplacé (2 octets), environ 80 octets par chemin plus
+le chemin, écrite d'un coup avant que l'arbre soit touché, réécrite seulement si un fichier a dû être copié ; une liste
+d'avant le déplacement se lit de même ; retiré une fois tout réécrit, laissé par un échec ou une fermeture jusqu'au
+prochain regard). Une copie de repli attend sous `<n>.new` jusqu'à sa publication sous `<n>` : la reprise ignore
+un fichier provisoire coupé. Les formes 2 se lisent encore avec leur ancien contrat de remise de l'index.
+Avant de rendre un fichier, `<n>.back`, vide, distingue le fichier déjà rendu dont
+l'index attend encore d'un fichier jamais gardé ; ces reçus partent avec la garde, rien au repos. Un retour sur
+un autre volume copie d'abord dans le dossier de destination puis publie d'un seul déplacement ; `<n>.copy`
+nomme ce provisoire pour le retirer à la reprise (le nom ASCII, environ 32 octets). Le pic ajoute la taille du
+fichier le temps de la copie, pour ne jamais laisser un fichier utilisateur tronqué. `<n>.beside` garde le chemin
+relatif de la version rendue à côté avant de la publier : une reprise ne la copie pas une deuxième fois.
+Les noms des reçus se publient d'un coup, comme le manifeste. Une coupure entre la création
+du provisoire et l'écriture du reçu peut laisser un fichier vide, jamais des données utilisateur partielles.
+S'y ajoutent la marque d'un rebase de la synchronisation (`rebase-merge/a1pa-sync`, une trentaine d'octets, que
+git retire avec le rebase) et celle d'un abandon de rebase commencé (`rebase-merge/a1pa-giving-up`, vide, partie avec
+le rebase). La référence gardée vit dans le dépôt de
 l'utilisateur (`refs/a1pa/before-<moment>`, les 20 dernières), hors du dossier de données ; le réglage coupé s'écrit
 `"sync_off":true` dans `projects.json` (17 octets pour ce projet, rien au défaut). Une version gardée qu'un abandon
 n'a pas pu remettre parce que quelqu'un a écrit à sa place depuis va à côté du fichier, dans la copie de travail de
 l'utilisateur (`<nom>.kept.<ext>`, la taille du fichier), et la ligne le dit. Le `disk-report` ne change pas.
+
+**Python privé** (`crates/engine/src/python/install.rs`) : rien si Python 3.10 ou plus est trouvé sur la machine.
+Sinon, CPython portable 3.13.18+20261110, sans uv ni nouvelle dépendance Rust, dans le dossier de données local
+de la machine (`own_git::place(data)/python/3.13.18+20261110`, le dossier de données fourni pour une démo).
+L'archive officielle garde ses licences. Mesure Windows x64 : 22 367 730 octets téléchargés, 63 762 380 octets et
+3 386 fichiers extraits ; après le premier chargement de la bibliothèque standard, 64 380 171 octets et
+3 420 fichiers (les bytecodes créés par Python). Le pic des fichiers pendant l'installation est 86 747 901 octets,
+archive comprise, puis l'archive part. Les tailles et SHA-256 des six paquets x64/arm64 Windows, macOS et Linux
+glibc sont épinglés dans `python/install/packages.rs`.
+Le banc local de l'extracteur de production donne 64 381 446 octets après le probe, en 2,401 s pour
+extraction et probe ; la taille du bytecode dépend notamment du chemin où Python a été installé.
+Une tentative a son propre `python/get-<processus>-<numéro>`, avec un fichier `owner` vide verrouillé : une
+extraction qui finit après un Stop garde ce verrou et nettoie son dossier ; la tentative suivante retire les
+stages abandonnés sans toucher à ceux encore verrouillés. Le chemin privé validé est gardé en RAM pour que
+les autres conversations ne remplacent jamais l'interpréteur d'un noyau vivant. Aucun état du noyau n'est
+sérialisé par cet installateur. Le `disk-report` de la mémoire ne change pas.
+
+**Navigateur privé de secours** (`browser/download.rs`) : seulement si la machine n'a aucun Chromium.
+Chrome headless shell 157.0.8103.78 est téléchargé chez Google, sans installateur système, dans
+`browser/runtime/157.0.8103.78`. Les six archives ont leur taille et SHA-256 épinglés, leurs licences
+restent sur disque. Mesure Windows x64 de l'extracteur de production : 126 047 001 octets téléchargés,
+295 720 942 octets extraits ; pic logique 421 767 943 octets avec l'archive, retirée après publication.
+Extraction et lecture de version : 2,697 s ; avec ouverture, lecture et capture d'une page CDP puis arrêt
+du processus : 3,834 s. Les tentatives ont la même garde `owner` que Python : une extraction annulée
+nettoie après sa fin, les stages abandonnés partent au prochain usage. Aucun cache d'images ou état de
+conversation n'est écrit par l'installateur. Le `disk-report` de la mémoire ne change pas.
+
+**Import de cookies du navigateur** (`browser/profiles`) : aucune liste de profils, base copiée,
+clé ou base déchiffrée n'est conservée par l'import. Une transaction SQLite en lecture seule
+voit aussi le WAL du profil source, puis les valeurs déchiffrées vivent seulement en RAM jusqu'à
+leur passage à CDP. Chromium les écrit dans son magasin normal de `browser/profile`, sans magasin
+parallèle. Les bilans sont des compteurs en RAM, sans noms de sites ou valeurs dans le protocole
+des interfaces. Les tests synthétiques vérifient le fichier source à l'octet près et l'absence de
+fichier de copie. Les journaux, arbres, index et vues de la mémoire ne changent pas.
+
+**Médias du navigateur partagé** : les JPEG d'affichage restent en RAM, un seul par onglet, sans
+cache historique. Les annotations et MP4 utilisent `files/` et `Meta::files`, avec le même adressage
+par contenu que les autres pièces jointes. Le MP4 est lu en blocs de 64 Kio dans un fichier provisoire,
+synchronisé puis adopté par renommage : aucune seconde copie complète. Mesure locale réelle sous
+Windows, sans compte : capture visible de 750 x 485 pixels depuis le téléphone, PNG de 8 218 octets,
+remarque et source de 122 octets, MP4 de 6 699 octets, soit 15 039 octets de fichiers ; le parcours natif
+avec panneau affiché produit un MP4 de 7 514 octets. Une annotation identique ne crée pas d'autres
+fichiers (test de déduplication). Ces médias sont volontaires et suivent la durée de vie habituelle
+des pièces jointes ; ils ne modifient pas le format ni le `disk-report` du corpus mémoire.
 
 **Volets côte à côte** (`crates/engine/src/panes`, `INTERFACE.md` §4) : `panes.json` dans le dossier de données,
 absent tant qu'un seul volet est ouvert : `[["id","id"],actif,x,y,haut]`, les conversations dans l'ordre de
@@ -549,11 +663,21 @@ fil est en mémoire seulement ; une fois fini, il est écrit en entier dans `age
 conversation (écrit à côté puis renommé ; l'appel n'a que des lettres, des chiffres, `_` et `-`), et réécrit en
 entier seulement si l'agent lui redonne du travail (`SendMessage`), une écriture à la fois : une seule
 frame zstd de niveau 19 avec sa somme de contrôle (écrite une fois par fin : le niveau lent que le
-scellement en tâche de fond ne peut pas se permettre) qui tient `A1AG`, la version (2), quand il a commencé et fini (varints, ms), comment il a fini
+scellement en tâche de fond ne peut pas se permettre) qui tient `A1AG`, la version (3), quand il a commencé et fini (varints, ms), comment il a fini
 (un octet), ce qu'on lui a demandé en quelques mots, sa sorte et le nom de son CLI (longueur et UTF-8 ; la version 1,
 sans le nom, se lit encore : son sous-agent est de Claude Code), puis chaque entrée comme un
 enregistrement de message (`MsgRecord` : son indice, sa sorte, sa date, son texte), une longueur devant chacune ; ses
 pensées n'y sont jamais. Un fil de plus de 256 Mio garde ses premières entrées (la lecture refuse ce qui prétend plus).
+La version 3 ajoute avant les entrées un nombre de modèles en varint, puis pour chacun son nom
+(longueur et UTF-8) et neuf varints : nombre de requêtes, premiers et derniers contextes, pic,
+sorties incomplètes, entrées neuves, cache lu, cache écrit, sorties observées. Les versions 1 et 2 donnent
+une liste vide, sans zéro présenté comme une mesure. Aucun fichier nouveau, aucune pensée ni copie de
+texte supplémentaire. Une correction tardive réécrit la même frame, par l'écrivain qui sert déjà la fin
+et la reprise. Mesure `disk-report` du 2026-11-16 (CRC-32C `94138832`) : messages, arbre, index et vues
+inchangés, 34 621 882 octets (1 154,1 par message). Les 200 fils sans compteur passent de 3 006 847 à
+3 007 103 octets, 256 de plus (1,28 par fil comprimé). Un modèle et ses compteurs ajoutent 8 910 octets
+aux 200 fils, 44,5 par fil (3 016 013 en tout), pour retrouver le diagnostic après réouverture.
+Rien sans sous-agent. Pas de nouvelle dépendance.
 La liste des sous-agents d'une conversation ne décode que le début de chaque frame, jusqu'à la fin de la tête
 (16 Kio au plus, sinon le fichier entier), sans vérifier la somme de contrôle, que la lecture du fil vérifie.
 Rien pour une conversation sans sous-agent. Mesuré par le `disk-report` (200 fils de 20

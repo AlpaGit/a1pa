@@ -132,6 +132,7 @@ impl Workspace {
     }
 
     fn show_conversation(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_create(window, cx);
         // Leaving the conversation leaves its title's field: the name typed is kept.
         self.keep_rename(cx);
         // The side question was beside the conversation left: it closes (kept in the engine).
@@ -154,6 +155,7 @@ impl Workspace {
     }
 
     pub(super) fn new_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_create(window, cx);
         self.keep_rename(cx);
         self.close_side(cx);
         self.close_fresh(cx);

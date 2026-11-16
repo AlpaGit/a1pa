@@ -27,9 +27,9 @@ pub const ID_LEN: usize = 22;
 
 /// The policy every file of the app is served with (by the relay's host and by the PC on its
 /// local network; the phone's service worker keeps it with each file it checked): scripts, styles and
-/// images from the app's own origin only, no inline script or style, nothing framed, the
+/// images from the app's own origin or locally decoded blobs, no inline script or style, nothing framed, the
 /// sockets the link needs (`ws:` to the PC on the local network, `wss:` to a relay).
-pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
+pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; \
 connect-src 'self' ws: wss:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; \
 form-action 'none'; frame-ancestors 'none'";
 

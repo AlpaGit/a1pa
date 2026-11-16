@@ -94,6 +94,62 @@ fn a_shared_write_that_changes_nothing_leaves_the_file_alone() {
     assert_eq!(std::fs::read(&path).unwrap(), b"a\nb\nc\nd");
 }
 
+/// A shared file that can't be read is never written over: what it holds may be another
+/// process's, or the user's. The write fails, to be tried again; a file that could be moved in
+/// place all along.
+#[test]
+fn a_shared_file_that_cant_be_read_is_never_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, b"the user's").unwrap();
+    // A root on Unix reads it all the same: nothing to try there.
+    let Some(guard) = unreadable(&path) else {
+        return;
+    };
+    let saver = Saver::inline();
+    let merge: Arc<dyn Merge> = Arc::new(Lines::default());
+    saver.put_shared(path.clone(), Vec::new(), b"ours".to_vec(), merge);
+    drop(guard);
+    assert_eq!(std::fs::read(&path).unwrap(), b"the user's");
+    // The refusal is the saver's: a move in place that reads nothing goes all the same.
+    let guard = unreadable(&path);
+    write_atomic(&path, b"moved").unwrap();
+    drop(guard);
+    assert_eq!(std::fs::read(&path).unwrap(), b"moved");
+}
+
+/// `path` refused to readers while it lives (yet moved over as ever); None where that can't be
+/// had.
+#[cfg(windows)]
+fn unreadable(path: &Path) -> Option<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Shared for deletion only: a reader is refused, a move in place is not.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0x4)
+        .open(path)
+        .ok()
+}
+
+#[cfg(unix)]
+struct Readable(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for Readable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644));
+    }
+}
+
+#[cfg(unix)]
+fn unreadable(path: &Path) -> Option<Readable> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let guard = Readable(path.to_path_buf());
+    std::fs::read(path).is_err().then_some(guard)
+}
+
 #[test]
 fn an_unreadable_file_is_kept_aside_under_a_free_name() {
     let dir = tempfile::tempdir().unwrap();

@@ -274,7 +274,7 @@ web_texts! {
     kind_anthropic_account { fr: "Compte Anthropic", en: "Anthropic account" }
     kind_anthropic_api { fr: "API Anthropic", en: "Anthropic API" }
     demo { fr: "Démo", en: "Demo" }
-    action_mode { fr: "Mode de l'agent", en: "Agent mode" }
+    action_mode { fr: "Permissions", en: "Permissions" }
     mode_plan { fr: "Plan", en: "Plan" }
     mode_supervised { fr: "Supervisé", en: "Supervised" }
     mode_edits { fr: "Modifications acceptées", en: "Edits accepted" }

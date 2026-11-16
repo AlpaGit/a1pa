@@ -64,7 +64,9 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   quitter : le moteur reste l'hôte, et un signe dit ce qui le garde, avec Ouvrir et Quitter (Windows : une icône de la
   zone de notification ; Linux : un StatusNotifierItem ; macOS : le Dock). Ce qui n'attend que l'utilisateur (une
   demande d'accord, une question, une clé à réparer) ne le garde pas. Dès que plus rien ne le garde, le processus se
-  termine seul ; sans signe possible, fermer quitte comme avant. Ctrl+Q, la palette et Quitter quittent pour de bon ;
+  termine seul ; sans signe possible, fermer quitte comme avant. Ctrl+Q, la palette et Quitter quittent pour de bon,
+  sauf tant qu'une fenêtre du banc reste ouverte : a1pa garde alors son hôte, son icône et sa réouverture jusqu'à
+  la dernière fermeture du banc, puis termine le départ demandé. Réouvrir a1pa annule ce départ en attente ;
   fermer arrête la dictée, et aucun code d'appairage ne vit fenêtre cachée. La bulle sans son de la première fermeture
   d'un lancement reste, même notifications coupées : elle dit qu'a1pa tourne encore et où le retrouver, rien des
   conversations (choix de l'utilisateur). Sous macOS aussi, a1pa quitte quand sa dernière fenêtre se ferme et que rien
@@ -112,6 +114,13 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   chaque fichier modifié (`alpaa_engine::changes`, lu dans les appels qui écrivent, sans lire un fichier ni lancer git
   ; 200 lignes par fichier et 400 par tour au plus). Un refus, un échec ou une interruption se disent ; un chemin se
   coupe par son début.
+  Dans la fenêtre, les appels ordinaires et leurs détails sont ouverts par défaut : l'entrée et la sortie
+  réellement journalisées, pages jointes, se lisent, se sélectionnent et se copient. Le bouton texte de chaque
+  appel les masque ou les affiche ; la ligne de résumé replie le groupe entier. Les consultations de mémoire
+  restent repliées par défaut, même au milieu d'autres outils. Les détails se lisent par références au journal,
+  puis leur rendu est gardé tant que leurs pages sont chargées ; aucun contenu n'est ajouté au journal ou aux
+  résumés pour l'interface. Ce qu'un fournisseur n'a pas transmis ou qu'une sortie journalisée a coupé ne se
+  reconstruit pas.
 - **Fichiers joints** (`CONNECTORS.md` §6.11, `STORAGE.md` §3.6) : coller n'enregistre rien d'abord ; une copie qui
   contient des mots est collée en mots ; un envoi attend le fichier qui s'ajoute ; les fichiers d'un message envoyé se
   montrent en puces comme ceux du brouillon, jamais en barrières de code (`alpaa_engine::sent_files`) ; un Stop les
@@ -208,6 +217,11 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
 
 ## 4. Liste, palette, volets et pages
 
+- **Création globale** : le « + » de la liste et celui de la barre de titre ouvrent un dialogue avec
+  Nouveau projet et Nouvelle conversation. Un projet demande d'abord un dossier et crée ensuite une conversation
+  dans ce dossier. Annuler le sélecteur ne crée rien et revient au choix. Une conversation garde la création
+  habituelle, avec les dossiers courants ; Ctrl+N reste son accès direct. Le choix se ferme par Échap ou un clic
+  extérieur et rend le focus sans perdre les brouillons. La palette ouvre aussi ce dialogue.
 - **Liste** : ses sections viennent du moteur (`alpaa_engine::sections`, ses mots dans `sections::said`), les mêmes
   dans les trois interfaces. Par projet : les 7 conversations les plus récentes d'un projet, puis seulement ce qui
   travaille, attend, n'est pas vu et la conversation montrée, « Voir plus » pour le reste ; par état : À toi, Échecs,
@@ -231,6 +245,28 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   Codex »), leur état d'abord et « en arrière-plan » ; un clic ouvre le fil en lecture seule, sans champ, en direct puis relu du
   fichier (un dialogue dans la fenêtre et le terminal, une feuille sur le téléphone). Un sous-agent en arrière-plan se
   montre là, jamais parmi les travaux en arrière-plan au-dessus du composer.
+- **Limites des sous-agents** : dans Agents des Réglages, deux champs libres, « Au total » pour la famille et
+  « Par agent » pour les enfants directs ; vides, Sans limite. « Déléguer par a1pa seulement » force les
+  conversations avec leur mémoire même sans limite ; toute limite active coupe déjà les sous-agents propres au
+  CLI pour garantir la famille. Le menu Agent, aussi sur une API, et la palette ouvrent les mêmes champs pour
+  la conversation ; « Suivre le parent et les réglages » retire son choix. Elle peut resserrer une limite de ses
+  parents, jamais l'élargir. Les valeurs saisies restent les siennes et les comptes indiquent la borne réellement
+  applicable. Une borne active met les comptes dans la piste, jamais un compteur sans limite. Les départs suivants
+  suivent les nouveaux réglages ; un appel du CLI déjà ouvert finit avec ses outils. Terminal : dialogue des
+  réglages et du mode, Entrée édite un nombre, un champ vide retire sa borne, L ouvre les limites depuis la piste.
+  Téléphone : même feuille du menu Agent et de la piste ; le choix global est dans Usage, auprès des agents.
+- **Agent et permissions** : deux menus distincts dans le composer. Permissions garde uniquement Plan,
+  Supervisé, Accepter les modifications, Auto, Accès complet et le retour au réglage global, selon les modes
+  réellement disponibles. Agent contient les continuations Python seul et outils habituels, les limites des
+  sous-agents et la revue adversariale quand elle s'applique. En Python seul, les permissions indiquent l'accès
+  complet effectif ; changer les outils se fait depuis Agent. Chaque menu est accessible au clavier et dans la
+  palette. Choix explicite de l'utilisateur du 16 novembre 2026.
+- **Python seul** (`PYTHON.md`) : le menu Agent et la palette des trois interfaces proposent « Continuer avec
+  Python seul », puis le retour aux outils habituels. Une conversation non vide ouvre la branche réellement
+  renvoyée par le moteur ; une conversation vide garde son identifiant. Une demande répétée attend le premier
+  résultat. Le choix explique l'accès complet, la mémoire Smart-Compact active et le noyau neuf sans rejeu.
+  Les permissions Plan et Supervisé ne sont pas proposées pour ce noyau. Un compte ChatGPT affiche aussi
+  l'exception exec et wait comme transport vers Python. Les textes français et anglais viennent de `python::said`.
 - **États** (`alpaa_engine::unseen`) : au travail, fini pas vu, échec pas vu, les mêmes dans les trois interfaces, en
   mémoire seulement (zéro octet : après un redémarrage rien n'est « pas vu », validé par l'utilisateur) ; une
   conversation n'est « vue » que fenêtre active (validé). « Marquer comme non lue » ne notifie pas.
@@ -333,6 +369,158 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   conversation dit d'elle-même ; un clic ouvre la page. Jamais un processus qu'a1pa n'a pas lancé pour une conversation.
 - **Dossiers suggérés** : lus par le moteur au plus une fois par minute, dits à toutes les interfaces ; une démo ne
   lit jamais les sessions de l'utilisateur.
+
+### Navigateur partagé
+
+Le navigateur intégré utilise un Chromium sans fenêtre, piloté par CDP dans le moteur. Les onglets
+appartiennent à une conversation et sont les mêmes pour l'utilisateur, les outils API et le serveur MCP.
+La fenêtre montre sa dernière image dans le panneau droit ; le téléphone reçoit seulement la nouvelle
+image de l'onglet choisi ; le terminal montre son adresse, son titre et son état. Une interface qui ferme
+son aperçu retire son propre abonnement, sans interrompre une autre interface qui regarde la même page.
+Les images intermédiaires ne sont jamais mises en file ni écrites sur disque.
+Le lecteur CDP remplace directement l'image courante avant le bus des événements de texte : une
+requête de titre lente ne conserve donc aucun historique de JPEG. Un abonnement visible est renouvelé
+toutes les deux secondes et expire après quinze secondes sans nouvelles. Le dernier abonnement
+retiré ou expiré arrête l'aperçu et rend la main ; quitter une fenêtre retire aussi son abonnement
+immédiatement. Les onglets d'une connexion perdue disparaissent, avec leur image devenue périmée ;
+une nouvelle ouverture relance le navigateur sans rejouer une action déjà envoyée.
+
+Ctrl+Alt+J (Cmd+Option+J sur macOS) ouvre le panneau. Ctrl+L choisit l'adresse, Ctrl+R recharge,
+Ctrl+plus, Ctrl+moins et Ctrl+0 règlent le zoom dans le panneau. « Question à côté » conserve
+Ctrl+Maj+J, déjà attribué. Les raccourcis restent modifiables dans les réglages. Le menu « Ajouter »
+et la palette donnent aussi accès au navigateur. Le panneau ferme les autres panneaux droits ; une
+nouvelle page d'agent peut afficher un aperçu flottant sans prendre le focus, suivant le réglage.
+
+« Prendre la main » attend la fin de l'action en cours, puis laisse l'agent en attente sur cet onglet.
+« Rendre la main » reprend ses actions. Les touches et le collage passent par CDP ; les raccourcis
+de l'app restent accessibles. Un panneau masqué ou une fenêtre inactive arrête son screencast. La
+dernière image décodée remplace la précédente et libère sa place dans les caches GPUI et GPU.
+
+La section Apparence des réglages contient les choix du navigateur : accès des agents, aperçu flottant,
+liens des messages dans le système ou dans a1pa, taille remplie ou fixe, zoom de 0,25 à 5, apparence des
+pages et moteur de recherche. Une adresse personnalisée contient `%s`, remplacé par la recherche
+encodée en UTF-8. Ces choix conservent les clés et formes d'une version ultérieure du fichier TOML.
+Le zoom et l'apparence courants appartiennent à chaque onglet et sont affichés à partir du même état
+du moteur dans toutes les interfaces. Les boutons de zoom relatif et de changement d'apparence
+s'exécutent sous le verrou de cet onglet, et leur état ne change qu'après la réussite de CDP.
+Les dimensions fixes ne s'affichent qu'en mode fixe ; changer de mode dans les réglages reprend
+les dimensions des champs, sans les réinitialiser pendant la saisie.
+La cadence d'enregistrement se choisit entre 30 et 60 images par seconde. Les clics et les touches
+peuvent apparaître dans la vidéo ; ces deux options sont inactives par défaut.
+
+Le profil est celui d'a1pa, séparé des profils des navigateurs installés. « Importer des cookies »,
+dans cette même carte, recherche seulement leurs métadonnées puis offre un import par profil.
+Le terminal le propose par I dans le dialogue du navigateur, les flèches choisissent le profil
+et Entrée l'importe ; le téléphone le propose dans « Plus d'actions ». Les valeurs des cookies
+restent sur le PC, sans passer dans une conversation, les journaux de diagnostic ou le protocole
+des interfaces. Le bilan compte les cookies importés, protégés, expirés, incompatibles et les
+sessions séparées laissées à la source. Une connexion directe dans le navigateur d'a1pa reste
+accessible. Fermer le navigateur source puis réessayer suffit quand il verrouille son fichier.
+Comme le choix explicite du profil le demande, ses cookies remplacent ceux qui ont le même nom,
+domaine et chemin dans a1pa ; les autres cookies d'a1pa restent en place.
+L'import garde le processus partagé pendant ses appels, même si le dernier onglet ferme. À la fin
+du dernier onglet ou d'un import resté seul, et à l'arrêt normal du moteur, Chromium ferme son
+profil proprement avant le repli forcé réservé à un processus qui ne répond plus.
+La fermeture normale masque la fenêtre et prépare ces sauvegardes hors du fil UI avant de quitter
+GPUI. Les brouillons sont transmis au moteur avant ce travail. Une terminaison système qui évite
+les actions de l'app utilise le hook final puis attend le worker au retour de la boucle sous Windows
+et Linux ; une terminaison native macOS sans ce retour n'offre pas cette même garantie.
+
+Firefox fournit les cookies de son profil ordinaire ; ses conteneurs, fenêtres privées et
+partitions ne sont pas fusionnés. Chromium fournit ses cookies non partitionnés en clair et
+ses anciens formats déchiffrables par l'utilisateur courant : DPAPI et AES-GCM v10 sous Windows,
+AES-CBC v10 sous macOS, v10 et v11 sous Linux. Sur Linux, `secret-tool` donne la clé du stockage
+Secret Service s'il est disponible ; son absence ne gêne pas les cookies sans cette clé.
+La protection App-Bound v20 des Chromium Windows modernes reste dans le navigateur source :
+aucune modification du système ni garantie de reprendre toutes ses connexions. Les profils
+compatibles sont recherchés parmi Chrome, Edge, Brave, Chromium, Vivaldi, Opera et Firefox.
+
+Un serveur de projet est proposé après une adresse locale annoncée dans la sortie d'une commande et
+un port qui répond ; les services déclarés sont aussi proposés à leur premier état sain. Le fichier
+`.a1pa/worktree.toml` accepte `previewUrl` (ou `preview_url`) à sa racine, avec `$A1PA_PORT` pour le
+port attribué au service : cet aperçu s'ouvre automatiquement. Aucune exploration aveugle des autres
+projets ou du réseau n'est faite. Les propositions restent en mémoire.
+
+« Annoter une zone » ouvre un champ de remarque et permet de tracer la zone dans la page. Sans tracé,
+la vue entière est retenue. « Joindre au message » ajoute une capture PNG de la zone et une pièce texte
+contenant l'adresse, ses coordonnées et la remarque, au brouillon durable existant de la conversation.
+L'envoi reste celui du composer. Ces pièces suivent le magasin adressé par contenu et la corbeille.
+La sélection conserve la taille de la page pendant l'édition de la remarque, et sa capture tient compte
+du défilement. Changer d'onglet ferme cette sélection pour éviter de joindre une autre page.
+
+« Enregistrer » lance l'encodeur MP4 de Chromium sur l'onglet choisi. « Terminer la vidéo », la
+fermeture de l'onglet ou l'arrêt du moteur termine le fichier puis le joint au brouillon de sa
+conversation. Le moteur lit le flux par blocs de 64 Kio, le synchronise sur disque et l'adopte dans
+le magasin partagé par renommage. Une sauvegarde échouée garde le flux ouvert pour une reprise.
+Les indicateurs de touches vivent seulement dans la page, pendant la capture, et sont retirés à sa fin.
+Chromium partage son capturer entre vidéo et screencast : pendant l'enregistrement, la vidéo reste à
+la cadence choisie, et les interfaces visibles reçoivent un JPEG de la page au plus dix fois par seconde.
+L'affichage reprend le screencast à la fin de la vidéo. Les interfaces masquées ne demandent aucune image.
+Le téléphone montre ces mêmes onglets et peut cliquer, faire défiler, saisir, prendre la main,
+enregistrer ou joindre une annotation de la page visible. Ses images JPEG utilisent des URL Blob
+locales, retirées à leur remplacement et à la fermeture ; elles ne rejoignent aucun cache hors ligne.
+
+### Banc d'applications
+
+Le banc montre les applications qu'un agent lance pour une conversation. Sous Windows, les CLI
+des agents et le noyau Python sont créés sur un bureau Win32 séparé, que leurs descendants
+héritent. Le bureau n'est jamais activé ; aucun clic, mouvement du pointeur ni raccourci global
+n'est envoyé au bureau de l'utilisateur. Les connexions de comptes restent dans leur console
+normale. Un serveur d'agent déjà lancé par l'utilisateur, joint en HTTP, garde son propre bureau.
+Un seul bureau sert a1pa, sans ressource Windows ajoutée pour chaque conversation. Les jobs des
+processus attribuent ses fenêtres à leur conversation, y compris après la fin de leur CLI. Toutes
+les interfaces et les outils partagent la même file d'interactions ; un défaut d'attribution est
+affiché plutôt que de présenter un banc vide ou les fenêtres d'un autre fil.
+
+« Apps lancées par les agents », dans Agents, choisit le banc (défaut) ou le bureau habituel,
+à partir du prochain appel. Le panneau est fermé par défaut. Sa liste nomme les fenêtres de la
+conversation ; la fenêtre et le téléphone montrent la dernière capture de celle choisie, avec
+clic et frappe ciblés. Le terminal en montre les titres et donne accès aux mêmes actions. Une
+boîte modale ou une fenêtre désactivée par sa boîte est dite en attente. La liste peut être
+relue fermée pour ce signal ; aucune image n'est demandée quand l'aperçu est masqué ou inactif.
+Les captures remplacées sont libérées, jamais archivées sur disque par le banc.
+
+Ctrl+Alt+B (Cmd+Option+B sur macOS) et la palette ouvrent le panneau ; Alt+B l'ouvre dans le
+terminal. Le menu Ajouter du téléphone donne accès au même banc. La liste légère est relue
+toutes les deux secondes, même panneau fermé, pour montrer l'attente sans prendre le focus.
+Seul l'aperçu visible et actif demande une capture, au plus quatre fois par seconde, une
+requête à la fois. Les interactions attendent leur tour. Les clics suivent les coordonnées
+de la capture entière. Un champ de texte et un champ de touche (par exemple Ctrl+A)
+permettent la saisie ciblée ; les touches de l'app restent à l'app. Le terminal liste les
+fenêtres et propose T pour taper, K pour une touche, C pour un clic aux coordonnées de l'image,
+Suppr pour fermer et R pour relire. Les images restent dans la fenêtre et sur le téléphone.
+
+Fermer la fenêtre principale ou choisir Quitter garde a1pa discrètement actif tant qu'une fenêtre
+du banc reste ouverte. Son icône et Ouvrir restent disponibles ; le moteur, l'hôte et le gardien
+des processus continuent normalement. L'inventaire du bureau privé est lu hors du fil UI chaque
+seconde ; seule une réponse vide confirmée permet la fermeture préparée. Une erreur d'inventaire
+garde a1pa actif. Sans icône acceptée ni instance joignable par un second lancement, la fenêtre
+principale revient au lieu de rester cachée ; l'échec d'ouverture se réessaie sans arrêter le banc.
+Réouvrir sa fenêtre annule le départ en attente ; fermer ensuite une fenêtre du
+banc ne coupe donc pas la conversation reprise. Aucun budget ni message d'économie n'est ajouté
+aux agents pour cette attente.
+
+Le terminal hôte garde lui aussi son processus tant qu'une fenêtre du banc reste ouverte.
+Après Quitter, il rend son écran et dit comment revenir avec `a1pa-tui` dans un autre terminal
+sur le même dossier de données. Les clients déjà reliés et le téléphone continuent de piloter
+le même banc. L'hôte sans écran de la ligne de commande reste aussi actif pendant cette attente.
+Une fenêtre native lancée sur ce dossier explique qu'une app du banc retient l'hôte du terminal ;
+elle reprend l'hébergement après la fermeture de la dernière fenêtre du banc. Le bureau privé
+et ses jobs restent attachés au processus qui les a créés : ce transfert natif est différé,
+sans déplacement du bureau ni déconnexion des clients pendant l'attente.
+
+Les compatibilités vérifiées sont les fenêtres Win32 classiques, a1pa (GPUI) et Electron,
+capturées par PrintWindow. Un rendu GPU peut donner une image blanche même si la fenêtre
+reçoit les touches : cela n'est pas une preuve de capture correcte. Le prototype Direct3D 11
+a nécessité Windows.Graphics.Capture hors écran sur le bureau normal ; aucune application
+utilisateur demandant cette voie n'est encore déclarée compatible. Il n'y a donc pas de repli
+GPU général qui déplacerait une application tierce sur le bureau de l'utilisateur. Une telle
+voie doit être vérifiée pour l'application et son lancement avant d'être proposée. macOS et
+Linux disent que le banc n'est pas encore disponible, et ouvrent les apps sur le bureau.
+
+`tools/screenshot.ps1` réutilise le bureau d'un agent s'il tourne déjà dans le banc ; lancé
+depuis le bureau habituel, il crée son propre bureau séparé avant de lancer a1pa. Aucun appel
+ne peut viser une fenêtre d'une autre conversation, même en donnant son identifiant brut.
 
 ## 5. Apparence et composants
 

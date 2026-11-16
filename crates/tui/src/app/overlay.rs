@@ -21,6 +21,8 @@ const PAUSE: Duration = Duration::from_millis(150);
 const CONVERSATIONS: usize = 6;
 
 pub enum Overlay {
+    Browser(super::browser::BrowserDialog),
+    Bench(super::bench::BenchDialog),
     /// The model's panel: its speed, its effort, its name (`panel`).
     Panel,
     Picker(Picker),
@@ -93,6 +95,7 @@ pub enum Overlay {
     Presets(super::presets::PresetsDialog),
     /// The settings: the list of the sections, or one section's lines (`settings`).
     Settings(super::settings::SettingsDialog),
+    SubagentLimits(super::subagent_limits::Dialog),
     /// The ready-made agents, each one's model, effort, mode and note changed (`ready`).
     Ready(super::ready::ReadyDialog),
     /// The agents' processes, by conversation (`machine`).
@@ -308,6 +311,11 @@ impl Default for Palette {
 
 /// The coding agent's modes, from the most supervised to the freest.
 pub struct Modes {
+    /// Agent tools and delegation have a separate menu from permissions.
+    pub agent: bool,
+    /// Present only where the existing review controls apply; whether it is enabled.
+    pub review: Option<bool>,
+    pub python_only: bool,
     /// The modes the conversation's agent works in, from the most supervised to the freest;
     /// then, once the conversation picked one, None: back to what the settings say.
     pub list: Vec<Option<Mode>>,
@@ -322,13 +330,31 @@ impl Modes {
             list.push(None);
         }
         let sel = list.iter().position(|m| *m == Some(current)).unwrap_or(0);
-        Modes { list, sel }
+        Modes {
+            agent: false,
+            review: None,
+            list,
+            sel,
+            python_only: false,
+        }
     }
 
     pub fn step(&mut self, by: isize) {
-        let n = self.list.len() as isize;
+        let n = self.rows() as isize;
         if n > 0 {
             self.sel = (self.sel as isize + by).clamp(0, n - 1) as usize;
+        }
+    }
+
+    pub fn rows(&self) -> usize {
+        if self.agent {
+            if self.python_only {
+                1
+            } else {
+                2 + usize::from(self.review.is_some())
+            }
+        } else {
+            self.list.len()
         }
     }
 }

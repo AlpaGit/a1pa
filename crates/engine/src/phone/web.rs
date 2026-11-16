@@ -61,6 +61,12 @@ const FILES: &[(&str, &[u8])] = &[
     ("panel.js", include_bytes!("../../web/panel.js")),
     ("context.js", include_bytes!("../../web/context.js")),
     ("add.js", include_bytes!("../../web/add.js")),
+    ("browser.js", include_bytes!("../../web/browser.js")),
+    (
+        "browser-import.js",
+        include_bytes!("../../web/browser-import.js"),
+    ),
+    ("bench.js", include_bytes!("../../web/bench.js")),
     ("copies.js", include_bytes!("../../web/copies.js")),
     ("goal.js", include_bytes!("../../web/goal.js")),
     ("track.js", include_bytes!("../../web/track.js")),
@@ -72,6 +78,15 @@ const FILES: &[(&str, &[u8])] = &[
     ("decisions.js", include_bytes!("../../web/decisions.js")),
     ("usage.js", include_bytes!("../../web/usage.js")),
     ("ready.js", include_bytes!("../../web/ready.js")),
+    ("python.js", include_bytes!("../../web/python.js")),
+    (
+        "subagent_limits.js",
+        include_bytes!("../../web/subagent_limits.js"),
+    ),
+    (
+        "subagent_limits.css",
+        include_bytes!("../../web/subagent_limits.css"),
+    ),
     ("hosted.js", include_bytes!("../../web/hosted.js")),
     ("sw.js", include_bytes!("../../web/sw.js")),
     ("bundle.js", include_bytes!("../../web/bundle.js")),
@@ -365,6 +380,11 @@ fn boot_js() -> String {
         ("scripts.", crate::scripts::said::WORDS),
         ("cutover.", crate::cutover::said::WORDS),
         ("ready.", crate::ready::said::WORDS),
+        ("browser.", crate::browser::said::WORDS),
+        ("bench.", crate::bench::said::WORDS),
+        ("subagents.", crate::subchats::limits::said::WORDS),
+        ("python.", crate::python::said::WORDS),
+        ("skills.", crate::skills::said::WORDS),
     ];
     for (prefix, table) in named {
         for (name, f, e) in table {

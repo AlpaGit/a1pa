@@ -27,12 +27,21 @@ pub(crate) fn wait_then_open(
     let config = alpaa_engine::config::Config::load(&paths.config);
     alpaa_engine::lang::set(alpaa_engine::lang::resolve(config.language));
     let (tx, rx) = tokio::sync::oneshot::channel();
+    let held_by_bench = knocking.waiting_for_bench();
+    // Only the latest reason matters if the UI was busy while the host changed its answer.
+    let (status_tx, mut status_rx) = tokio::sync::watch::channel(held_by_bench);
     // Set when the waiting window closes: an engine is then never started for nothing (the
     // folder, once held, goes with the process).
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let gone = Arc::clone(&closed);
     std::thread::spawn(move || {
-        let ready = match knocking.wait() {
+        let mut last = held_by_bench;
+        let ready = match knocking.wait_with_status(move |held| {
+            if held != last {
+                last = held;
+                status_tx.send_replace(held);
+            }
+        }) {
             alpaa_engine::host::Claim::Host(_)
                 if gone.load(std::sync::atomic::Ordering::SeqCst) =>
             {
@@ -62,6 +71,9 @@ pub(crate) fn wait_then_open(
             alpaa_ui::theme::set_mode(theme_mode(theme_env.as_deref(), &config), cx);
             alpaa_ui::theme::set_text_scale(config.text_scale(), cx);
             let options = window_options(window_env.as_deref(), cx);
+            let joining = cx.new(|_| joining::Joining { bench: held_by_bench });
+            // The status stream holds only a weak view; finishing the wait releases it.
+            let status_view = joining.downgrade();
             let waiting = cx.open_window(options, |window, cx| {
                 screen::until_first_frame(window, cx);
                 // The waiting window is a real image of this version: its trial passes too.
@@ -73,7 +85,7 @@ pub(crate) fn wait_then_open(
                     cx.quit();
                     true
                 });
-                cx.new(|_| joining::Joining)
+                joining
             });
             let waiting: AnyWindowHandle = match waiting {
                 Ok(handle) => handle.into(),
@@ -88,7 +100,22 @@ pub(crate) fn wait_then_open(
                 }
             };
             cx.spawn(async move |cx| {
-                let ready = rx.await.ok().flatten();
+                let mut rx = rx;
+                let mut statuses = true;
+                let ready = loop {
+                    tokio::select! {
+                        biased;
+                        ready = &mut rx => break ready.ok().flatten(),
+                        changed = status_rx.changed(), if statuses => {
+                            if changed.is_err() {
+                                statuses = false;
+                                continue;
+                            }
+                            let bench = *status_rx.borrow_and_update();
+                            let _ = status_view.update(cx, |view, cx| { view.bench = bench; cx.notify(); });
+                        }
+                    }
+                };
                 let _ = cx.update(|cx| match ready {
                     Some(ready) => open_workspace(ready, started, Some(waiting), cx),
                     None => cx.quit(),

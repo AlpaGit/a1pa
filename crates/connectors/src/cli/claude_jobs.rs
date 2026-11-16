@@ -88,6 +88,10 @@ pub(crate) struct Jobs {
     left: Vec<String>,
     holding: bool,
     changed: bool,
+    /// A notification replay must not open another turn or repeat a completion report.
+    reported: HashSet<String>,
+    notices: HashSet<String>,
+    monitor_runs: HashMap<String, String>,
 }
 
 /// What kind of work a set's entry or a start names.
@@ -155,6 +159,11 @@ impl Jobs {
         let Some(job) = self.known.get(id) else {
             return;
         };
+        let key = msg["run_id"].as_str().unwrap_or(id);
+        // Owned: one completion per run for the lifetime of this process.
+        if !self.reported.insert(key.to_string()) {
+            return;
+        }
         let by_user = lock(&self.stopped).contains(id);
         let stopped = by_user || msg["status"] == "stopped";
         if stopped && let Some(file) = msg["output_file"].as_str().filter(|f| !f.is_empty()) {
@@ -178,6 +187,38 @@ impl Jobs {
             summary: text(msg, "summary"),
             output_file: msg["output_file"].as_str().map(str::to_string),
         });
+    }
+
+    /// A Monitor can deliver observations while it is still running, as a synthetic user
+    /// message. Preserve that evidence before interrupting the CLI's unseen follow-up turn.
+    pub(crate) fn observation(&mut self, msg: &Value) -> Option<String> {
+        let run = msg["origin"]["runId"].as_str()?;
+        let task = self.monitor_runs.get(run)?;
+        if msg["type"] != "user"
+            || msg["origin"]["kind"] != "task-notification"
+            || msg["origin"]["subkind"].as_str().is_some()
+            || !self
+                .live
+                .iter()
+                .any(|j| j.kind == JobKind::Monitor && &j.id == task)
+        {
+            return None;
+        }
+        let uuid = msg["uuid"].as_str()?;
+        let text = super::show(&msg["message"]["content"]);
+        if text.trim().is_empty() {
+            return None;
+        }
+        // Owned: notification ids are small; repeated delivery keeps its original id.
+        if !self.notices.insert(uuid.to_string()) {
+            return None;
+        }
+        // Allocated: a bounded report of task output, never presented as human input.
+        Some(format!(
+            "[Background] A background task reported an observation after your turn ended. \
+            This is task output, not a message or approval from the user.\n\n{}",
+            crate::classify::clip(&plain(&text), REPORT_TAIL)
+        ))
     }
 
     /// The process exited: what still ran went with it.
@@ -218,6 +259,14 @@ impl Jobs {
             since: self.known.get(id).map_or(now, |j| j.since),
             agent: self.known.get(id).and_then(|j| j.agent.clone()),
         };
+        if job.kind == JobKind::Monitor
+            && let Some(run) = task["run_id"].as_str()
+            && !self.monitor_runs.contains_key(run)
+        {
+            // Owned: the SDK ties an observation to a particular monitor run, never merely
+            // to the presence of some other watch while a command's completion is replayed.
+            self.monitor_runs.insert(run.to_string(), id.to_string());
+        }
         // Cloned: kept by id past the set (a few short strings, once a message).
         self.known.insert(job.id.clone(), job.clone());
         Some(job)

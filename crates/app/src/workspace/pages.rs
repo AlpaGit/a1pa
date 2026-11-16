@@ -18,6 +18,8 @@ impl Workspace {
         // One panel at a time in that place: the work lists' gives way.
         if open {
             self.worklist.update(cx, |w, cx| w.set_open(false, cx));
+            self.browser.update(cx, |b, cx| b.set_open(false, cx));
+            self.bench.update(cx, |b, cx| b.set_open(false, cx));
         }
         self.git.update(cx, |g, cx| g.set_open(open, cx));
         self.model
@@ -29,6 +31,10 @@ impl Workspace {
 
     /// Opens or closes the work lists' panel, in the git panel's place (it closes).
     pub(super) fn set_worklist(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.browser.update(cx, |b, cx| b.set_open(false, cx));
+            self.bench.update(cx, |b, cx| b.set_open(false, cx));
+        }
         if open && self.git.read(cx).is_open() {
             self.set_git(false, cx);
         }
@@ -46,6 +52,44 @@ impl Workspace {
             // Closed: the focus goes back to the composer, never to what is no longer drawn.
             self.composer.read(cx).focus(window, cx);
         }
+    }
+
+    pub(super) fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.browser.read(cx).open;
+        if open {
+            self.set_git(false, cx);
+            self.set_worklist(false, cx);
+            self.bench.update(cx, |b, cx| b.set_open(false, cx));
+        }
+        self.browser.update(cx, |b, cx| {
+            b.set_open(open, cx);
+            if open {
+                b.focus_address(window, cx);
+            }
+        });
+        if !open {
+            self.composer.read(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_bench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.bench.read(cx).open;
+        if open {
+            self.set_git(false, cx);
+            self.set_worklist(false, cx);
+            self.browser.update(cx, |b, cx| b.set_open(false, cx));
+        }
+        self.bench.update(cx, |b, cx| {
+            b.set_open(open, cx);
+            if open {
+                b.focus(window, cx);
+            }
+        });
+        if !open {
+            self.composer.read(cx).focus(window, cx);
+        }
+        cx.notify();
     }
 
     /// Work list `id` shown in the panel, opened (the palette's entry of a list); None: a new list
@@ -131,6 +175,7 @@ impl Workspace {
     }
 
     pub fn show(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_create(window, cx);
         // Another page: the side question above the conversation closes (kept in the engine),
         // and so does the import's dialog.
         self.close_side(cx);

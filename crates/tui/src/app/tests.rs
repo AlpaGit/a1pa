@@ -22,6 +22,7 @@ pub const LOCKED: &str = "another a1pa process has this conversation open";
 
 #[derive(Default)]
 pub struct FakePort {
+    pub bench_calls: RefCell<Vec<(String, alpaa_engine::bench::Command)>>,
     pub calls: RefCell<Vec<String>>,
     /// A dictation on recorded sound, for the tests of the terminal's.
     pub dictation: Option<alpaa_engine::dictation::Dictation>,
@@ -64,6 +65,14 @@ impl FakePort {
 }
 
 impl Port for FakePort {
+    fn bench(&self, owner: &str, command: alpaa_engine::bench::Command) {
+        self.bench_calls
+            .borrow_mut()
+            .push((owner.to_owned(), command));
+    }
+    fn continue_with_python(&self, id: &str, python_only: bool) {
+        self.log(format!("python {id} {python_only}"));
+    }
     fn notifications(&self) -> bool {
         self.notifications.get()
     }
@@ -506,6 +515,9 @@ impl Port for FakePort {
     fn put_away_days(&self) -> u32 {
         7
     }
+    fn wall_clock(&self) -> (i64, chrono::NaiveDate) {
+        (at(10), today())
+    }
     fn list_grouping(&self) -> alpaa_engine::sections::Grouping {
         alpaa_engine::sections::Grouping::Projects
     }
@@ -786,8 +798,6 @@ pub fn app() -> App<FakePort> {
         connector("openai", ConnectorKind::OpenaiApi, "OpenAI", None),
     ];
     let mut app = App::new(port, list, connectors);
-    app.today = today();
-    app.now_ms = at(10);
     app.apply(EngineEvent::Opened {
         id: "a".into(),
         count: 2,
@@ -1281,7 +1291,7 @@ fn pinning_comes_first_and_unpinning_undoes() {
 /// The inactive conversations wait in a folded section, which Enter unfolds.
 #[test]
 fn the_inactive_section_unfolds_with_enter() {
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = at(10);
     let day = 86_400_000;
     let mut app = App::new(
         FakePort::default(),
@@ -1308,7 +1318,7 @@ fn the_inactive_section_unfolds_with_enter() {
 /// folder, and Enter on the project's row closes it for every interface.
 #[test]
 fn the_palette_snoozes_and_a_project_takes_its_new_conversation() {
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = at(10);
     let mut a = meta("a", "A", now);
     a.folders = vec!["/work/app".into()];
     let mut app = App::new(

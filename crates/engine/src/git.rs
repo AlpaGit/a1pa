@@ -258,10 +258,31 @@ impl Engine {
     /// The same, for conversation `by` (the git panel's): a commit it makes is synced for it,
     /// and a hook that then says no goes back to its agent.
     pub fn git_by(&self, folder: PathBuf, op: Option<Op>, by: Option<String>) {
-        let inner = self.inner.clone();
+        self.git_in(folder, op, by, None);
+    }
+
+    /// Runs an outcome's action in `folder`, reporting it also to the panel that offered it.
+    /// A copy's integration outcome belongs to its main repository, including Undo and Push.
+    pub fn git_from(&self, folder: PathBuf, op: Op, by: Option<String>, panel: PathBuf) {
+        self.git_in(folder, Some(op), by, Some(panel));
+    }
+
+    fn git_in(&self, folder: PathBuf, op: Option<Op>, by: Option<String>, panel: Option<PathBuf>) {
+        // Shared with the task that runs git off the calling interface's thread.
+        let inner = Arc::clone(&self.inner);
         self.inner.rt.spawn(async move {
             let lock = inner.git.of(&folder);
             let send = |update: GitUpdate| {
+                if let Some(panel) = panel.as_ref().filter(|p| *p != &folder)
+                    && matches!(update, GitUpdate::Busy(_) | GitUpdate::Progress(_))
+                {
+                    let _ = inner.events.send(EngineEvent::Git {
+                        // Owned: the second panel's event outlives this callback.
+                        folder: panel.clone(),
+                        // Copied: both panels show the same action and its progress.
+                        update: update.clone(),
+                    });
+                }
                 let _ = inner.events.send(EngineEvent::Git {
                     folder: folder.clone(),
                     update,
@@ -280,20 +301,22 @@ impl Engine {
                     inner.weigh(&folder, false);
                 }
                 Some(op) => {
-                    let _guard = lock.lock().await;
+                    let mut guard = Some(lock.lock().await);
                     send(GitUpdate::Busy(op.clone()));
                     let live = |p: Progress| send(GitUpdate::Progress(p));
+                    let mut integrated = None;
                     // A copy's work goes into its base branch only, never into another one the
                     // user moved its repository to since.
-                    // TEMP: the main repository synced after Integrate, its conflicts resolved
-                    // rather than taken back (waits on: the work on Integrate, item 45).
                     let result = match (&op, inner.copy_at_folder(&folder)) {
-                        (Op::Integrate, Some(copy)) => match copy.target_branch() {
-                            Some(into) => {
-                                alpaa_git::worktree::integrate(&folder, &copy.repo, into).await
-                            }
-                            None => Err(alpaa_git::GitError::NotACopy),
-                        },
+                        (Op::Integrate, Some(copy)) => {
+                            // The main repository has its own lock. Its resolver releases that
+                            // lock while asking a model, so the copy's lock goes too.
+                            drop(guard.take());
+                            inner
+                                .integrate_copy(&folder, &copy, by.as_deref())
+                                .await
+                                .map(|requested| integrated = requested)
+                        }
                         // Noted under way as a sync is, should it integrate again.
                         (Op::Unsync(done), _) => inner.undo_sync(&folder, done, &live).await,
                         _ => alpaa_git::act_live(&folder, &op, &live).await,
@@ -308,8 +331,9 @@ impl Engine {
                         && result.is_ok()
                         && let Probe::Repo(s) = &probe
                         && let Some(copy) = inner.copy_at(&s.root)
+                        && let Some(requested) = integrated
                     {
-                        inner.tidy_copy(copy.path, true);
+                        inner.tidy_copy(copy.path, true, Some(requested));
                     }
                     // Put aside: once its Undo has had its time, it goes on to the system's
                     // trash. Any action of the user's: the repository weighed again.
@@ -330,14 +354,29 @@ impl Engine {
                     }
                     // Cloned: the panel keeps one, the sync reads the other.
                     let seen = probe.clone();
+                    if let Some(panel) = panel.as_ref().filter(|p| *p != &folder) {
+                        let probe = inner.probe_git(panel).await;
+                        let _ = inner.events.send(EngineEvent::Git {
+                            // Owned: the second panel's result outlives this task.
+                            folder: panel.clone(),
+                            update: GitUpdate::Done {
+                                // Copied: both panels own their action's outcome.
+                                op: op.clone(),
+                                result: result.clone(),
+                                probe,
+                            },
+                        });
+                    }
                     send(GitUpdate::Done { op, result, probe });
-                    drop(_guard);
-                    if let Probe::Repo(s) = &seen
-                        && undone
-                    {
-                        inner.sync_undone(&s.root);
+                    drop(guard);
+                    if undone {
+                        let root = inner.git.root(&folder);
+                        inner.sync_undone(&root);
                         let end = std::sync::Arc::new(crate::git_sync::SyncEnd::undone());
-                        inner.tell_synced(&s.root, &end);
+                        inner.tell_synced(&root, &end);
+                        if let Some(panel) = panel.as_ref().filter(|p| *p != &folder) {
+                            inner.tell_synced(&inner.git.root(panel), &end);
+                        }
                     }
                     inner.sync_seen(&folder, &seen);
                     if asked {

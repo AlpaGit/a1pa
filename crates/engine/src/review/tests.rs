@@ -16,6 +16,21 @@ fn turn(messages: &[(Kind, &str)]) -> Option<Turn> {
 const EDIT: &str = r#"Edit {"file_path":"src/a.rs","old_string":"a","new_string":"b"}"#;
 const EDITED: &str = "The file src/a.rs has been updated.";
 
+#[test]
+fn python_execution_uses_the_users_existing_review_preference() {
+    let executed = turn(&[
+        (Kind::User, "Change the file with Python."),
+        (
+            Kind::Tool,
+            r#"python {"code":"from pathlib import Path; Path('a.txt').write_text('done')"}"#,
+        ),
+        (Kind::Echo, "4"),
+        (Kind::Agent, "Written."),
+    ]);
+    assert!(wanted(true, false, false, executed.as_ref()));
+    assert!(!wanted(false, false, false, executed.as_ref()));
+}
+
 /// A turn that changed a file or ran a command that does more than read is reviewed, whatever
 /// opened it (the user, a wake-up, a child's report); one that only read or answered is not, nor
 /// one whose change was refused, nor any turn a reviewer's report opened (its findings, a

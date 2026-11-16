@@ -30,6 +30,19 @@ impl Inner {
         from: Option<(u64, u64)>,
         also: Vec<Pick>,
     ) {
+        let _launch = self.subchats.launching.lock();
+        self.post_also_locked(id, out, from, also);
+    }
+
+    /// The launch lock also lets a queue decision register its send before a durable end.
+    pub(super) fn post_also_locked(
+        self: &Arc<Self>,
+        id: &str,
+        out: Out,
+        from: Option<(u64, u64)>,
+        also: Vec<Pick>,
+    ) {
+        self.subchats.unhold(id);
         // Sent now while a cut turn's approvals were asked again (a message sent otherwise waits
         // behind them in the queue): they go, the turn stays cut, said before this message.
         let chat = self.chats.lock().get(id).cloned();
@@ -38,11 +51,14 @@ impl Inner {
         }
         let mut convs = self.convs.lock();
         convs.update(id, |m| {
+            m.ended = false;
             // Allocated: the meta keeps its own copy, the lane takes `out`.
             m.sending.push(Sending {
                 at: None,
                 out: out.clone(),
                 from,
+                returned: false,
+                taken: false,
             })
         });
         // Into its lane in the same hold as its receipt: a queue released meanwhile (a turn's
@@ -93,9 +109,18 @@ impl Inner {
                     // Each with the call that sent it (`chat::again`); as many as the lane held.
                     let mut queued = Vec::with_capacity(rest.len());
                     for out in rest {
+                        let returned = m
+                            .sending
+                            .iter()
+                            .find(|s| s.out == out)
+                            .is_some_and(|s| s.returned);
                         let from = sent_by(m, &out);
                         arrived(m, None, &out);
-                        queued.push(Queued::sent_by(out, from));
+                        if !returned {
+                            queued.push(Queued::sent_by(out, from));
+                        } else if let Some(from) = from {
+                            self.logged_calls.lock().add(from);
+                        }
                     }
                     m.queue.splice(0..0, queued);
                 });
@@ -125,6 +150,22 @@ impl Inner {
 /// logged, it goes back to the draft, and the failure is shown. False: not logged, the engine
 /// lets the folder go (its lane goes to the queue).
 async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
+    // A lane entry that had not begun when it was ended is already in the draft. Settle its
+    // receipt without logging or submitting it, even if the user has since reopened this chat.
+    let returned = inner.convs.lock().get(id).is_some_and(|m| {
+        m.sending
+            .iter()
+            .find(|s| s.at.is_none() && s.out == out)
+            .is_some_and(|s| s.returned)
+    });
+    if returned {
+        inner.convs.lock().update(id, |m| {
+            if let Some(from) = arrived(m, None, &out) {
+                inner.logged_calls.lock().add(from);
+            }
+        });
+        return true;
+    }
     let chat = inner.chat(id).await;
     if inner.leaving() {
         return false;
@@ -157,6 +198,14 @@ async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
                 }
             })
             .await;
+            #[cfg(test)]
+            {
+                let gate = inner.subchats.send_gate.lock().take();
+                if let Some((paused, resume)) = gate {
+                    let _ = paused.send(());
+                    let _ = resume.await;
+                }
+            }
             let msg = crate::attach::message(inner, &out);
             chat.mem
                 .push(vec![msg])
@@ -167,11 +216,22 @@ async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
             // Another a1pa process holds it: the message waits in its queue, kept on disk, and
             // goes from whichever process holds it, or opens it next. One write: on its way no
             // more, queued instead.
+            let launch = inner.subchats.launching.lock();
             inner.convs.lock().update(id, |m| {
+                let returned = m
+                    .sending
+                    .iter()
+                    .find(|s| s.out == out)
+                    .is_some_and(|s| s.returned);
                 let from = sent_by(m, &out);
                 arrived(m, None, &out);
-                m.queue.push(Queued::sent_by(out, from));
+                if !returned {
+                    m.queue.push(Queued::sent_by(out, from));
+                } else if let Some(from) = from {
+                    inner.logged_calls.lock().add(from);
+                }
             });
+            drop(launch);
             inner.emit_conversations();
             inner.open_when_free(id);
             return true;
@@ -184,10 +244,20 @@ async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
             tracing::error!("conversation {id}: the user's message was not logged: {e}");
             // Back in the draft first: a crash between the two writes then sends it again
             // rather than losing it. Copied: the draft takes one, the other finds its entry.
-            give_back(inner, id, vec![out.clone()]);
+            let launch = inner.subchats.launching.lock();
+            let returned = inner.convs.lock().get(id).is_some_and(|m| {
+                m.sending
+                    .iter()
+                    .find(|s| s.at == at && s.out == out)
+                    .is_some_and(|s| s.returned)
+            });
+            if !returned {
+                give_back(inner, id, vec![out.clone()]);
+            }
             inner.convs.lock().update(id, |m| {
                 arrived(m, at, &out);
             });
+            drop(launch);
             inner.emit(EngineEvent::Failure {
                 id: id.to_string(),
                 failure: Failure {
@@ -204,8 +274,16 @@ async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
     };
     let end = roots.last().map_or(first, |r| r.i + 1);
     // Sent to other models too: each answers it on a branch cut right after it (`fan`).
-    inner.fan_out(id, also, end);
+    // A durable end can occur while the journal's receipt syncs. Its old send remains logged,
+    // but cannot start a model or fan out after the end, even if a newer user send reopened it.
+    let launch = inner.subchats.launching.lock();
+    let mut ended = false;
     inner.convs.lock().update(id, |m| {
+        ended = m.ended;
+        if let Some(s) = m.sending.iter_mut().find(|s| s.at == at && s.out == out) {
+            ended |= s.returned;
+            s.taken = !ended;
+        }
         if m.title.is_empty() {
             // Files alone: the first one's name.
             m.title = match (out.text.trim().is_empty(), out.files.first()) {
@@ -220,8 +298,13 @@ async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
         // Its activity is now: the moment it was brought back counts no more.
         m.back = None;
     });
+    if !ended {
+        inner.fan_out(id, also, end);
+    }
     // A blocked goal is back at work; a met one is gone.
-    inner.goal_user_wrote(id);
+    if !ended {
+        inner.goal_user_wrote(id);
+    }
     // What the user wrote takes the place of the next step's chip (`questions`).
     inner.questions_user_wrote(id, &out.text);
     // Copied: a stop gives the message back as it was sent, its files as files, until a model
@@ -246,7 +329,13 @@ async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
         id: id.to_string(),
         roots,
     });
-    take(inner, &chat, (first, end), kept);
+    if ended {
+        drop(launch);
+    } else {
+        take(inner, &chat, (first, end), kept);
+        drop(launch);
+        kick(inner, &chat);
+    }
     true
 }
 
@@ -282,6 +371,12 @@ impl Inner {
             let left = left.min(m.sending.len());
             let ours = m.sending.split_off(left);
             for s in std::mem::take(&mut m.sending) {
+                if s.returned {
+                    if let Some(from) = s.from {
+                        self.logged_calls.lock().add(from);
+                    }
+                    continue;
+                }
                 if s.at.is_some_and(|at| {
                     logged_since(mem, at, &crate::attach::logged(&self.files, &s.out))
                 }) {
@@ -297,6 +392,8 @@ impl Inner {
                     at: None,
                     out: s.out,
                     from: s.from,
+                    returned: false,
+                    taken: false,
                 });
             }
             m.sending.extend(ours);
@@ -383,7 +480,6 @@ fn take(inner: &Arc<Inner>, chat: &Arc<Chat>, msg: Range, out: Out) {
     // still has its cards answered: left waiting, the call would hold the message behind a card
     // the user answered by sending it. It reaches the next call.
     answer_cards(inner, chat);
-    kick(inner, chat);
 }
 
 /// The cards of `chat`'s running call waiting on the user take a message of theirs as their
@@ -443,7 +539,19 @@ pub(super) fn to_draft(inner: &Arc<Inner>, chat: &Chat, ranges: Vec<Range>) {
 /// files before its files. The app puts the text back in the composer (`EngineEvent::Draft`);
 /// the files show from the meta.
 pub(super) fn give_back(inner: &Arc<Inner>, id: &str, outs: Vec<Out>) {
+    let mut text = String::new();
+    inner.convs.lock().update(id, |m| text = returned(m, outs));
+    if !text.is_empty() {
+        inner.draft_back(id, text);
+    }
+    inner.emit_conversations();
+}
+
+/// Updates a draft in the same metadata write as marking its sending receipts returned.
+pub(crate) fn returned(m: &mut crate::conversations::Meta, outs: Vec<Out>) -> String {
+    // Owned only while returning user words: joined once into the durable draft.
     let mut texts = Vec::new();
+    // Owned attachments move into the draft, without duplicating their stored contents.
     let mut files = Vec::new();
     for out in outs {
         if !out.text.is_empty() {
@@ -453,19 +561,14 @@ pub(super) fn give_back(inner: &Arc<Inner>, id: &str, outs: Vec<Out>) {
     }
     // A text that starts with `!` went as a message: it comes back escaped (`bang`).
     let text = crate::bang::back_to_field(texts.join("\n\n"));
-    inner.convs.lock().update(id, |m| {
-        if !text.is_empty() {
-            m.draft = put_before(&text, &m.draft);
-        }
-        if !files.is_empty() {
-            // Those already there stay where they are; the others come first.
-            files.retain(|f| !m.files.iter().any(|g| g.id == f.id));
-            files.append(&mut m.files);
-            m.files = std::mem::take(&mut files);
-        }
-    });
     if !text.is_empty() {
-        inner.draft_back(id, text);
+        m.draft = put_before(&text, &m.draft);
     }
-    inner.emit_conversations();
+    if !files.is_empty() {
+        // Those already there stay where they are; the others come first.
+        files.retain(|f| !m.files.iter().any(|g| g.id == f.id));
+        files.append(&mut m.files);
+        m.files = std::mem::take(&mut files);
+    }
+    text
 }

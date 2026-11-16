@@ -494,7 +494,11 @@ adversarial-review skill, when you have it): it compares the files as they were 
 and lists every rule lost, weakened or changed in meaning, and every reference that no longer \
 points where it says. Fix what it finds.\n\
 - End with a table that maps every rule from its old place to its new one, and each file's size \
-before and after.\n\
+before and after. Also total the instruction files the selected CLI actually loads, including \
+the files their pointers require it to read. Compare those totals before and after: moving \
+text does not reduce loaded context when the same tasks still read it. Distinguish exact file \
+bytes from estimated tokens and from the provider's observed request counts; never promise \
+a subscription quota saving from file sizes alone.\n\
 - Do not commit anything.";
 
 #[cfg(test)]

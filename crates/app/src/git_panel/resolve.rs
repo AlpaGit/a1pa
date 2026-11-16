@@ -56,10 +56,13 @@ impl GitPanel {
         use alpaa_engine::git::Phase;
         use alpaa_engine::git_sync::Syncing;
         self.model.read(cx).repo().is_some_and(|r| {
-            matches!(
-                r.syncing,
-                Some(Syncing::Phase(Phase::Pulling | Phase::Pushing) | Syncing::Resolving { .. })
-            )
+            (r.busy.as_ref() == Some(&Op::Integrate) && r.syncing.is_none())
+                || matches!(
+                    r.syncing,
+                    Some(
+                        Syncing::Phase(Phase::Pulling | Phase::Pushing) | Syncing::Resolving { .. }
+                    )
+                )
         })
     }
 
@@ -68,10 +71,11 @@ impl GitPanel {
     pub fn syncing(&self, cx: &App) -> bool {
         use alpaa_engine::git_sync::Syncing;
         self.model.read(cx).repo().is_some_and(|r| {
-            matches!(
-                r.syncing,
-                Some(Syncing::Phase(_) | Syncing::Resolving { .. })
-            )
+            (r.busy.as_ref() == Some(&Op::Integrate) && r.syncing.is_none())
+                || matches!(
+                    r.syncing,
+                    Some(Syncing::Phase(_) | Syncing::Resolving { .. })
+                )
         })
     }
 

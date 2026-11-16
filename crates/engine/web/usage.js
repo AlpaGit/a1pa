@@ -10,6 +10,7 @@ import { el, fill, t, count, duration, dollars, language, modelLabel, tokens } f
 import { S, call } from "./state.js";
 import { openSheet, closeSheet, toast } from "./sheet.js";
 import { readyBlock } from "./ready.js";
+import { limitsBlock } from "./subagent_limits.js";
 
 const DAY = 86400000;
 
@@ -290,7 +291,7 @@ export function openUsage(onOpen, atAgents = false) {
   const usage = views.length ? views.map((v) => connectorBlock(v, now)) : [el("p.faint", { text: t("usage.empty") })];
   const analytics = el("div.analytics", null, el("p.faint", { text: t("analytics.reading") }));
   const agents = readyBlock(() => openUsage(onOpen, true));
-  openSheet(t("usage.title"), el("div.usage", null, usage, agents, el("h3.usage-title", { text: t("analytics.title") }), analytics));
+  openSheet(t("usage.title"), el("div.usage", null, usage, agents, limitsBlock(), el("h3.usage-title", { text: t("analytics.title") }), analytics));
   if (atAgents) agents.scrollIntoView({ block: "center" });
   call("read_usage", {});
   const today = Math.floor((now - new Date().getTimezoneOffset() * 60000) / DAY);

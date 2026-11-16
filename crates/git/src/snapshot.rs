@@ -57,26 +57,73 @@ pub(crate) enum Print {
     Folder,
 }
 
+/// Where FNV-1a starts: the same bytes print the same in any run and any build, as a print kept
+/// on disk (a sync's record, `record`) must.
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a's hash `h` carried over `bytes`.
+fn fnv(h: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(h, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// How much of a file is read at a time for its print.
+const PIECE: usize = 64 * 1024;
+
 impl Print {
     /// The print of `bytes`.
     pub(crate) fn of(bytes: &[u8]) -> Print {
-        // FNV-1a: the same bytes print the same in any run and any build, as a print kept on
-        // disk (a sync's record, `record`) must.
-        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-            (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
-        });
         Print::File {
             len: bytes.len() as u64,
-            hash,
+            hash: fnv(FNV_START, bytes),
         }
     }
 
-    /// What `path` holds now.
+    /// What `path` holds now, read a piece at a time: a large file is never whole in memory.
     pub(crate) fn at(path: &Path) -> Print {
         match std::fs::symlink_metadata(path) {
             Ok(m) if m.is_dir() => Print::Folder,
-            Ok(_) => std::fs::read(path).map_or(Print::Absent, |b| Print::of(&b)),
+            Ok(_) => std::fs::File::open(path)
+                .and_then(Print::read)
+                .unwrap_or(Print::Absent),
             Err(_) => Print::Absent,
+        }
+    }
+
+    /// The print of all `from` reads, a piece at a time.
+    fn read(mut from: impl std::io::Read) -> std::io::Result<Print> {
+        // Allocated: one piece, reused for the whole read.
+        let mut piece = vec![0u8; PIECE];
+        let (mut len, mut hash) = (0u64, FNV_START);
+        loop {
+            match from.read(&mut piece) {
+                Ok(0) => return Ok(Print::File { len, hash }),
+                Ok(n) => {
+                    hash = fnv(hash, &piece[..n]);
+                    len += n as u64;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// The print of all git writes on its standard output, read a piece at a time as it comes.
+    pub(crate) async fn read_from(
+        mut from: impl tokio::io::AsyncRead + Unpin,
+    ) -> std::io::Result<Print> {
+        use tokio::io::AsyncReadExt;
+        // Allocated: as above.
+        let mut piece = vec![0u8; PIECE];
+        let (mut len, mut hash) = (0u64, FNV_START);
+        loop {
+            let n = from.read(&mut piece).await?;
+            if n == 0 {
+                return Ok(Print::File { len, hash });
+            }
+            hash = fnv(hash, &piece[..n]);
+            len += n as u64;
         }
     }
 }

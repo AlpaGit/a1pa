@@ -38,6 +38,7 @@ unsafe extern "system" {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn SetLastError(error: u32);
     fn QueryInformationJobObject(
         job: Handle,
         class: i32,
@@ -57,7 +58,7 @@ struct IdList {
 }
 
 /// The processes that show a visible top-level window now, consoles left out.
-pub(super) fn windowed() -> HashSet<u32> {
+pub(super) fn windowed() -> std::io::Result<HashSet<u32>> {
     unsafe extern "system" fn each(window: Handle, found: isize) -> i32 {
         // SAFETY: `found` is the set `windowed` passes below, alive for the whole enumeration and
         // used by nothing else meanwhile (the enumeration runs on this thread).
@@ -83,9 +84,17 @@ pub(super) fn windowed() -> HashSet<u32> {
     }
     // Allocated: the owners of the visible windows, a few dozen, once per look.
     let mut found = HashSet::new();
-    // SAFETY: `each` reads `found` through the pointer only during this call.
-    unsafe { EnumWindows(each, &mut found as *mut HashSet<u32> as isize) };
-    found
+    // SAFETY: `each` reads `found` through the pointer only during this call. Clear a stale
+    // error so an empty desktop can be distinguished from a failed window inventory.
+    unsafe { SetLastError(0) };
+    if unsafe { EnumWindows(each, &mut found as *mut HashSet<u32> as isize) } == 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(0) {
+            return Err(error);
+        }
+    }
+    crate::bench::windowed(&mut found)?;
+    Ok(found)
 }
 
 /// The ids of the processes in `job` and the jobs nested in it, and whether that is all of them.
@@ -184,7 +193,9 @@ fn end_look(job: Handle, started: Started, ended: &mut Vec<(u32, Opened)>) -> us
         return 0;
     };
     let (listed, opened) = look(job, &ids, ended);
-    let windowed = windowed_but(started, &listed);
+    let Some(windowed) = windowed_but(started, &listed) else {
+        return 0;
+    };
     let kept = kept(&listed, &windowed);
     let before = ended.len();
     for (pid, o) in opened {
@@ -202,7 +213,9 @@ fn all_kept(job: Handle, started: Started) -> bool {
         return false;
     };
     let (listed, opened) = look(job, &ids, &[]);
-    let windowed = windowed_but(started, &listed);
+    let Some(windowed) = windowed_but(started, &listed) else {
+        return false;
+    };
     let kept = kept(&listed, &windowed);
     // A process gone between the list and its opening is no longer there to keep; one there that
     // could not be opened can be neither kept nor ended.
@@ -234,8 +247,14 @@ fn look(job: Handle, ids: &[u32], ended: &[(u32, Opened)]) -> Looked {
 }
 
 /// The processes that show a window now, but those a1pa started itself (`Started`).
-fn windowed_but(started: Started, listed: &[(u32, u32, u64)]) -> HashSet<u32> {
-    let mut windowed = windowed();
+fn windowed_but(started: Started, listed: &[(u32, u32, u64)]) -> Option<HashSet<u32>> {
+    let mut windowed = match windowed() {
+        Ok(windowed) => windowed,
+        Err(error) => {
+            tracing::warn!("Window inventory failed; processes were retained: {error}");
+            return None;
+        }
+    };
     if let Some(root) = started.root {
         windowed.remove(&root);
     }
@@ -246,7 +265,7 @@ fn windowed_but(started: Started, listed: &[(u32, u32, u64)]) -> HashSet<u32> {
             }
         }
     }
-    windowed
+    Some(windowed)
 }
 
 #[cfg(test)]

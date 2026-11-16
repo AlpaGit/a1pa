@@ -29,6 +29,7 @@ pub(super) fn subagents(engine: &Engine, cli: &'static str) {
     let _ = std::fs::create_dir_all(&folder);
     let meta = engine.create();
     let id = meta.id.as_str();
+    context(engine, id);
     engine.rename(id, "Parseur et fichiers vides".into());
     engine.add_folder(id, folder);
     // Dated a minute before the subagents (the seed logs them later, on the engine's runtime):
@@ -98,6 +99,36 @@ pub(super) fn subagents(engine: &Engine, cli: &'static str) {
     ] {
         told(entry("toolu_demo_find", kind, text));
     }
+    if !codex {
+        told(Subagent::Usage {
+            call: "toolu_demo_find".into(),
+            model: "Claude Sonnet".into(),
+            usage: alpaa_core::Usage {
+                input: 1200,
+                cache_read: 520_000,
+                cache_write: 800,
+                output: 640,
+                ..Default::default()
+            },
+
+            request: true,
+            completed: true,
+        });
+        told(Subagent::Usage {
+            call: "toolu_demo_find".into(),
+            model: "Claude Sonnet".into(),
+            usage: alpaa_core::Usage {
+                input: 1000,
+                cache_read: 521_800,
+                cache_write: 0,
+                output: 920,
+                ..Default::default()
+            },
+
+            request: true,
+            completed: true,
+        });
+    }
     told(Subagent::Ended {
         call: "toolu_demo_find".into(),
         ok: true,
@@ -141,4 +172,57 @@ pub(super) fn subagents(engine: &Engine, cli: &'static str) {
     };
     let control: Arc<dyn JobControl> = Arc::new(Demo);
     engine.inner.jobs_told(id, 900_101, vec![job], control);
+}
+
+/// A large cached context and a smaller last request, with the whole traffic visible beside it.
+fn context(engine: &Engine, id: &str) {
+    use crate::context::{Call, Part, Spread};
+    use alpaa_core::{Traffic, Usage};
+    let first = Usage {
+        input: 1000,
+        cache_read: 520_000,
+        cache_write: 2000,
+        output: 1800,
+        ..Default::default()
+    };
+    let last = Usage {
+        input: 1000,
+        cache_read: 178_000,
+        cache_write: 1000,
+        output: 1200,
+        ..Default::default()
+    };
+    let mut spread = Spread::of(Call::Turn, 1_000_000);
+    spread.add(Part::System, 8000);
+    spread.add(Part::Messages, 60_000);
+    // Owned: the same instruction-file row as a real measured call.
+    spread.with_instructions(vec![crate::context::Instruction {
+        path: engine.paths().data.join("demo-app/AGENTS.md"),
+        bytes: 1_000_000,
+        tokens: 303_031,
+    }]);
+    spread.rated(Default::default());
+    spread.count(&first, &last, true);
+    if let Some(c) = spread.counted.as_mut() {
+        c.reported_only = true;
+        c.traffic = Some(Box::new(Traffic {
+            requests: 14,
+            first: first.prefix(),
+            last: last.prefix(),
+            peak: 531_000,
+            incomplete: 0,
+            usage: Usage {
+                input: 14_000,
+                cache_read: 6_642_000,
+                cache_write: 44_000,
+                output: 25_000,
+                ..Default::default()
+            },
+        }));
+    }
+    engine.inner.emit(crate::EngineEvent::Context {
+        // Owned: the demo emits the same event as a measured turn.
+        id: id.to_string(),
+        spread,
+    });
 }

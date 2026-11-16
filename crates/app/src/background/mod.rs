@@ -8,7 +8,8 @@
 //! unmapped on X11, minimized on Wayland), the Dock on macOS (the app hidden). Once nothing keeps
 //! it, the process ends by itself, as closing would have done. With nothing to keep it, with no
 //! sign the system takes, or with no way for a second launch to reach it, closing quits as it
-//! always did. Quitting (the sign's menu, Ctrl+Q, the palette) quits for real. A capture or a
+//! always did. Quitting (the sign's menu, Ctrl+Q, the palette) waits discreetly if bench windows
+//! still exist, preserving their host and guard until the last closes. A capture or a
 //! script never puts a sign in the system (the line goes to the script's log), unless it asks
 //! for the real one (`A1PA_NOTIFY_REAL`, as the notifications do).
 
@@ -53,6 +54,8 @@ static OPENING: AtomicBool = AtomicBool::new(false);
 static REACHABLE: AtomicBool = AtomicBool::new(false);
 /// The balloon that says where a1pa went was shown in this run.
 static TOLD: AtomicBool = AtomicBool::new(false);
+/// A pending quit has shown its quiet bench status once; repeated inventory checks reuse it.
+static BENCH_SIGN: AtomicBool = AtomicBool::new(false);
 
 /// What the sign asks of the app.
 // Copy: a word, sent across a channel.
@@ -259,6 +262,11 @@ pub fn away() -> bool {
     AWAY.load(Ordering::SeqCst)
 }
 
+/// A launch or notification already received must win before its UI update reopens the window.
+pub(crate) fn quit_pending() -> bool {
+    away() && !OPENING.load(Ordering::SeqCst)
+}
+
 /// The window shown again (the sign's Open, a notification's click), on the conversation it
 /// showed: the sign goes. On Windows never activated from here (no key pressed for it): whoever
 /// shows it brings it forward; elsewhere, showing it brings it forward (the system's own way).
@@ -267,6 +275,8 @@ pub fn reopen(window: &mut Window, cx: &mut App) {
     if !away() {
         return;
     }
+    QUITTING.store(false, Ordering::SeqCst);
+    BY_ITSELF.store(false, Ordering::SeqCst);
     sign::set_shown(window, true, cx);
     // Where showing is only a request the system may refuse (Wayland), the sign stays until the
     // window is active again (`back_in_front`): never a hidden window with no sign.
@@ -280,6 +290,8 @@ pub fn reopen(window: &mut Window, cx: &mut App) {
 /// to the hidden app, a minimized window restored from the taskbar): it is back, its sign gone.
 pub fn back_in_front(cx: &mut App) {
     if away() {
+        QUITTING.store(false, Ordering::SeqCst);
+        BY_ITSELF.store(false, Ordering::SeqCst);
         OPENING.store(false, Ordering::SeqCst);
         AWAY.store(false, Ordering::SeqCst);
         sign::remove(cx);
@@ -308,13 +320,58 @@ pub fn quit_by_user() -> bool {
     !BY_ITSELF.load(Ordering::SeqCst)
 }
 
-/// Quits for real, whatever keeps a1pa working: the sign, if shown, goes before the app does.
+/// Requests a real quit, deferred while private bench windows still need this live host.
 pub fn quit(cx: &mut App) {
     QUITTING.store(true, Ordering::SeqCst);
     if AWAY.swap(false, Ordering::SeqCst) {
         sign::remove_now();
     }
-    cx.quit();
+    BENCH_SIGN.store(false, Ordering::SeqCst);
+    // App::defer returns the current window to GPUI before updating its handle. Window::defer
+    // would borrow that same window again around this enumeration and still be reentrant.
+    cx.defer(|cx| {
+        if !crate::quitting::ready() {
+            // Hide before the final draft flush so no edit can arrive while saving. Window
+            // handles are allocated once for this quit, never on a rendering path.
+            for handle in cx.windows() {
+                let _ = handle.update(cx, |_, window, cx| sign::set_shown(window, false, cx));
+            }
+            AWAY.store(true, Ordering::SeqCst);
+        }
+        crate::quitting::request(cx);
+    });
+}
+
+/// Keep the ordinary host, its windows and its process guard alive until a zero inventory is
+/// confirmed. Reopening stays available from this same icon or from another launch.
+pub(crate) fn held_by_bench(cx: &mut App) -> bool {
+    if !away() {
+        return false;
+    }
+    if !BENCH_SIGN.swap(true, Ordering::SeqCst) {
+        // Supersede a normal background watcher: only the pending quit watches the bench now.
+        HIDDEN.fetch_add(1, Ordering::SeqCst);
+        let line = alpaa_engine::bench::said::keeps_open();
+        // Enumerated only once for this status transition, not once per inventory tick.
+        let seen = if let Some(handle) = cx.windows().first().copied() {
+            handle
+                .update(cx, |_, window, cx| sign::show(Some(window), line, None, cx))
+                .unwrap_or(false)
+        } else {
+            sign::show(None, line, None, cx)
+        };
+        if !seen && !REACHABLE.load(Ordering::SeqCst) {
+            // Neither the sign nor a second launch can return to a hidden window. Keep the
+            // engine alive, but cancel this quit and give the user a visible window instead.
+            if let Some(handle) = main_window(cx) {
+                let _ = handle.update(cx, |_, window, cx| reopen(window, cx));
+                return false;
+            }
+            // A failed opening is retried at the next inventory tick; the bench stays alive.
+            BENCH_SIGN.store(false, Ordering::SeqCst);
+        }
+    }
+    true
 }
 
 /// The window closed for good (closing quits as it always did): on macOS, where GPUI keeps an app
@@ -411,8 +468,9 @@ pub fn listen(cx: &mut App) {
                     });
                 }
                 Asked::Quit => {
+                    // Quit may stay pending while bench windows live; the same sign must
+                    // keep accepting Open and a later Quit after reopening.
                     let _ = cx.update(quit);
-                    return;
                 }
             }
         }
@@ -423,126 +481,4 @@ pub fn listen(cx: &mut App) {
 mod sign;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Closing hides only while something keeps a1pa, a second launch can reach it, and the user
-    /// did not ask to quit; hidden, the watcher says what changed, quits once nothing keeps a1pa,
-    /// and ends when the window comes back or a newer hiding took over.
-    #[test]
-    fn closing_hides_while_work_goes_on_and_quits_once_it_ends() {
-        let work = Background {
-            working: 1,
-            ..Default::default()
-        };
-        assert_eq!(
-            hides(false, true, true),
-            cfg!(any(windows, target_os = "linux", target_os = "macos")),
-            "with work"
-        );
-        assert!(!hides(false, false, true), "without work: closing quits");
-        assert!(!hides(true, true, true), "quitting for real");
-        assert!(
-            !hides(false, true, false),
-            "a second launch could not reach it"
-        );
-
-        let wake = Background {
-            wakes: 1,
-            ..Default::default()
-        };
-        assert_eq!(
-            step(
-                true,
-                true,
-                false,
-                || work,
-                work,
-                Duration::ZERO,
-                Duration::ZERO
-            ),
-            Step::Nothing
-        );
-        assert_eq!(
-            step(
-                true,
-                true,
-                false,
-                || wake,
-                work,
-                Duration::ZERO,
-                Duration::ZERO
-            ),
-            Step::Say(wake)
-        );
-        assert_eq!(
-            step(
-                true,
-                true,
-                false,
-                Background::default,
-                wake,
-                Duration::ZERO,
-                Duration::ZERO
-            ),
-            Step::Quit,
-            "nothing left: quits"
-        );
-        let never = || -> Background { unreachable!("not looked at") };
-        assert_eq!(
-            step(
-                false,
-                true,
-                false,
-                never,
-                work,
-                Duration::ZERO,
-                Duration::ZERO
-            ),
-            Step::Stop,
-            "reopened"
-        );
-        assert_eq!(
-            step(
-                true,
-                false,
-                false,
-                never,
-                work,
-                Duration::ZERO,
-                Duration::ZERO
-            ),
-            Step::Stop,
-            "a newer one"
-        );
-        assert_eq!(
-            step(
-                true,
-                true,
-                true,
-                never,
-                work,
-                Duration::ZERO,
-                Duration::ZERO
-            ),
-            Step::Stop,
-            "coming back: never quits under the user"
-        );
-        // The command line's host: nothing keeps it, but it stays its minute, saying so.
-        let minute = Duration::from_secs(60);
-        let idle = Background::default();
-        let quiet = Duration::from_secs(30);
-        assert_eq!(
-            step(true, true, false, Background::default, work, quiet, minute),
-            Step::Say(idle)
-        );
-        assert_eq!(
-            step(true, true, false, Background::default, idle, quiet, minute),
-            Step::Nothing
-        );
-        assert_eq!(
-            step(true, true, false, Background::default, idle, minute, minute),
-            Step::Quit
-        );
-    }
-}
+mod tests;

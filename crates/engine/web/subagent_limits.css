@@ -1,0 +1,6 @@
+.limit-editor { display: flex; flex-direction: column; gap: var(--s3); }
+.limit-editor p { margin: 0; }
+.limit-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); min-height: var(--hit); }
+.limit-row span { flex: 1; min-width: 0; }
+.limit-input { width: calc(var(--s16) * 2); min-width: 0; min-height: var(--hit); background: var(--bg-app); color: var(--text); border: none; border-radius: var(--radius-sm); padding: var(--s2); font: inherit; }
+.limit-error { min-height: var(--hit); color: var(--danger); }

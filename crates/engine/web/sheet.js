@@ -2,7 +2,9 @@
 // thin usage gauge each), the agent's mode, a conversation's actions, renaming; and the notice
 // that offers to undo (AGENTS.md §3: undo rather than confirm). The model's panel is `panel.js`.
 
-import { S, call, changed, modelsTouched, pickOf, rename, restore, setMode, setPick, setProject, setSettled, setSnoozed, trash } from "./state.js";
+import { S, call, changed, ensureCreated, modelsTouched, pickOf, rename, restore, setMode, setPick, setProject, setSettled, setSnoozed, trash } from "./state.js";
+import { openSubagentLimits } from "./subagent_limits.js";
+import { pythonChoice, pythonOnly } from "./python.js";
 import {
   MODES,
   catalog,
@@ -16,6 +18,7 @@ import {
   modelLabel,
   duration,
   inCopy,
+  isAccount,
   rowTimeSentence,
   sameModel,
   speedsOf,
@@ -293,12 +296,45 @@ export function openPicker(id) {
  * only those its agent works in. */
 export function openModes(id) {
   const modes = modesFor(id);
-  if (!modes.length) return;
   openSheet(t("action_mode"), el("div.picker", null, modeChoices(id, modes, false)));
+}
+
+/** Tool sets and delegation belong to Agent, separate from permission choices. */
+export function openAgent(id) {
+  const m = S.list.get(id);
+  if (m?.room) return;
+  const body = el("div.picker", null);
+  if (pythonOnly(id)) body.append(el("p.picker-detail", { text: t("python.full") }));
+  else {
+    const pick = pickOf(id);
+    const view = pick && S.connectors.find((c) => c.config.id === pick.connector);
+    if (m?.folders?.length && view && isAccount(view.config.kind)) {
+      const global = S.config?.review !== false;
+      const on = typeof m.review === "boolean" ? m.review : global;
+      body.append(el("button.picker-row.tall" + (on ? ".on" : ""), {
+        type: "button", role: "menuitemcheckbox", "aria-checked": String(on),
+        onclick: () => {
+          ensureCreated(id);
+          const next = !on;
+          m.review = next === global ? undefined : next;
+          call("set_review", { id, on: next === global ? null : next });
+          changed("composer");
+          closeSheet();
+        },
+      }, el("span.picker-two", null,
+        el("span.picker-model", { text: t("skills.review_title") }),
+        el("span.picker-detail", { text: t(on ? "skills.review_here_on" : "skills.review_here_off") })),
+      on ? icon("check", "picker-check") : el("span.picker-check-space")));
+    }
+    body.append(el("button.picker-row.tall", { type: "button", onclick: () => openSubagentLimits(id) }, el("span.picker-model", { text: t("subagents.settings") })));
+  }
+  body.append(pythonChoice(id));
+  openSheet(t("python.options"), body);
 }
 
 /** The modes the conversation's coding agent works in: a conversation linked to folders. */
 export function modesFor(id) {
+  if (pythonOnly(id)) return [];
   const m = S.list.get(id);
   if (!m || !m.folders || !m.folders.length) return [];
   const pick = pickOf(id);
@@ -307,6 +343,7 @@ export function modesFor(id) {
 }
 
 export function modeOf(id) {
+  if (pythonOnly(id)) return "full";
   const m = S.list.get(id);
   return (m && m.mode) || (S.config && S.config.default_mode) || "full";
 }
@@ -317,6 +354,10 @@ function modeChoices(id, modes, titled = true) {
   const settings = (S.config && S.config.default_mode) || "full";
   const head = el("div.picker-head", null, el("div.picker-head-line", null, el("span.picker-account", { text: t("action_mode") })));
   const box = el("div.picker-group", { role: "group", "aria-label": t("action_mode") }, titled ? head : null);
+  if (m?.python_only) {
+    box.append(el("p.picker-detail", { text: t("python.full") }));
+    return box;
+  }
   // The mode in force is the one checked, the settings' when the conversation picked none.
   const now = modeOf(id);
   const row = (mode, label, detail) => {
@@ -338,14 +379,14 @@ function modeChoices(id, modes, titled = true) {
   };
   for (const mode of MODES.filter((x) => modes.includes(x))) box.append(row(mode, modeLabel(mode), t(`mode_${mode}_detail`)));
   // Back to the settings' mode, once the conversation picked one.
-  if (chosen) box.append(row(null, t("mode_as_settings", { mode: modeLabel(settings) }), ""));
+  if (chosen && modes.length) box.append(row(null, t("mode_as_settings", { mode: modeLabel(settings) }), ""));
   return box;
 }
 
 // A conversation's actions.
 
 /** What the app does for the sheets: a new conversation in folders, opened (`app.js`). */
-export const hooks = { openNew: null };
+export const hooks = { openNew: null, openConversation: null };
 
 /** An action's row: its icon, its words, what it does (the sheet closes first). */
 function actionRow(name, words, run) {

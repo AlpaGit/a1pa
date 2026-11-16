@@ -22,7 +22,24 @@ use crate::usage::{ConnectorUsage, Window};
 use crate::{ConnectorView, Failure, FailureKind, Link, Root};
 
 /// The print of the protocol's shape as `protocol!()` stands for it.
-const SHAPE: u64 = 0xe1fe_041f_0b68_eaaf;
+const SHAPE: u64 = 0x17ac_77b1_7dd5_640d;
+
+fn traffic() -> alpaa_core::Traffic {
+    alpaa_core::Traffic {
+        requests: 2,
+        first: 1000,
+        last: 1200,
+        peak: 1200,
+        incomplete: 1,
+        usage: alpaa_core::Usage {
+            input: 30,
+            cache_read: 2100,
+            cache_write: 70,
+            output: 50,
+            ..Default::default()
+        },
+    }
+}
 
 /// A room with every field filled.
 fn room() -> crate::rooms::Room {
@@ -87,7 +104,7 @@ fn meta() -> Meta {
         "id": "c", "title": "t", "created": 1, "updated": 2,
         "parent": {"id": "p", "at": 3}, "trashed": 4, "draft": "d", "edit": [6, "e", [["i", "n"]]],
         "files": [["i", "n"]], "queue": ["q", ["r", [["i", "n"]]], ["s", [], [7, 3]]],
-        "sending": [[1, "x"], [null, "y", [["i", "n"]]], [2, "z", [], [7, 4]]],
+        "sending": [[1, "x"], [null, "y", [["i", "n"]]], [2, "z", [], [7, 4]], [3, "returned", [], [7, 5], true]],
         "folders": ["f"], "src": ["k", 1, 2], "pinned": 5,
         "snoozed": 6, "settled": true, "back": 7,
         "launched_by": "p", "reviewer": true, "answer_to": ["q"], "mail": [[1, "m"], [null, "n", [7, 5]]], "ran": [[7, 6]], "prompt": 1,
@@ -133,6 +150,13 @@ fn meta() -> Meta {
         }),
     };
     m.auto_answers = Some(true);
+    m.subagents = Some(crate::subchats::limits::Limits {
+        total: std::num::NonZeroU32::new(3),
+        each: std::num::NonZeroU32::new(1),
+        a1pa_only: true,
+    });
+    m.ended = true;
+    m.python_only = true;
     m.room = Some(room());
     let choice = |recommended| alpaa_core::Choice {
         label: s(),
@@ -352,6 +376,7 @@ fn connector(kind: ConnectorKind) -> ConnectorConfig {
 
 fn config() -> Config {
     let mut c = Config {
+        agent_apps_on_desktop: Some(true),
         theme: ThemeChoice::Light,
         language: LanguageChoice::French,
         git_panel: true,
@@ -372,6 +397,11 @@ fn config() -> Config {
         resume_turns: Some(false),
         notifications: Some(false),
         long_cache: Some(true),
+        subagents: crate::subchats::limits::Limits {
+            total: std::num::NonZeroU32::new(3),
+            each: std::num::NonZeroU32::new(1),
+            a1pa_only: true,
+        },
         ..Config::default()
     };
     c.tui.theme = TuiTheme::Terminal;
@@ -960,6 +990,79 @@ fn commands() -> Vec<Command> {
             id: s(),
             on: Some(true),
         },
+        Command::set_subagents {
+            id: s(),
+            limits: Some(crate::subchats::limits::Limits {
+                total: std::num::NonZeroU32::new(3),
+                each: std::num::NonZeroU32::new(1),
+                a1pa_only: true,
+            }),
+        },
+        Command::subagent_status { id: s() },
+        Command::continue_with_python {
+            id: s(),
+            python_only: true,
+        },
+        Command::browser_state {
+            owner: s(),
+            page: Some(1),
+            serial: 2,
+        },
+        Command::browser_installing {},
+        Command::browser_profiles {},
+        Command::browser_import_profile {
+            owner: s(),
+            profile: s(),
+        },
+        Command::bench {
+            owner: s(),
+            command: crate::bench::Command::List,
+        },
+        Command::bench {
+            owner: s(),
+            command: crate::bench::Command::Capture { window: 1 },
+        },
+        Command::bench {
+            owner: s(),
+            command: crate::bench::Command::Click {
+                window: 1,
+                x: 2,
+                y: 3,
+            },
+        },
+        Command::bench {
+            owner: s(),
+            command: crate::bench::Command::Text {
+                window: 1,
+                text: s(),
+            },
+        },
+        Command::bench {
+            owner: s(),
+            command: crate::bench::Command::Key {
+                window: 1,
+                key: s(),
+            },
+        },
+        Command::bench {
+            owner: s(),
+            command: crate::bench::Command::Close { window: 1 },
+        },
+        Command::browser_action {
+            owner: s(),
+            command: crate::browser::interface::Command::Navigate { page: 1, url: s() },
+        },
+        Command::browser_action {
+            owner: s(),
+            command: crate::browser::interface::Command::ZoomBy {
+                page: 1,
+                change: 0.25,
+            },
+        },
+        Command::browser_action {
+            owner: s(),
+            command: crate::browser::interface::Command::CycleAppearance { page: 1 },
+        },
         Command::room_open { id: s() },
         Command::room_new {
             name: s(),
@@ -1227,6 +1330,9 @@ fn commands() -> Vec<Command> {
             change: crate::setting_list::Change::AgentShell(crate::config::AgentShell::PowerShell),
         },
         Command::apply_setting {
+            change: crate::setting_list::Change::AgentApps(true),
+        },
+        Command::apply_setting {
             change: crate::setting_list::Change::PutAway(7),
         },
         Command::apply_setting {
@@ -1249,6 +1355,13 @@ fn commands() -> Vec<Command> {
         },
         Command::apply_setting {
             change: crate::setting_list::Change::DefaultMode(Mode::Auto),
+        },
+        Command::apply_setting {
+            change: crate::setting_list::Change::Subagents(crate::subchats::limits::Limits {
+                total: std::num::NonZeroU32::new(3),
+                each: std::num::NonZeroU32::new(1),
+                a1pa_only: true,
+            }),
         },
         Command::apply_setting {
             change: crate::setting_list::Change::TerminalInline(true),
@@ -1422,6 +1535,15 @@ fn commands() -> Vec<Command> {
             | Command::room_merge { .. }
             | Command::room_put { .. }
             | Command::set_auto_answers { .. }
+            | Command::set_subagents { .. }
+            | Command::subagent_status { .. }
+            | Command::continue_with_python { .. }
+            | Command::browser_state { .. }
+            | Command::browser_installing {}
+            | Command::browser_profiles {}
+            | Command::browser_import_profile { .. }
+            | Command::browser_action { .. }
+            | Command::bench { .. }
             | Command::trash { .. }
             | Command::restore { .. }
             | Command::detach { .. }
@@ -1724,7 +1846,11 @@ fn events() -> Vec<EngineEvent> {
                     tokens: 1,
                 }],
                 window: 1,
-                counted: Some(crate::context::Counted::default()),
+                counted: Some(crate::context::Counted {
+                    traffic: Some(Box::new(traffic())),
+                    reported_only: true,
+                    ..Default::default()
+                }),
                 average: Vec::new(),
                 rate: crate::context::Rate {
                     centi: 1,
@@ -1821,6 +1947,10 @@ fn events() -> Vec<EngineEvent> {
             ok: true,
             background: true,
             cli: s(),
+            traffic: vec![alpaa_core::ModelTraffic {
+                model: s(),
+                traffic: traffic(),
+            }],
         },
     });
     all.push(EngineEvent::CliAgentEntry {
@@ -2105,6 +2235,7 @@ fn lines() -> Vec<String> {
     for a in [
         Answer::Shown,
         Answer::Leaving,
+        Answer::BenchHeld,
         Answer::Welcome {
             config: Box::new(config()),
             engine: 7,
@@ -2328,7 +2459,125 @@ fn lines() -> Vec<String> {
             })
             .expect("serializes"),
         },
-        // The history (`history`): a message sent, a text cleared.
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(crate::subchats::limits::Status {
+                own: Some(crate::subchats::limits::Limits {
+                    total: std::num::NonZeroU32::new(3),
+                    each: std::num::NonZeroU32::new(1),
+                    a1pa_only: true,
+                }),
+                limits: crate::subchats::limits::Limits {
+                    total: std::num::NonZeroU32::new(3),
+                    each: std::num::NonZeroU32::new(1),
+                    a1pa_only: true,
+                },
+                total_active: 2,
+                each_active: 1,
+            })
+            .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(vec![crate::browser::interface::WireTab {
+                number: 1,
+                title: s(),
+                url: s(),
+                loading: true,
+                controlled: true,
+                recording: false,
+                zoom: 1.5,
+                appearance: 2,
+                serial: 2,
+                width: 800.,
+                height: 600.,
+                jpeg: Some(s()),
+            }])
+            .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(crate::bench::Snapshot {
+                available: true,
+                windows: vec![crate::bench::Window {
+                    id: 1,
+                    title: s(),
+                    width: 800,
+                    height: 600,
+                    waiting: true,
+                }],
+                frame: Some(crate::bench::Frame {
+                    window: 1,
+                    width: 800,
+                    height: 600,
+                    png: std::sync::Arc::new(vec![1, 2, 3]),
+                }),
+            })
+            .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(vec![crate::browser::profiles::Profile {
+                id: s(),
+                label: s(),
+            }])
+            .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Ok::<_, crate::browser::profiles::ImportError>(
+                crate::browser::profiles::ImportReport {
+                    imported: 1,
+                    protected: 2,
+                    partitioned: 3,
+                    rejected: 4,
+                    expired: 5,
+                },
+            ))
+            .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Err::<crate::browser::profiles::ImportReport, _>(
+                crate::browser::profiles::ImportError::Missing,
+            ))
+            .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Err::<crate::browser::profiles::ImportReport, _>(
+                crate::browser::profiles::ImportError::Read,
+            ))
+            .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Err::<crate::browser::profiles::ImportReport, _>(
+                crate::browser::profiles::ImportError::Browser,
+            ))
+            .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Err::<crate::browser::profiles::ImportReport, _>(
+                crate::browser::profiles::ImportError::Stopped,
+            ))
+            .expect("serializes"),
+        },
+        // The browser's installation progresses before any tab exists.
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Some(crate::browser::download::Progress::Fetching {
+                got: 1,
+                total: 2,
+            }))
+            .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Some(crate::browser::download::Progress::Unpacking))
+                .expect("serializes"),
+        },
         Out::Reply {
             n: 1,
             value: serde_json::to_value(crate::history::Recall {

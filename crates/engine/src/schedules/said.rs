@@ -40,6 +40,10 @@ crate::texts! {
     }
     schedule_never { fr: "Cette tâche ne partirait jamais.", en: "That task would never run." }
     schedule_no_text { fr: "Écris la consigne de chaque passage.", en: "Write each run's instruction." }
+    schedule_capacity_refused {
+        fr: "Le passage de « {name} » n'est pas parti : la limite de sous-agents est atteinte. Rien n'a été mis en attente.",
+        en: "The run of “{name}” did not start: the subagent limit is reached. Nothing was queued."
+    }
     /// Its line: when it runs, and its state.
     schedule_next { fr: "prochain passage {at}", en: "next run {at}" }
     schedule_paused { fr: "en pause", en: "paused" }

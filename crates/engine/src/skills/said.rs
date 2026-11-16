@@ -2,7 +2,14 @@
 
 use super::{Mode, Reason, State};
 
-crate::texts! {
+macro_rules! words {
+    ($($(#[$meta:meta])* $name:ident { fr: $fr:literal, en: $en:literal $(,)? })*) => {
+        crate::texts! { $($(#[$meta])* $name { fr: $fr, en: $en })* }
+        pub const WORDS: &[(&str, &str, &str)] = &[$((stringify!($name), $fr, $en)),*];
+    };
+}
+
+words! {
     title { fr: "Skills", en: "Skills" }
     body {
         fr: "Des consignes que l'agent suit selon la tâche : celles d'a1pa et les tiennes, dans le dossier des skills.",

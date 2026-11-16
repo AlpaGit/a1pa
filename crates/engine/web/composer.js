@@ -9,8 +9,9 @@ import { cliOf as cliCommands, completed, offered, pickFor, runs, typed as slash
 import { makeMentionList } from "./mention-list.js";
 import { entries } from "./thread.js";
 import { openPanel } from "./panel.js";
-import { closeSheet, modeOf, modesFor, openModes, openPicker, openSheet, toast } from "./sheet.js";
+import { closeSheet, modeOf, modesFor, openAgent, openModes, openPicker, openSheet, toast } from "./sheet.js";
 import { openAdd } from "./add.js";
+import { watchBench } from "./bench.js";
 import { drawGoalLine, goalOf, openGoal } from "./goal.js";
 import { drawLineage, drawTrack } from "./track.js";
 import { drawWakes } from "./wake.js";
@@ -41,6 +42,7 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
   const modelChip = el("button.chip", { type: "button", onclick: () => id && openPanel(id) });
   // A tap opens the modes' sheet, never steps to the next mode.
   const modeChip = el("button.chip.quiet", { type: "button", onclick: () => id && openModes(id) });
+  const agentChip = el("button.chip.quiet", { type: "button", onclick: () => id && openAgent(id), "aria-label": t("python.options") }, el("span.chip-label", { text: t("python.options") }));
   const queueBox = el("div.queue", { hidden: true });
   // The conversation's goal, one line above what waits to go (`goal.js`): a blocked one resumes
   // on the user's next message, written in the field.
@@ -59,6 +61,8 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
   // Its wake-ups (`wake.js`): one line each, with Stop.
   const wakeBox = el("div.wake-lines", { hidden: true });
   const jobsBox = el("div.wake-lines.job-lines", { hidden: true });
+  const benchWaiting = el("button.goal-line", {type:"button",hidden:true});
+  watchBench(benchWaiting);
   // The `/` commands' list, above the field while a command's first word is typed.
   const slashBox = el("div.slash", { hidden: true, role: "listbox", "aria-label": t("slash_title") });
   let slashSel = 0;
@@ -78,8 +82,8 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
   const attach = el("button.icon-btn", { type: "button", "aria-label": t("plus_title"), title: t("plus_title"), onclick: () => id && openAdd(id, () => picker.click(), onOpen) }, icon("plus"));
   attach.addEventListener("pointerdown", (e) => e.preventDefault());
   const filesBox = el("div.files", { hidden: true });
-  const card = el("div.composer-card", null, filesBox, field, el("div.composer-row", null, attach, picker, modelChip, modeChip, el("span.grow"), main));
-  const root = el("div.composer", null, slashBox, mentions.box, lineageBox, freshFromBox, freshNextBox, trackBox, goalBox, planBox, wakeBox, jobsBox, queueBox, status, card);
+  const card = el("div.composer-card", null, filesBox, field, el("div.composer-row", null, attach, picker, modelChip, agentChip, modeChip, el("span.grow"), main));
+  const root = el("div.composer", null, slashBox, mentions.box, lineageBox, freshFromBox, freshNextBox, trackBox, goalBox, planBox, wakeBox, jobsBox, benchWaiting, queueBox, status, card);
 
   let role = "send";
 
@@ -173,7 +177,7 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
     const pick = pickOf(conv);
     const view = pick && S.connectors.find((c) => c.config.id === pick.connector);
     const m = S.list.get(conv);
-    const on = m && m.smart && typeof m.smart.on === "boolean" ? m.smart.on : !(S.config && S.config.smart_compact === false);
+    const on = !!m?.python_only || (m && m.smart && typeof m.smart.on === "boolean" ? m.smart.on : !(S.config && S.config.smart_compact === false));
     if (!view || !isAccount(view.config.kind)) return { name: "", commands: [], smart: on };
     const name = view.config.kind === "chatgpt-account" ? "Codex" : "Claude Code";
     return cliCommands(view, on, (m && m.folders) || [], name);
@@ -547,8 +551,14 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
     modelChip.hidden = room || (!pick && !S.connectors.length);
     attach.hidden = room;
     const modes = room ? [] : modesFor(id);
-    modeChip.hidden = !modes.length;
-    if (modes.length) fill(modeChip, el("span.chip-label", { text: modeLabel(modeOf(id)) }));
+    const python = !!S.list.get(id)?.python_only;
+    agentChip.hidden = room || !id;
+    fill(agentChip, el("span.chip-label", { text: python ? t("python.title") : t("python.options") }));
+    agentChip.setAttribute("aria-label", python ? `${t("python.options")}: ${t("python.title")}` : t("python.options"));
+    modeChip.hidden = room || !id || (!modes.length && !python);
+    const permission = modeLabel(modeOf(id));
+    fill(modeChip, el("span.chip-label", { text: permission }));
+    modeChip.setAttribute("aria-label", `${t("action_mode")}: ${permission}`);
   }
 
   function queue() {

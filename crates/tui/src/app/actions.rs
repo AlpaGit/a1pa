@@ -16,6 +16,8 @@ impl<P: Port> App<P> {
         // What the palette asks starts afresh: no settings wait aside for its Escape.
         self.settings_back = None;
         match action {
+            Action::Browser => self.open_browser(),
+            Action::Bench => self.open_bench(),
             Action::New => self.new_conversation(),
             Action::Model => self.open_panel(),
             Action::NextModel => self.cycle_model(false),
@@ -25,11 +27,32 @@ impl<P: Port> App<P> {
             Action::CycleSpeed => self.cycle_speed(),
             Action::Mode => {
                 let modes = self.modes();
-                if !modes.is_empty() {
-                    let picked = self.mode_picked();
-                    self.overlay = Some(Overlay::Modes(Modes::new(self.mode(), modes, picked)));
+                if self.current.is_some() && (!modes.is_empty() || self.python_only()) {
+                    let picked = !modes.is_empty() && self.mode_picked();
+                    let mut menu = Modes::new(self.mode(), modes, picked);
+                    menu.python_only = self.python_only();
+                    self.overlay = Some(Overlay::Modes(menu));
                 }
             }
+            Action::AgentOptions => {
+                if self
+                    .current
+                    .as_deref()
+                    .and_then(|id| self.meta(id))
+                    .is_some_and(|m| m.room.is_none())
+                {
+                    let mut menu = Modes::new(self.mode(), Vec::new(), false);
+                    menu.agent = true;
+                    menu.python_only = self.python_only();
+                    if !menu.python_only {
+                        menu.review = self.review().map(|(on, _)| on);
+                    }
+                    self.overlay = Some(Overlay::Modes(menu));
+                }
+            }
+            Action::SubagentLimits => self.open_subagent_limits(false),
+            Action::ContinueWithPython(on) => self.continue_with_python(on),
+            Action::GlobalSubagentLimits => self.open_subagent_limits(true),
             Action::List => {
                 self.list_shown = !self.list_shown;
                 if !self.list_shown && self.focus == Focus::List {
@@ -246,7 +269,17 @@ impl<P: Port> App<P> {
             }
         }
         out.extend([Action::New, Action::Model]);
+        out.push(Action::SubagentLimits);
         if self.current.is_some() {
+            if self
+                .current
+                .as_deref()
+                .and_then(|id| self.meta(id))
+                .is_some_and(|m| m.room.is_none())
+            {
+                out.push(Action::AgentOptions);
+                out.push(Action::ContinueWithPython(!self.python_only()));
+            }
             out.extend([
                 Action::SideChat,
                 Action::AttachEditor,
@@ -353,7 +386,7 @@ impl<P: Port> App<P> {
         {
             out.extend([Action::NextModel, Action::PreviousModel]);
         }
-        if !self.modes().is_empty() {
+        if self.current.is_some() && (!self.modes().is_empty() || self.python_only()) {
             out.push(Action::Mode);
         }
         if self.reconnectable().is_some() {
@@ -396,7 +429,7 @@ impl<P: Port> App<P> {
         {
             out.push(Action::NextUnseen);
         }
-        if let Some((on, chosen)) = self.smart() {
+        if let Some((on, chosen)) = self.smart().filter(|_| !self.python_only()) {
             out.push(if on {
                 Action::SmartOffHere
             } else {
@@ -450,6 +483,10 @@ impl<P: Port> App<P> {
         // The settings, in the settings page's order (`setting_list::SECTIONS`): what was used
         // and what is left, the providers, the appearance, the agents' shell, the memory.
         out.extend([Action::Analytics, Action::Usage, Action::Machine]);
+        if self.current.is_some() {
+            out.push(Action::Browser);
+            out.push(Action::Bench);
+        }
         if self.current.is_some() {
             out.push(Action::EndProcesses);
         }
@@ -605,6 +642,9 @@ impl<P: Port> App<P> {
     /// Whether the conversation shown summarizes, and whether that is its own choice; None: no
     /// conversation shown.
     pub fn smart(&self) -> Option<(bool, bool)> {
+        if self.python_only() {
+            return Some((true, true));
+        }
         let meta = self.current.as_ref().and_then(|id| self.meta(id))?;
         Some(match meta.smart.on {
             Some(on) => (on, true),
@@ -715,6 +755,9 @@ impl<P: Port> App<P> {
 
     /// Smart-Compact for the conversation shown; None: as the settings say.
     pub fn set_compact(&mut self, on: Option<bool>) {
+        if self.python_only() {
+            return;
+        }
         // Cloned: the id outlives the borrow of the list the update below takes.
         let Some(id) = self.current.clone() else {
             return;

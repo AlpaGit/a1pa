@@ -107,7 +107,7 @@ async fn compact(inner: &Arc<Inner>, id: &str, pick: &Pick, session: &crate::sma
     let coded = !offered.is_empty() && !session.folder.is_empty();
     let crate::skills::turn::ForTurn { judged, plugin } = inner.turn_skills(id, coded).await;
     let coding =
-        (!offered.is_empty()).then(|| crate::coding::Coding::of(inner, id, offered, plugin));
+        (!offered.is_empty()).then(|| crate::coding::Coding::of(inner, id, pick, offered, plugin));
     let mcp = crate::mcp::url_for(inner, id);
     let lists = coding
         .as_ref()

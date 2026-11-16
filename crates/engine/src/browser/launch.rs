@@ -20,17 +20,37 @@ pub struct Running {
     pub path: String,
 }
 
+impl Running {
+    /// Browser.close has already requested a profile flush. Wait cooperatively on the engine
+    /// runtime; if Chromium is stuck, the existing Drop still kills and reaps this child.
+    pub(super) async fn finish(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) | Err(_) => return,
+                Ok(None) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok(None) => return,
+            }
+        }
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         // Its pages' processes watch it and end with it.
         let _ = self.child.kill();
         let _ = self.child.wait();
+        alpaa_connectors::release_process(&self.child);
     }
 }
 
 /// Starts `exe` without a window, on the profile in `profile`, and waits for its endpoint.
 pub async fn launch(exe: &Path, profile: &Path) -> Result<Running, CdpError> {
-    std::fs::create_dir_all(profile).map_err(|e| CdpError::Gone(e.to_string()))?;
+    // Chromium requires an absolute profile even when a front end was given a relative data folder.
+    let profile = std::path::absolute(profile).map_err(|e| CdpError::Gone(e.to_string()))?;
+    std::fs::create_dir_all(&profile).map_err(|e| CdpError::Gone(e.to_string()))?;
     let active = profile.join("DevToolsActivePort");
     // One a crash left would name a port nobody listens on.
     let _ = std::fs::remove_file(&active);
@@ -40,6 +60,7 @@ pub async fn launch(exe: &Path, profile: &Path) -> Result<Running, CdpError> {
         "--remote-debugging-port=0",
         "--no-first-run",
         "--no-default-browser-check",
+        "--disable-background-networking",
     ])
     // Allocated: the profile's argument, once a launch.
     .arg(format!("--user-data-dir={}", profile.display()))
@@ -54,7 +75,14 @@ pub async fn launch(exe: &Path, profile: &Path) -> Result<Running, CdpError> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let child = cmd.spawn().map_err(|e| CdpError::Gone(e.to_string()))?;
+    // A headless browser and all its helpers end even if the app is killed or crashes.
+    alpaa_connectors::guard_process(&child);
     let mut running = Running {
         child,
         port: 0,

@@ -1,3 +1,6 @@
+use std::fs;
+use std::path::Path;
+
 use super::*;
 
 #[test]
@@ -176,4 +179,65 @@ fn an_unreadable_book_is_kept_aside() {
         fs::read_to_string(dir.path().join("usage.json.bad")).unwrap(),
         "{not json"
     );
+}
+
+/// A write of the usage, merged as the engine writes it (`UsageWrite`).
+fn save(saver: &Arc<crate::saver::Saver>, book: &UsageBook) {
+    let merge: Arc<dyn crate::saver::Merge> = Arc::new(crate::sync::UsageWrite {
+        inner: std::sync::Weak::new(),
+    });
+    let bytes = book.to_bytes().unwrap();
+    saver.put_shared(book.path().to_path_buf(), Vec::new(), bytes, merge);
+}
+
+/// The input tokens of connector `k` in a usage file as `path` holds it.
+fn input_on_disk(path: &Path) -> u64 {
+    let by: BTreeMap<String, ConnectorUsage> =
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    by["k"].total.input
+}
+
+fn with_input(input: u64) -> BTreeMap<String, ConnectorUsage> {
+    let u = ConnectorUsage {
+        total: Usage {
+            input,
+            ..Usage::default()
+        },
+        ..ConnectorUsage::default()
+    };
+    [("k".to_string(), u)].into()
+}
+
+/// The usage read at the start is what the saver knows of it: what another process counts
+/// after that read is added to, counted once.
+#[test]
+fn usage_counted_elsewhere_after_the_read_at_start_counts_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("usage.json");
+    fs::write(&path, serde_json::to_vec(&with_input(10)).unwrap()).unwrap();
+    let saver = crate::saver::Saver::inline();
+    let mut book = UsageBook::load_known(&path, &saver);
+    // Another process counts 5; this one, 3.
+    fs::write(&path, serde_json::to_vec(&with_input(15)).unwrap()).unwrap();
+    book.by.get_mut("k").unwrap().total.input += 3;
+    save(&saver, &book);
+    assert_eq!(input_on_disk(&path), 18);
+}
+
+/// A usage file that could not be read at the start leaves the book empty, knowing nothing of
+/// the file: its first write adds this process's count to what the file holds once it reads.
+#[test]
+fn usage_not_read_at_the_start_is_never_written_over_with_an_empty_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("usage.json");
+    // A read that fails, and not for the file's absence.
+    fs::create_dir(&path).unwrap();
+    let saver = crate::saver::Saver::inline();
+    let mut book = UsageBook::load_known(&path, &saver);
+    assert!(book.by.is_empty());
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, serde_json::to_vec(&with_input(10)).unwrap()).unwrap();
+    book.by = with_input(3);
+    save(&saver, &book);
+    assert_eq!(input_on_disk(&path), 13);
 }

@@ -203,7 +203,7 @@ function fillPanel(id, body) {
   // whatever the level, so moving it never moves the slider.
   // Smart-Compact off, there is no memory to search: nothing said.
   const m = S.list.get(id);
-  const compacts = m && m.smart && typeof m.smart.on === "boolean" ? m.smart.on : !(S.config && S.config.smart_compact === false);
+  const compacts = !!m?.python_only || (m && m.smart && typeof m.smart.on === "boolean" ? m.smart.on : !(S.config && S.config.smart_compact === false));
   const floor = compacts ? recallOf(pick.connector, pick.model) : null;
   const recall = floor ? el("p.panel-recall", { text: t("effort_recall", { effort: capitalized(floor.label) }) }) : null;
   // Where the last turn's context went, in one line that opens it whole.

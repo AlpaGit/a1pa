@@ -22,6 +22,39 @@ use crate::model::Repo;
 use crate::strings as s;
 
 impl GitPanel {
+    /// A copy's paused integration is finished in its main repository's panel.
+    pub(super) fn halfway_elsewhere(&self, cx: &Context<Self>) -> bool {
+        self.model
+            .read(cx)
+            .repo()
+            .and_then(|repo| repo.synced.as_ref())
+            .is_some_and(|end| {
+                end.said == SyncSaid::Halfway
+                    && end
+                        .folder
+                        .as_deref()
+                        .is_some_and(|folder| Some(folder) != self.shown.as_deref())
+            })
+    }
+    /// A result displayed in a copy still belongs to its main repository. Both panels' work
+    /// holds its actions, so an Undo never queues behind an integration it cannot undo yet.
+    pub(crate) fn synced_busy(
+        repo: &Repo,
+        repos: &std::collections::HashMap<std::path::PathBuf, Repo>,
+    ) -> bool {
+        let busy = |repo: &Repo| {
+            repo.busy.as_ref().is_some_and(|op| *op != Op::Fetch)
+                || repo.syncing.is_some()
+                || repo.resolve.as_ref().is_some_and(crate::model::resolving)
+        };
+        busy(repo)
+            || repo
+                .synced
+                .as_ref()
+                .and_then(|end| end.folder.as_ref())
+                .and_then(|folder| repos.get(folder))
+                .is_some_and(busy)
+    }
     /// What the main button says while a sync works (None: none works).
     pub(super) fn syncing_label(repo: &Repo) -> Option<String> {
         // Allocated: the button's label, once per frame drawn while a sync works (a few words).
@@ -46,14 +79,21 @@ impl GitPanel {
 
     /// The commit the remote's branch is expected at, when the last sync held the branch as
     /// rewritten: the push over it is then the main action.
-    pub fn rewritten_over(repo: &Repo) -> Option<&str> {
+    pub fn rewritten_over<'a>(
+        repo: &'a Repo,
+        repos: &std::collections::HashMap<std::path::PathBuf, Repo>,
+    ) -> Option<&'a str> {
+        let end = repo.synced.as_deref()?;
+        let target = match &end.folder {
+            Some(folder) => repos.get(folder)?,
+            None => repo,
+        };
         // Still apart from the remote's branch: a pull or a reset of the user's since ends it.
         let apart = matches!(
-            repo.probe.as_ref(),
+            target.probe.as_ref(),
             Some(alpaa_engine::git::Probe::Repo(st)) if st.ahead > 0 && st.behind > 0
         );
-        repo.synced
-            .as_deref()
+        Some(end)
             .filter(|_| apart)
             .filter(|end| end.said == SyncSaid::Rewritten)
             .and_then(|end| end.over.as_deref())
@@ -69,7 +109,13 @@ impl GitPanel {
             m.repos.get(&folder).and_then(|r| r.probe.as_ref()),
             Some(Probe::Repo(st)) if st.remote && !alpaa_engine::git_sync::is_home(&st.root)
         );
-        if !syncs || m.in_copy() {
+        let copy_shown = m
+            .current
+            .as_deref()
+            .and_then(|id| m.meta(id))
+            .and_then(|meta| meta.in_copy())
+            .is_some_and(|copy| folder.starts_with(&copy.path));
+        if !syncs || copy_shown {
             return None;
         }
         let on = m.sync_on(&folder);
@@ -107,12 +153,13 @@ impl GitPanel {
         let folder = self.shown.as_deref()?;
         let repo = self.model.read(cx).repo()?;
         let end = repo.synced.as_deref()?;
+        let folder = end.folder.as_deref().unwrap_or(folder);
         let theme = cx.theme();
         let detail = Detail::of(end);
         let unfolds = !detail.is_empty();
         let open = self.sync_open && unfolds;
         let line = said::line(&end.said);
-        let busy = repo.busy.as_ref().is_some_and(|op| *op != Op::Fetch) || repo.syncing.is_some();
+        let busy = Self::synced_busy(repo, &self.model.read(cx).repos);
         let icon = match &end.said {
             s if s.asks() => (IconName::AlertCircle, theme.danger),
             SyncSaid::Changes | SyncSaid::Offline(_) => (IconName::Clock, theme.text_muted),
@@ -242,6 +289,8 @@ impl GitPanel {
         // A few buttons, once per frame drawn.
         let mut out = Vec::new();
         if let Some(op) = end.undo.clone() {
+            // Owned: the handler keeps the outcome's target after this frame.
+            let folder = end.folder.clone();
             let pushed = matches!(&op, Op::Unsync(done) if done.pushed && !done.published);
             out.push(
                 Button::new("git-synced-undo", said::undo())
@@ -251,11 +300,15 @@ impl GitPanel {
                     .when(pushed, |b| b.tooltip(said::undo_pushed()))
                     .disabled(busy)
                     // Shared: the outcome keeps its own (an `Arc` inside).
-                    .on_click(cx.listener(move |this, _, _, cx| this.run(op.clone(), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_synced(op.clone(), folder.as_deref(), cx)
+                    })),
             );
         }
         match &end.said {
             SyncSaid::SignIn | SyncSaid::Signs | SyncSaid::Unusual | SyncSaid::Markers => {
+                // Owned: the handler keeps the outcome's target after this frame.
+                let folder = end.folder.clone();
                 // The user's own gesture does what the sync would not: their Pull where commits
                 // are signed, their Push otherwise (it signs in, or sends what they saw).
                 let (label, op) = match end.said {
@@ -271,7 +324,9 @@ impl GitPanel {
                             _ => IconName::ArrowUp,
                         })
                         .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| this.run(op.clone(), cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.run_synced(op.clone(), folder.as_deref(), cx)
+                        })),
                 );
             }
             SyncSaid::Unsettled(_) => out.push(
@@ -285,6 +340,23 @@ impl GitPanel {
             _ => {}
         }
         out
+    }
+
+    /// Every action attached to an outcome targets that outcome's repository explicitly.
+    pub(super) fn run_synced(
+        &mut self,
+        op: Op,
+        folder: Option<&std::path::Path>,
+        cx: &mut Context<Self>,
+    ) {
+        match folder {
+            Some(folder) => {
+                // Owned: the engine's task keeps the target after the click handler ends.
+                let folder = folder.to_path_buf();
+                self.model.update(cx, |m, cx| m.git_run_at(folder, op, cx));
+            }
+            None => self.run(op, cx),
+        }
     }
 }
 

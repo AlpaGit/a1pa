@@ -97,7 +97,15 @@ pub(super) async fn turn(
         }
         return End::failed(Stop::Down, "Pi's session file is gone.");
     }
-    let mut cmd = platform::command(&bin);
+    let mut cmd = match crate::bench::command(&bin, ask) {
+        Ok(command) => command,
+        Err(error) => {
+            return End::failed(
+                Stop::Down,
+                format!("Could not prepare the application bench: {error}"),
+            );
+        }
+    };
     cmd.args(["--mode", "rpc"]);
     // Smart-Compact on: a session of no file, each call; off: the conversation's own.
     if native.is_none() {

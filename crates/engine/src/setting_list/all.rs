@@ -122,6 +122,13 @@ pub const ALL: &[About] = &[
         true,
     ),
     about(
+        Setting::Browser,
+        "navigateur browser onglets tabs liens links recherche search agents apercu preview",
+        &["browser"],
+        true,
+        false,
+    ),
+    about(
         Setting::ListGrouping,
         "liste des conversations conversation list projets projects plate flat groupement grouping dossiers folders",
         &["list_grouping"],
@@ -178,6 +185,13 @@ pub const ALL: &[About] = &[
         cfg!(windows),
     ),
     about(
+        Setting::AgentApps,
+        "banc bench apps applications agents bureau desktop windows",
+        &["agent_apps_on_desktop"],
+        true,
+        true,
+    ),
+    about(
         Setting::Review,
         "revue adversariale adversarial review verifier verify relire check agents de code coding agents",
         &["review"],
@@ -202,6 +216,13 @@ pub const ALL: &[About] = &[
         Setting::ReadyAgents,
         "agents tout faits ready-made agents explorateur explorer planificateur planner relecteur reviewer executant worker sous-conversations sub-conversations",
         &["agent"],
+        true,
+        true,
+    ),
+    about(
+        Setting::Subagents,
+        "sous-agents subagents simultanes simultaneous limites limits total par agent per agent deleguer delegate a1pa",
+        &["subagents"],
         true,
         true,
     ),

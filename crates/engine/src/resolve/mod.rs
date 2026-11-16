@@ -424,8 +424,11 @@ pub(crate) async fn resolve(
         out.continued = Some(snapshot.go_on(folder, &live).await);
         // Stopped again on its next commit (a rebase): what it left now is the sync's record,
         // taken before anyone else writes. Stopped where it was (a merge a hook would not
-        // commit), the record it has stays, a1pa's own writes and adds in it.
+        // commit), the record it has stays, a1pa's own writes and adds in it. Git still at work
+        // past its time: nothing to record yet (what it writes is nobody's).
+        let past_time = matches!(out.continued, Some(Err(alpaa_git::GitError::Timeout)));
         if let Some(s) = sync.as_mut()
+            && !past_time
             && let Ok(Some(record)) = alpaa_git::record(folder).await
             && s.record.as_ref().is_none_or(|was| !was.same_stop(&record))
         {

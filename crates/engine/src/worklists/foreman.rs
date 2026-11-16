@@ -292,6 +292,8 @@ fn make_child(
         .filter(|m| rank(*m) <= rank(base_mode))
         .unwrap_or(base_mode);
     let child = crate::conversations::new_id();
+    let _launch = inner.subchats.launching.lock();
+    inner.admit_subagent(coordinator).ok()?;
     let mut convs = inner.convs.lock();
     let parent = convs.get(coordinator)?;
     // Copied: the child works in its coordinator's folders, its meta keeps its own.

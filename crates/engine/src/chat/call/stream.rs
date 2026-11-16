@@ -29,6 +29,7 @@ pub(super) struct Seen {
     /// What its provider counted for its first request and its last (`context`).
     first: Option<Usage>,
     last: Option<Usage>,
+    pub(super) traffic: alpaa_core::Traffic,
     /// The speed its provider said it ran at (None: not told), and why when slower than asked:
     /// it prices the usage that follows, and is said again only when it changes.
     pub(super) ran: Option<(Option<String>, Option<String>)>,
@@ -38,8 +39,8 @@ pub(super) struct Seen {
 
 impl Seen {
     /// What its provider counted for its first request and its last, once it counted.
-    pub(super) fn counts(&self) -> Option<(&Usage, &Usage)> {
-        Some((self.first.as_ref()?, self.last.as_ref()?))
+    pub(super) fn counts(&self) -> Option<(&Usage, &Usage, alpaa_core::Traffic)> {
+        Some((self.first.as_ref()?, self.last.as_ref()?, self.traffic))
     }
 }
 
@@ -73,6 +74,9 @@ pub(super) fn on_event(
             });
         }
         Event::Entry { kind, text } => {
+            if kind == Kind::Echo {
+                inner.browser_discover(&chat.id, &text);
+            }
             running_again(inner, &id, retrying);
             seen.logged = true;
             let mut msg = NewMsg::new(kind, text);
@@ -86,6 +90,7 @@ pub(super) fn on_event(
             log_entries(inner, chat, vec![msg]);
         }
         Event::Usage(u) => {
+            seen.traffic.see(u);
             seen.context = u.prefix();
             seen.first.get_or_insert(u);
             seen.last = Some(u);

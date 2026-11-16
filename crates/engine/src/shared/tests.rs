@@ -10,6 +10,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
 use crate::config::Paths;
+use crate::saver::Merge;
+use crate::sync::UsageMap;
 use crate::{Engine, EngineEvent, Options, demo};
 
 fn options(dir: &std::path::Path) -> Options {
@@ -326,4 +328,77 @@ fn quick_saves_never_merge_with_their_own_earlier_writes() {
     let on_disk: Meta =
         serde_json::from_slice(&std::fs::read(meta_file(dir.path(), &meta.id)).unwrap()).unwrap();
     assert_eq!(on_disk.draft, last);
+}
+
+/// What another process counted, taken in by a write of the usage on its way while this
+/// process's next count waited to be written (queued from its RAM before that came in): both
+/// reach the disk, each once.
+#[test]
+fn a_count_from_another_process_survives_a_write_queued_before_it_came_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime();
+    let (engine, _ev) = engine(&rt, dir.path());
+    let inner = &engine.inner;
+    let path = inner.paths.usage();
+    let input = |n: u64| -> UsageMap {
+        let u = crate::usage::ConnectorUsage {
+            total: alpaa_core::Usage {
+                input: n,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        [("k".to_string(), u)].into()
+    };
+    let bytes = |m: &UsageMap| serde_json::to_vec(m).unwrap();
+    inner.usage.lock().by = input(10);
+    inner.save_usage();
+    inner.saver.flush();
+    {
+        // The write of 10 on its way takes in 5 another process counted (the disk now 15),
+        // while this process counts 3 more, queued from its RAM (13).
+        let _writes = inner.saver.hold();
+        inner.usage.lock().by.get_mut("k").unwrap().total.input += 3;
+        inner.save_usage();
+        std::fs::write(&path, bytes(&input(15))).unwrap();
+        inner.saver.knew(path.clone(), bytes(&input(15)));
+        let writer = crate::sync::UsageWrite {
+            inner: Arc::downgrade(inner),
+        };
+        writer.written(&bytes(&input(10)), &bytes(&input(15)));
+    }
+    inner.saver.flush();
+    let disk: UsageMap = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk["k"].total.input, 18);
+}
+
+/// What another process wrote in a meta, taken in by a write of it on its way while this
+/// process's next change waited to be written (queued from its RAM before that came in): both
+/// reach the disk.
+#[test]
+fn a_meta_change_from_another_process_survives_a_write_queued_before_it_came_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime();
+    let (engine, _ev) = engine(&rt, dir.path());
+    let meta = engine.create();
+    engine.inner.saver.flush();
+    let path = meta_file(dir.path(), &meta.id);
+    let before = std::fs::read(&path).unwrap();
+    {
+        let _writes = engine.inner.saver.hold();
+        engine.set_draft(&meta.id, "mine".into());
+        let mut theirs: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        theirs["title"] = "Theirs".into();
+        let theirs = serde_json::to_vec(&theirs).unwrap();
+        std::fs::write(&path, &theirs).unwrap();
+        engine.inner.saver.knew(path.clone(), theirs.clone());
+        let writer = crate::sync::MetaWrite {
+            inner: Arc::downgrade(&engine.inner),
+        };
+        writer.written(&before, &theirs);
+    }
+    engine.inner.saver.flush();
+    let disk: Meta = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk.title, "Theirs", "the other process's change");
+    assert_eq!(disk.draft, "mine");
 }

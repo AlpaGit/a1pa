@@ -138,8 +138,8 @@ pub struct SkillShare {
 }
 
 /// What the provider counted for the call's first request (before any tool step of the call)
-/// and for its last one. Copied: four numbers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// and for its last one. Traffic is boxed so every unrelated engine event stays small.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counted {
     /// The first request's input, in all.
     pub first: u64,
@@ -149,6 +149,12 @@ pub struct Counted {
     pub wrote: u64,
     /// The last request's input: the first plus what the call's tool steps added.
     pub last: u64,
+    /// All observed requests of this call, not a cumulative session total.
+    #[serde(default)]
+    pub traffic: Option<Box<alpaa_core::Traffic>>,
+    /// A CLI's internal requests may not all be exposed, especially on resume or interruption.
+    #[serde(default)]
+    pub reported_only: bool,
 }
 
 /// A call's context, as weighed and as counted. Cloned: each event to the front ends carries
@@ -331,6 +337,8 @@ impl Spread {
             read: first.cache_read,
             wrote: first.cache_write,
             last: last.prefix(),
+            traffic: None,
+            reported_only: false,
         });
         self.shares.retain(|s| s.part != Part::Agent);
         let rest = first.prefix().saturating_sub(self.weighed());

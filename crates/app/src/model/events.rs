@@ -200,11 +200,7 @@ impl Model {
                 let draft = if held.trim().is_empty() {
                     text
                 } else {
-                    format!(
-                        "{text}
-
-{held}"
-                    )
+                    format!("{text}\n\n{held}")
                 };
                 self.drafts.insert(id.clone(), draft);
                 cx.emit(Change::Draft(id));

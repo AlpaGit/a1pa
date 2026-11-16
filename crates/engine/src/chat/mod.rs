@@ -34,6 +34,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) use open::regenerate;
+pub(crate) use send::returned;
 pub(crate) use switch::line as switch_line;
 pub use switch::{LINE, Strategy, list as switch_list};
 pub(crate) use turns::{kick, stop};

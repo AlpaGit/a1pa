@@ -343,7 +343,7 @@ impl GitPanel {
                         repo.phase,
                         resolve,
                         syncing,
-                        Self::rewritten_over(repo),
+                        Self::rewritten_over(repo, &self.model.read(cx).repos),
                         window,
                         cx,
                     )),
@@ -414,11 +414,13 @@ impl GitPanel {
     ) -> Option<gpui::AnyElement> {
         // A branch the last sync held as rewritten: the push over the remote's is the main
         // action, the others (a Pull would bring back what was rewritten) a quiet menu away.
-        let next = status.next().filter(|_| over.is_none());
+        let open_main = self.halfway_elsewhere(cx);
+        let next = status.next().filter(|_| over.is_none() && !open_main);
         let others: Vec<Next> = status
             .actions()
             .into_iter()
             .filter(|a| Some(*a) != next)
+            .filter(|a| !open_main || *a != Next::Integrate)
             .collect();
         let done = self.done_label();
         // The branch a copy's work goes into, named by Integrate.
@@ -442,10 +444,37 @@ impl GitPanel {
                     .full_width()
                     .busy(true),
             ),
+            // Its merge is already paused in the main repository: open that panel to finish it.
+            (None, _) if open_main => Some(
+                Button::new("git-main", s::git_open_main())
+                    .primary()
+                    .small()
+                    .icon(IconName::GitBranch)
+                    .full_width()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        // Owned only for navigation after the model's borrow ends.
+                        let folder = this
+                            .model
+                            .read(cx)
+                            .repo()
+                            .and_then(|repo| repo.synced.as_ref())
+                            .and_then(|end| end.folder.clone());
+                        if let Some(folder) = folder {
+                            this.show_folder(folder, cx);
+                        }
+                    })),
+            ),
             // The user rewrote the branch: pushed over the remote's, on their gesture.
             (None, _) if let Some(expect) = over => {
                 // Copied into the handler: the commit the remote's branch is expected at.
                 let expect = expect.to_string();
+                // Owned by the button: a copy's displayed result targets its main repository.
+                let folder = self
+                    .model
+                    .read(cx)
+                    .repo()
+                    .and_then(|repo| repo.synced.as_ref())
+                    .and_then(|end| end.folder.clone());
                 Some(
                     Button::new("git-main", said::push_over())
                         .primary()
@@ -453,8 +482,11 @@ impl GitPanel {
                         .icon(IconName::ArrowUp)
                         .tooltip(said::rewritten())
                         .full_width()
+                        .disabled(self.model.read(cx).repo().is_some_and(|repo| {
+                            Self::synced_busy(repo, &self.model.read(cx).repos)
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.run(Op::PushOver(expect.clone()), cx)
+                            this.run_synced(Op::PushOver(expect.clone()), folder.as_deref(), cx)
                         })),
                 )
             }
@@ -477,7 +509,7 @@ impl GitPanel {
             ),
             // An action running where there is a main one (the push over a rewritten branch
             // too): it says so in its place, at its width.
-            (Some(op), next) if next.is_some() || over.is_some() => Some(
+            (Some(op), next) if next.is_some() || over.is_some() || open_main => Some(
                 Button::new("git-main", busy_label(op, phase, status))
                     .primary()
                     .small()
@@ -529,7 +561,7 @@ impl GitPanel {
         // Nothing to propose but an action running (a pull, a branch switch): it says so where
         // the quiet buttons are, at their width.
         let running = match (busy, next) {
-            (Some(op), None) if over.is_none() => Some(
+            (Some(op), None) if over.is_none() && !open_main => Some(
                 Button::new("git-running", busy_label(op, phase, status))
                     .ghost()
                     .small()
@@ -545,8 +577,9 @@ impl GitPanel {
             && done.is_none()
             && resolving.is_none()
             && quiet_sync
-            && over.is_none();
-        let more = (next.is_some() || over.is_some()) && !others.is_empty();
+            && over.is_none()
+            && !open_main;
+        let more = (next.is_some() || over.is_some() || open_main) && !others.is_empty();
         let menu = self.menu_of(MenuKind::Actions);
         Some(
             div()
@@ -616,14 +649,19 @@ impl GitPanel {
         };
         let m = self.model.read(cx);
         // As the actions' row: with a push over the remote's as the main action, every other.
-        let next = status
-            .next()
-            .filter(|_| m.repo().and_then(Self::rewritten_over).is_none());
+        let open_main = self.halfway_elsewhere(cx);
+        let next = status.next().filter(|_| {
+            !open_main
+                && m.repo()
+                    .and_then(|repo| Self::rewritten_over(repo, &m.repos))
+                    .is_none()
+        });
         let into = m.copy_into();
         status
             .actions()
             .into_iter()
             .filter(|a| Some(*a) != next)
+            .filter(|a| !open_main || *a != Next::Integrate)
             .map(|a| {
                 let weak = weak.clone();
                 MenuItem::new(next_label(a, into.as_deref()))

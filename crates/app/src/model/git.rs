@@ -78,13 +78,22 @@ impl Model {
     }
 
     /// The folder of the conversation shown that the git panel shows: the one picked last, as
-    /// long as the conversation still has it, else its first.
+    /// long as the conversation still has it, else its first. A copy may also inspect its main
+    /// repository here, without adding that repository to the agent's working folders.
     pub fn folder(&self) -> Option<PathBuf> {
         let folders = self.folders();
         self.current
             .as_ref()
             .and_then(|id| self.git_focus.get(id))
-            .filter(|f| folders.contains(f))
+            .filter(|f| {
+                folders.contains(f)
+                    || self
+                        .current
+                        .as_deref()
+                        .and_then(|id| self.meta(id))
+                        .and_then(|m| m.in_copy())
+                        .is_some_and(|copy| &copy.repo == *f)
+            })
             .cloned()
             .or_else(|| folders.into_iter().next())
     }
@@ -103,16 +112,39 @@ impl Model {
         self.folder().and_then(|f| self.repos.get(&f))
     }
 
+    /// The other view-only repository of the shown copy, and whether it is the main one.
+    /// Returning uses a folder already linked to the conversation, including a subfolder.
+    pub fn copy_repository_target(&self) -> Option<(&std::path::Path, bool)> {
+        let meta = self.current.as_deref().and_then(|id| self.meta(id))?;
+        let copy = meta.in_copy()?;
+        if self.folder().as_deref() == Some(copy.repo.as_path()) {
+            let own = meta
+                .folders
+                .iter()
+                .find(|folder| folder.starts_with(&copy.path))?;
+            Some((own.as_path(), false))
+        } else {
+            Some((copy.repo.as_path(), true))
+        }
+    }
+
     /// Runs a git action in the folder shown, shown as running at once (AGENTS.md §3: a state
     /// within 100 ms), before the engine even takes the folder's lock.
     pub fn git_run(&mut self, op: Op, cx: &mut Context<Model>) {
+        let Some(folder) = self.folder() else { return };
+        self.git_run_at(folder, op, cx);
+    }
+
+    /// An outcome shown in a copy's panel acts on its main repository, while the action's
+    /// state and outcome remain visible in the panel that offered it.
+    pub fn git_run_at(&mut self, target: PathBuf, op: Op, cx: &mut Context<Model>) {
         let Some(folder) = self.folder() else { return };
         let repo = self.repos.entry(folder.clone()).or_default();
         repo.busy = Some(op.clone());
         repo.error = None;
         // The conversation's id, copied for the engine: a commit is synced for it.
         self.engine
-            .git_by(folder.clone(), Some(op), self.current.clone());
+            .git_from(target, op, self.current.clone(), folder.clone());
         cx.emit(Change::Git(folder));
         cx.notify();
     }
@@ -297,6 +329,21 @@ impl Model {
 
     /// What the engine says of a folder's repository.
     pub(super) fn git_update(&mut self, folder: PathBuf, update: GitUpdate) -> Change {
+        // Only a look at the outcome's actual target can clear its copy's Halfway line. A
+        // clean copy says nothing about a merge still in progress in its main repository.
+        let target_clear = matches!(&update,
+            GitUpdate::Probe(Probe::Repo(status))
+            | GitUpdate::Done { probe: Probe::Repo(status), .. } if status.operation.is_none());
+        if target_clear {
+            for repo in self.repos.values_mut() {
+                if repo.synced.as_ref().is_some_and(|end| {
+                    end.said == alpaa_engine::git_sync::SyncSaid::Halfway
+                        && end.folder.as_ref() == Some(&folder)
+                }) {
+                    repo.synced = None;
+                }
+            }
+        }
         let repo = self.repos.entry(folder.clone()).or_default();
         match update {
             // A fetch runs in the background now and then: it neither clears nor
@@ -338,10 +385,10 @@ impl Model {
                 // goes.
                 let over = matches!(&probe, Probe::Repo(st) if st.operation.is_none());
                 if over
-                    && repo
-                        .synced
-                        .as_ref()
-                        .is_some_and(|e| e.said == alpaa_engine::git_sync::SyncSaid::Halfway)
+                    && repo.synced.as_ref().is_some_and(|e| {
+                        e.said == alpaa_engine::git_sync::SyncSaid::Halfway
+                            && e.folder.as_ref().is_none_or(|target| target == &folder)
+                    })
                 {
                     repo.synced = None;
                 }
@@ -371,7 +418,10 @@ impl Model {
                     {
                         repo.synced = None;
                     }
-                    repo.error = result.err();
+                    // The copy's explicit Stop is already said by its sync outcome.
+                    repo.error = result
+                        .err()
+                        .filter(|error| op != Op::Integrate || *error != GitError::Stopped);
                     repo.last = Some(op);
                 }
                 repo.probe = Some(probe);
