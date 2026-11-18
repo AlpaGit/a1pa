@@ -975,6 +975,8 @@ pub(super) fn entries(
             Some("secondary-b"),
             ToggleSidebar,
         ),
+        action(IconName::PanelLeft, s::list_wider(), None, ListWider),
+        action(IconName::PanelLeft, s::list_narrower(), None, ListNarrower),
         action(
             IconName::ChevronLeft,
             s::navigate_back(),

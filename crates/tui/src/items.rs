@@ -167,6 +167,8 @@ pub struct Family {
     pub latest: Meta,
     /// When its root was pinned (None: not pinned).
     pub pinned: Option<i64>,
+    /// When its root was made (ms since the epoch); its oldest member's, if the root is gone.
+    pub created: i64,
 }
 
 /// The conversations by family, most recently updated first; the trash left out.
@@ -195,15 +197,22 @@ pub fn families(list: &[Meta]) -> Vec<Family> {
     for m in sorted {
         let root = root_of(m);
         match index.get(&root) {
-            Some(&k) => out[k].members.push(m.id.clone()),
+            Some(&k) => {
+                out[k].members.push(m.id.clone());
+                // A root gone: the family dates from its oldest member.
+                out[k].created = out[k].created.min(m.created);
+            }
             None => {
                 index.insert(root.clone(), out.len());
-                let pinned = by_id.get(root.as_str()).and_then(|r| r.pinned);
+                let root_meta = by_id.get(root.as_str());
+                let pinned = root_meta.and_then(|r| r.pinned);
+                let created = root_meta.map_or(m.created, |r| r.created);
                 out.push(Family {
                     root,
                     members: vec![m.id.clone()],
                     latest: m.clone(),
                     pinned,
+                    created,
                 });
             }
         }

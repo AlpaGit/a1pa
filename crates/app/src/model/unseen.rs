@@ -23,13 +23,15 @@ impl Model {
     }
 
     /// Whether the user looks at the conversations the panes draw; looking, their marks go.
-    pub fn set_looking(&mut self, looking: bool) {
+    /// True when one went: the list's rows and the badge follow.
+    pub fn set_looking(&mut self, looking: bool) -> bool {
         let back = looking && !self.looking;
         self.looking = looking;
+        let mut went = false;
         if looking {
             for id in self.panes.convs() {
                 if !self.tabs || self.current.as_deref() == Some(id) {
-                    self.seen.looked(id);
+                    went |= self.seen.looked(id);
                     // Seen from now on: a card that waited unseen counts its 1.5 s from here.
                     if back && let Some(t) = self.threads.get_mut(id) {
                         t.asks.shown();
@@ -37,5 +39,6 @@ impl Model {
                 }
             }
         }
+        went
     }
 }

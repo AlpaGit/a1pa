@@ -122,6 +122,7 @@ impl Config {
             theme_colors: get(&table, "theme_colors"),
             language: get(&table, "language").unwrap_or(d.language),
             git_panel: get(&table, "git_panel").unwrap_or(d.git_panel),
+            list_width: get(&table, "list_width"),
             default_pick: get(&table, "default_pick"),
             default_mode: get(&table, "default_mode").unwrap_or(d.default_mode),
             smart_compact: get(&table, "smart_compact"),

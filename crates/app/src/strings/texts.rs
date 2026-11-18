@@ -648,6 +648,8 @@ alpaa_engine::texts! {
     timeline_unavailable { fr: "Aperçu indisponible. Cliquer pour ouvrir ce passage.", en: "Preview unavailable. Click to open this passage." }
     timeline_loading { fr: "Chargement de l’aperçu…", en: "Loading preview…" }
     browser_wider { fr: "Élargir le navigateur", en: "Widen browser" }
+    list_wider { fr: "Élargir la liste des conversations", en: "Widen the conversation list" }
+    list_narrower { fr: "Rétrécir la liste des conversations", en: "Narrow the conversation list" }
     browser_narrower { fr: "Rétrécir le navigateur", en: "Narrow browser" }
     import_tools { fr: "Étapes d'outils", en: "Tool steps" }
     import_tools_include { fr: "Inclure", en: "Include" }
@@ -655,4 +657,12 @@ alpaa_engine::texts! {
         fr: "Importer aussi les appels d'outils et leurs résultats : bien plus de place et de résumés.",
         en: "Also import tool calls and their results: far more space and summaries.",
     }
+    /// The words of the badge on a1pa's button in the taskbar (`badge`), the parts joined by a
+    /// comma: conversations of the list, never their sub-agents.
+    badge_waiting_one { fr: "1 conversation attend ta réponse", en: "1 conversation waits for your answer" }
+    badge_waiting_many { fr: "{n} conversations attendent ta réponse", en: "{n} conversations wait for your answer" }
+    badge_failed_one { fr: "1 échec pas encore vu", en: "1 failure not seen yet" }
+    badge_failed_many { fr: "{n} échecs pas encore vus", en: "{n} failures not seen yet" }
+    badge_finished_one { fr: "1 conversation terminée, pas encore vue", en: "1 conversation finished, not seen yet" }
+    badge_finished_many { fr: "{n} conversations terminées, pas encore vues", en: "{n} conversations finished, not seen yet" }
 }

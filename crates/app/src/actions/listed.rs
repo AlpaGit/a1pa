@@ -248,6 +248,8 @@ pub(crate) fn listed() -> Vec<Group> {
             actions: vec![
                 a(CommandPalette, s::does_palette()),
                 a(ToggleSidebar, s::toggle_sidebar()),
+                a(ListWider, s::list_wider()),
+                a(ListNarrower, s::list_narrower()),
                 a(NextZone, s::does_next_zone()),
                 a(PreviousZone, s::does_previous_zone()),
                 a(ContextMenu, s::does_context_menu()),

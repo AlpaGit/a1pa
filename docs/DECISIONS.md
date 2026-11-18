@@ -718,6 +718,12 @@ Voir aussi, dans « Agents de code » : 2026-11-11, « Réponses de l'utilisateu
 - 2026-11-17 : L'image agrandie est mesurée par la surface disponible de la fenêtre, jamais par ses
   dimensions natives. Le rendu conserve ses proportions et l'image entière reste visible, même dans
   une petite fenêtre. Raison : une image générée débordait et l'utilisateur n'en voyait que la moitié.
+- 2026-11-18 : La frise du fil refaite, à la demande de l'utilisateur (« c'est moche ... trop espacé, faudrait que ça
+  prenne que la moitié de l'écran et que ça soit centré verticalement ») : la moitié de la hauteur du fil au plus,
+  centrée, un trait tous les 8 px, plus courte pour une conversation courte, absente quand le fil tient entier à
+  l'écran ; la place lue marquée plus longue et claire, celle que pointe la souris plus discrète ; l'extrait au
+  survol s'ouvre à côté du trait, vers le bas dans la moitié haute et vers le haut dans la moitié basse. Elle passe
+  devant la poignée de la liste (la molette défile toujours le fil).
 
 ## Liste, palette, volets et pages
 
@@ -870,6 +876,39 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
 - 2026-11-17 : Les raccords de l'arbre rejoignent l'axe du chevron parent et le centre de la ligne enfant.
   Les titres des enfants avec et sans chevron partagent leur colonne, avec un niveau de retrait par génération.
   Raison : les petits angles isolés et les colonnes différentes rendaient la filiation mal alignée.
+- 2026-11-18 : Le bouton d'a1pa dans la barre des tâches porte un badge (`crates/app/src/badge`) : ce qui
+  rappelle l'utilisateur se voit sans ouvrir la fenêtre. Il compte les conversations de la liste, jamais les
+  sous-agents attachés à une piste (ce qui attend dans un enfant remonte à son parent, comme sur sa ligne),
+  chacune par son état le plus pressant (`sections::Urgent`), et montre un nombre (choix de l'utilisateur, plutôt
+  que les marques des lignes) : combien attendent l'utilisateur, sur un disque de la couleur d'avertissement, sinon
+  combien ont fini sans être vues, un échec compris, sur un disque clair ; « 9+ » au-delà de 9 ; une conversation au
+  travail n'apporte rien. Les chiffres sont dessinés en traits, lisibles à 16 px. Le détail va dans la description
+  du badge, pour un lecteur d'écran.
+  Sous Windows, l'icône superposée du bouton (`ITaskbarList3::SetOverlayIcon`), dessinée à la taille des petites
+  icônes du système (pas d'image gardée dans le programme), aux encres du thème sombre (le logo dessous est sombre
+  sur toute barre), avec un liseré sombre qui la détache du logo et d'une barre claire ; les appels partent d'un
+  fil à eux (un appartement COM qui pompe ses messages), la liste relue 300 ms après un changement, et le badge
+  remis quand le bouton est refait (`TaskbarButtonCreated` : fenêtre de nouveau montrée, Explorer relancé ou
+  démarré après a1pa). Pas de clignotement du bouton. Aucune dépendance nouvelle. macOS (badge du Dock) et Linux
+  (compteur du lanceur) attendent (marque `TEMP:`). Demande de l'utilisateur, ses réponses : un nombre, pas de
+  clignotement, Windows d'abord ; l'essai sur sa vraie barre des tâches reste à faire par lui (les commandes d'un
+  agent tournent sur le bureau du banc, qui n'en a pas).
+- 2026-11-18 : Les projets de la liste se rangent dans l'ordre de leur création, les épinglés d'abord, dans les
+  trois interfaces (`sections::projects`, copie `web/sections.js`). Un projet date de sa plus ancienne
+  conversation, rangées et en veille comprises (`Placed::created`, la naissance de la racine d'une famille, ou de
+  son plus ancien membre si la racine n'est plus là) : rien n'est écrit sur le disque. Raison : l'utilisateur,
+  « l'ordre des projets à gauche devrait être stable, par ordre de création du projet, car sinon c'est assez relou
+  à utiliser » ; l'ordre par activité les déplaçait à chaque tour. Le plus ancien en haut ; une conversation mise
+  à la corbeille peut seule faire bouger son projet.
+- 2026-11-18 : La liste de la fenêtre se redimensionne par son bord droit (demande de l'utilisateur), comme le
+  panneau du navigateur : une poignée de 28 px centrée sur le bord, de 200 à 480 px, sans jamais retirer à la page
+  sa largeur minimale (dans une fenêtre étroite, jamais au-delà de sa largeur d'origine) ; un double clic rend sa
+  largeur ; Élargir et Rétrécir la liste dans la palette, sans raccourci par défaut. La largeur est gardée dans la
+  config (`list_width`, rien d'écrit à 264 px), 400 ms après le dernier changement : un geste n'écrit qu'une fois.
+- 2026-11-18 : L'aperçu flottant du navigateur est retiré, avec son réglage (« Aperçu quand l'agent ouvre une
+  page »). Raison : l'utilisateur, « ça marche jamais bien et c'est juste moche ». Une page ouverte par un agent et
+  les serveurs de projet trouvés attendent dans le panneau, ouvert à la demande ; la clé `floating` d'une ancienne
+  config reste dans le fichier, plus lue.
 
 ## Apparence et composants
 

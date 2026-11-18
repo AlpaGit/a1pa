@@ -55,7 +55,7 @@ impl Render for BrowserPanel {
             });
         }
         if !self.open {
-            return self.render_preview(cx);
+            return gpui::Empty.into_any_element();
         }
         let theme = cx.theme();
         let (surface, muted, text, active, danger) = (

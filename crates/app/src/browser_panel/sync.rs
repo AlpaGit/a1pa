@@ -14,8 +14,6 @@ impl BrowserPanel {
         let installation_changed = installation != self.installation;
         self.installation = installation;
         if self.owner != model.current {
-            self.preview = false;
-            self.seen = 0;
             self.proposals.clear();
             if let (Some(owner), Some(page)) = (&self.owner, self.shown.take()) {
                 let work = model.engine.browser_command(
@@ -50,26 +48,8 @@ impl BrowserPanel {
             .map(|owner| model.engine.browser_previews(owner))
             .unwrap_or_default();
         let proposals_changed = proposals != self.proposals;
-        let new_proposal = proposals.iter().any(|p| !self.proposals.contains(p));
         self.proposals = proposals;
-        let preview_enabled = model.engine.browser_preview_enabled();
         let fixed_viewport = model.engine.browser_viewport();
-        if !self.open && !self.preview && new_proposal && preview_enabled {
-            self.preview = true;
-            cx.emit(BrowserEvent::Preview);
-        }
-        if !self.open
-            && !self.preview
-            && preview_enabled
-            && tabs.last().is_some_and(|t| t.number > self.seen)
-        {
-            self.preview = true;
-            self.selected = tabs.last().map(|t| t.number);
-            cx.emit(BrowserEvent::Preview);
-        }
-        if let Some(tab) = tabs.last() {
-            self.seen = self.seen.max(tab.number);
-        }
         let changed = self.tabs.len() != tabs.len()
             || self.tabs.iter().zip(&tabs).any(|(a, b)| {
                 a.number != b.number
@@ -98,7 +78,7 @@ impl BrowserPanel {
         {
             self.annotation = None;
         }
-        let showing = (self.active && (self.open || self.preview))
+        let showing = (self.active && self.open)
             .then_some(self.selected)
             .flatten();
         if self.shown != showing {

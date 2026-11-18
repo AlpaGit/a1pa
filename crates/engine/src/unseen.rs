@@ -113,10 +113,9 @@ impl Seen {
     }
 
     /// Looked at: its mark goes, unless the user marked it unread by hand.
-    pub fn looked(&mut self, id: &str) {
-        if !self.by_hand.contains(id) {
-            self.ended.remove(id);
-        }
+    /// True when a mark went (the views that show it follow).
+    pub fn looked(&mut self, id: &str) -> bool {
+        !self.by_hand.contains(id) && self.ended.remove(id).is_some()
     }
 
     /// How conversation `id`'s last turn ended, if unseen.
@@ -200,12 +199,13 @@ mod tests {
     }
 
     /// A conversation marked unread by hand keeps its mark while it is looked at, a failure's
-    /// when it shows one, an earlier failure kept; opening it takes the mark away.
+    /// when it shows one, an earlier failure kept; opening it takes the mark away. A look says
+    /// whether a mark went (the list and the badge follow it).
     #[test]
     fn a_mark_put_by_hand_stays_until_the_conversation_is_opened() {
         let mut s = Seen::default();
         s.mark("a", false);
-        s.looked("a");
+        assert!(!s.looked("a"));
         assert_eq!(s.of("a"), Some(Unseen::Finished));
         s.clear("a");
         assert_eq!(s.of("a"), None);
@@ -221,7 +221,8 @@ mod tests {
         );
         s.clear("c");
         s.ended("c", false, None);
-        s.looked("c");
-        assert_eq!(s.of("c"), None, "a mark of a turn goes with a look");
+        assert!(s.looked("c"), "a mark of a turn goes with a look");
+        assert_eq!(s.of("c"), None);
+        assert!(!s.looked("c"), "nothing left to go");
     }
 }

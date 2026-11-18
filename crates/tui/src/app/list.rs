@@ -164,6 +164,7 @@ impl<P: Port> App<P> {
         Placed {
             project: None,
             pinned: f.pinned,
+            created: f.created,
             updated: f.latest.updated,
             working: threads().any(|t| t.running()),
             waiting: f.members.iter().any(|m| self.approvals.contains_key(m))

@@ -21,7 +21,7 @@ impl Render for BrowserResize {
 impl Workspace {
     pub(super) fn browser_width(&self, _cx: &gpui::App) -> gpui::Pixels {
         let left = if self.list_open() {
-            size::SIDEBAR
+            self.list_width()
         } else {
             gpui::px(0.)
         };

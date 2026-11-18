@@ -40,6 +40,7 @@ fn the_known_keys_are_the_written_ones() {
         theme_colors: Some(ThemeColors::default()),
         language: crate::lang::LanguageChoice::English,
         git_panel: true,
+        list_width: Some(320),
         agent_shell: crate::config::AgentShell::PowerShell,
         agent_apps_on_desktop: Some(true),
         default_pick: Some(Pick {

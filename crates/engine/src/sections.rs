@@ -36,6 +36,8 @@ pub struct Placed<'a> {
     pub project: Option<&'a Path>,
     /// When its root was pinned.
     pub pinned: Option<i64>,
+    /// When its root was made (ms since the epoch): a project dates from its oldest one.
+    pub created: i64,
     /// Its last activity (ms since the epoch).
     pub updated: i64,
     /// The agent works in it.

@@ -150,6 +150,19 @@ fn reading_back_from_the_end_reaches_the_first_message() {
     assert_eq!(t.roots.keys().next_back(), Some(&999));
 }
 
+/// A last page that fits on screen still has its past to reach: the thread does not hold it all.
+#[test]
+fn a_thread_holds_it_all_only_from_its_first_message_to_its_end() {
+    let all = log(1_000);
+    let mut end = opened(1_000);
+    end.page(990, page(&all, 990, 1_000));
+    assert!(!end.holds_all());
+    let short = log(6);
+    let mut t = opened(6);
+    t.page(0, page(&short, 0, 6));
+    assert!(t.holds_all());
+}
+
 #[test]
 fn pages_far_from_what_is_read_are_given_back() {
     let all = log(1_000);

@@ -15,6 +15,7 @@ fn round_trips_through_toml() {
         }),
         language: crate::lang::LanguageChoice::French,
         git_panel: true,
+        list_width: Some(320),
         agent_shell: crate::config::AgentShell::PowerShell,
         agent_apps_on_desktop: Some(true),
         default_pick: Some(Pick {

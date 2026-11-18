@@ -29,7 +29,8 @@ impl Workspace {
                     .map(|m| m.menu.render()),
             )
             .track_focus(&self.zones.list)
-            .w(size::SIDEBAR)
+            .relative()
+            .w(self.list_width())
             .h_full()
             .flex_none()
             .flex()
@@ -156,5 +157,7 @@ impl Workspace {
                     ),
             )
             .child(self.render_side_foot(cx))
+            // Last: over the rows' ends, under nothing of the list.
+            .child(self.list_split(cx))
     }
 }

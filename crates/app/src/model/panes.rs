@@ -141,7 +141,9 @@ impl Model {
         if self.tabs != tabs {
             self.tabs = tabs;
             let looking = self.looking;
-            self.set_looking(looking);
+            // A mark that goes as the panes become tabs waits for the next change of the list:
+            // the active pane, the one looked at, kept its own.
+            let _ = self.set_looking(looking);
         }
     }
 

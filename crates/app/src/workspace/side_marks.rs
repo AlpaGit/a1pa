@@ -134,7 +134,12 @@ impl Workspace {
     pub(super) fn follow_looking(&mut self, cx: &mut Context<Self>) {
         let looking =
             (self.window_active || crate::screen::capture()) && self.page == super::Page::Thread;
-        self.model.update(cx, |m, _| m.set_looking(looking));
+        self.model.update(cx, |m, cx| {
+            // A mark went as the user looked: the list's rows and the badge follow.
+            if m.set_looking(looking) {
+                cx.emit(crate::model::Change::List);
+            }
+        });
     }
 
     /// The next conversation of the list with a turn ended unseen, after the one shown, opened:

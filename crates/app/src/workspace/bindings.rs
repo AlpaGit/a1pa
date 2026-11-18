@@ -159,6 +159,12 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &OpenCreateChoice, window, cx| this.open_create(window, cx)),
         )
+        .on_action(
+            cx.listener(|this, _: &ListWider, _, cx| this.resize_list(alpaa_ui::space::S8, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &ListNarrower, _, cx| this.resize_list(-alpaa_ui::space::S8, cx)),
+        )
         .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
             let shown = this.sidebar_shown(window);
             this.set_sidebar(!shown, window, cx);

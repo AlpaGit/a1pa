@@ -94,11 +94,6 @@ impl Settings {
         let agents = Switch::new("browser-agents", prefs.agents()).on_toggle(move |on, _, _| {
             engine.set_config(|c| c.browser.set_bool("agents", *on, true))
         });
-        let engine = std::sync::Arc::clone(&self.model.read(cx).engine);
-        let floating =
-            Switch::new("browser-preview", prefs.floating()).on_toggle(move |on, _, _| {
-                engine.set_config(|c| c.browser.set_bool("floating", *on, true))
-            });
         let weak = cx.weak_entity();
         let appearance = Dropdown::new(
             "browser-appearance",
@@ -174,7 +169,6 @@ impl Settings {
                         cx,
                     )
                     .into_any_element(),
-                    rows::row(s::browser_preview(), None, floating, cx).into_any_element(),
                     rows::row(
                         s::browser_links(),
                         Some(s::browser_integrated_hint()),

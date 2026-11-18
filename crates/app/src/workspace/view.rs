@@ -78,7 +78,11 @@ impl Render for Workspace {
                 // The lines of a file already keep left of the git panel (below).
                 .children(self.render_notice_foot(
                     git_open && narrow && other != Page::Diff && {
-                        let list = if left { size::SIDEBAR } else { gpui::px(0.) };
+                        let list = if left {
+                            self.list_width()
+                        } else {
+                            gpui::px(0.)
+                        };
 
                         super::notice_view::beside_git(window.viewport_size().width - list)
                     },
@@ -106,6 +110,11 @@ impl Render for Workspace {
             .on_drag_move(cx.listener(
                 |this, e: &gpui::DragMoveEvent<super::browser_size::BrowserResize>, _, cx| {
                     this.move_browser(e, cx)
+                },
+            ))
+            .on_drag_move(cx.listener(
+                |this, e: &gpui::DragMoveEvent<super::list_size::ListResize>, _, cx| {
+                    this.move_list(e, cx)
                 },
             ))
             .flex()
@@ -243,15 +252,6 @@ impl Render for Workspace {
                 d.child(p)
             })
             .children(self.render_floating_asking(cx))
-            .when(self.browser.read(cx).preview && !browser_open, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top(size::TITLEBAR + space::S2)
-                        .right(space::S4)
-                        .child(self.browser.clone()),
-                )
-            })
             .children(self.render_preview(window, cx))
             .children(self.progress.update(cx, |p, cx| p.render_zoom(cx)))
             // Last: its paint ends the frame's time (`A1PA_FRAMES` only).

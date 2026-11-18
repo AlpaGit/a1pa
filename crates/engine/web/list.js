@@ -279,6 +279,8 @@ function laidOut(fams, onOpen) {
       copy: copy ? copy.path : null,
       shown: f.members.includes(S.current),
       pinned: pinOf(f) || null,
+      // When its root was made (its oldest member's, the root gone): a project dates from it.
+      created: Math.min(...[f.root, ...f.members].map((id) => S.list.get(id)).filter(Boolean).map((x) => x.created || 0)),
       updated: m.updated,
       // A turn of it under way, waiting for a limit's end included (as the window's and the
       // terminal's sections); the row's mark says at work for running or settling only.

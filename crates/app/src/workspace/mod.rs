@@ -11,6 +11,7 @@ mod create;
 mod diff_page;
 mod export_open;
 mod fresh_open;
+mod list_size;
 pub(crate) use chrome::{MovesWindow, decorations_asked, frame, window_buttons};
 mod hints;
 mod import_open;
@@ -56,6 +57,7 @@ mod side_tree;
 mod sidebar;
 mod slash;
 mod stash;
+mod taskbar;
 mod tasks;
 mod titlebar;
 mod track;
@@ -140,6 +142,10 @@ pub struct Workspace {
     /// The native browser uses the same right-hand place as the other panels.
     browser: Entity<crate::browser_panel::BrowserPanel>,
     browser_width: gpui::Pixels,
+    /// The list's width as last dragged (`list_size`), within bounds where it is read.
+    list_width: gpui::Pixels,
+    /// Keeps the list's width in the settings once it stops changing.
+    _list_kept: Option<gpui::Task<()>>,
     progress: Entity<crate::progress_panel::ProgressPanel>,
     bench: Entity<crate::bench_panel::BenchPanel>,
     /// The work lists' panel, in the git panel's place when it is open (`worklist_panel`).
@@ -248,6 +254,10 @@ pub struct Workspace {
     /// while one is (`side_marks`).
     side_pulse: u32,
     _side_pulse: Option<gpui::Task<()>>,
+    /// What the badge on the window's button in the taskbar says (`taskbar`), and whether a look
+    /// at the list for it is already planned.
+    badge: crate::badge::Tally,
+    badge_planned: bool,
     /// Draws the list again at midnight, when "Today" becomes "Yesterday": no tick meanwhile.
     _midnight: gpui::Task<()>,
     /// The conversation being renamed, and the field in place of its title.
@@ -394,6 +404,7 @@ impl Workspace {
                     Change::Panes => this.follow_panes(window, cx),
                     Change::List => {
                         this.relist(cx);
+                        this.follow_badge(window, cx);
                         cx.notify();
                     }
                     Change::Git(folder) => {
@@ -513,6 +524,7 @@ impl Workspace {
                         this.follow_side_pulse(cx);
                         this.follow_risen(cx);
                         this.follow_side_facts(cx);
+                        this.follow_badge(window, cx);
                         cx.notify();
                     }
                     _ => cx.notify(),
@@ -581,8 +593,6 @@ impl Workspace {
                             this.browser.update(cx, |b, cx| b.set_open(false, cx));
                             this.composer.read(cx).focus(window, cx);
                         }
-                        crate::browser_panel::BrowserEvent::Open => this.toggle_browser(window, cx),
-                        crate::browser_panel::BrowserEvent::Preview => {}
                     }
                     cx.notify();
                 },
@@ -640,8 +650,10 @@ impl Workspace {
                 this.follow_pairing(cx);
                 // The machine's memory in use is read only while the window is active.
                 this.follow_load(active, cx);
-                // Back to the window: the conversation shown is seen (`side_marks`).
+                // Back to the window: the conversation shown is seen (`side_marks`), and the
+                // taskbar's badge follows.
                 this.follow_looking(cx);
+                this.follow_badge(window, cx);
                 // A key held while the window went away may never be seen let go.
                 this.undo_key.release();
                 if !active {
@@ -713,6 +725,7 @@ impl Workspace {
                 async {}
             }),
         ];
+        let list_width = Self::kept_list_width(model.read(cx).engine.list_width());
         let mut this = Workspace {
             model,
             thread,
@@ -736,6 +749,8 @@ impl Workspace {
             git,
             browser,
             browser_width: size::SIDE_PANEL,
+            list_width,
+            _list_kept: None,
             progress,
             bench,
             worklist,
@@ -789,6 +804,8 @@ impl Workspace {
             window_active: window.is_window_active(),
             side_pulse: 0,
             _side_pulse: None,
+            badge: crate::badge::Tally::default(),
+            badge_planned: false,
             _midnight: side_order::redraw_at_midnight(cx),
             renaming: None,
             project_rename: None,
@@ -797,6 +814,8 @@ impl Workspace {
             _load: None,
         };
         this.relist(cx);
+        crate::badge::watch(window);
+        this.follow_badge(window, cx);
         this.hear_clicks(window, cx);
         this.follow_load(this.window_active, cx);
         // Focus given before the first frame does not stick: give it after.

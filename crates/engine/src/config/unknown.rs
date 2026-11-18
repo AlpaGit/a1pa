@@ -16,6 +16,7 @@ pub(super) const TOP: &[&str] = &[
     "theme_colors",
     "language",
     "git_panel",
+    "list_width",
     "default_pick",
     "default_mode",
     "smart_compact",

@@ -13,6 +13,8 @@ actions!(
         /// The global plus button's project/conversation choice, before anything is created.
         OpenCreateChoice,
         ToggleSidebar,
+        ListWider,
+        ListNarrower,
         CommandPalette,
         ModelPicker,
         FocusComposer,

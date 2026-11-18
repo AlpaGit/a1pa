@@ -90,6 +90,11 @@ impl Thread {
         self.loaded_to.is_some()
     }
 
+    /// The thread holds the whole conversation, from its first message to its end.
+    pub fn holds_all(&self) -> bool {
+        self.loaded_from == 0 && !self.windowed()
+    }
+
     /// A turn running or settling: what the list shows at work (one waiting for a limit's end or a
     /// retry waits, possibly for hours).
     pub fn at_work(&self) -> bool {

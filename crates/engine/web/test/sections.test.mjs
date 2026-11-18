@@ -31,19 +31,19 @@ test("rooms have their own section", () => {
 
 test("conversations go under their project", () => {
   const families = [
-    at(NOW - 3 * DAY, { project: "C:/work/app" }),
-    at(NOW - DAY, { project: "C:/work/site", working: true }),
+    at(NOW - 3 * DAY, { project: "C:/work/app", created: NOW - 6 * DAY }),
+    at(NOW - DAY, { project: "C:/work/site", working: true, created: NOW - 8 * DAY }),
     at(NOW - 2 * DAY),
-    at(NOW - 4 * DAY, { project: "C:/work/app", waiting: true }),
-    at(NOW, { project: "C:/work/app", snoozed: NOW + DAY }),
+    at(NOW - 4 * DAY, { project: "C:/work/app", waiting: true, created: NOW - 7 * DAY }),
+    at(NOW, { project: "C:/work/app", snoozed: NOW + DAY, created: NOW - 20 * DAY }),
   ];
   assert.deepEqual(laid(families, "projects"), [
     heading("Projects", 2, true),
-    { project: "C:/work/site", count: 1, open: true, urgent: "Working" },
-    fam(1),
     { project: "C:/work/app", count: 2, open: true, urgent: "Waiting" },
     fam(0),
     fam(3),
+    { project: "C:/work/site", count: 1, open: true, urgent: "Working" },
+    fam(1),
     heading("Conversations", 1, true),
     fam(2),
     heading("Snoozed", 1, false),
@@ -51,7 +51,22 @@ test("conversations go under their project", () => {
   const closed = laid(families, "projects", [], (k) => k !== "C:/work/app");
   const k = closed.findIndex((r) => r.project === "C:/work/app");
   assert.deepEqual(closed[k], { project: "C:/work/app", count: 2, open: false, urgent: "Waiting" });
-  assert.deepEqual(closed[k + 1], heading("Conversations", 1, true));
+  assert.equal(closed[k + 1].project, "C:/work/site");
+});
+
+test("projects born together keep their paths order", () => {
+  const born = NOW - 5 * DAY;
+  const families = [
+    at(NOW - DAY, { project: "C:/work/b", created: born }),
+    at(NOW - 2 * DAY, { project: "C:/work/a", created: born }),
+  ];
+  assert.deepEqual(laid(families, "projects"), [
+    heading("Projects", 2, true),
+    { project: "C:/work/a", count: 1, open: true, urgent: null },
+    fam(1),
+    { project: "C:/work/b", count: 1, open: true, urgent: null },
+    fam(0),
+  ]);
 });
 
 test("pinned projects come first and stay", () => {

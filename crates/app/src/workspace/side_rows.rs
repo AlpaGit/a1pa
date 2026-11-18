@@ -139,6 +139,7 @@ pub(super) fn place_of<'a>(f: &'a Family, model: &Model, risen: &HashSet<&str>) 
     Placed {
         project: None,
         pinned: f.pinned,
+        created: f.created,
         updated: f.latest.updated,
         working: threads().any(|t| t.running()),
         waiting: threads().any(|t| t.asks.waits() || t.failure.is_some())

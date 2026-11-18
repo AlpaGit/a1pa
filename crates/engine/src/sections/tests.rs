@@ -108,30 +108,35 @@ fn rooms_have_their_own_section() {
     );
 }
 
-/// Projects hold their active conversations, each project by its latest activity, a working
-/// one in its place; the ones with no folder follow; snoozed and settled go to the bottom.
+/// Projects hold their active conversations, each project in the order it was made (its oldest
+/// conversation, a snoozed one too) whatever its activity, a working one in its place; the ones
+/// with no folder follow; snoozed and settled go to the bottom.
 #[test]
 fn conversations_go_under_their_project() {
     let (app, site) = (Path::new("C:/work/app"), Path::new("C:/work/site"));
     let families = [
         Placed {
             project: Some(app),
+            created: NOW - 6 * DAY,
             ..at(NOW - 3 * DAY)
         },
         Placed {
             project: Some(site),
             working: true,
+            created: NOW - 8 * DAY,
             ..at(NOW - DAY)
         },
         at(NOW - 2 * DAY),
         Placed {
             project: Some(app),
             waiting: true,
+            created: NOW - 7 * DAY,
             ..at(NOW - 4 * DAY)
         },
         Placed {
             project: Some(app),
             snoozed: Some(NOW + DAY),
+            created: NOW - 20 * DAY,
             ..at(NOW)
         },
     ];
@@ -140,13 +145,6 @@ fn conversations_go_under_their_project() {
         vec![
             heading(Section::Projects, 2, true),
             Row::Project {
-                key: site.into(),
-                count: 1,
-                open: true,
-                urgent: Some(Urgent::Working),
-            },
-            Row::Family(1),
-            Row::Project {
                 key: app.into(),
                 count: 2,
                 open: true,
@@ -154,6 +152,13 @@ fn conversations_go_under_their_project() {
             },
             Row::Family(0),
             Row::Family(3),
+            Row::Project {
+                key: site.into(),
+                count: 1,
+                open: true,
+                urgent: Some(Urgent::Working),
+            },
+            Row::Family(1),
             heading(Section::Conversations, 1, true),
             Row::Family(2),
             heading(Section::Snoozed, 1, false),
@@ -180,7 +185,42 @@ fn conversations_go_under_their_project() {
             ..
         }
     ));
-    assert_eq!(rows[k + 1], heading(Section::Conversations, 1, true));
+    assert!(matches!(&rows[k + 1], Row::Project { key, .. } if key == site));
+}
+
+/// Projects born at the same moment keep the order of their paths, whichever was active last.
+#[test]
+fn projects_born_together_keep_their_paths_order() {
+    let (a, b) = (Path::new("C:/work/a"), Path::new("C:/work/b"));
+    let born = NOW - 5 * DAY;
+    let families = [
+        Placed {
+            project: Some(b),
+            created: born,
+            ..at(NOW - DAY)
+        },
+        Placed {
+            project: Some(a),
+            created: born,
+            ..at(NOW - 2 * DAY)
+        },
+    ];
+    let project = |key: &Path| Row::Project {
+        key: key.into(),
+        count: 1,
+        open: true,
+        urgent: None,
+    };
+    assert_eq!(
+        laid(&families, Grouping::Projects),
+        vec![
+            heading(Section::Projects, 2, true),
+            project(a),
+            Row::Family(1),
+            project(b),
+            Row::Family(0),
+        ]
+    );
 }
 
 /// A pinned project comes first, before one more recently active; a pinned project with nothing

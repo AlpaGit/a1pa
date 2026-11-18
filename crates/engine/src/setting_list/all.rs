@@ -304,6 +304,7 @@ pub const NOT_SETTINGS: &[(&str, &str)] = &[
         "git_panel",
         "the panel's state, opened and closed where it shows",
     ),
+    ("list_width", "the list's width, dragged at its edge"),
     (
         "default_pick",
         "the model picked last in the composer, which new conversations take",

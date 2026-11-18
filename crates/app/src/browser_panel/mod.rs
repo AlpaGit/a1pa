@@ -2,7 +2,7 @@
 
 mod annotations;
 mod page;
-mod preview;
+mod proposals;
 mod sync;
 mod view;
 
@@ -25,15 +25,11 @@ pub const TOGGLE_KEYS: &str = "secondary-alt-j";
 
 pub enum BrowserEvent {
     Close,
-    Open,
-    Preview,
 }
 
 pub struct BrowserPanel {
     model: Entity<Model>,
     pub open: bool,
-    pub preview: bool,
-    seen: u32,
     owner: Option<String>,
     viewer: String,
     tabs: Vec<TabView>,
@@ -98,8 +94,6 @@ impl BrowserPanel {
         Self {
             model,
             open: false,
-            preview: false,
-            seen: 0,
             owner: None,
             // Owned once for this panel; repeated Show commands stay idempotent.
             viewer: format!("native-{:?}", cx.entity_id()),
@@ -125,7 +119,7 @@ impl BrowserPanel {
                 loop {
                     let Ok(visible) = this.update(cx, |p, cx| {
                         p.refresh(cx);
-                        p.active && (p.open || p.preview)
+                        p.active && p.open
                     }) else {
                         break;
                     };
@@ -143,8 +137,6 @@ impl BrowserPanel {
             return;
         }
         self.open = open;
-        self.preview = false;
-        self.seen = self.tabs.last().map_or(self.seen, |t| t.number);
         if open {
             self.refresh(cx);
         } else if let Some(page) = self.shown.take() {
@@ -170,24 +162,6 @@ impl BrowserPanel {
             self.owner = Some(self.model.update(cx, |m, cx| m.new_conversation(cx)));
         }
         self.send(Command::Open { url }, cx);
-    }
-
-    pub fn dismiss_preview(&mut self, cx: &mut Context<Self>) {
-        self.preview = false;
-        self.seen = self.tabs.last().map_or(self.seen, |t| t.number);
-        if let Some(page) = self.shown.take() {
-            // Owned identifier for an idempotent hide on the engine's runtime.
-            self.send(
-                Command::Show {
-                    page,
-                    viewer: self.viewer.clone(),
-                    visible: false,
-                },
-                cx,
-            );
-        }
-        cx.emit(BrowserEvent::Preview);
-        cx.notify();
     }
 
     fn tab(&self) -> Option<&TabView> {

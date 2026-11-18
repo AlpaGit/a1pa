@@ -73,7 +73,8 @@ fn projects_hold_their_conversations_and_a_snooze_is_undone() {
             list[0].folders = vec!["C:/work/a1pa".into()];
             list[1].folders = vec!["C:/work/a1pa/crates".into()];
             list.push({
-                let mut m = meta("d", "Refonte du site", at(7));
+                // Made after the a1pa project, which comes first.
+                let mut m = meta("d", "Refonte du site", at(10));
                 m.folders = vec!["C:/work/site".into()];
                 m
             });

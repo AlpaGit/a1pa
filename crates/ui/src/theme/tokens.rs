@@ -89,6 +89,9 @@ pub mod size {
 
     /// The window's frame: conversation list, title bar, the bar at the foot of the list.
     pub const SIDEBAR: Pixels = px(264.);
+    /// The narrowest and the widest the list is dragged to (its width kept in the settings).
+    pub const SIDEBAR_MIN: Pixels = px(200.);
+    pub const SIDEBAR_MAX: Pixels = px(480.);
     pub const TITLEBAR: Pixels = px(44.);
     pub const SIDEBAR_FOOT: Pixels = px(52.);
     /// A window button (minimize, maximize, close): the platform's own width on Windows.

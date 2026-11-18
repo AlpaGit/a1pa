@@ -57,7 +57,6 @@ words! {
     browser_dark { fr: "Sombre", en: "Dark" }
     browser_agents { fr: "Accès des agents au navigateur", en: "Agent browser access" }
     browser_agents_hint { fr: "Les agents et toi partagent les mêmes onglets.", en: "You and your agents share the same tabs." }
-    browser_preview { fr: "Aperçu quand l'agent ouvre une page", en: "Preview pages opened by agents" }
     browser_preview_project { fr: "Aperçu du projet", en: "Project preview" }
     browser_links { fr: "Ouvrir les liens dans", en: "Open links in" }
     browser_external { fr: "Navigateur du système", en: "System browser" }

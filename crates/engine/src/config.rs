@@ -240,6 +240,10 @@ pub struct Config {
     /// The git panel beside the conversation, open or not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub git_panel: bool,
+    /// The window's list of conversations, as wide as the user dragged it (logical pixels);
+    /// None: its own width, never written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_width: Option<u32>,
     /// What new conversations run on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_pick: Option<Pick>,

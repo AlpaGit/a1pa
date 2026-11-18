@@ -390,10 +390,6 @@ impl crate::Engine {
     pub fn browser_installing(&self) -> Option<super::download::Progress> {
         self.inner.browser.installing()
     }
-    /// A quiet watcher reads only this flag, without copying the whole configuration.
-    pub fn browser_preview_enabled(&self) -> bool {
-        self.inner.config.read().browser.floating()
-    }
     pub fn browser_viewport(&self) -> Option<(u32, u32)> {
         self.inner.config.read().browser.viewport()
     }

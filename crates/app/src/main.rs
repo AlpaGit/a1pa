@@ -6,6 +6,7 @@
 mod actions;
 mod appearance;
 mod background;
+mod badge;
 mod bench_panel;
 mod browser_panel;
 mod clear;

@@ -35,11 +35,6 @@ impl Preferences {
             .and_then(toml::Value::as_bool)
             .unwrap_or(true)
     }
-    pub fn floating(&self) -> bool {
-        self.get("floating")
-            .and_then(toml::Value::as_bool)
-            .unwrap_or(true)
-    }
     pub fn integrated_links(&self) -> bool {
         self.get("integrated_links")
             .and_then(toml::Value::as_bool)
@@ -161,10 +156,10 @@ mod tests {
         assert!(prefs.agents());
         assert_eq!(prefs.zoom(), 1.5);
         assert_eq!(prefs.viewport(), Some((1440, 900)));
-        prefs.set_bool("floating", false, true);
+        prefs.set_bool("integrated_links", true, false);
         prefs.set_zoom(0.25);
         let again = Preferences(toml::Value::try_from(&prefs).ok());
-        assert!(!again.floating());
+        assert!(again.integrated_links());
         assert_eq!(again.zoom(), 0.25);
         assert_eq!(again.get("future").unwrap().as_str(), Some("kept"));
         assert_eq!(again.get("agents").unwrap().as_str(), Some("future-shape"));

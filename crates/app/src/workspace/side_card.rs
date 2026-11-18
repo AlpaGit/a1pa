@@ -282,7 +282,7 @@ impl Workspace {
         // Right of the list, level with its row, kept inside the window (a row low in the list
         // has its card rise above the window's foot).
         // The row is set in from the list's edge by the list's margin.
-        let place = gpui::point(at.left() - space::S2 + size::SIDEBAR, at.top());
+        let place = gpui::point(at.left() - space::S2 + self.list_width(), at.top());
         let card_box = div()
             .w(size::SIDE_CARD)
             .p(space::S3)

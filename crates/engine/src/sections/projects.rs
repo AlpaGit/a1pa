@@ -5,8 +5,9 @@ use std::path::Path;
 use super::{Choices, Placed, Row, SHOWN, Section, Urgent};
 
 /// The Projects section: the pinned projects first, the latest pinned on top, then each project
-/// by its latest activity, its conversations by recency (`ks` comes sorted so); last, quieter,
-/// the pinned projects none of whose conversations is active (they hold none here).
+/// in the order it was made (its oldest conversation's birth), so that a project keeps its place
+/// whatever moves in it, its conversations by recency (`ks` comes sorted so); last, quieter, the
+/// pinned projects none of whose conversations is active (they hold none here).
 pub(super) fn projects(
     out: &mut Vec<Row>,
     families: &[Placed],
@@ -33,8 +34,19 @@ pub(super) fn projects(
             None => groups.push((key, vec![k])),
         }
     }
-    // Stable: the unpinned keep their order by activity.
-    groups.sort_by_key(|(key, _)| std::cmp::Reverse(pin(key)));
+    // When each project was made: the birth of its oldest conversation among all of them
+    // (settled and snoozed ones too), read once per project.
+    let born = |key: &Path| {
+        families
+            .iter()
+            .filter(|p| p.project == Some(key))
+            .map(|p| p.created)
+            .min()
+    };
+    // Projects born at the same moment take the order of their paths, never that of their
+    // activity, which the groups came in.
+    groups
+        .sort_by_cached_key(|&(key, _)| (std::cmp::Reverse(pin(key)), born(key), key.as_os_str()));
     // The few pinned projects with nothing active, apart to be sorted.
     let mut idle: Vec<(&Path, i64)> = choices
         .pinned

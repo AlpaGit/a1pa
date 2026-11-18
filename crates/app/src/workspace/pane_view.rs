@@ -26,7 +26,7 @@ impl Workspace {
     /// The panes' area, from the window's size as last told (`viewport`): what the panes share.
     fn panes_area(&self, cx: &App) -> gpui::Size<Pixels> {
         let list = if self.list_open() {
-            size::SIDEBAR
+            self.list_width()
         } else {
             px(0.)
         };

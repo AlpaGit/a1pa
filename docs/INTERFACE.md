@@ -116,6 +116,10 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   reste une ligne de la liste virtuelle ; un tour courant ne regroupe jamais tout son contenu dans une seule
   ligne. Les éléments hors écran ne sont pas rendus. Le rendu interne d'un message reste celui de son Markdown.
 - **Frise du fil** : une bande discrète à gauche rejoint toute la conversation, même hors des pages chargées.
+  Elle tient la moitié de la hauteur du fil au plus, centrée, un trait tous les 8 px (moins pour une conversation
+  courte, dont la frise est plus courte) ; la place lue est marquée plus longue et plus claire, celle que pointe
+  la souris plus discrète ; une conversation qui tient entière à l'écran n'en a pas. Elle passe devant la
+  poignée de la liste, la molette défilant toujours le fil.
   Ses repères expriment des positions dans le journal, pas un décompte des messages rédigés. Le survol montre
   un extrait court lu en arrière-plan après 150 ms ; le clic ouvre une fenêtre autour du passage. La frise ne
   charge jamais l'historique entier. Au clavier : Tab la rejoint, les flèches choisissent, Début et Fin
@@ -265,7 +269,9 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   habituelle, avec les dossiers courants ; Ctrl+N reste son accès direct. Le choix se ferme par Échap ou un clic
   extérieur et rend le focus sans perdre les brouillons. La palette ouvre aussi ce dialogue.
 - **Liste** : ses sections viennent du moteur (`alpaa_engine::sections`, ses mots dans `sections::said`), les mêmes
-  dans les trois interfaces. Par projet : les 7 conversations les plus récentes d'un projet, puis seulement ce qui
+  dans les trois interfaces. Par projet : les projets dans l'ordre de leur création (la naissance de leur plus
+  ancienne conversation, rangées et en veille comprises, puis leur chemin pour deux projets nés au même moment),
+  si bien qu'un projet garde sa place quoi qu'il s'y passe, les épinglés d'abord ; les 7 conversations les plus récentes d'un projet, puis seulement ce qui
   travaille, attend, n'est pas vu et la conversation montrée, « Voir plus » pour le reste ; par état : À toi, Échecs,
   À relire, Au travail, Fini. Veille et rangement sont dans la méta (rien d'écrit au repos), effacés par un message de
   l'utilisateur ; ce qui attend l'utilisateur n'est jamais caché (ni en veille, ni rangé, ni replié), et ce qui
@@ -277,7 +283,11 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   curseur, sans prendre le focus. L'icône d'un projet est celle choisie (réduite à 64 px au moment du choix, un SVG
   gardé tel quel ; `STORAGE.md`), sinon celle de son dossier, sinon son initiale. Le pied de la liste est une rangée d'icônes (Importer, Analytics, Usage,
   Téléphone, Réglages) ; Importer ne se masque jamais (choix de l'utilisateur), et le code du téléphone ne vit que sur
-  sa page.
+  sa page. Dans la fenêtre, la liste se redimensionne par son bord droit, de 200 à 480 px (jamais au point de
+  retirer à la page sa largeur minimale et, dans une fenêtre étroite, jamais au-delà de sa largeur d'origine), un
+  double clic lui rend sa largeur ; Élargir et Rétrécir la liste sont dans la palette. La largeur demandée est
+  gardée dans les réglages, pas celle qu'une fenêtre étroite lui laisse (`list_width`, rien d'écrit à sa largeur
+  d'origine).
 - **Piste des sous-conversations** (`alpaa_engine::subchats::track`, les mêmes règles partout) : les enfants d'une
   conversation vivent dans sa piste tant qu'ils ne sont pas détachés, et ce qui attend dans un enfant remonte à
   son parent. La fenêtre les affiche aussi en arborescence dans la liste de gauche, sous leur parent immédiat,
@@ -348,6 +358,13 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   (`alpaa_engine::notify::told`) : une question ouverte, un tour fini de 10 s au moins, un échec que seul
   l'utilisateur répare, un objectif atteint ou bloqué ; jamais pour une limite ou une panne. Une capture ou un script
   n'atteint jamais le système.
+- **Badge de la barre des tâches** (`crates/app/src/badge`) : le bouton d'a1pa porte un nombre, compté parmi les
+  conversations de la liste, jamais les sous-agents d'une piste (ce qui attend dans un enfant remonte à son parent),
+  chacune une fois : combien attendent l'utilisateur, sur un disque de la couleur d'avertissement, sinon combien ont
+  fini sans être vues (un échec compte avec elles), sur un disque clair ; « 9+ » au-delà de 9 ; rien pour une
+  conversation au travail. Le détail est dans sa description, pour un lecteur d'écran. Le bouton ne clignote pas.
+  Le badge est dessiné à l'échelle de l'écran de la fenêtre, et refait quand elle change d'écran ou d'échelle.
+  Windows seulement pour l'instant ; une capture ou un script l'écrit dans son journal au lieu du système.
 - **Palette** : chaque réglage y est trouvé par ses mots en français et en anglais (`alpaa_engine::setting_list`, un
   test garde chaque clé de la config couverte ou justifiée) ; ouverte vide, elle propose ce que le moment rend
   probable (`alpaa_engine::suggest`), et rien quand le moment n'a rien de particulier.
@@ -477,15 +494,16 @@ une nouvelle ouverture relance le navigateur sans rejouer une action déjà envo
 Ctrl+Alt+J (Cmd+Option+J sur macOS) ouvre le panneau. Ctrl+L choisit l'adresse, Ctrl+R recharge,
 Ctrl+plus, Ctrl+moins et Ctrl+0 règlent le zoom dans le panneau. « Question à côté » conserve
 Ctrl+Maj+J, déjà attribué. Les raccourcis restent modifiables dans les réglages. Le menu « Ajouter »
-et la palette donnent aussi accès au navigateur. Le panneau ferme les autres panneaux droits ; une
-nouvelle page d'agent peut afficher un aperçu flottant sans prendre le focus, suivant le réglage.
+et la palette donnent aussi accès au navigateur. Le panneau ferme les autres panneaux droits. Rien ne
+flotte quand il est fermé : une page ouverte par un agent ou un serveur de projet trouvé attend dans le
+panneau, où les serveurs sont proposés en haut.
 
 « Prendre la main » attend la fin de l'action en cours, puis laisse l'agent en attente sur cet onglet.
 « Rendre la main » reprend ses actions. Les touches et le collage passent par CDP ; les raccourcis
 de l'app restent accessibles. Un panneau masqué ou une fenêtre inactive arrête son screencast. La
 dernière image décodée remplace la précédente et libère sa place dans les caches GPUI et GPU.
 
-La section Apparence des réglages contient les choix du navigateur : accès des agents, aperçu flottant,
+La section Apparence des réglages contient les choix du navigateur : accès des agents,
 liens des messages dans le système ou dans a1pa, taille remplie ou fixe, zoom de 0,25 à 5, apparence des
 pages et moteur de recherche. Une adresse personnalisée contient `%s`, remplacé par la recherche
 encodée en UTF-8. Ces choix conservent les clés et formes d'une version ultérieure du fichier TOML.

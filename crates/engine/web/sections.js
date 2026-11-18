@@ -132,8 +132,13 @@
       if (g) g.members.push(k);
       else groups.push({ key, members: [k] });
     }
-    // Stable: the unpinned keep their order by activity.
-    groups.sort((a, b) => (pin(b.key) || 0) - (pin(a.key) || 0));
+    // When each project was made: the birth of its oldest conversation among all of them
+    // (settled and snoozed ones too).
+    const born = new Map(groups.map((g) => [g.key, Math.min(...families.filter((p) => p.project === g.key).map((p) => p.created || 0))]));
+    // Projects born at the same moment take the order of their paths, never that of their
+    // activity, which the groups came in.
+    const byPath = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    groups.sort((a, b) => (pin(b.key) || 0) - (pin(a.key) || 0) || born.get(a.key) - born.get(b.key) || byPath(a, b));
     const idle = choices.pinned.filter(([key]) => !groups.some((g) => g.key === key)).sort((a, b) => b[1] - a[1]);
     out.push({ section: "Projects", count: groups.length + idle.length, open });
     if (!open) return;

@@ -69,6 +69,12 @@ impl Engine {
         self.inner.config.read().entry_hidden(entry)
     }
 
+    /// How wide the user dragged the window's list (None: its own width), read in place (the
+    /// whole settings would be copied for one number).
+    pub fn list_width(&self) -> Option<u32> {
+        self.inner.config.read().list_width
+    }
+
     /// Whether the system's notifications are on, read in place (the whole settings would be
     /// copied for one flag).
     pub fn notifications(&self) -> bool {

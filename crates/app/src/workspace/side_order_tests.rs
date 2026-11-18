@@ -69,6 +69,7 @@ fn family(id: &str, updated: i64) -> Family {
             plan: None,
         },
         pinned: None,
+        created: 0,
     }
 }
 
