@@ -8,5 +8,5 @@ pub mod view;
 
 pub use memory::{
     AGAIN, Attempt, CompactorHost, HIGH, JOBS, Limits, Line, Maintenance, Memory, NewMsg, PICS,
-    Root, SEEN, Sent, Snapshot, Summaries, TRIES,
+    Pending, Root, SEEN, Sent, Snapshot, Status, Summaries, TRIES,
 };

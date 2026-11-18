@@ -13,9 +13,7 @@ mod run;
 
 use std::sync::Arc;
 
-use alpaa_core::{
-    Ask, BoxFuture, CacheCaps, Caps, End, Event, ImageCaps, Mode, Provider, Say, Stop,
-};
+use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, ImageCaps, Mode, Provider, Stop};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
@@ -70,7 +68,7 @@ impl Provider for PiAgent {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        mut inbox: UnboundedReceiver<Say>,
+        mut inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         // Shared: the call outlives this borrow.

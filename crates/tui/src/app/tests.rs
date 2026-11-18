@@ -763,6 +763,7 @@ pub fn queued(id: u64, text: &str) -> alpaa_engine::conversations::Queued {
         files: Vec::new(),
         from: None,
         also: Vec::new(),
+        now: None,
     }
 }
 

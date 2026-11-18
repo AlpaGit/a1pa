@@ -124,7 +124,7 @@ impl<P: Port> App<P> {
             KeyCode::Down | KeyCode::Tab => d.sel = (d.sel + 1) % 4,
             KeyCode::Enter => {
                 let Some(s) = d.status else { return };
-                let mut limits = s.own.unwrap_or(s.limits);
+                let limits = s.own.unwrap_or(s.limits);
                 match d.sel {
                     0 | 1 => {
                         let n = if d.sel == 0 {
@@ -137,10 +137,7 @@ impl<P: Port> App<P> {
                             &n.map(|n| n.to_string()).unwrap_or_default(),
                         ));
                     }
-                    2 => {
-                        limits.a1pa_only = !limits.a1pa_only;
-                        self.keep_subagent_limits(Some(limits));
-                    }
+                    2 => {}
                     _ => self.keep_subagent_limits(None),
                 }
             }

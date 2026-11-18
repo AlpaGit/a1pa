@@ -131,7 +131,6 @@ impl Composer {
         let meter = self.level_meter(cx);
         div()
             .w_full()
-            .max_w(size::READING_WIDTH)
             .h(size::STATUS_LINE)
             .pt(space::S1)
             .px(space::S4)

@@ -3,6 +3,7 @@
 //! roles apart. A coding conversation's calls: `work`.
 
 mod acp;
+mod admission;
 mod codex_chat;
 mod fake_cli;
 mod native;
@@ -146,6 +147,7 @@ fn main() {
         .chain(native::TESTS)
         .chain(acp::TESTS)
         .chain(pi::TESTS)
+        .chain(admission::TESTS)
         .copied()
         .collect();
     // Filters and flags, as libtest takes them: a flag's value is no filter (`-Z
@@ -368,7 +370,7 @@ fn ask(model: &str, text: &str, tools: bool) -> Ask {
 async fn call(
     p: &dyn Provider,
     ask: Ask,
-    then: impl FnOnce(UnboundedSender<Say>, CancellationToken) + Send + 'static,
+    then: impl FnOnce(UnboundedSender<alpaa_core::Input>, CancellationToken) + Send + 'static,
 ) -> (End, Vec<Event>) {
     let (tx, mut rx) = unbounded_channel();
     let (in_tx, in_rx) = unbounded_channel();
@@ -429,7 +431,9 @@ async fn claude_tools() {
 async fn claude_queued() {
     let p = ClaudeCodeCli::new(config("claude"));
     let (end, events) = call(&p, ask("haiku", "queued", false), |inbox, _| {
-        inbox.send(Say::text("next")).expect("the inbox is open");
+        inbox
+            .send(Say::text("next").into())
+            .expect("the inbox is open");
     })
     .await;
     assert!(end.ok, "{end:?}");

@@ -43,7 +43,7 @@ impl Provider for Briefer {
         &self,
         ask: Ask,
         events: tokio::sync::mpsc::UnboundedSender<alpaa_core::Event>,
-        _inbox: UnboundedReceiver<alpaa_core::Say>,
+        _inbox: UnboundedReceiver<alpaa_core::Input>,
         _stop: CancellationToken,
     ) -> alpaa_core::BoxFuture<'static, alpaa_core::End> {
         let aside = ask.blocks.last().is_some_and(|b| b.text.starts_with(HEAD));
@@ -293,15 +293,8 @@ fn a_fresh_start_carries_the_settings_and_links_both_ways() {
     assert_eq!(new.carries_on.as_deref(), Some(old.as_str()));
     assert_eq!(new.folders, before.folders);
     assert_eq!(new.pick, before.pick);
-    // Plan goes on, back to Edits; its plan stays with the old one.
-    assert_eq!(new.mode, Some(Mode::Plan));
-    assert_eq!(
-        new.plan,
-        Some(crate::plus::plan::PlanWait {
-            back: Some(Mode::Edits),
-            ready: None,
-        })
-    );
+    assert_eq!(new.mode, Some(Mode::Full));
+    assert_eq!(new.plan, None);
     assert_eq!(new.smart.on, Some(false));
     assert_eq!((new.review, new.auto_answers), (Some(false), Some(true)));
     // Titled at once from the old one, no model asked; a continuation of a continuation keeps one

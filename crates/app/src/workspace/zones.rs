@@ -83,6 +83,7 @@ impl Workspace {
             || self.worklist.read(cx).is_open()
             || self.browser.read(cx).open
             || self.bench.read(cx).open
+            || self.progress.read(cx).open
         {
             shown.push(Zone::Git);
         }
@@ -100,6 +101,7 @@ impl Workspace {
                 let p = self.panes.iter().find(|p| p.key == key)?;
                 gpui::Focusable::focus_handle(p.composer.read(cx), cx)
             }
+            Zone::Git if self.progress.read(cx).open => self.progress.read(cx).focus_handle(),
             Zone::Git => self.zones.git.clone(),
         })
     }

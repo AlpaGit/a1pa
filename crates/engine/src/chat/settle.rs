@@ -53,17 +53,36 @@ pub(super) async fn settle(
             Some(r) => r,
             None => {
                 inner.turn_state(id, TurnState::Settling);
-                loop {
+                let started = tokio::time::Instant::now();
+                let tell = |state: &'static str| {
+                    let pending = chat.mem.pending(from);
+                    tracing::debug!(target: "alpaa_engine::compactor::timing",
+                        conversation = %id, before = from, remaining_leaves = pending.leaves,
+                        building_leaves = pending.building_leaves, building_merges = pending.building_merges,
+                        elapsed_ms = started.elapsed().as_millis(), state, "memory latency: settling");
+                };
+                tell("started");
+                let period = Duration::from_secs(5);
+                let mut pulse = tokio::time::interval_at(started + period, period);
+                pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let result = loop {
                     tokio::select! {
                         r = &mut settle => break r,
-                        _ = halt.cancelled() => return Err(Next::Go),
+                        _ = halt.cancelled() => {
+                            tell("cancelled");
+                            return Err(Next::Go);
+                        },
+                        _ = pulse.tick() => tell("still_waiting"),
                         _ = tokio::time::sleep(STUCK) => {
                             if let Some(next) = no_compactor(inner, id) {
+                                tell("no_compactor");
                                 return Err(next);
                             }
                         }
                     }
-                }
+                };
+                tell(if result.is_ok() { "ready" } else { "stopped" });
+                result
             }
         };
         if let Err(e) = settled {

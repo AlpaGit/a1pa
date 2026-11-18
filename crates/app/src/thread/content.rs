@@ -1,31 +1,12 @@
-//! What the rows draw from the model: the turn's rows, rendered replies (parsed once, when first
+//! What the rows draw from the model: rendered replies (parsed once, when first
 //! drawn), the versions of a message, a quiet line.
 
 use alpaa_ui::{ActiveTheme, Markdown, StyledExt, TextSize};
 use gpui::{App, AppContext, Context, Entity, IntoElement, ParentElement, Styled, div};
 
-use super::shape::Shape;
-use super::{Row, ThreadView, flash, marks};
+use super::{ThreadView, flash};
 
 impl ThreadView {
-    /// What the turn's row shows, from the user's message on.
-    pub(super) fn turn_rows(&self, cx: &App) -> Vec<Row> {
-        let model = self.model.read(cx);
-        let Some(t) = model.thread_of(self.id.as_deref()) else {
-            return Vec::new();
-        };
-        Shape {
-            items: &t.items,
-            note: marks::waiting(model, self.id.as_deref(), t),
-            anchor: self.anchor,
-            elsewhere: t.elsewhere,
-            live: self.shows_live,
-            decisions: self.shows_decisions,
-            failure: self.shows_failure,
-        }
-        .turn()
-    }
-
     /// The rendered reply starting at message `first`: kept from before, else parsed now, once
     /// (only the replies drawn are parsed).
     pub(super) fn markdown(

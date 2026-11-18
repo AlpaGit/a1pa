@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use alpaa_core::{
-    Ask, BoxFuture, Caps, End, Event, ImageCaps, Img, Kind, Provider, Say, ToolSpec, Usage,
+    Ask, BoxFuture, Caps, End, Event, ImageCaps, Img, Kind, Provider, ToolSpec, Usage,
 };
 use base64::Engine;
 use serde_json::{Map, Value, json};
@@ -79,7 +79,7 @@ impl Provider for OpenAiApi {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<Say>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         Box::pin(self.api.clone().run(ask, events, inbox, stop))

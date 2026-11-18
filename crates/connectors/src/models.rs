@@ -237,7 +237,7 @@ pub const CODEX: &[Model] = &[
 /// process of a few hundred MB, so an account runs fewer, all its conversations together
 /// (`cli::account`).
 pub(crate) const API_JOBS: u32 = 64;
-pub(crate) const CLI_JOBS: usize = 8;
+pub(crate) const CLI_JOBS: usize = 12;
 
 /// Anthropic's image limits (platform.claude.com, Vision, "Image limits and costs", read
 /// 2026-11-08): 8000 px a side; 10 MB an image once in base64 (so 7.5 MB of bytes); past 20

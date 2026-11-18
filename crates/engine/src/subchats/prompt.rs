@@ -130,7 +130,7 @@ pub fn started(id: &str, title: &str, connector: &str, model: &str) -> String {
     let t = name(title);
     // Allocated: the answer, once per call.
     format!(
-        "Started chat {id} (\"{t}\") on {connector} {model}. Its report reaches you as a message starting \"[{t}]\": don't wait or poll for it."
+        "Started chat {id} (\"{t}\") on {connector} {model}. Subagents always start with Full access; legacy permission modes cannot restrict them. Its report reaches you as a message starting \"[{t}]\": don't wait or poll for it."
     )
 }
 

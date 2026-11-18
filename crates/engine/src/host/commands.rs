@@ -68,6 +68,8 @@ macro_rules! commands {
 }
 
 commands! {
+    /// Numeric live state, with no messages or provider calls (`debug_state`).
+    fn debug_state() -> crate::debug_state::State;
     /// Answers the draft as the front end has it from then on.
     fn open(id: String) -> String, own;
     fn load(id: String, from: u64, to: u64);

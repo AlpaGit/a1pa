@@ -17,7 +17,7 @@ pub(crate) mod wire;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use alpaa_core::{Ask, Block, End, Event, Kind, Say, Stop, ToolSpec, repair_input};
+use alpaa_core::{Ask, Block, End, Event, Kind, Stop, ToolSpec, repair_input};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
@@ -98,10 +98,15 @@ impl<W: Wire> Api<W> {
         self: Arc<Self>,
         ask: Ask,
         events: UnboundedSender<Event>,
-        mut inbox: UnboundedReceiver<Say>,
+        mut inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> End {
-        let mut end = self.go(&ask, &events, &mut inbox, &stop).await;
+        // Owned: admitted inputs remain returnable until the HTTP future is first polled.
+        let mut unsubmitted = Vec::new();
+        let mut end = self
+            .go(&ask, &events, &mut inbox, &stop, &mut unsubmitted)
+            .await;
+        end.left.extend(unsubmitted);
         if stop.is_cancelled() {
             end.ok = false;
             end.stop = Some(Stop::Lost);
@@ -109,7 +114,7 @@ impl<W: Wire> Api<W> {
         }
         inbox.close();
         while let Ok(say) = inbox.try_recv() {
-            end.left.push(say);
+            end.left.extend(say.returned());
         }
         end
     }
@@ -118,8 +123,9 @@ impl<W: Wire> Api<W> {
         &self,
         ask: &Ask,
         events: &UnboundedSender<Event>,
-        inbox: &mut UnboundedReceiver<Say>,
+        inbox: &mut UnboundedReceiver<alpaa_core::Input>,
         stop: &CancellationToken,
+        unsubmitted: &mut Vec<alpaa_core::Say>,
     ) -> End {
         if self.key.is_empty() && self.wire.needs_key() {
             return End::failed(Stop::Auth, "No API key: add one to this connector.");
@@ -153,6 +159,7 @@ impl<W: Wire> Api<W> {
         // row wrote nothing but thoughts.
         let mut held: Option<String> = None;
         let (mut dry, mut cuts) = (0, 0);
+        let mut flight = None;
         let flush = |held: &mut Option<String>| {
             if let Some(text) = held.take() {
                 entry(Kind::Agent, text.trim_end().to_string());
@@ -174,7 +181,14 @@ impl<W: Wire> Api<W> {
                 }
             };
             let mut step = self
-                .step(ask, &body, &prefix, events, stop, &mut held)
+                .step(
+                    ask,
+                    &body,
+                    (&prefix, flight.take(), unsubmitted),
+                    events,
+                    stop,
+                    &mut held,
+                )
                 .await;
             cut::join(&mut step.entries, held.take(), &step.out);
             // Refused for something the model lacks: sent again without it.
@@ -259,22 +273,40 @@ impl<W: Wire> Api<W> {
             if stop.is_cancelled() {
                 return End::failed(Stop::Lost, "Stopped.");
             }
+            if backs.is_empty() && inbox.is_empty() {
+                return End::ok(text);
+            }
+            // Keep cancellable tickets in the inbox throughout single-flight waiting.
+            flight = Some(tokio::select! {
+                f = self.flights.enter(&prefix, self.wire.ttl(&ask.pick.model)) => f,
+                _ = stop.cancelled() => return End::failed(Stop::Lost, "Stopped."),
+            });
+            // Owned batch: protocol serialization needs the admitted inputs together.
             let mut says = Vec::new();
             while let Ok(say) = inbox.try_recv() {
                 says.push(say);
             }
-            if backs.is_empty() && says.is_empty() {
+            let says = alpaa_core::Input::claim_all(says).await;
+            unsubmitted.extend(says);
+            if stop.is_cancelled() {
+                return End::failed(Stop::Lost, "Stopped.");
+            }
+            if backs.is_empty() && unsubmitted.is_empty() {
                 return End::ok(text);
             }
             if !backs.is_empty() {
                 items.push(Item::Back(backs));
             }
-            let parts: Vec<Block> = says
+            let parts: Vec<Block> = unsubmitted
                 .iter()
                 .filter(|s| !s.text.is_empty())
                 .map(|s| Block::new(s.text.clone(), false))
                 .collect();
-            let imgs: Vec<_> = says.into_iter().flat_map(|s| s.imgs).collect();
+            // Shared image bytes: accounting stays available until HTTP submission.
+            let imgs: Vec<_> = unsubmitted
+                .iter()
+                .flat_map(|s| s.imgs.iter().cloned())
+                .collect();
             if !parts.is_empty() || !imgs.is_empty() {
                 items.push(Item::User { parts, imgs });
             }

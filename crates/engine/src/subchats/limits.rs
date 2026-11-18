@@ -89,7 +89,7 @@ impl Engine {
 }
 
 /// Whether `id` is below `ancestor`, following launch parentage only, never branch parentage.
-fn below(convs: &Conversations, id: &str, ancestor: &str) -> bool {
+pub(super) fn below(convs: &Conversations, id: &str, ancestor: &str) -> bool {
     let parent = |id| convs.get(id).and_then(|m| m.launched_by.as_deref());
     let mut at = parent(id);
     let mut fast = at;
@@ -145,12 +145,9 @@ fn policy<'a>(line: &[&'a Meta], global: Limits, id: &'a str) -> (Limits, &'a st
 }
 
 impl Inner {
-    /// Only a1pa's launch path can enforce a family count across several CLI processes.
-    pub(crate) fn native_subagents(&self, id: &str) -> bool {
-        let global = self.config.read().subagents;
-        let convs = self.convs.lock();
-        let (l, _) = policy(&lineage(&convs, id), global, id);
-        !l.a1pa_only && l.total.is_none() && l.each.is_none()
+    /// a1pa's child launch path enforces Full access independently of native agent roles.
+    pub(crate) fn native_subagents(&self, _id: &str) -> bool {
+        false
     }
 
     /// A slot stays occupied through retry, approval and delivery, but not through idle time.
@@ -281,6 +278,9 @@ impl Inner {
             for id in &ended {
                 convs.update(id, |m| {
                     m.ended = true;
+                    m.settled = true;
+                    m.back = None;
+                    m.snoozed = None;
                     m.wakes.clear();
                     // Copied only on end: receipts not handed to the chat state return now,
                     // atomically with the marker that prevents their lane replaying them.

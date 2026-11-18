@@ -102,7 +102,7 @@ pub fn claude(args: &[String], dir: &Path) -> i32 {
                 // The call's first message, as it came: its blocks and their marks.
                 record(dir, "message.json", &msg["message"]["content"]);
             }
-            Some("user") => {}
+            Some("user") => record(dir, "followup.json", &msg["message"]["content"]),
             _ => continue,
         }
         let text = msg["message"]["content"][0]["text"]
@@ -110,6 +110,24 @@ pub fn claude(args: &[String], dir: &Path) -> i32 {
             .unwrap_or_default()
             .to_string();
         match text.as_str() {
+            "steer while working" => {
+                claude_reply("working");
+                loop {
+                    let Some(m) = next(&mut lines) else { return 9 };
+                    if m["type"] == "control_request" && m["request"]["subtype"] == "interrupt" {
+                        record(dir, "interrupted.json", &json!(true));
+                        out(
+                            json!({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {}}}),
+                        );
+                        out(
+                            json!({"type": "result", "subtype": "error_during_execution", "is_error": true}),
+                        );
+                        break;
+                    }
+                }
+                turn += 1;
+                continue;
+            }
             "approve" | "approve-hang" => {
                 out(
                     json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": COMMAND}}]}, "parent_tool_use_id": null}),
@@ -594,6 +612,13 @@ fn code_mode_host(args: &[String], dir: &Path) -> bool {
 /// Plays a turn (`host`: Codex's code-mode host runs); false: the input closed before it could.
 fn play(lines: &mut Lines<StdinLock<'static>>, turn: &str, text: &str, host: bool) -> bool {
     match text {
+        "summary-hold" => {
+            note(
+                "item/agentMessage/delta",
+                json!({"threadId": "th-1", "turnId": turn, "itemId": "msg-1", "delta": format!("summary started {}", std::process::id())}),
+            );
+            std::thread::sleep(Duration::from_secs(600));
+        }
         "hang" => std::thread::sleep(Duration::from_secs(600)),
         "approve" | "approve-hang" => {
             let item = json!({"id": "cmd-1", "type": "commandExecution", "command": COMMAND, "cwd": cwd(), "commandActions": [], "status": "inProgress"});

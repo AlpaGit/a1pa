@@ -96,7 +96,9 @@ pub(super) struct Call<'a> {
     /// Updates of a session being loaded: its history, already in the journal.
     loading: bool,
     /// Messages handed while a prompt runs, for the next one.
-    queued: Vec<Say>,
+    queued: Vec<alpaa_core::Input>,
+    /// Admission may await the engine's durable logging, outside protocol parsing.
+    want_more: bool,
     /// A request was declined by the user's message: the prompt under way was cancelled, and
     /// its `cancelled` end goes on with that message rather than ending the call.
     answering: bool,
@@ -148,6 +150,7 @@ impl<'a> Call<'a> {
             head: false,
             loading: false,
             queued: Vec::new(),
+            want_more: false,
             answering: false,
             first_usage,
             options: Value::Null,
@@ -218,8 +221,8 @@ impl<'a> Call<'a> {
     }
 
     /// A message handed to the call: it goes in the next prompt of the session.
-    pub(super) fn hand(&mut self, say: Say) {
-        self.queued.push(say);
+    pub(super) fn hand(&mut self, say: impl Into<alpaa_core::Input>) {
+        self.queued.push(say.into());
     }
 
     /// The messages handed to the call that no prompt took.
@@ -234,7 +237,11 @@ impl<'a> Call<'a> {
             })
             .flatten()
             .collect();
-        left.append(&mut self.queued);
+        left.extend(
+            self.queued
+                .drain(..)
+                .filter_map(alpaa_core::Input::returned),
+        );
         left
     }
 
@@ -458,7 +465,8 @@ impl<'a> Call<'a> {
                 self.prompt_first();
             }
             Sent::Prompt(says) => {
-                self.queued.splice(0..0, says);
+                self.queued
+                    .splice(0..0, says.into_iter().map(alpaa_core::Input::Ready));
                 let class = class_of(error, &format!("{why}\n{data}"));
                 self.end(Outcome::Failed(class, why));
             }
@@ -522,9 +530,40 @@ impl<'a> Call<'a> {
     }
 
     fn prompt_more(&mut self) {
-        let says = std::mem::take(&mut self.queued);
+        if self
+            .queued
+            .iter()
+            .any(|i| matches!(i, alpaa_core::Input::Pending(_)))
+        {
+            self.want_more = true;
+            return;
+        }
+        let says: Vec<Say> = self
+            .queued
+            .drain(..)
+            .filter_map(alpaa_core::Input::returned)
+            .collect();
         let blocks = prompt::more(&says, self.images());
         self.send_prompt(blocks, says);
+    }
+
+    pub(super) async fn flush_pending(&mut self, stop: &tokio_util::sync::CancellationToken) {
+        if !std::mem::take(&mut self.want_more) {
+            return;
+        }
+        let says = alpaa_core::Input::claim_all(std::mem::take(&mut self.queued)).await;
+        if stop.is_cancelled() {
+            self.queued
+                .extend(says.into_iter().map(alpaa_core::Input::Ready));
+            return;
+        }
+        if says.is_empty() {
+            let last = std::mem::take(&mut self.updates.last);
+            self.end(Outcome::Done(last));
+        } else {
+            let blocks = prompt::more(&says, self.images());
+            self.send_prompt(blocks, says);
+        }
     }
 
     fn send_prompt(&mut self, blocks: Vec<Value>, says: Vec<Say>) {

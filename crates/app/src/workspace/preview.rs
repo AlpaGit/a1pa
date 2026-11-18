@@ -3,8 +3,6 @@
 //! gives it back where it was. Escape, a click or its button closes it; the arrows go through
 //! the other images of its message.
 
-use std::sync::Arc;
-
 use alpaa_ui::{ActiveTheme, IconButton, IconName, StyledExt, TextSize, space};
 use gpui::{
     App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ObjectFit, ParentElement,
@@ -93,9 +91,19 @@ impl Workspace {
         let theme = cx.theme().clone();
         let picture = match pic {
             Pic::Ready(p) => Some(
-                img(Arc::clone(&p))
+                div()
+                    .relative()
                     .size_full()
-                    .object_fit(ObjectFit::Contain)
+                    .overflow_hidden()
+                    .child(
+                        // Absolute placement keeps native image dimensions out of layout measurement.
+                        img(p)
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    )
                     .into_any_element(),
             ),
             Pic::Loading => None,

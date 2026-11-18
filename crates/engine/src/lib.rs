@@ -30,6 +30,7 @@ pub mod context;
 pub mod conversations;
 pub mod copies;
 pub mod cutover;
+pub mod debug_state;
 pub mod demo;
 pub mod detect;
 mod diagnostic;
@@ -97,6 +98,7 @@ mod power;
 pub mod presets;
 pub mod prices;
 pub mod profile;
+pub mod progress;
 pub mod project_icon;
 pub mod projects;
 pub mod providers;
@@ -137,6 +139,7 @@ pub mod subchats;
 pub mod suggest;
 mod sync;
 pub mod tally;
+pub mod timeline;
 pub mod timing;
 pub mod titles;
 pub mod todos;
@@ -242,6 +245,9 @@ pub(crate) struct Inner {
     pub links: Mutex<HashMap<String, Link>>,
     /// Connectors at a usage limit (of their account, or of some of their models), by id.
     pub limits: Mutex<HashMap<String, limits::Held>>,
+    /// Transient summary failures shared across conversations, never a turn or usage limit.
+    /// Owned connector keys survive the call that discovered the outage; empty until a failure.
+    pub compactor_outages: Mutex<HashMap<String, HashMap<String, tokio::time::Instant>>>,
     pub saver: Arc<Saver>,
     pub events: events::Outlet,
     pub rt: Handle,
@@ -489,6 +495,8 @@ impl Engine {
             clocks: timing::Clocks::default(),
             links: Mutex::new(HashMap::new()),
             limits: Mutex::new(HashMap::new()),
+            // Lazily allocated only for accounts whose summary calls report an outage.
+            compactor_outages: Mutex::new(HashMap::new()),
             saver,
             events: events::Outlet::new(tx),
             rt,
@@ -737,7 +745,7 @@ impl Engine {
         self.inner.run_taken(id);
         self.inner.sent_draft(w, id);
         self.inner.sent_files(id, &out.files);
-        self.inner.post(id, out, from);
+        self.inner.send_pending(id, out, from, Vec::new());
     }
 
     /// The queued message of id `q` (`Queued::id`), sent now (as `send_now`); nothing if it

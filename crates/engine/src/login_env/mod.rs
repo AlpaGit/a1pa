@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use alpaa_core::{Ask, BoxFuture, Caps, End, Event, Mode, Provider, Say};
+use alpaa_core::{Ask, BoxFuture, Caps, End, Event, Mode, Provider};
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
@@ -165,7 +165,7 @@ impl Provider for Gated {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<Say>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         // Shared: the call outlives this borrow, on the engine's runtime.
@@ -177,6 +177,47 @@ impl Provider for Gated {
                 () = stop.cancelled() => {}
             }
             inner.call(ask, events, inbox, stop).await
+        })
+    }
+
+    fn call_waited(
+        &self,
+        ask: Ask,
+        events: UnboundedSender<Event>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
+        stop: CancellationToken,
+    ) -> BoxFuture<'static, End> {
+        // Shared across the async environment wait; borrowing cannot outlive this wrapper.
+        let inner = Arc::clone(&self.0);
+        // Boxed for the provider trait; do not create the call until the environment is ready.
+        Box::pin(async move {
+            tokio::select! {
+                () = ready() => {}
+                () = stop.cancelled() => {}
+            }
+            inner.call_waited(ask, events, inbox, stop).await
+        })
+    }
+
+    fn call_promotable(
+        &self,
+        ask: Ask,
+        events: UnboundedSender<Event>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
+        stop: CancellationToken,
+        priority: CancellationToken,
+    ) -> BoxFuture<'static, End> {
+        // Shared connector survives the environment wait without losing the live priority.
+        let inner = Arc::clone(&self.0);
+        // Boxed for the provider trait; environment readiness still precedes process launch.
+        Box::pin(async move {
+            tokio::select! {
+                () = ready() => {}
+                () = stop.cancelled() => {}
+            }
+            inner
+                .call_promotable(ask, events, inbox, stop, priority)
+                .await
         })
     }
 }

@@ -103,11 +103,20 @@ pub(super) fn placed<'a>(
     model: &Model,
 ) -> Vec<Placed<'a>> {
     let risen = risen(model);
+    let tracks = alpaa_engine::subchats::track::Tracks::new(&model.list);
+    // Borrowed visible launchers: a selected child keeps its parent above "Show more" too.
+    let shown: HashSet<&str> = model
+        .list
+        .iter()
+        .filter(|m| model.current.as_ref() == Some(&m.id) || model.shown(&m.id))
+        .map(|m| tracks.top(&m.id))
+        .collect();
     families
         .iter()
         .zip(projects)
         .map(|(f, project)| Placed {
             project: project.as_deref(),
+            shown: f.members.iter().any(|m| shown.contains(m.as_str())),
             ..place_of(f, model, &risen)
         })
         .collect()

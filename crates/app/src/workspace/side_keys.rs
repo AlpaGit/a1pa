@@ -37,6 +37,7 @@ impl Workspace {
         let current = self.model.read(cx).current.clone();
         roots()
             .find(|f| current.as_ref().is_some_and(|c| f.members.contains(c)))
+            .or_else(|| roots().find(|f| self.side_selected.as_deref() == Some(f.root.as_str())))
             .or_else(|| roots().next())
             .map(|f| f.root.clone())
     }
@@ -89,7 +90,7 @@ impl Workspace {
     }
 
     /// Scrolls the list so the cursor's row shows.
-    fn reveal_side_cursor(&self) {
+    pub(super) fn reveal_side_cursor(&self) {
         let Some(c) = &self.side_cursor else { return };
         if let Some(ix) = self
             .side_rows
@@ -162,6 +163,27 @@ impl Workspace {
         else {
             return;
         };
+        if let Some(node) = self.side_tree.get(&at) {
+            if node.children && node.open != open {
+                self.toggle_side_tree(&at, cx);
+                return;
+            }
+            let next = if !open {
+                // Owned: the cursor outlives the navigation facts borrowed for this key.
+                node.parent.clone()
+            } else if node.children {
+                self.side_rows.get(ix + 1).and_then(SideRow::stop)
+            } else {
+                None
+            };
+            if let Some(next) = next {
+                self.side_cursor = Some(next);
+                self.reveal_side_cursor();
+                self.card_on_cursor(cx);
+                cx.notify();
+                return;
+            }
+        }
         match &self.side_rows[ix] {
             SideRow::Project { key, open: now, .. } if *now != open => {
                 // Copied: the row is the list's.

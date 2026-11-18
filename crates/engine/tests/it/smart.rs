@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use alpaa_core::{
-    Ask, BoxFuture, CacheCaps, Caps, End, Event, Kind, Past, Provider, Say, Stop, ToolSpec,
+    Ask, BoxFuture, CacheCaps, Caps, End, Event, Kind, Past, Provider, Stop, ToolSpec,
 };
 use alpaa_engine::config::{ConnectorKind, Paths};
 use alpaa_engine::{Engine, EngineEvent, Options};
@@ -97,7 +97,7 @@ impl Provider for Agent {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        _inbox: UnboundedReceiver<Say>,
+        _inbox: UnboundedReceiver<alpaa_core::Input>,
         _stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;

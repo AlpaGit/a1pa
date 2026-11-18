@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use alpaa_core::{
     Approval, Ask, BoxFuture, CacheCaps, Caps, Decision, End, Event, Kind, Mode, Need, Provider,
-    Say, ToolHost, Usage,
+    ToolHost, Usage,
 };
 use alpaa_memory::NewMsg;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -27,6 +27,7 @@ mod heavy;
 mod images;
 mod jobs;
 mod keys;
+mod long_turn;
 pub mod machine;
 mod procs;
 mod profiles;
@@ -41,6 +42,7 @@ mod speeds;
 mod steps;
 mod subagents;
 mod subchats;
+mod tables;
 mod todos;
 mod usage;
 mod web;
@@ -188,7 +190,7 @@ impl Provider for DemoProvider {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<Say>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         let pace = self.pace;
@@ -380,8 +382,10 @@ impl Provider for DemoProvider {
             // What came while the reply was written was not read: given back for the next call,
             // as a connector gives back what it could not take.
             let mut end = End::ok(written);
-            end.left
-                .extend(std::iter::from_fn(|| inbox.try_recv().ok()));
+            end.left.extend(
+                std::iter::from_fn(|| inbox.try_recv().ok())
+                    .filter_map(alpaa_core::Input::returned),
+            );
             end
         })
     }
@@ -659,7 +663,7 @@ pub fn seed(engine: &Engine, scenario: &str) {
     match scenario {
         "chat" | "review" | "streaming" | "long" | "refused" | "limit" | "inactive" | "smart"
         | "panes2" | "panes3" | "panes3top" | "panes4" | "dictation" | "dictation-here"
-        | "decisions" | "decisions-auto" | "used" | "processes" => {
+        | "decisions" | "decisions-auto" | "decisions-writing" | "used" | "processes" => {
             if scenario == "inactive" {
                 let day = 86_400_000;
                 for (title, days) in [
@@ -820,6 +824,8 @@ pub fn seed(engine: &Engine, scenario: &str) {
         "image-made" => images::image_made(engine),
         "image-makers" => images::image_makers(engine),
         "heavy" => heavy::heavy(engine),
+        "long-turn" => long_turn::seed(engine),
+        "tables" => tables::seed(engine),
         "bench" => bench::bench(engine),
         "tool-rules" => rules::tool_rules(engine),
         "shell-kept" => shell::shell_kept(engine),
@@ -833,6 +839,7 @@ pub fn seed(engine: &Engine, scenario: &str) {
         "subchats" => subchats::subchats(engine, false, false),
         "subchat" => subchats::subchats(engine, true, false),
         "track" => subchats::subchats(engine, false, true),
+        "tree-layout" => subchats::tree_layout(engine),
         "subagents" => subagents::subagents(engine, "Claude Code"),
         "subagents-codex" => subagents::subagents(engine, "Codex"),
         "worklists" => worklists::worklists(engine),

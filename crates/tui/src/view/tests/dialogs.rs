@@ -23,6 +23,7 @@ fn the_model_picker_filters_as_one_types() {
     ] {
         in_lang(l, || {
             let mut a = app();
+            a.connectors[0].usage.identity = Some("perso@example.test".into());
             // One model at its own limit: the account's others still answer.
             let limited = alpaa_engine::connect::models(&a.connectors[0].config)
                 .into_iter()
@@ -43,6 +44,8 @@ fn the_model_picker_filters_as_one_types() {
                 assert!(has(&lines, &format!("› {filter}")));
                 assert_eq!(cursor.map(|c| c.1), Some(head as u16 + 2));
                 assert!(has(&lines, "Claude Perso"));
+                let account = row_of(&lines, "Claude Perso").unwrap();
+                assert!(lines[account + 1].contains("perso@example.test"));
                 assert!(has(&lines, "OpenAI"));
                 let row = row_of(&lines, &crate::texts::model_label(&limited)).expect("its row");
                 assert!(lines[row].contains(back), "{}", lines[row]);

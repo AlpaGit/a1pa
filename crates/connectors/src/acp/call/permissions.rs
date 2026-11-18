@@ -31,7 +31,21 @@ impl Call<'_> {
         };
         match policy {
             // Owned outcomes: each answer crosses the independent writer's channel.
-            Policy::Allow => self.respond(id, ask::outcome(options, true)),
+            Policy::Allow => {
+                let full_switch = kind == "switch_mode"
+                    && self
+                        .work
+                        .as_ref()
+                        .is_some_and(|w| w.mode == alpaa_core::Mode::Full);
+                self.respond(
+                    id,
+                    if full_switch {
+                        ask::switch_full(options)
+                    } else {
+                        ask::outcome(options, true)
+                    },
+                );
+            }
             Policy::Reject => {
                 self.updates.refused.insert(tool);
                 self.respond(id, ask::outcome(options, false));

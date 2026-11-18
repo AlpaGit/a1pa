@@ -104,7 +104,7 @@ async fn a_turn_takes_the_fallback_compactor_at_the_first_retry() {
     engine.send(&meta.id, "and then?".into());
     let start = tokio::time::Instant::now();
     until(&mut rx, Duration::from_secs(20), replied).await;
-    // Well within the memory's own hedge (2 s): the first retry handed the node over.
+    // Well within the memory's own hedge (30 s): the first retry handed the node over.
     assert!(
         start.elapsed() < Duration::from_millis(1500),
         "{:?}",
@@ -143,6 +143,16 @@ async fn a_stop_while_the_memory_settles_gives_the_message_back() {
         )
     })
     .await;
+    let state = engine.debug_state();
+    let row = state
+        .conversations
+        .iter()
+        .find(|c| c.id == meta.id)
+        .unwrap();
+    assert!(row.busy && !row.call_running);
+    assert!(row.memory.waiting_before.is_some());
+    assert!(row.memory.pending.leaves > 0);
+    assert!(row.memory.pending.building_leaves > 0);
     engine.stop(&meta.id);
     let evs = until(
         &mut rx,

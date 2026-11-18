@@ -84,10 +84,7 @@ fn each_rule_follows_the_connectors_there_are() {
         (mine.connector, mine.model, mine.effort)
     );
     let modes = Agent::ALL.map(|agent| resolve(&cfg, agent, Some(&own(&views)), &views).unwrap().1);
-    assert_eq!(
-        modes,
-        [Some(Mode::Plan), Some(Mode::Plan), Some(Mode::Plan), None]
-    );
+    assert_eq!(modes, [Some(Mode::Full); 4]);
 
     // The conversation's own model, even one its connector lists by another name.
     let alias = Pick {
@@ -178,7 +175,7 @@ fn a_fixed_model_wins_while_it_can_run() {
         (p.connector.as_str(), p.model.as_str()),
         ("o", other.as_str())
     );
-    assert_eq!(mode, Some(Mode::Edits));
+    assert_eq!(mode, Some(Mode::Full));
 
     let out = two(Link::Disconnected);
     let light = Offering::of(&out[0]).light_model().unwrap();
@@ -210,9 +207,12 @@ fn the_agents_read_the_ones_shown_on_one_line_each() {
     assert!(!said.contains("\"planner\""), "{said}");
     let light = Offering::of(&views[0]).light_model().unwrap();
     assert!(said.contains(&format!("\"explorer\": a {light}")), "{said}");
-    assert!(said.contains(", mode plan. When to use it: Find"), "{said}");
     assert!(
-        said.contains(", your mode. When to use it: the long work\n"),
+        said.contains(", mode full access. When to use it: Find"),
+        "{said}"
+    );
+    assert!(
+        said.contains(", mode full access. When to use it: the long work\n"),
         "{said}"
     );
     assert_eq!(said.lines().count(), 4, "{said}");
@@ -278,7 +278,7 @@ async fn a_conversation_takes_an_agent_and_leaves_the_default_as_it_is() {
     let views = e.inner.connector_views();
     let light = Offering::of(&views[0]).light_model().unwrap();
     assert_eq!(meta.pick.map(|p| p.model).as_deref(), Some(light));
-    assert_eq!(meta.mode, Some(Mode::Plan));
+    assert_eq!(meta.mode, Some(Mode::Full));
     assert!(
         meta.plan.is_none(),
         "a1pa set the mode: no plan to run after it"

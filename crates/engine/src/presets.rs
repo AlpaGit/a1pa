@@ -171,8 +171,8 @@ pub fn summary(
         let said = p.speed.as_deref().and_then(|sp| o.speed_name(&p.model, sp));
         parts.push(speed::name(p.speed.as_deref(), said).to_lowercase());
     }
-    if let Some(mode) = p.mode {
-        parts.push(mode_name(mode).to_lowercase());
+    if p.mode.is_some() {
+        parts.push(mode_name(Mode::Full).to_lowercase());
     }
     if connectors.len() > 1 {
         // Owned: the account's name, among the parts.

@@ -264,7 +264,7 @@ impl Inner {
     }
 
     /// The skills a call of conversation `id` on `pick` reads (`turn_skills`): an account's
-    /// coding agent (a CLI in the conversation's folders) gets a1pa's plugin written for it. A
+    /// coding agent gets a1pa's plugin written for it, with or without project folders. A
     /// Stop works at once: a call stopped before it starts needs none.
     pub(crate) async fn skills_for_call(
         self: &Arc<Self>,
@@ -273,13 +273,7 @@ impl Inner {
         provider: &dyn alpaa_core::Provider,
         halt: &tokio_util::sync::CancellationToken,
     ) -> ForTurn {
-        let in_folders = self
-            .convs
-            .lock()
-            .get(id)
-            .is_some_and(|m| !m.folders.is_empty());
         let plugin = !provider.modes(&pick.model).is_empty()
-            && in_folders
             && self
                 .config
                 .read()

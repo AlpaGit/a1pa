@@ -65,13 +65,8 @@ impl Workspace {
         let current = model.current.clone();
         // While the Analytics or Usage page shows, its button at the foot is the one marked.
         // A child shown (in no row of its own): the row of the conversation it comes from.
-        let selected = current.as_ref().is_some_and(|c| {
-            family.members.contains(c)
-                || self
-                    .side_tops
-                    .get(c)
-                    .is_some_and(|top| family.members.contains(top))
-        }) && !matches!(self.page, super::Page::Analytics | super::Page::Usage);
+        let selected = self.side_selected.as_deref() == Some(family.root.as_str())
+            && !matches!(self.page, super::Page::Analytics | super::Page::Usage);
         // Open in another pane: the branch it shows (a click goes to its pane), marked quietly.
         let beside = (!selected)
             .then(|| family.members.iter().find(|m| model.shown(m)).cloned())
@@ -111,7 +106,9 @@ impl Workspace {
         // shown last, or the newest one. Owned: the row's handlers keep it.
         // The row of the conversation shown keeps it: its other versions are under its message.
         let id = match unseen {
-            _ if selected => current.unwrap_or_default(),
+            _ if selected && current.as_ref().is_some_and(|c| family.members.contains(c)) => {
+                current.unwrap_or_default()
+            }
             Some((marked, _)) => marked.clone(),
             None => beside
                 .clone()
@@ -163,9 +160,8 @@ impl Workspace {
             theme.bg_sidebar
         };
         let group_name: SharedString = format!("row-{root}").into();
-        // Under a project: set in, under the project's name (the nearest row above that heads
-        // something says; only the rows shown are drawn, and a heading is never far); under a
-        // shared copy's line (the rows right after it, as many as it says), set in once more.
+        // Projects group rows without consuming title width. Only a shared working copy
+        // and actual delegated ancestry add indentation.
         let head = self.side_rows[..ix]
             .iter()
             .enumerate()
@@ -176,17 +172,55 @@ impl Workspace {
                     SideRow::Project { .. } | SideRow::Section { .. } | SideRow::Copy { .. }
                 )
             });
-        let (nested, in_copy) = match head {
-            Some((at, SideRow::Copy { count, .. })) => (true, ix - at <= *count),
-            Some((_, SideRow::Project { .. })) => (true, false),
-            _ => (false, false),
+        let in_copy = match head {
+            Some((at, SideRow::Copy { count, .. })) => {
+                let roots = self.side_rows[at + 1..=ix].iter().filter(|r| matches!(r, SideRow::Conversation(f) if self.side_tree.get(&f.root).is_none_or(|n| n.depth == 0))).count();
+                roots <= *count
+            }
+            _ => false,
         };
-        let indent = match (nested, in_copy) {
-            (_, true) => space::S3 + space::S4 + space::S4,
-            (true, false) => space::S3 + space::S4,
-            (false, false) => space::S3,
+        let tree = self.side_tree.get(&family.root);
+        let depth = tree.map_or(0, |n| n.depth);
+        let has_children = tree.is_some_and(|n| n.children);
+        // Keep the title readable in a narrow sidebar even for a very deep delegation chain.
+        let base_indent = if in_copy {
+            space::S3 + space::S4
+        } else {
+            space::S3
         };
-        let info = self.info_line(&family, in_copy, cx);
+        let indent = base_indent + space::S4 * depth.min(4) as f32;
+        let parent_axis =
+            base_indent + space::S4 * depth.saturating_sub(1).min(4) as f32 + size::CONTROL_SM / 2.;
+        let icon_axis = indent + size::CONTROL_SM / 2.;
+        let disclosure = tree.filter(|n| n.children).map(|node| {
+            // Owned: the click handler outlives the row's borrowed tree facts.
+            let root = family.root.clone();
+            IconButton::new(
+                // A changed disclosure gets fresh hover state, so its previous tooltip closes.
+                SharedString::from(format!("side-tree-{root}-{}", node.open)),
+                if node.open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                },
+                if node.open {
+                    s::side_tree_close()
+                } else {
+                    s::side_tree_open()
+                },
+            )
+            .tab_stop(false)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_side_tree(&root, cx);
+            }))
+        });
+        // Descendants inherit the tree's indentation, but only a genuinely shared copy's
+        // header can replace their own branch/PR information.
+        let shared_copy = in_copy
+            && matches!(head, Some((_, SideRow::Copy { copy, .. }))
+            if family.latest.in_copy().is_some_and(|c| c.path == *copy));
+        let info = self.info_line(&family, shared_copy, cx);
         // At its end, when it shows no state: the time of its last activity, quiet.
         let updated = family.latest.updated;
         let probe = self.card_probe(&root);
@@ -267,7 +301,11 @@ impl Workspace {
                     .gap(space::S2)
                     .min_h(size::SIDE_ROW)
                     .when(info.is_some(), |d| d.py(space::S1))
+                    // Within a tree, leaf titles use the same column as expandable siblings.
                     .pl(indent)
+                    .when(depth > 0 && !has_children, |d| {
+                        d.pl(indent + size::CONTROL_SM)
+                    })
                     .pr(space::S3)
                     .rounded(radius::MD)
                     .cursor_pointer()
@@ -280,6 +318,73 @@ impl Workspace {
                     .when(selected, |d| d.bg(theme.bg_active))
                     .hover(|d| d.bg(theme.bg_hover).text_color(theme.text))
                     .children(probe)
+                    // Continuing stems use the same axes through every visible descendant row.
+                    .children(
+                        (0..5)
+                            .filter(|level| tree.is_some_and(|n| n.guides & (1 << level) != 0))
+                            .map(|level| {
+                                div()
+                                    .absolute()
+                                    .left(
+                                        base_indent
+                                            + space::S4 * level as f32
+                                            + size::CONTROL_SM / 2.,
+                                    )
+                                    .top(-space::S1)
+                                    .bottom(-space::S1)
+                                    .w(size::HAIRLINE)
+                                    .bg(theme.text_faint)
+                            }),
+                    )
+                    // The elbow follows actual row height, including a secondary branch label.
+                    .when(depth > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(parent_axis)
+                                .top(-space::S1)
+                                .bottom(gpui::relative(0.5))
+                                .w(icon_axis - parent_axis)
+                                .border_b(size::HAIRLINE)
+                                .border_color(theme.text_faint)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top_0()
+                                        .bottom_0()
+                                        .w(size::HAIRLINE)
+                                        .bg(theme.text_faint),
+                                ),
+                        )
+                        .when(tree.is_some_and(|n| !n.last), |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(parent_axis)
+                                    .top_0()
+                                    .bottom(-space::S1)
+                                    .w(size::HAIRLINE)
+                                    .bg(theme.text_faint),
+                            )
+                        })
+                    })
+                    .when(tree.is_some_and(|n| n.children && n.open), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(icon_axis)
+                                .top(gpui::relative(0.5))
+                                .mt(space::S2)
+                                .bottom(-space::S1)
+                                .w(size::HAIRLINE)
+                                .bg(theme.text_faint),
+                        )
+                    })
+                    // Keep the full click target while removing its trailing visual padding.
+                    .children(
+                        disclosure.map(|button| div().flex_none().mr(-space::S2).child(button)),
+                    )
                     .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                         this.hover_row(&hover_root, *over, cx)
                     }))

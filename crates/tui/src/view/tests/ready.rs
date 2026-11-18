@@ -76,7 +76,7 @@ fn the_ready_agents_say_what_each_takes_from_the_settings_agents_section() {
             let (lines, _) = draw(&mut a, w, h);
             show(&format!("fr {w}x{h} the reviewer"), &lines);
             assert!(has(&lines, "Proposé aux agents"), "{lines:#?}");
-            assert!(has(&lines, "Plan"), "{lines:#?}");
+            assert!(has(&lines, "Accès complet"), "{lines:#?}");
             assert!(has(&lines, "Revenir au défaut"), "{lines:#?}");
         }
         a.input(key(KeyCode::End));
@@ -134,7 +134,7 @@ fn an_agent_changed_goes_back_to_default_and_ctrl_z_puts_it_back() {
                 .calls
                 .borrow()
                 .last()
-                .is_some_and(|c| c.contains("Some(Supervised)"))
+                .is_some_and(|c| c.contains("None"))
         );
         // Its note, then hidden from the agents.
         a.input(key(KeyCode::Down));

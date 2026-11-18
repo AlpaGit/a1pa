@@ -220,19 +220,11 @@ impl Settings {
             }
             Choice::Mode => {
                 entries.push(
-                    MenuItem::new(said::schedule_mode_default())
-                        .checked(t.mode.is_none())
-                        .on_select(set(Edit::Mode(None)))
+                    MenuItem::new(s::mode_label(Mode::Full))
+                        .checked(true)
+                        .on_select(set(Edit::Mode(Some(Mode::Full))))
                         .into(),
                 );
-                for m in Mode::ALL {
-                    entries.push(
-                        MenuItem::new(s::mode_label(m))
-                            .checked(t.mode == Some(m))
-                            .on_select(set(Edit::Mode(Some(m))))
-                            .into(),
-                    );
-                }
             }
         }
         let menu = PointerMenu::open(

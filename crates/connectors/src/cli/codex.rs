@@ -15,11 +15,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use alpaa_core::{Ask, BoxFuture, Caps, End, Event, Mode, Provider, Say, Stop};
+use alpaa_core::{Ask, BoxFuture, Caps, End, Event, Mode, Provider, Stop};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
-use super::account::Account;
+use super::account::{Account, Lane};
 use super::codex_app;
 use super::codex_args;
 use super::codex_limits;
@@ -172,13 +172,21 @@ impl Codex {
 
     async fn run(
         self: Arc<Self>,
-        ask: Ask,
+        (ask, lane): (Ask, Lane),
         events: UnboundedSender<Event>,
-        mut inbox: UnboundedReceiver<Say>,
+        mut inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> End {
         let work = ask.tools.as_ref().and_then(|t| t.work());
-        let mut end = codex_app::turn(&self, &ask, work.as_ref(), &events, &mut inbox, &stop).await;
+        let mut end = codex_app::turn(
+            &self,
+            (&ask, lane),
+            work.as_ref(),
+            &events,
+            &mut inbox,
+            &stop,
+        )
+        .await;
         if stop.is_cancelled() {
             // What the turn never took goes back, before what is left in the inbox.
             let left = std::mem::take(&mut end.left);
@@ -187,7 +195,7 @@ impl Codex {
         }
         inbox.close();
         while let Ok(say) = inbox.try_recv() {
-            end.left.push(say);
+            end.left.extend(say.returned());
         }
         end
     }
@@ -232,10 +240,35 @@ impl Provider for CodexCli {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<Say>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
-        Box::pin(self.inner.clone().run(ask, events, inbox, stop))
+        let lane = Lane::of(&ask);
+        // Shared with the owned call future instead of borrowing the connector.
+        Box::pin(Arc::clone(&self.inner).run((ask, lane), events, inbox, stop))
+    }
+
+    fn call_waited(
+        &self,
+        ask: Ask,
+        events: UnboundedSender<Event>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
+        stop: CancellationToken,
+    ) -> BoxFuture<'static, End> {
+        // Shared with the owned call future; only its admission lane changes.
+        Box::pin(Arc::clone(&self.inner).run((ask, Lane::Waiting), events, inbox, stop))
+    }
+
+    fn call_promotable(
+        &self,
+        ask: Ask,
+        events: UnboundedSender<Event>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
+        stop: CancellationToken,
+        priority: CancellationToken,
+    ) -> BoxFuture<'static, End> {
+        // Shared connector outlives this borrow; admission follows this summary's live priority.
+        Box::pin(Arc::clone(&self.inner).run((ask, Lane::Summary(priority)), events, inbox, stop))
     }
 }
 

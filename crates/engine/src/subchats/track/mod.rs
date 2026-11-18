@@ -32,6 +32,9 @@ words! {
     track_stop_all { fr: "Tout arrêter", en: "Stop all" }
     track_detach { fr: "Détacher", en: "Detach" }
     track_title { fr: "Sous-conversations", en: "Sub-conversations" }
+    track_current { fr: "En cours ou à traiter", en: "In progress or needing attention" }
+    track_state_pending { fr: "travail en attente ou en arrière-plan", en: "work pending or in the background" }
+    track_state_descendants { fr: "un de ses sous-agents est actif", en: "one of its subagents is active" }
     track_tidied_one { fr: "1 sous-conversation rangée", en: "1 sub-conversation tidied" }
     track_tidied_many { fr: "{n} sous-conversations rangées", en: "{n} sub-conversations tidied" }
     track_detached { fr: "Sous-conversation détachée", en: "Sub-conversation detached" }
@@ -379,6 +382,11 @@ impl<'a> Tracks<'a> {
     /// Whether conversation `id` lives in a track rather than in the list.
     pub fn attached(&self, id: &str) -> bool {
         self.top.contains_key(id)
+    }
+
+    /// The immediate launcher of an attached family, including a branch of that family.
+    pub fn parent(&self, id: &str) -> Option<&'a str> {
+        self.up.get(id).copied()
     }
 
     /// Each conversation that lives in a track, and the conversation of the list it shows under.

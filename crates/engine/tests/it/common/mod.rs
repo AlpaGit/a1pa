@@ -28,15 +28,25 @@ pub struct Call {
 /// The messages handed to a call while it runs. What its script never takes goes back to the
 /// engine with the call's end (`End::left`), as a real connector gives it back: the engine sends
 /// it again with the next call, never counts it answered.
-pub struct Inbox(Arc<Mutex<UnboundedReceiver<Say>>>);
+pub struct Inbox(Arc<Mutex<UnboundedReceiver<alpaa_core::Input>>>);
 
 impl Inbox {
     pub async fn recv(&mut self) -> Option<Say> {
-        std::future::poll_fn(|cx| self.0.lock().poll_recv(cx)).await
+        loop {
+            let input = std::future::poll_fn(|cx| self.0.lock().poll_recv(cx)).await?;
+            if let Some(say) = input.claim().await {
+                return Some(say);
+            }
+        }
     }
 
-    pub fn try_recv(&mut self) -> Result<Say, tokio::sync::mpsc::error::TryRecvError> {
-        self.0.lock().try_recv()
+    pub async fn try_recv(&mut self) -> Result<Say, tokio::sync::mpsc::error::TryRecvError> {
+        loop {
+            let input = self.0.lock().try_recv()?;
+            if let Some(say) = input.claim().await {
+                return Ok(say);
+            }
+        }
     }
 
     /// The call takes no message: the engine keeps them for the next call.
@@ -48,13 +58,13 @@ impl Inbox {
 /// `script`'s end, with what it left in `inbox` given back.
 async fn giving_back(
     script: BoxFuture<'static, End>,
-    inbox: Arc<Mutex<UnboundedReceiver<Say>>>,
+    inbox: Arc<Mutex<UnboundedReceiver<alpaa_core::Input>>>,
 ) -> End {
     let mut end = script.await;
     let mut rx = inbox.lock();
     rx.close();
     while let Ok(say) = rx.try_recv() {
-        end.left.push(say);
+        end.left.extend(say.returned());
     }
     end
 }
@@ -164,7 +174,7 @@ impl Provider for Fake {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<Say>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         self.asks.lock().push(ask.clone());

@@ -4,7 +4,8 @@
 //! server to the CLIs and by our loop to the API turns, from every conversation's first turn on:
 //! the tools stay fixed). The new one is a whole conversation, with its memory and its tools; it
 //! keeps who started it (`Meta::launched_by`, a few bytes). The folders decide where it works,
-//! the parentage to whom it reports. Its mode is its parent's unless asked otherwise, brought by
+//! the parentage to whom it reports. Children execute: Plan becomes Supervised at launch. Their
+//! mode is otherwise their parent's unless asked otherwise, brought by
 //! `Mode::within` to what its agent offers.
 //!
 //! When a child's turn ends, fails, waits for the user's approval or is stopped, its parent gets a
@@ -35,6 +36,7 @@ macro_rules! words {
     };
 }
 
+mod archive;
 pub mod limits;
 pub(crate) mod mail;
 pub mod prompt;
@@ -55,6 +57,14 @@ use crate::chat::Chat;
 use crate::{Engine, FailureKind, Inner, TurnState};
 
 pub use mail::{tests_deliver, tests_delivering, tests_quiet};
+
+/// Every child starts in Full access, including legacy requests for other modes.
+pub(crate) fn launch_mode(
+    _parent: alpaa_core::Mode,
+    _asked: Option<alpaa_core::Mode>,
+) -> alpaa_core::Mode {
+    alpaa_core::Mode::Full
+}
 
 #[cfg(test)]
 type SendGate = (
@@ -154,6 +164,9 @@ impl Inner {
             .is_some_and(|(k, _)| prompt::why(*k).is_some() || *k == crate::FailureKind::Cut);
         let done = matches!(state, TurnState::Idle) && !self.goal_reviews(id);
         self.schedule_turn_ended(id, stopped, needs, done);
+        if done && !stopped && !needs {
+            self.archive_finished_child(id);
+        }
         let why = failed.and_then(|(k, _)| prompt::why(k));
         // A reviewer of a work list's item stopped before its review: the item stays done,
         // unreviewed (`worklists`).
@@ -223,6 +236,9 @@ impl Inner {
         // A run whose goal was reviewed: put away once nothing works in it any more.
         let done = !self.at_work(&chat.id);
         self.schedule_turn_ended(&chat.id, false, false, done);
+        if done {
+            self.archive_finished_child(&chat.id);
+        }
         if !self.subchats.judging.lock().remove(&chat.id) {
             return;
         }

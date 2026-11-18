@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, Mode, Pick, Provider, Say};
+use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, Mode, Pick, Provider};
 use alpaa_git::Op;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
@@ -50,7 +50,7 @@ impl Provider for Agent {
         &self,
         ask: Ask,
         _events: UnboundedSender<Event>,
-        _inbox: UnboundedReceiver<Say>,
+        _inbox: UnboundedReceiver<alpaa_core::Input>,
         _stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         let request = ask
@@ -519,7 +519,7 @@ impl Provider for Staging {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<Say>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         std::fs::write(self.0.join("c.txt"), "theirs\n").unwrap();

@@ -170,8 +170,8 @@ function agentLines(a) {
   // own (none is sent then); the Worker's own is the conversation's.
   const wanted = (c && c.effort) || a.effort;
   const effort = levels.some((l) => l.id === wanted) ? wanted : null;
-  const mode = (c && c.mode) || a.mode || "full";
-  const modeWord = (m) => (m === "full" ? t("ready.mode_conversation") : modeLabel(m));
+  const mode = "full";
+  const modeWord = modeLabel;
   const auto = [null, t("ready.automatic"), t("ready.rule_" + a.rule), !fixed];
   const listed = (v) => modelsOf(v).map((m) => [{ connector: v.config.id, model: m.id }, m.label || modelLabel(m.id), "", fixed && c.connector === v.config.id && sameModel(v.config.id, c.model, m.id)]);
   const models = () => choose(a, t("ready.field_model"), [[null, [auto]], ...S.connectors.map((v) => [v.config.name, listed(v)])], (model) => update({ model }));

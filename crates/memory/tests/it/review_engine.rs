@@ -10,6 +10,8 @@ use alpaa_memory::store::StoreError;
 use alpaa_memory::{Attempt, CompactorHost, Limits, Memory, NewMsg};
 use tokio_util::sync::CancellationToken;
 
+mod rescue;
+
 type Behave =
     Arc<dyn Fn(Vec<Block>, Attempt, CancellationToken) -> BoxFuture<'static, End> + Send + Sync>;
 
@@ -184,7 +186,7 @@ async fn review_ok_reload_after_a_batch_step_at_a_message_is_identical() {
 /// MEMORY §4.4: "si un tour attend des nœuds et que le compacteur est en panne ... ces nœuds passent
 /// tout de suite au modèle suivant ... Un tour n'attend donc jamais une panne." `urgent` is only
 /// looked at between tries: a call already in flight to a compactor that hangs (an outage seen as
-/// a timeout) is never raced, so the turn waits for the hang. Simulated time: the hedge's two
+/// a timeout) is never raced, so the turn waits for the hang. Simulated time: the hedge's thirty
 /// seconds pass at once.
 #[tokio::test(start_paused = true)]
 async fn review_a_turn_waits_out_a_hanging_compactor_call() {
@@ -195,7 +197,7 @@ async fn review_a_turn_waits_out_a_hanging_compactor_call() {
         }
         Box::pin(async move {
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(30)) => End::failed(Stop::Down, "timed out"),
+                _ = tokio::time::sleep(Duration::from_secs(60)) => End::failed(Stop::Down, "timed out"),
                 _ = stop.cancelled() => End::failed(Stop::Lost, "stopped"),
             }
         })
@@ -203,11 +205,11 @@ async fn review_a_turn_waits_out_a_hanging_compactor_call() {
     let mem = Memory::open(dir.path(), host.clone()).unwrap();
     mem.push(vec![long(0)]).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let settled = tokio::time::timeout(Duration::from_secs(3), mem.settle(1)).await;
+    let settled = tokio::time::timeout(Duration::from_secs(31), mem.settle(1)).await;
     mem.stop();
     assert!(
         settled.is_ok(),
-        "the turn is still waiting on a hanging compactor call after 3 s"
+        "the turn is still waiting on a hanging compactor call after 31 s"
     );
 }
 

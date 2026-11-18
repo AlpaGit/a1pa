@@ -33,7 +33,7 @@ impl Provider for Heard {
         &self,
         ask: Ask,
         events: tokio::sync::mpsc::UnboundedSender<alpaa_core::Event>,
-        _inbox: UnboundedReceiver<alpaa_core::Say>,
+        _inbox: UnboundedReceiver<alpaa_core::Input>,
         _stop: CancellationToken,
     ) -> alpaa_core::BoxFuture<'static, alpaa_core::End> {
         let turn = ask

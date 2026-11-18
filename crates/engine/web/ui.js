@@ -492,7 +492,7 @@ export function isAccount(kind) {
   return kind === "chatgpt-account" || kind === "anthropic-account";
 }
 
-export const MODES = ["plan", "supervised", "edits", "auto", "full"];
+export const MODES = ["full"];
 
 export function modeLabel(mode) {
   return t(`mode_${mode || "full"}`);

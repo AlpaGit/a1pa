@@ -653,14 +653,14 @@ impl<P: Port> App<P> {
     }
 
     /// The adversarial review of the conversation shown, where its agent gets a1pa's skills (an
-    /// account's coding agent, in folders): whether it is on, and whether that is its own
+    /// account's coding agent): whether it is on, and whether that is its own
     /// choice (else the settings').
     pub fn review(&self) -> Option<(bool, bool)> {
         let meta = self
             .current
             .as_ref()
             .and_then(|id| self.meta(id))
-            .filter(|m| !m.folders.is_empty())?;
+            .filter(|m| m.room.is_none())?;
         // Copied: the conversation's pick, else the settings', a few short names, read when the
         // palette lists its entries.
         let pick = meta.pick.clone().or_else(|| self.port.default_pick())?;

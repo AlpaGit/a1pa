@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, Kind, Pick, Provider, Say};
+use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, Kind, Pick, Provider};
 use alpaa_engine::config::{ConnectorConfig, ConnectorKind, Paths};
 use alpaa_engine::{Engine, EngineEvent, Options, TurnState};
 use alpaa_memory::prompt::Features;
@@ -40,7 +40,7 @@ impl Provider for Account {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        _inbox: UnboundedReceiver<Say>,
+        _inbox: UnboundedReceiver<alpaa_core::Input>,
         _stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         let turn = ask.tools.is_some();

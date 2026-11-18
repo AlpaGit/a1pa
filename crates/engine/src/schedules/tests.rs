@@ -183,6 +183,32 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
+fn an_agents_scheduled_run_executes_when_its_parent_plans() {
+    let rt = runtime();
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path(), &rt);
+    let parent = e.create().id;
+    e.set_mode(&parent, Some(Mode::Plan));
+    let task = serde_json::json!({
+        "name": "Work", "every": "every day at 09:00", "task": "Work", "mode": "plan"
+    });
+    e.inner.schedule_tool(&parent, prompt::SCHEDULE, &task);
+    e.inner.schedules.change(|list| {
+        list[0].next = Some(1);
+        (true, ())
+    });
+    e.inner.schedules_due();
+    let run = e
+        .conversations()
+        .into_iter()
+        .find(|m| m.run.is_some())
+        .unwrap();
+    assert_eq!(run.launched_by.as_deref(), Some(parent.as_str()));
+    assert_eq!(run.mode, Some(Mode::Full));
+    e.shutdown();
+}
+
+#[test]
 fn a_refused_scheduled_occurrence_is_reported_and_advanced_without_a_delayed_run() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

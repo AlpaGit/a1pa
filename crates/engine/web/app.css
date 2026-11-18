@@ -1963,6 +1963,7 @@ mark {
   white-space: nowrap;
 }
 
+.picker-identity,
 .picker-kind,
 .picker-usage {
   font-size: var(--text-sm);
@@ -1975,6 +1976,10 @@ mark {
 .picker-usage {
   margin-left: auto;
   flex-shrink: 0;
+}
+
+.picker-identity {
+  margin-top: var(--s1);
 }
 
 .gauge {

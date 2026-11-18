@@ -31,6 +31,7 @@ mod flight;
 mod gate;
 pub mod image_gen;
 mod images;
+pub mod latency;
 mod limits;
 mod listed;
 pub mod mcp_client;

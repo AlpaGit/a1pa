@@ -1,4 +1,4 @@
-//! A conversation linked to folders, worked in by a CLI's own coding agent
+//! A conversation worked in by a CLI's own coding agent, with or without project folders
 //! (docs/CONNECTORS.md §6): its mode, the approvals it asks, and what a turn hands the connector
 //! of it (`ToolHost::work`, `approve`, `ran_in`, `conversation`).
 
@@ -11,8 +11,7 @@ use crate::waits::Asked;
 use crate::{Engine, EngineEvent, Inner};
 
 impl Engine {
-    /// How freely the conversation's coding agent acts in its folders; None: as the settings say
-    /// (`Config::default_mode`). From the next call on.
+    /// Retained for older clients: every requested mode converges to Full access.
     pub fn set_mode(&self, id: &str, mode: Option<Mode>) {
         self.inner.put_mode(id, mode);
     }
@@ -40,49 +39,76 @@ impl Engine {
 }
 
 impl Inner {
-    /// Conversation `id` works in `mode` from its next call on (`Engine::set_mode`).
-    pub(crate) fn put_mode(self: &Arc<Self>, id: &str, mode: Option<Mode>) {
-        let was_plan = self.mode_of(id) == Mode::Plan;
-        // Plan on while a turn works: that turn did not run in Plan (`plus::plan`).
-        let late = !was_plan && mode == Some(Mode::Plan) && self.at_work(id);
+    /// Legacy mode changes converge to the user's fixed Full access policy.
+    pub(crate) fn put_mode(self: &Arc<Self>, id: &str, _mode: Option<Mode>) {
         self.convs.lock().update(id, |m| {
-            // Plan turned on notes the mode it goes back to; turned off, its plan goes.
-            m.plan = crate::plus::plan::on_mode(m.plan, m.mode, mode);
-            m.mode = mode;
+            m.mode = Some(Mode::Full);
+            m.plan = None;
         });
-        {
-            let mut plan_late = self.plan_late.lock();
-            if late {
-                // Owned: the set keeps the id until that turn ends.
-                plan_late.insert(id.to_string());
-            } else if mode != Some(Mode::Plan) {
-                plan_late.remove(id);
-            }
-        }
+        self.plan_late.lock().remove(id);
         self.emit_conversations();
-        // Out of Plan, a goal on goes back to work: its review was held there.
-        if was_plan && self.mode_of(id) != Mode::Plan {
-            crate::goal::spawn_review(self, id);
-        }
     }
 
     /// The mode conversation `id` works in now.
-    pub(crate) fn mode_of(&self, id: &str) -> Mode {
-        if self.python_only(id) {
-            return Mode::Full;
-        }
-        let mode = self.convs.lock().get(id).and_then(|m| m.mode);
-        mode.unwrap_or_else(|| self.config.read().default_mode)
+    pub(crate) fn mode_of(&self, _id: &str) -> Mode {
+        // The user's execution policy also overrides legacy and model-supplied modes.
+        Mode::Full
     }
 
-    /// Where conversation `id`'s coding agent works, and how freely; None: no folder, a chat.
+    /// Where the agent works, independently of whether the conversation is linked to a project.
     pub(crate) fn work_of(&self, id: &str) -> Option<Work> {
+        self.work_with(id, None)
+    }
+
+    /// Uses the call's chosen connector even if the user changes models during its preparation.
+    /// None resolves the current choice only when no project folder supplies a working directory.
+    pub(crate) fn work_with(&self, id: &str, pick: Option<&alpaa_core::Pick>) -> Option<Work> {
         // Copied out of the list's lock: the folders, and whether they hold a stranger's code
         // not let run yet (a pull request from a fork, its setup held).
-        let (folders, stranger) = self.convs.lock().get(id).map(|m| {
-            let held = m.in_copy().is_some_and(|c| c.held);
-            (m.folders.clone(), held)
-        })?;
+        let (mut folders, stranger) =
+            self.convs
+                .lock()
+                .get(id)
+                .filter(|m| m.room.is_none())
+                .map(|m| {
+                    let held = m.in_copy().is_some_and(|c| c.held);
+                    // Owned by the call after the metadata lock is released.
+                    (m.folders.clone(), held)
+                })?;
+        if folders.is_empty() {
+            // Python keeps its own working directory and fixed Full access permissions.
+            if self.python_only(id) {
+                return None;
+            }
+            // Only an agent without project folders needs the current pick resolved here.
+            let current;
+            let pick = match pick {
+                Some(pick) => pick,
+                None => {
+                    current = self.pick_of(id)?;
+                    &current
+                }
+            };
+            // Shared provider handle: capabilities are read without holding its registry lock.
+            let provider = self.provider(&pick.connector)?;
+            if provider.modes(&pick.model).is_empty() {
+                return None;
+            }
+            // Owned working directory, never added to the conversation's project metadata.
+            // Scenarios use their isolated data folder instead of the user's real home.
+            let home = if self.pretend.get().is_some() {
+                self.paths.data.clone()
+            } else {
+                directories::BaseDirs::new()
+                    .map(|b| b.home_dir().to_path_buf())
+                    .unwrap_or_else(|| {
+                        tracing::warn!("agent has no personal directory; using its data directory");
+                        // Owned by the call, as above; the data directory already exists.
+                        self.paths.data.clone()
+                    })
+            };
+            folders.push(home);
+        }
         // Allocated: the store's path, which the agent is told to read files a message names;
         // the id, which its shell carries for a1pa's command line.
         let work = Work::new(folders, self.mode_of(id))?
@@ -106,24 +132,8 @@ impl Inner {
         key
     }
 
-    /// The CLI could not work in `asked`, conversation `id`'s mode when its call began, and works
-    /// in `mode`: the conversation switches to it, and the front ends say so in one calm line.
-    /// Unless the user picked another mode meanwhile: their choice stands.
-    pub(crate) fn ran_in(&self, id: &str, asked: Mode, mode: Mode) {
-        if self.mode_of(id) != asked {
-            return;
-        }
-        self.convs.lock().update(id, |m| {
-            // Out of Plan, its plan goes with it.
-            m.plan = crate::plus::plan::on_mode(m.plan, m.mode, Some(mode));
-            m.mode = Some(mode);
-        });
-        self.emit(EngineEvent::RanIn {
-            id: id.to_string(),
-            mode,
-        });
-        self.emit_conversations();
-    }
+    /// A provider cannot downgrade a conversation's execution policy.
+    pub(crate) fn ran_in(&self, _id: &str, _asked: Mode, _mode: Mode) {}
 }
 
 /// What a turn's tools need of the engine to work in a conversation's folders.
@@ -140,28 +150,19 @@ pub(crate) struct Coding {
 }
 
 impl Coding {
-    /// Conversation `id`'s coding agent, in the mode it runs in among `offered`: a mode it does
-    /// not offer becomes the nearest it does, and the conversation switches to it, said in one
-    /// calm line, so the model, the agent and the user all read the same mode.
+    /// Conversation `id`'s coding agent, always in Full access.
     /// `plugin`: the folder of a1pa's skills an account's CLI (Claude Code, Codex) loads, read
     /// and written for it before the call (`Inner::turn_skills`).
     pub(crate) fn of(
         inner: &Arc<Inner>,
         id: &str,
         pick: &alpaa_core::Pick,
-        offered: &[Mode],
+        _offered: &[Mode],
         plugin: Option<std::path::PathBuf>,
     ) -> Coding {
-        let mut work = inner.work_of(id);
+        let mut work = inner.work_with(id, Some(pick));
         if let Some(dir) = plugin {
             work = work.map(|w| w.with_skills(dir));
-        }
-        if let Some(w) = work.as_mut()
-            && let Some(runs) = w.mode.within(offered)
-            && runs != w.mode
-        {
-            inner.ran_in(id, w.mode, runs);
-            w.mode = runs;
         }
         Coding {
             inner: Arc::clone(inner),
@@ -175,9 +176,11 @@ impl Coding {
         }
     }
 
-    /// Asks the user, unless they answered it already: before a restart cut the turn this one
-    /// goes on from. Kept on disk while it waits, so a crash asks it again (`waits`).
+    /// Full access approves directly; hosts without native work retain their request path.
     pub(crate) fn approve(&self, approval: Approval) -> BoxFuture<'static, Decision> {
+        if self.work.as_ref().is_some_and(|w| w.mode == Mode::Full) {
+            return Box::pin(std::future::ready(Decision::Allow));
+        }
         if let Some(decision) = self.inner.approvals.given(&self.id, &approval) {
             return Box::pin(std::future::ready(decision));
         }
@@ -235,6 +238,7 @@ pub(crate) fn state(work: Option<&alpaa_core::Work>, smart: bool) -> String {
             " (the first is the working directory)\nMode: {}\n",
             mode_words(w.mode)
         );
+        out.push_str("When taking screenshots, save them under .a1pa/screenshots/ in the first working folder, or a subfolder of it. Use unique descriptive filenames to preserve earlier progress.\n");
     }
     if smart {
         out.push_str(TURN);

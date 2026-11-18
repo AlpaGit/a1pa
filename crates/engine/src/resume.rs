@@ -5,8 +5,8 @@
 //! agent from doing twice an action the cut turn may have done. At most `TIMES` in `WITHIN`, so
 //! a turn that brings the app down cannot do it again and again.
 //!
-//! A turn whose coding agent waited on the user when it was cut does not go on by itself: the
-//! approvals are asked again, and the user's answers decide (`ask_again`). With the setting off
+//! Legacy pending tool permissions are approved when the turn resumes in Full access. Work
+//! questions remain distinct and keep waiting for their answers. With the setting off
 //! (`Config::resume_turns`), a cut turn stays cut. A turn left cut says so in the journal with a
 //! note of its own, `CUT`, which no call answers: the user sees one quiet line, the model knows
 //! later that the turn did not end.
@@ -67,8 +67,13 @@ pub(crate) fn after_cut(inner: &Arc<Inner>, chat: &Arc<Chat>, asked: Vec<Approva
     // the user's message (`questions`); going on by itself, it would ask them again.
     if !inner.config.read().resume_turns() || inner.cli_questions_open(&chat.id) {
         cut(inner, chat);
-    } else if asked.is_empty() {
-        resume(inner, chat, Vec::new());
+    } else if inner.mode_of(&chat.id) == alpaa_core::Mode::Full {
+        // Owned answers only for legacy pending requests, retained for the resumed turn.
+        let given = asked
+            .into_iter()
+            .map(|a| (a.tool, a.what, alpaa_core::Decision::Allow))
+            .collect();
+        resume(inner, chat, given);
     } else {
         ask_again(inner, chat, asked);
     }

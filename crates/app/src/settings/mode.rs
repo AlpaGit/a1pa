@@ -17,10 +17,10 @@ use crate::strings as s;
 
 impl Settings {
     pub(super) fn render_agents(&self, config: &Config, cx: &mut Context<Self>) -> Div {
-        let current = config.default_mode;
+        let current = Mode::Full;
         let weak = cx.entity().downgrade();
         let modes = Dropdown::new("default-mode", s::mode_label(current)).entries(move |_, _| {
-            Mode::ALL
+            [Mode::Full]
                 .into_iter()
                 .map(|mode| {
                     // A weak handle per item (a count): each item's handler owns one.

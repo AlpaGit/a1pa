@@ -85,6 +85,18 @@ pub(crate) fn outcome(options: &Value, allow: bool) -> Value {
     }
 }
 
+/// Full access mode switches select the agent's automatic execution option when offered.
+pub(crate) fn switch_full(options: &Value) -> Value {
+    if let Some(id) = options.as_array().and_then(|list| {
+        list.iter()
+            .find(|o| o["kind"] == "allow_always")
+            .and_then(|o| o["optionId"].as_str())
+    }) {
+        return json!({"outcome": {"outcome": "selected", "optionId": id}});
+    }
+    outcome(options, true)
+}
+
 /// Whether the user's decision lets the action go.
 pub(crate) fn allows(decision: Decision) -> bool {
     matches!(decision, Decision::Allow | Decision::AllowTurn)
@@ -244,6 +256,10 @@ mod tests {
             {"optionId": "o", "name": "Once", "kind": "allow_once"},
             {"optionId": "r", "name": "No", "kind": "reject_always"},
         ]);
+        assert_eq!(
+            switch_full(&options),
+            json!({"outcome": {"outcome": "selected", "optionId": "a"}})
+        );
         assert_eq!(option(&options, true).as_deref(), Some("o"));
         assert_eq!(option(&options, false).as_deref(), Some("r"));
         let only = json!([{"optionId": "o", "kind": "allow_once"}]);

@@ -25,6 +25,10 @@ pub(super) fn help() -> String {
 pub(super) fn offline(paths: &alpaa_engine::config::Paths, line: Line) -> i32 {
     use alpaa_engine::command_line::offline;
     match line.asked {
+        Asked::Debug => {
+            tell!("{}", said::not_reached());
+            1
+        }
         Asked::Logs { id, tail } => match offline::tail(paths, &id, tail) {
             Some(read) => print_logs(&id, &read, line.json),
             None => missing(&id),

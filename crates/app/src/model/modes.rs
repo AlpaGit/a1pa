@@ -9,12 +9,12 @@ use super::{Change, Model};
 
 impl Model {
     /// The modes conversation `id`'s agent works in, the most supervised first; none where the
-    /// mode has no effect (a chat, a connector that only chats).
+    /// mode has no effect (a room, a connector that only chats).
     pub fn modes_offered(&self, id: &str) -> Vec<Mode> {
         if self.python_only(id) {
             return Vec::new();
         }
-        let Some(meta) = self.meta(id).filter(|m| !m.folders.is_empty()) else {
+        let Some(meta) = self.meta(id).filter(|m| m.room.is_none()) else {
             return Vec::new();
         };
         // Copied: a pick is a few short names, read when a menu opens.
@@ -27,24 +27,24 @@ impl Model {
             self.connectors
                 .iter()
                 .find(|c| c.config.id == p.connector)
-                .map(|c| c.modes.clone())
+                .map(|c| {
+                    c.modes
+                        .iter()
+                        .copied()
+                        .filter(|m| *m == Mode::Full)
+                        .collect()
+                })
         })
         .unwrap_or_default()
     }
 
     /// The mode conversation `id` works in, and whether it picked it (else the settings').
-    pub fn mode_of(&self, id: &str) -> (Mode, bool) {
-        if self.python_only(id) {
-            return (Mode::Full, false);
-        }
-        match self.meta(id).and_then(|m| m.mode) {
-            Some(mode) => (mode, true),
-            None => (self.engine.config().default_mode, false),
-        }
+    pub fn mode_of(&self, _id: &str) -> (Mode, bool) {
+        (Mode::Full, false)
     }
 
     /// How freely the shown conversation's agent acts; None: as the settings say.
-    pub fn set_mode(&mut self, mode: Option<Mode>, cx: &mut Context<Model>) {
+    pub fn set_mode(&mut self, _mode: Option<Mode>, cx: &mut Context<Model>) {
         if self
             .current
             .as_deref()
@@ -52,7 +52,8 @@ impl Model {
         {
             return;
         }
-        // Copied: the list, the engine and the mode Plan goes back to each name it.
+        let mode = Some(Mode::Full);
+        // Copied: the list and the engine each keep the conversation id.
         let Some(id) = self.current.clone() else {
             return;
         };

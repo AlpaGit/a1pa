@@ -15,11 +15,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use alpaa_core::{Ask, BoxFuture, Caps, End, Event, Mode, Provider, Say};
+use alpaa_core::{Ask, BoxFuture, Caps, End, Event, Mode, Provider};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
-use super::account::Account;
+use super::account::{Account, Lane};
 use super::claude_args;
 use super::claude_env;
 use super::claude_limits;
@@ -179,10 +179,36 @@ impl Provider for ClaudeCodeCli {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<Say>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
-        Box::pin(self.inner.clone().run(ask, events, inbox, stop))
+        let lane = Lane::of(&ask);
+        // Shared with the owned call future; borrowing cannot outlive this connector reference.
+        Box::pin(Arc::clone(&self.inner).run((ask, lane), events, inbox, stop))
+    }
+
+    fn call_waited(
+        &self,
+        ask: Ask,
+        events: UnboundedSender<Event>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
+        stop: CancellationToken,
+    ) -> BoxFuture<'static, End> {
+        // Same request semantics, but an urgent summary may use room reserved for waiting calls.
+        // Shared with the owned call future instead of borrowing the connector.
+        Box::pin(Arc::clone(&self.inner).run((ask, Lane::Waiting), events, inbox, stop))
+    }
+
+    fn call_promotable(
+        &self,
+        ask: Ask,
+        events: UnboundedSender<Event>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
+        stop: CancellationToken,
+        priority: CancellationToken,
+    ) -> BoxFuture<'static, End> {
+        // Shared connector outlives this borrow; admission observes the memory's priority token.
+        Box::pin(Arc::clone(&self.inner).run((ask, Lane::Summary(priority)), events, inbox, stop))
     }
 }
 

@@ -157,6 +157,21 @@ fn a_message_sent_from_a_client_is_logged_and_streams_to_both() {
     // A command that answers, through the host.
     let found = client.conversations().expect("an answer");
     assert!(found.iter().any(|m| m.id == id));
+    let cold = client.create().expect("an unopened conversation");
+    let live = client
+        .debug_state()
+        .expect("live counters through the host");
+    assert_eq!(live.pid, std::process::id());
+    let row = live
+        .conversations
+        .iter()
+        .find(|c| c.id == id)
+        .expect("the open memory");
+    assert!(row.memory.count >= 2, "both messages were logged");
+    assert!(
+        !live.conversations.iter().any(|c| c.id == cold.id),
+        "diagnosis opens no memory"
+    );
     client.quit();
     host.quit();
 }

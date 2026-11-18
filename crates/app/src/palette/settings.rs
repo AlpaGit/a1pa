@@ -395,14 +395,12 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
             ));
         }
     }
-    for mode in Mode::ALL {
-        out.push(value(
-            s::coding_agents(),
-            s::mode_label(mode),
-            mode_said(mode),
-            Does::Change(Change::DefaultMode(mode)),
-        ));
-    }
+    out.push(value(
+        s::coding_agents(),
+        s::mode_label(Mode::Full),
+        mode_said(Mode::Full),
+        Does::Change(Change::DefaultMode(Mode::Full)),
+    ));
     // The background tasks' models, while a connector can run them: the page shows their card
     // only then.
     if !cfg.connectors.is_empty() {

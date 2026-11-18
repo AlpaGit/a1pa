@@ -1,6 +1,6 @@
 //! a1pa leads a work list's work (`worklists`): a list that runs gets a chat for each free item,
 //! `parallel` at once, each a child of its coordinator (`subchats`) in its folders, on its
-//! executor's preset or its coordinator's choice, never in a freer mode than its coordinator. An
+//! executor's preset or its coordinator's execution permissions (Plan becomes Supervised). An
 //! item its holder marks done is read by a fresh reviewer (`review`) once the holder rests: no
 //! finding, it is verified; findings, the holder's next turn fixes or contests them, and that
 //! turn's end verifies it (one review per item's work, as for any turn). An item whose work
@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use alpaa_core::{Mode, Pick};
+use alpaa_core::Pick;
 
 use super::list::{Item, List, Phase, State};
 use super::{Event, prompt, said};
@@ -251,8 +251,8 @@ fn start_next(inner: &Arc<Inner>, list: &str) -> Option<String> {
 
 /// Item `item`'s chat, a child of `coordinator` in its folders: on the executor's preset of the
 /// list when it is there, else the ready-made Worker's (the coordinator's choice while the user
-/// changed nothing of it, `ready`); in the preset's or the Worker's mode when it is no freer
-/// than the coordinator's, else the coordinator's. Its task is in its meta from its first write:
+/// changed nothing of it, `ready`); in the preset's or the Worker's execution mode, bounded by
+/// the coordinator's execution permissions. Its task is in its meta from its first write:
 /// a crash never leaves it made without it (gone, the item is simply taken on again). Its id.
 fn make_child(
     inner: &Arc<Inner>,
@@ -287,10 +287,7 @@ fn make_child(
         }
     };
     let base_mode = inner.mode_of(coordinator);
-    let rank = |m: Mode| Mode::ALL.iter().position(|x| *x == m);
-    let mode = chosen
-        .filter(|m| rank(*m) <= rank(base_mode))
-        .unwrap_or(base_mode);
+    let mode = crate::subchats::launch_mode(base_mode, chosen);
     let child = crate::conversations::new_id();
     let _launch = inner.subchats.launching.lock();
     inner.admit_subagent(coordinator).ok()?;
@@ -300,18 +297,14 @@ fn make_child(
     let folders = parent.folders.clone();
     let text =
         crate::subchats::prompt::task(&parent.title, coordinator, &prompt::task(l, item), None);
-    let parent_mode = parent.mode;
     // Owned: the child's meta keeps its id.
     convs.create_as(child.clone(), Some(pick), folders);
     convs.update(&child, |m| {
         // Owned: the child keeps its title and who started it.
         m.title = item.title.clone();
         m.launched_by = Some(coordinator.to_string());
-        m.mode = if mode == base_mode {
-            parent_mode
-        } else {
-            Some(mode)
-        };
+        // Explicit: later settings cannot switch a worker back to Plan.
+        m.mode = Some(mode);
         m.mail.push(crate::conversations::Mail::new(text));
     });
     Some(child)

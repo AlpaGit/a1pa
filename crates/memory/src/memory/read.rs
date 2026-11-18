@@ -2,10 +2,30 @@
 
 use alpaa_core::{Block, Part};
 
-use super::{HIGH, Line, Memory, PICS, Root, Snapshot};
+use super::{HIGH, Line, Memory, PICS, Pending, Root, Snapshot, Status};
 use crate::store::ImageId;
 use crate::text::{LOST, WAIT, flat, page_from};
 use crate::view::{line, render};
+
+fn pending(st: &super::state::State, end: u64) -> Pending {
+    let mut pending = Pending {
+        leaves: st.ready[0]
+            .first()
+            .map_or(0, |q| q.partition_point(|&i| i < end)),
+        ..Pending::default()
+    };
+    for (&slot, job) in &st.busy {
+        if job.side != 0 {
+            continue;
+        }
+        if slot % 2 == 1 {
+            pending.building_merges += 1;
+        } else if slot / 2 < end {
+            pending.building_leaves += 1;
+        }
+    }
+    pending
+}
 
 /// Pages `[start, end)`, one message, that a call gets `less` bytes smaller than the journal
 /// holds them (`Memory::whole_sent`). Copied: three plain numbers.
@@ -198,6 +218,33 @@ impl Memory {
                 None => format!("No date for message {id}."),
             },
             None => format!("No message {id}."),
+        }
+    }
+
+    /// Missing conversation-side leaves before `end`, and the work occupying its slots.
+    /// Reads the sorted ready queue and running jobs only, without walking the tree or disk.
+    pub fn pending(&self, end: u64) -> Pending {
+        let st = self.shared().state.lock();
+        pending(&st, end)
+    }
+
+    /// The oldest live wait and its missing summaries, or all pending leaves without a wait.
+    /// One lock, no allocation, disk read or tree traversal, even for a long conversation.
+    pub fn status(&self) -> Status {
+        let st = self.shared().state.lock();
+        let waiting_before = st
+            .waiters
+            .iter()
+            .filter(|(_, tx)| !tx.is_closed())
+            .map(|(end, _)| *end)
+            .min();
+        Status {
+            count: st.count,
+            waiting_before,
+            pending: pending(&st, waiting_before.unwrap_or(st.count)),
+            queued_nodes: st.ready.iter().flatten().map(Vec::len).sum(),
+            view_bytes: st.view.size,
+            seen_bytes: st.seen.size,
         }
     }
 

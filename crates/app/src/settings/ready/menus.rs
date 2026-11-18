@@ -203,15 +203,12 @@ fn own_effort(agent: Agent) -> &'static str {
 /// the conversation that starts it). The agent's own is written as none.
 pub(super) fn mode_menu(
     agent: Agent,
-    set: Option<&Changed>,
+    _set: Option<&Changed>,
     weak: WeakEntity<Settings>,
 ) -> Dropdown {
-    let shown = set
-        .and_then(|c| c.mode)
-        .or(agent.mode())
-        .unwrap_or(Mode::Full);
+    let shown = Mode::Full;
     let word = |m: Mode| match m {
-        Mode::Full => said::mode_conversation(),
+        Mode::Full => s::mode_label(Mode::Full),
         m => s::mode_label(m),
     };
     Dropdown::new(
@@ -220,7 +217,7 @@ pub(super) fn mode_menu(
     )
     .max_width(rows::column() / 2.)
     .entries(move |_, _| {
-        Mode::ALL
+        [Mode::Full]
             .into_iter()
             .map(|m| {
                 // A weak handle per item (a count): each item's handler owns one.

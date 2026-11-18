@@ -70,10 +70,20 @@ impl Inner {
     /// A message already on its way (`Meta::sending`), behind the others of its lane, with the
     /// other models it goes to.
     pub(crate) fn lane(self: &Arc<Self>, id: &str, out: Out, also: Vec<Pick>) {
+        self.lane_handoff(id, out, also, None);
+    }
+
+    pub(crate) fn lane_handoff(
+        self: &Arc<Self>,
+        id: &str,
+        out: Out,
+        also: Vec<Pick>,
+        handoff: Option<Arc<super::pending::Handoff>>,
+    ) {
         let first = {
             let mut lanes = self.lanes.lock();
             let lane = lanes.entry(id.to_string()).or_default();
-            lane.push_back((out, also));
+            lane.push_back(crate::fan::Laned { out, also, handoff });
             lane.len() == 1
         };
         if first {
@@ -88,10 +98,14 @@ impl Inner {
     async fn drain_lane(self: &Arc<Self>, id: &str) {
         loop {
             let next = self.lanes.lock().get(id).and_then(|l| l.front().cloned());
-            let Some((out, also)) = next else {
+            let Some(crate::fan::Laned { out, also, handoff }) = next else {
                 return;
             };
-            if !send(self, id, out, also).await {
+            let logged = send(self, id, out, also, handoff.as_deref()).await;
+            if let Some(handoff) = handoff {
+                handoff.finish(None);
+            }
+            if !logged {
                 // The engine lets the folder go (`leave`): the lane's messages go to the front of
                 // the queue on disk, in order (they were sent before anything queued meanwhile),
                 // and the next engine sends them.
@@ -101,7 +115,7 @@ impl Inner {
                     .lanes
                     .lock()
                     .remove(id)
-                    .map(|l| l.into_iter().map(|(out, _)| out).collect())
+                    .map(|l| l.into_iter().map(|entry| entry.out).collect())
                     .unwrap_or_default();
                 // One write: on their way no more, queued instead. Only the lane's own entries go
                 // (not reached yet); one an earlier run left stays for the next engine to settle.
@@ -149,7 +163,13 @@ impl Inner {
 /// The user's message: logged, then taken by the running call or the next one. If it can't be
 /// logged, it goes back to the draft, and the failure is shown. False: not logged, the engine
 /// lets the folder go (its lane goes to the queue).
-async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
+async fn send(
+    inner: &Arc<Inner>,
+    id: &str,
+    out: Out,
+    also: Vec<Pick>,
+    handoff: Option<&super::pending::Handoff>,
+) -> bool {
     // A lane entry that had not begun when it was ended is already in the draft. Settle its
     // receipt without logging or submitting it, even if the user has since reopened this chat.
     let returned = inner.convs.lock().get(id).is_some_and(|m| {
@@ -281,8 +301,11 @@ async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
     inner.convs.lock().update(id, |m| {
         ended = m.ended;
         if let Some(s) = m.sending.iter_mut().find(|s| s.at == at && s.out == out) {
+            // Provider entries may have landed during receipt sync. Recovery can use either
+            // watermark, but admission must match this user's actual range from now on.
+            s.at = Some(first);
             ended |= s.returned;
-            s.taken = !ended;
+            s.taken = !ended && handoff.is_none();
         }
         if m.title.is_empty() {
             // Files alone: the first one's name.
@@ -298,11 +321,12 @@ async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
         // Its activity is now: the moment it was brought back counts no more.
         m.back = None;
     });
+    at = Some(first);
     if !ended {
-        inner.fan_out(id, also, end);
+        inner.fan_out(id, also, end, handoff.map(|h| &h.halt));
     }
     // A blocked goal is back at work; a met one is gone.
-    if !ended {
+    if !ended && !handoff.is_some_and(|h| h.halt.is_cancelled()) {
         inner.goal_user_wrote(id);
     }
     // What the user wrote takes the place of the next step's chip (`questions`).
@@ -310,20 +334,6 @@ async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
     // Copied: a stop gives the message back as it was sent, its files as files, until a model
     // gets it (`ChatState::outs`); the receipt below takes the other.
     let kept = out.clone();
-    // The receipt goes once the journal holds the message for good (it flushes by batches): a
-    // machine that stops before finds it there, or the receipt, never neither.
-    let flushed = chat.mem.flushed();
-    // Shared with the wait, which outlives this call; the id copied for it, the message moved.
-    let (waiting, id_owned) = (Arc::clone(inner), id.to_string());
-    inner.rt.spawn(async move {
-        flushed.await;
-        waiting.convs.lock().update(&id_owned, |m| {
-            // Logged: a client's call that sent it, asked again here, runs no more.
-            if let Some(from) = arrived(m, at, &out) {
-                waiting.logged_calls.lock().add(from);
-            }
-        });
-    });
     inner.emit_conversations();
     inner.emit(EngineEvent::Logged {
         id: id.to_string(),
@@ -332,10 +342,38 @@ async fn send(inner: &Arc<Inner>, id: &str, out: Out, also: Vec<Pick>) -> bool {
     if ended {
         drop(launch);
     } else {
-        take(inner, &chat, (first, end), kept);
+        let said = take(inner, &chat, (first, end), kept, handoff.map(|h| h.call));
+        if let Some(handoff) = handoff {
+            handoff.finish(said.map(|say| ((first, end), say)));
+        }
         drop(launch);
-        kick(inner, &chat);
+        if handoff.is_some_and(|h| h.halt.is_cancelled()) {
+            // Stop may have completed while this lane was syncing. Its late range must
+            // return now instead of starting another turn or waiting for an ended one.
+            let drafted = {
+                let mut st = chat.st.lock();
+                (!st.busy).then(|| std::mem::take(&mut st.wait))
+            };
+            if let Some(drafted) = drafted {
+                to_draft(inner, &chat, drafted);
+            }
+        } else {
+            kick(inner, &chat);
+        }
     }
+    // Retire the durable receipt only after its range has reached wait/sent (or the draft).
+    // Stop's metadata transfer and wait registration must still see the same receipt.
+    let flushed = chat.mem.flushed();
+    // Shared with the flush task; its owned id and message outlive this lane invocation.
+    let (waiting, id_owned) = (Arc::clone(inner), id.to_string());
+    inner.rt.spawn(async move {
+        flushed.await;
+        waiting.convs.lock().update(&id_owned, |m| {
+            if let Some(from) = arrived(m, at, &out) {
+                waiting.logged_calls.lock().add(from);
+            }
+        });
+    });
     true
 }
 
@@ -430,7 +468,13 @@ fn logged_since(mem: &Memory, at: u64, text: &str) -> bool {
 /// the call's view, else to the next call, which asks even a model at its usage limit, once (a
 /// refused request costs nothing). A new message also ends the replay of what a model refused:
 /// the conversation moved on.
-fn take(inner: &Arc<Inner>, chat: &Arc<Chat>, msg: Range, out: Out) {
+fn take(
+    inner: &Arc<Inner>,
+    chat: &Arc<Chat>,
+    msg: Range,
+    out: Out,
+    handoff: Option<u64>,
+) -> Option<alpaa_core::Say> {
     // Read before the chat's lock: the conversations' lock is taken before it elsewhere, and
     // the message's images are read from disk. Only what a running call may take now.
     // Its own statement: the chat's lock is let go before the conversations' is taken. Made
@@ -456,30 +500,56 @@ fn take(inner: &Arc<Inner>, chat: &Arc<Chat>, msg: Range, out: Out) {
             crate::attach::for_model(&inner.files, text, &images, &mut reader)
         })
         .filter(|say| !say.imgs.iter().any(|i| i.mime == alpaa_core::PDF));
+    let convs = inner.convs.lock();
+    if handoff.is_some()
+        && convs
+            .get(&chat.id)
+            .is_some_and(|m| m.sending.iter().any(|s| s.at == Some(msg.0) && s.returned))
+    {
+        return None;
+    }
     let mut st = chat.st.lock();
     st.refused.clear();
-    if let Some(say) = say
+    if handoff == Some(st.calls)
+        && st.inbox.is_some()
+        && st.wait.is_empty()
+        && !st.halt.as_ref().is_some_and(|h| h.is_cancelled())
+        && let Some(say) = say
+    {
+        // Until the connector receives the receipt, Stop still owns this waiting range.
+        st.wait.push(msg);
+        st.outs.push((msg.0, out));
+        drop(st);
+        drop(convs);
+        answer_cards(inner, chat);
+        return Some(say);
+    }
+    if handoff.is_none()
+        && let Some(say) = say
         && st.wait.is_empty()
         && st.calls == call
         && let Some(inbox) = &st.inbox
-        && inbox.send(say).is_ok()
+        && inbox.send(say.into()).is_ok()
     {
         st.sent.push(msg);
         // A stop before the model takes it gives it back as sent, files as files.
         st.outs.push((msg.0, out));
         drop(st);
+        drop(convs);
         // In its inbox first, so the connector finds it.
         answer_cards(inner, chat);
-        return;
+        return None;
     }
     st.wait.push(msg);
     st.outs.push((msg.0, out));
     st.anyway = true;
     drop(st);
+    drop(convs);
     // A call that can't take it now (it takes no message, or this one waits behind others)
     // still has its cards answered: left waiting, the call would hold the message behind a card
     // the user answered by sending it. It reaches the next call.
     answer_cards(inner, chat);
+    None
 }
 
 /// The cards of `chat`'s running call waiting on the user take a message of theirs as their
@@ -532,7 +602,21 @@ pub(super) fn to_draft(inner: &Arc<Inner>, chat: &Chat, ranges: Vec<Range>) {
             })
         })
         .collect();
-    give_back(inner, &chat.id, outs);
+    // Returned ranges and their draft persist together: a receipt not yet flushed to the
+    // journal must not replay these words after a Stop followed by a machine crash.
+    let mut text = String::new();
+    inner.convs.lock().update(&chat.id, |m| {
+        for s in &mut m.sending {
+            if s.at.is_some_and(|at| ranges.iter().any(|r| r.0 == at)) {
+                s.returned = true;
+            }
+        }
+        text = returned(m, outs);
+    });
+    if !text.is_empty() {
+        inner.draft_back(&chat.id, text);
+    }
+    inner.emit_conversations();
 }
 
 /// Messages back in a conversation's draft, before what it holds: their texts joined, their

@@ -47,28 +47,14 @@ impl Folds {
     /// The folds of thread `t` as `view` lays them out; laid out again only when what they come
     /// from changed. Whether they changed.
     pub(super) fn lay_out(&mut self, view: View, t: &Thread) -> bool {
-        // Built once per change of the items: a tag each, the engine's rule.
-        let parts: Vec<(u64, Part)> = t
-            .items
-            .iter()
-            .map(|i| {
-                let part = match i {
-                    Item::User { .. } => Part::Opens,
-                    Item::Agent { .. } => Part::Reply,
-                    Item::Steps { .. } => Part::Other,
-                    Item::Other { kind, text, .. } => fold::part(*kind, text),
-                };
-                (i.first(), part)
-            })
-            .collect();
         if t.running() {
             // The turn at work, as the engine says it began, else the last one loaded.
             let opener = t.began.as_ref().and_then(|b| b.opener).or_else(|| {
-                parts
+                t.items
                     .iter()
                     .rev()
-                    .find(|(_, p)| *p == Part::Opens)
-                    .map(|(f, _)| *f)
+                    .find(|i| matches!(i, Item::User { .. }))
+                    .map(Item::first)
             });
             self.whole_from = fold::whole_from(self.whole_from, opener);
         }
@@ -86,7 +72,23 @@ impl Folds {
         self.key = Some(key);
         let list = match view {
             View::Full => Vec::new(),
-            View::Turns => fold::folds(&parts, self.whole_from),
+            View::Turns => {
+                // Built once per change of the items: a tag each, the engine's rule.
+                let parts: Vec<(u64, Part)> = t
+                    .items
+                    .iter()
+                    .map(|i| {
+                        let part = match i {
+                            Item::User { .. } => Part::Opens,
+                            Item::Agent { .. } => Part::Reply,
+                            Item::Steps { .. } => Part::Other,
+                            Item::Other { kind, text, .. } => fold::part(*kind, text),
+                        };
+                        (i.first(), part)
+                    })
+                    .collect();
+                fold::folds(&parts, self.whole_from)
+            }
         };
         let changed = list != self.list;
         self.list = list;

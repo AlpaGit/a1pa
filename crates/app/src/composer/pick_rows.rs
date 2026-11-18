@@ -31,7 +31,7 @@ pub(super) struct RowState {
 }
 
 impl Composer {
-    /// A connector's head: its name, what its usage or state says, its gauge.
+    /// A connector's head: its name, signed-in identity, usage or state, and gauge.
     pub(super) fn render_head(
         &self,
         c: &alpaa_engine::ConnectorView,
@@ -164,6 +164,24 @@ impl Composer {
                                 )
                             }),
                     ),
+            )
+            .when_some(
+                usage
+                    .identity
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+                |d, who| {
+                    // Owned by the rendered text; the usage snapshot is borrowed only this frame.
+                    d.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_scale(TextSize::Xs)
+                            .text_color(theme.text_faint)
+                            .child(OneLine::new(who.to_string())),
+                    )
+                },
             )
             .when_some(window, |d, (name, w)| {
                 // Where an even pace would be, and where this one is headed.

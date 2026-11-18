@@ -79,16 +79,14 @@ pub enum Value {
 
 /// The mode `agent` runs in, as the user set it or its own: Full, the conversation's, for the
 /// Worker's own.
-fn shown_mode(set: Option<&Changed>, agent: Agent) -> Mode {
-    set.and_then(|c| c.mode)
-        .or(agent.mode())
-        .unwrap_or(Mode::Full)
+fn shown_mode(_set: Option<&Changed>, _agent: Agent) -> Mode {
+    Mode::Full
 }
 
 /// A mode in words: Full says the conversation's, which bounds it.
 fn mode_words(m: Mode) -> &'static str {
     match m {
-        Mode::Full => said::mode_conversation(),
+        Mode::Full => mode_label(Mode::Full),
         m => mode_label(m),
     }
 }
@@ -314,9 +312,7 @@ impl<P: Port> App<P> {
             }
             Field::Mode => {
                 let now = shown_mode(set, agent);
-                for m in Mode::ALL {
-                    out.push(Choice::Value(Value::Mode(m), m == now));
-                }
+                out.push(Choice::Value(Value::Mode(Mode::Full), Mode::Full == now));
             }
             Field::When | Field::Offered | Field::Back => {}
         }

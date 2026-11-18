@@ -54,7 +54,7 @@ pub(super) async fn stopped_while_closing() {
         .await
         .expect("the agent receives session/close");
         inbox
-            .send(Say::text("still unanswered"))
+            .send(Say::text("still unanswered").into())
             .expect("the closing inbox is open");
         stop.cancel();
     };

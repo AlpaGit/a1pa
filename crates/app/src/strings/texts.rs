@@ -181,6 +181,10 @@ alpaa_engine::texts! {
     /// The main button while a message is being edited: sending it makes a branch at once.
     send_edit { fr: "Envoyer sur une nouvelle branche", en: "Send on a new branch" }
     queue_edit { fr: "Modifier", en: "Edit" }
+    queue_cancel { fr: "Annuler l'envoi et reprendre le message", en: "Cancel sending and restore message" }
+    side_tree_open { fr: "Afficher les sous-agents", en: "Show subagents" }
+    side_tree_close { fr: "Replier les sous-agents", en: "Collapse subagents" }
+    side_tree_toggle { fr: "Replier ou déplier les sous-agents dans la liste", en: "Collapse or expand subagents in the sidebar" }
     failure_credit {
         fr: "Plus de crédit sur ce connecteur : recharge-le chez le fournisseur, ou choisis un autre modèle.",
         en: "No credit left on this connector: top it up with the provider, or pick another model.",
@@ -627,6 +631,24 @@ alpaa_engine::texts! {
         fr: "{n} conversations importées mises à la corbeille",
         en: "{n} imported conversations moved to the trash",
     }
+    progress_title { fr: "Avancement", en: "Progress" }
+    progress_latest { fr: "Les 3 dernières captures", en: "Latest 3 screenshots" }
+    progress_all { fr: "Toutes les captures", en: "All screenshots" }
+    progress_refresh { fr: "Actualiser les captures", en: "Refresh screenshots" }
+    progress_new { fr: "Voir les nouvelles captures", en: "Show new screenshots" }
+    progress_partial { fr: "Les 200 captures les plus récentes trouvées. Le parcours de ce grand dossier reste partiel.", en: "The latest 200 screenshots found. This large folder was only partly scanned." }
+    progress_scan_error { fr: "Certains dossiers ne sont pas lisibles. Actualiser pour réessayer.", en: "Some folders could not be read. Refresh to retry." }
+    progress_empty { fr: "Les captures du projet apparaîtront ici. Enregistre-les dans .a1pa/screenshots/ ou un sous-dossier.", en: "Project screenshots appear here. Save them in .a1pa/screenshots/ or a subfolder." }
+    progress_loading { fr: "Chargement des captures…", en: "Loading screenshots…" }
+    progress_unavailable { fr: "Cette capture ne peut pas être ouverte.", en: "This screenshot cannot be opened." }
+    progress_previous { fr: "Capture précédente", en: "Previous screenshot" }
+    progress_next { fr: "Capture suivante", en: "Next screenshot" }
+    timeline_position { fr: "Position {n} sur {total}", en: "Position {n} of {total}" }
+    timeline_help { fr: "Parcourir la conversation. Flèches pour choisir, Entrée pour ouvrir. Ctrl+G pour rechercher un message.", en: "Browse the conversation. Arrow keys to choose, Enter to open. Ctrl+G to find a message." }
+    timeline_unavailable { fr: "Aperçu indisponible. Cliquer pour ouvrir ce passage.", en: "Preview unavailable. Click to open this passage." }
+    timeline_loading { fr: "Chargement de l’aperçu…", en: "Loading preview…" }
+    browser_wider { fr: "Élargir le navigateur", en: "Widen browser" }
+    browser_narrower { fr: "Rétrécir le navigateur", en: "Narrow browser" }
     import_tools { fr: "Étapes d'outils", en: "Tool steps" }
     import_tools_include { fr: "Inclure", en: "Include" }
     import_tools_body {

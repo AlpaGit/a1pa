@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
-use super::{ctrl, draw, has, in_lang, key, row_of, show};
+use super::{draw, has, in_lang, key, row_of, show};
 use crate::app::tests::{FakePort, app, at, type_text};
 use crate::app::{App, Focus, Overlay};
 
@@ -63,119 +63,35 @@ fn age(a: &mut App<FakePort>) {
     a.now = std::time::Instant::now();
 }
 
-/// A mode the conversation picked can go back to the settings' (which it then follows as
-/// they change), as in the window; the row shows only once one was picked.
+/// Legacy permission choices always display Full access, with or without a project.
 #[test]
-fn the_mode_goes_back_to_the_settings() {
-    in_lang(Lang::En, || {
-        let mut a = coding(Mode::Supervised);
-        let open = |a: &mut App<FakePort>| {
-            a.input(ctrl('k'));
-            type_text(a, crate::texts::action_mode());
+fn the_mode_is_always_full_access() {
+    for l in [Lang::Fr, Lang::En] {
+        in_lang(l, || {
+            let mut a = coding(Mode::Plan);
+            for (w, h) in [(80, 24), (120, 40)] {
+                let (lines, _) = draw(&mut a, w, h);
+                assert!(lines[h as usize - 3].ends_with(crate::texts::mode_full()));
+            }
+            a.input(Event::Key(KeyEvent::new(
+                KeyCode::BackTab,
+                KeyModifiers::SHIFT,
+            )));
+            let (lines, _) = draw(&mut a, 120, 40);
+            assert!(has(&lines, crate::texts::mode_full()));
+            assert!(!has(&lines, crate::texts::mode_supervised()));
             a.input(key(KeyCode::Enter));
-            draw(a, 120, 40).0
-        };
-        let lines = open(&mut a);
-        show("En 120x40 modes, one picked", &lines);
-        assert!(has(&lines, "As in settings (Full access)"));
-        for _ in 0..4 {
-            a.input(key(KeyCode::Down));
-        }
-        a.input(key(KeyCode::Enter));
-        assert!(a.port.took("mode a None"));
-        assert!(!a.mode_picked());
-        assert_eq!(a.mode(), Mode::Full);
-        let lines = open(&mut a);
-        assert!(!has(&lines, "As in settings"));
-        let full = row_of(&lines, "Full access").expect("full access");
-        assert!(
-            lines[full].contains("* Full access")
-                && lines.iter().filter(|l| l.contains("* ")).count() == 1,
-            "the settings' mode is the one in effect"
-        );
-    });
+            assert!(a.port.took("mode a Some(Full)"));
+        });
+    }
 }
 
 #[test]
-fn the_mode_shows_in_the_card_and_turns() {
-    for (l, supervised, edits) in [
-        (Lang::Fr, "Supervisé", "Modifications acceptées"),
-        (Lang::En, "Supervised", "Edits accepted"),
-    ] {
-        in_lang(l, || {
-            let mut a = coding(Mode::Supervised);
-            for (w, h) in [(80, 24), (120, 40)] {
-                let (lines, _) = draw(&mut a, w, h);
-                show(&format!("{l:?} {w}x{h} coding conversation"), &lines);
-                let meta = h as usize - 3;
-                assert!(lines[meta].ends_with(supervised), "{}", lines[meta]);
-                assert!(lines[h as usize - 1].contains(&work_folder("a1pa")));
-            }
-            // Shift+Tab: the modes' menu, never the next mode at once; the one below chosen
-            // shows on screen and goes to the engine.
-            let shift_tab = Event::Key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
-            a.input(shift_tab.clone());
-            assert!(matches!(a.overlay, Some(Overlay::Modes(_))));
-            assert_eq!(a.port.count("mode a"), 0, "nothing stepped");
-            a.input(key(KeyCode::Down));
-            a.input(key(KeyCode::Enter));
-            assert!(a.port.took("mode a Some(Edits)"));
-            let (lines, _) = draw(&mut a, 80, 24);
-            assert!(lines[21].ends_with(edits));
-            // To full access, the settings' own: kept as chosen, as the window keeps it.
-            a.input(shift_tab);
-            a.input(key(KeyCode::Down));
-            a.input(key(KeyCode::Down));
-            a.input(key(KeyCode::Enter));
-            assert!(a.port.took("mode a Some(Full)"));
-            // The modes in a dialog, from the palette.
-            a.input(ctrl('k'));
-            type_text(&mut a, crate::texts::action_mode());
-            a.input(key(KeyCode::Enter));
-            assert!(matches!(a.overlay, Some(Overlay::Modes(_))));
-            let (lines, _) = draw(&mut a, 120, 40);
-            show(&format!("{l:?} 120x40 modes"), &lines);
-            let head = row_of(&lines, crate::texts::action_mode()).expect("the permissions title");
-            assert!(lines[head].contains(crate::texts::key_esc()));
-            let detail: String = crate::texts::mode_supervised_detail()
-                .chars()
-                .take(12)
-                .collect();
-            assert!(has(&lines, &detail));
-            assert!(has(&lines, crate::texts::mode_supervised()));
-            let full = row_of(&lines, crate::texts::mode_full()).expect("full access");
-            assert!(lines[full].contains(&format!("* {}", crate::texts::mode_full())));
-            assert_eq!(lines.iter().filter(|l| l.contains("* ")).count(), 1);
-            assert!(!has(&lines, alpaa_engine::python::said::enter()));
-            let (small, _) = draw(&mut a, 80, 24);
-            assert!(has(&small, crate::texts::mode_supervised()));
-            show(&format!("permissions-{l:?}-80x24"), &small);
-            assert!(!has(
-                &lines,
-                alpaa_engine::subchats::limits::said::settings()
-            ));
-            a.input(key(KeyCode::Up));
-            a.input(key(KeyCode::Enter));
-            assert_eq!(a.port.count("mode a Some(Auto)"), 1, "picked once");
-            a.connectors[0].config.kind = alpaa_engine::config::ConnectorKind::ChatgptAccount;
-            a.run(crate::app::Action::AgentOptions);
-            let (agent, _) = draw(&mut a, 120, 40);
-            show(&format!("agent-review-{l:?}-120x40"), &agent);
-            assert!(has(&agent, alpaa_engine::skills::said::review_title()));
-            assert!(!has(&agent, crate::texts::mode_supervised_detail()));
-            let (agent, _) = draw(&mut a, 80, 24);
-            show(&format!("agent-review-{l:?}-80x24"), &agent);
-            a.input(key(KeyCode::Enter));
-            assert_eq!(a.port.count("review a Some(false)"), 1);
-            a.run(crate::app::Action::AgentOptions);
-            a.input(key(KeyCode::End));
-            a.input(key(KeyCode::Enter));
-            assert_eq!(a.port.count("python a true"), 1);
-        });
-    }
-    // A chat without a folder still reaches the tool-set choice, without permission modes.
+fn agent_options_are_available_for_api_chats() {
+    // An API chat still reaches the tool-set choice, without native permission modes.
     in_lang(Lang::En, || {
         let mut a = app();
+        a.connectors[0].config.kind = alpaa_engine::config::ConnectorKind::AnthropicApi;
         let (lines, _) = draw(&mut a, 80, 24);
         assert!(!has(&lines, "Full access"));
         a.run(crate::app::Action::AgentOptions);

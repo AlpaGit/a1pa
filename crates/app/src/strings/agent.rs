@@ -33,8 +33,8 @@ alpaa_engine::texts! {
     mode_as_settings { fr: "Comme dans les réglages ({mode})", en: "As in settings ({mode})" }
     mode_as_settings_short { fr: "comme dans les réglages", en: "as in settings" }
     coding_agents_body {
-        fr: "Le mode des conversations liées à un dossier, tant qu'elles n'en choisissent pas un autre : ce que l'agent fait sans te demander.",
-        en: "The mode of conversations linked to a folder, until they pick another: what the agent does without asking you.",
+        fr: "Tous les agents et sous-agents travaillent en Accès complet, avec ou sans projet.",
+        en: "All agents and subagents run with Full access, with or without a project.",
     }
     /// The coding agent could not work in the mode asked (a setting forbids it): one calm line.
     ran_in {

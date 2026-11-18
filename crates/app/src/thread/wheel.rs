@@ -275,7 +275,6 @@ impl ThreadView {
                 offset_in_item: px(0.),
             }),
         }
-        self.trim_room();
         self.after_scroll(dy > px(0.), settled, cx);
         cx.notify();
     }

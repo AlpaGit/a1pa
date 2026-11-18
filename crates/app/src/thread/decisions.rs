@@ -1,7 +1,6 @@
 //! The agent's questions to the user, at the end of the thread (`alpaa_engine::questions`): one
-//! block, "Decisions (N)", a card for each question waiting (`card`), a quiet line for each one
-//! already answered (taken on its own or chosen, with "Change", and "Always" that writes it as a
-//! rule in the folder's instructions), the "Auto decisions" switch, "Accept all", and the chip
+//! block, "Decisions (N)", a card for each question waiting (`card`), the "Auto decisions"
+//! switch, "Accept all", and the chip
 //! that has the agent go on with its next step. Nothing here takes the focus by itself; Tab, or
 //! the block's keys, reach the cards, and Enter on one takes its recommended choice.
 
@@ -11,12 +10,11 @@ use std::collections::HashMap;
 
 use alpaa_engine::questions::{Set, said};
 use alpaa_ui::{
-    ActiveTheme, Button, ButtonVariant, Icon, IconName, IconSize, OneLine, StyledExt, TextArea,
-    TextSize, space,
+    ActiveTheme, Button, ButtonVariant, IconName, StyledExt, TextArea, TextSize, space,
 };
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
 
 use super::ThreadView;
@@ -43,25 +41,26 @@ impl ThreadView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Owned: rendering the cards mutably borrows the view after reading the model.
         let Some(id) = self.id.clone() else {
             return div().into_any_element();
         };
-        let (sets, auto, folders) = {
+        let (sets, auto) = {
             let model = self.model.read(cx);
             let Some(m) = model.meta(&id) else {
                 return div().into_any_element();
             };
+            if alpaa_engine::questions::open(&m.questions) == 0 {
+                return div().into_any_element();
+            }
             // Cloned: the block's few questions, read once per frame it is drawn, past the
             // model's borrow (its buttons call back into it).
             let sets = m.questions.clone();
             let auto = m
                 .auto_answers
                 .unwrap_or_else(|| model.engine.auto_answers_setting());
-            (sets, auto, !m.folders.is_empty())
+            (sets, auto)
         };
-        if sets.is_empty() {
-            return div().into_any_element();
-        }
         let theme = cx.theme().clone();
         let open = alpaa_engine::questions::open(&sets);
         let recommends = sets
@@ -69,12 +68,13 @@ impl ThreadView {
             .flat_map(|s| &s.questions)
             .any(|q| q.answer.is_none() && !q.question.recommended().is_empty());
         // Copied: the chip's words, moved into its click.
-        let next = sets.iter().rev().find_map(|s| s.next.clone());
+        let next = sets
+            .iter()
+            .rev()
+            .filter(|s| s.open() > 0)
+            .find_map(|s| s.next.clone());
         // Allocated: the title, once per frame the block is drawn.
-        let title = match open {
-            0 => said::decisions_done().to_string(),
-            n => said::decisions_title().replace("{n}", &n.to_string()),
-        };
+        let title = said::decisions_title().replace("{n}", &open.to_string());
         // The "Auto decisions" switch: the conversation's own choice from now on.
         let switch = Button::new("decisions-auto", said::decisions_auto())
             .variant(ButtonVariant::Ghost)
@@ -95,10 +95,8 @@ impl ThreadView {
         for s in &sets {
             for (k, q) in s.questions.iter().enumerate() {
                 let key = (s.n, k);
-                // Answered (sent or not yet): its line, and "Change" while it can.
-                match &q.answer {
-                    Some(_) => rows.push(self.render_taken(s, key, folders, cx)),
-                    None => rows.push(self.render_question(s, key, window, cx)),
+                if q.answer.is_none() {
+                    rows.push(self.render_question(s, key, window, cx));
                 }
             }
         }
@@ -164,63 +162,6 @@ impl ThreadView {
             .into_any_element()
     }
 
-    /// A question answered (taken on its own, or by the user; told to the agent, or going once
-    /// the turn ends): one quiet line (a secret's answer hidden), "Change", and "Always" in a
-    /// conversation tied to a folder.
-    fn render_taken(&self, s: &Set, key: Key, folders: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let q = &s.questions[key.1];
-        let line = said::taken_line(q);
-        // Allocated: the buttons' ids and their line's group, stable for their question.
-        let change = SharedString::from(format!("decision-change-{}-{}", key.0, key.1));
-        let group = SharedString::from(format!("decision-taken-{}-{}", key.0, key.1));
-        // Quieter than the line: on hover and on the keyboard's focus (no tooltip: the notice
-        // that follows the click says where it wrote, without one over it).
-        let always = alpaa_engine::questions::always_offered_in(folders, q).then(|| {
-            Button::new(
-                SharedString::from(format!("decision-always-{}-{}", key.0, key.1)),
-                said::decisions_always(),
-            )
-            .link()
-            .small()
-            .reveal_on_hover(group.clone())
-            .on_click(cx.listener(move |this, _, _, cx| {
-                // Copied: the model takes the id past the view's borrow.
-                if let Some(id) = this.id.clone() {
-                    this.model
-                        .update(cx, |m, cx| m.always(&id, key.0, key.1, cx));
-                }
-            }))
-        });
-        div()
-            .flex()
-            .items_center()
-            .gap(space::S2)
-            .group(group)
-            .text_scale(TextSize::Sm)
-            .text_color(theme.text_faint)
-            .child(
-                Icon::new(IconName::Check)
-                    .size(IconSize::Sm)
-                    .color(theme.text_faint),
-            )
-            .child(div().min_w_0().child(OneLine::new(line)))
-            .child(
-                div().flex_none().child(
-                    Button::new(change, said::decisions_change())
-                        .link()
-                        .small()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(id) = this.id.as_deref() {
-                                this.model.read(cx).engine.change_question(id, key.0, key.1);
-                            }
-                        })),
-                ),
-            )
-            .children(always.map(|b| div().flex_none().child(b)))
-            .into_any_element()
-    }
-
     /// "Accept all": every question waiting that carries a recommended choice takes it.
     pub fn accept_all(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.id.as_deref() {
@@ -267,23 +208,12 @@ impl ThreadView {
     }
 
     pub(super) fn decisions_in(&self, model: &crate::model::Model) -> bool {
-        let Some((id, m)) = self
-            .id
-            .as_deref()
-            .and_then(|id| Some((id, model.meta(id)?)))
-        else {
+        let Some(m) = self.id.as_deref().and_then(|id| model.meta(id)) else {
             return false;
         };
-        if m.questions.is_empty() {
-            return false;
-        }
-        // While a reply is written the block waits for its end (it would push its buttons under
-        // the pointer), unless a CLI's call waits on its answers.
-        let writing = model
-            .threads
-            .get(id)
-            .is_some_and(|t| t.running() || !t.streaming.is_empty());
-        !writing || m.questions.iter().any(|s| s.cli && s.open() > 0)
+        // `ask` lets the agent continue: waiting for the turn's end would hide the very cards
+        // its answer says are shown. The list preserves the reader's place when this row comes.
+        alpaa_engine::questions::open(&m.questions) > 0
     }
 
     /// Another conversation shown: what the block kept goes.

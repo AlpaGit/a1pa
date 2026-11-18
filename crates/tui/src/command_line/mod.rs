@@ -94,7 +94,7 @@ pub fn main(args: Vec<String>) -> i32 {
     let data = &paths.data;
     // `ls` and `logs` with no engine on the folder: read as it is, nothing started or written
     // (not even a log line).
-    let reads = matches!(line.asked, Asked::List | Asked::Logs { .. });
+    let reads = matches!(line.asked, Asked::List | Asked::Logs { .. } | Asked::Debug);
     if reads && !alpaa_engine::host::held(data) {
         return offline(&paths, line);
     }
@@ -173,6 +173,30 @@ fn run(front: &Front, watch: &Watch, line: Line, caller: Option<&str>) -> i32 {
         // Said before any engine is asked.
         Asked::Help => 0,
         Asked::List => list::list(front, watch, json),
+        Asked::Debug => match front.debug_state() {
+            Some(state) => {
+                // Allocated once for output: compact JSON for scripts, indented for a person.
+                let result = if json {
+                    serde_json::to_string(&state)
+                } else {
+                    serde_json::to_string_pretty(&state)
+                };
+                match result {
+                    Ok(text) => {
+                        say(&text);
+                        0
+                    }
+                    Err(_) => {
+                        tell!("{}", said::no_answer());
+                        1
+                    }
+                }
+            }
+            None => {
+                tell!("{}", said::no_answer());
+                1
+            }
+        },
         Asked::Stop { id } => stop(front, &id, caller),
         Asked::Logs { id, tail } => logs(front, id, tail, json),
         Asked::WaitFor { id } => {

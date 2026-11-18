@@ -2,7 +2,7 @@
 //! (AGENTS.md §8), and the list keeps its measurements and the reader's place.
 
 use alpaa_engine::{FailureKind, TurnState};
-use gpui::{App, Context, SharedString, px};
+use gpui::{App, Context, SharedString};
 
 use super::shape::{Rows, Shape, Splice};
 use super::{ThreadView, marks};
@@ -15,7 +15,7 @@ pub(super) enum TurnNews {
     /// One that started while the conversation was not shown: noted, the reader comes back to
     /// where they were.
     Seen(u64),
-    /// Anchored at the top; brought into view when the user just sent it or reads at the end
+    /// Followed at the bottom when the user just sent it or reads at the end
     /// (one leaving the queue on its own leaves a reader where they are).
     Anchor {
         first: u64,
@@ -75,6 +75,9 @@ impl ThreadView {
     /// Brings the rows in step with the conversation shown (`switched`: another one now).
     pub(super) fn sync(&mut self, switched: bool, cx: &mut Context<Self>) {
         if switched {
+            self.timeline_at = None;
+            self.timeline_preview = None;
+            self._timeline = None;
             if let Some(left) = self.id.clone() {
                 self.remember(left, cx);
             }
@@ -143,7 +146,7 @@ impl ThreadView {
                 self.set_following(true, cx);
             }
         } else if found.bring {
-            // The turn just sent comes into view, at the top.
+            // The turn just sent comes into view at the end, without padding below it.
             self.list.reset(self.rows.len());
             self.set_following(true, cx);
         } else {
@@ -221,39 +224,15 @@ impl ThreadView {
                 // Turns came while it was not shown: the one sent here before is history now,
                 // never one row holding all that came after it.
                 self.turns.insert(id.clone(), first);
-                self.anchors.remove(&id);
             }
             TurnNews::Anchor { first, bring: b } => {
                 self.turns.insert(id.clone(), first);
-                self.anchors.insert(id.clone(), first);
-                // Room under it for its message to sit at the top; a reader elsewhere leaves
-                // none (`trim_room`).
-                self.room = super::room::Room::Full;
                 bring = b;
             }
-        }
-        let anchor = self
-            .anchors
-            .get(&id)
-            .copied()
-            .filter(|a| t.item_index(*a).is_some());
-        // No turn row: no room under one.
-        if anchor.is_none() {
-            self.room = super::room::Room::Gone;
-        }
-        // The turn seen at work ended: its room stays what the view shows now, so a window made
-        // taller afterwards never makes the blank under the reply grow.
-        if t.running() {
-            self.room_live = true;
-        } else if t.streaming.is_empty() && std::mem::take(&mut self.room_live) {
-            self.room = self
-                .room
-                .frozen((self.list_height.get() - self.list_top()).max(px(0.)));
         }
         let shape = Shape {
             items: &t.items,
             note,
-            anchor,
             elsewhere: t.elsewhere,
             live,
             decisions: decisions && !t.windowed(),
@@ -309,11 +288,6 @@ impl ThreadView {
             for first in gone {
                 self.markdowns.remove(first);
             }
-            // The turn's row went or started over: the replies it held and no longer loaded go.
-            if anchor != self.anchor {
-                self.markdowns
-                    .retain(|first, _| t.item_index(first).is_some());
-            }
             // The items rebuilt since the last look: their text may have grown (all of them,
             // should more edits have come than the model names).
             refresh = if self.seen_rev.saturating_add(1) < t.grown_from {
@@ -335,7 +309,6 @@ impl ThreadView {
         self.shows_live = live;
         self.shows_failure = failure;
         self.shows_decisions = shape.decisions;
-        self.anchor = anchor;
         self.in_window = t.windowed();
         Found {
             full,
@@ -366,8 +339,6 @@ impl ThreadView {
                 .or_else(|| self.positions.get(id).copied())
         });
         self.restoring = id.zip(at);
-        // The turn sent last is history here: no room under it, the list ends where it does.
-        self.room = super::room::Room::Gone;
         self.following = self.restoring.is_none();
         self.pill = !self.following;
         self._pill_timer = None;
@@ -380,7 +351,7 @@ mod tests {
 
     #[test]
     fn a_turn_comes_into_view_when_sent_here_or_read_at_the_end() {
-        // Sent by the user: anchored and brought into view, wherever they read.
+        // Sent by the user: followed at the end, wherever they read.
         assert_eq!(
             turn_news(Some(4), Some((10, true)), false, false),
             TurnNews::Anchor {
@@ -388,7 +359,7 @@ mod tests {
                 bring: true
             }
         );
-        // Leaving the queue on its own: anchored, a reader above left where they are.
+        // Leaving the queue on its own: a reader above stays where they are.
         assert_eq!(
             turn_news(Some(4), Some((10, false)), false, false),
             TurnNews::Anchor {

@@ -859,10 +859,28 @@ pub(super) fn entries(
             ToggleGit,
         ),
         action(
+            IconName::Eye,
+            s::progress_title(),
+            Some(crate::progress_panel::TOGGLE_KEYS),
+            ToggleProgress,
+        ),
+        action(
             IconName::Link,
             s::browser_toggle(),
             Some(crate::browser_panel::TOGGLE_KEYS),
             ToggleBrowser,
+        ),
+        action(
+            IconName::Columns,
+            s::browser_wider(),
+            Some("secondary-alt-right"),
+            BrowserWider,
+        ),
+        action(
+            IconName::Columns,
+            s::browser_narrower(),
+            Some("secondary-alt-left"),
+            BrowserNarrower,
         ),
         action(
             IconName::Columns,
@@ -1077,6 +1095,12 @@ pub(super) fn entries(
             let states = || children.iter().map(|(_, s)| *s);
             if !children.is_empty() {
                 entries.push(action(
+                    IconName::ChevronDown,
+                    s::side_tree_toggle(),
+                    None,
+                    ToggleConversationTree,
+                ));
+                entries.push(action(
                     IconName::MessageSquare,
                     track::track_title(),
                     None,
@@ -1195,7 +1219,10 @@ pub(super) fn entries(
             ));
         }
     }
-    let families = model.read(cx).families();
+    let mut families = model.read(cx).families();
+    // Owned family rows: the palette keeps the same branch grouping as the sidebar, including
+    // attached agents that can be revealed from a folded tree. Extend the existing buffer.
+    families.extend(crate::family::track_families(&model.read(cx).list));
     for f in &families {
         let title = if f.latest.title.is_empty() {
             s::untitled().to_string()

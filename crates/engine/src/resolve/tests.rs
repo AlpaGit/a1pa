@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, Provider, Say};
+use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, Provider};
 use alpaa_git::{ChangeKind, Operation, Probe};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -44,7 +44,7 @@ impl Provider for Resolver {
         &self,
         ask: Ask,
         _events: UnboundedSender<Event>,
-        _inbox: UnboundedReceiver<Say>,
+        _inbox: UnboundedReceiver<alpaa_core::Input>,
         _stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         let request = ask

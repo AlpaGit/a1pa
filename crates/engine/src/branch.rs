@@ -62,7 +62,7 @@ impl Inner {
                 ..g.clone()
             });
         let mode = match fan {
-            Some(_) if !parent.folders.is_empty() => Some(alpaa_core::Mode::Plan),
+            Some(_) if !parent.folders.is_empty() => Some(alpaa_core::Mode::Full),
             _ => parent.mode,
         };
         // A branch the user goes on in keeps Plan as the user turned it on, the mode it goes

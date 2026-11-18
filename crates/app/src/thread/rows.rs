@@ -22,21 +22,6 @@ impl ThreadView {
     ) -> gpui::AnyElement {
         match self.rows.get(ix) {
             None => div().into_any_element(),
-            // With its room under it while the reply is short: the message sent stays at the
-            // top, and nothing moves when the turn ends (`room`).
-            Some(Row::Turn) => {
-                let mut rows = self.turn_rows(cx);
-                rows.retain(|row| !self.row_folded(*row));
-                // Allocated: the turn's rows, drawn once per frame it shows.
-                let drawn = rows
-                    .into_iter()
-                    .map(|row| {
-                        let body = self.render_marked(row, window, cx);
-                        Self::frame(body)
-                    })
-                    .collect::<Vec<_>>();
-                self.turn_row(drawn)
-            }
             // Folded away with its turn's details: nothing, not even its air.
             Some(row) if self.row_folded(row) => div().into_any_element(),
             Some(row) => {
@@ -57,16 +42,11 @@ impl ThreadView {
             .w_full()
             .flex()
             .justify_center()
-            .px(space::S6)
+            .pl(space::S8)
+            .pr(space::S6)
             .pb(space::S4)
             // Never wider than its room, whatever it holds: a long path or address wraps.
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .max_w(size::READING_WIDTH)
-                    .child(body),
-            )
+            .child(div().w_full().min_w_0().child(body))
             .into_any_element()
     }
 
@@ -245,7 +225,7 @@ impl ThreadView {
             // Drawn with the window, before the body (`render_marked`).
             (Row::Decisions, _) => div().into_any_element(),
             // Turns are not nested; an item gone meanwhile shows nothing.
-            (Row::Turn | Row::Item(_), None) => div().into_any_element(),
+            (Row::Item(_), None) => div().into_any_element(),
         }
     }
 

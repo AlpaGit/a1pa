@@ -27,5 +27,9 @@ fn the_turns_state_tells_folders_and_mode_only_when_working() {
         "{coding:?}"
     );
     assert!(coding.contains("Mode: supervised"), "{coding:?}");
+    assert!(
+        coding.contains(".a1pa/screenshots/"),
+        "project captures are discoverable: {coding:?}"
+    );
     assert!(coding.ends_with("\n\n"));
 }

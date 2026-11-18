@@ -121,6 +121,11 @@ impl Workspace {
                 )
             })
             .child(
+                IconButton::new("progress-toggle", IconName::Eye, s::progress_title())
+                    .shortcut(crate::progress_panel::TOGGLE_KEYS)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_progress(window, cx))),
+            )
+            .child(
                 IconButton::new("browser-toggle", IconName::Link, s::browser_toggle())
                     .shortcut(crate::browser_panel::TOGGLE_KEYS)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_browser(window, cx))),

@@ -52,7 +52,7 @@ pub(super) fn make_pane(
     cx: &mut Context<Workspace>,
 ) -> PaneViews {
     // Shared: each view holds the one model (a counted handle).
-    let thread = cx.new(|cx| ThreadView::new(model.clone(), key, cx));
+    let thread = cx.new(|cx| ThreadView::new(model.clone(), key, window, cx));
     let composer = cx.new(|cx| Composer::new(model.clone(), key, window, cx));
     let zone = cx.focus_handle();
     let root = cx.focus_handle();

@@ -5,6 +5,7 @@
 //!   written while all goes well.
 //! - Everything from debug up: a ring in memory, which the diagnostic carries ("Copy
 //!   diagnostic").
+//! - Selected latency targets: a separate text file, batched and flushed within 250 ms.
 //! - `trace` is kept nowhere: conversation content never goes above it.
 //! - A panic: written to `a1pa.log` at once, from the thread that panics (the process may be
 //!   going down, its writer thread with it), and kept in the ring.
@@ -19,6 +20,8 @@ use std::io::Write as _;
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+mod latency;
 
 /// Where a panic is written (`install`): the data folder's `a1pa.log`.
 static PANIC_FILE: OnceLock<PathBuf> = OnceLock::new();
@@ -46,14 +49,19 @@ const QUIET: Duration = Duration::from_secs(5);
 pub const FILE: &str = "a1pa.log";
 pub const OLD_FILE: &str = "a1pa.old.log";
 
-/// Sets where this process's logs go: the warnings in `data`, everything else in memory, and
+/// Sets where this process's logs go: warnings and selected latency diagnostics in `data`, the rest in memory, and
 /// every line on stderr too if `echo` (a debug window, whose console is the developer's). Once
 /// per process; a second call changes nothing.
 pub fn install(data: &Path, echo: bool) {
     let (tx, rx) = sync_channel::<String>(ON_THE_WAY);
     // Owned by the writer thread, which outlives this call.
     let path = data.join(FILE);
-    let logs = Logs { file: tx, echo };
+    let (latency, timing_rx) = sync_channel::<String>(ON_THE_WAY);
+    let logs = Logs {
+        file: tx,
+        latency,
+        echo,
+    };
     if tracing::subscriber::set_global_default(logs).is_err() {
         return;
     }
@@ -70,6 +78,18 @@ pub fn install(data: &Path, echo: bool) {
         ring()
             .lock()
             .push(now(), "WARN  logs: the log file can't be written".into());
+    }
+    // The writer owns this path beyond startup; no file I/O runs on a logging caller.
+    let timing_path = data.join(latency::FILE);
+    if std::thread::Builder::new()
+        .name("a1pa-latency".into())
+        .spawn(move || latency::write(&timing_path, &timing_rx))
+        .is_err()
+    {
+        ring().lock().push(
+            now(),
+            "WARN  logs: the latency file can't be written".into(),
+        );
     }
 }
 
@@ -157,6 +177,7 @@ fn now() -> i64 {
 
 struct Logs {
     file: SyncSender<String>,
+    latency: SyncSender<String>,
     echo: bool,
 }
 
@@ -192,6 +213,14 @@ impl Subscriber for Logs {
         if *meta.level() <= Level::WARN {
             // A copy for the writer thread, which owns what it writes; dropped if it lags.
             let _ = self.file.try_send(stamped(at, &text));
+        }
+        if latency::keeps(meta.target()) {
+            // The dedicated writer needs an owned stamped line; the ring keeps the original.
+            let mut line = stamped(at, &text);
+            let _ = write!(line, " pid={}", std::process::id());
+            if self.latency.try_send(line).is_err() {
+                latency::dropped();
+            }
         }
         if self.echo {
             eprintln!("{}", stamped(at, &text));
@@ -381,141 +410,13 @@ fn append(path: &Path, max: u64, lines: &str) {
         }
         size += len;
     }
+    let _ = file.flush();
 }
 
 fn old_file(path: &Path) -> PathBuf {
-    path.with_file_name(OLD_FILE)
+    // One owned rotation path per batch; replacing the extension works for both log files.
+    path.with_extension("old.log")
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Nothing is written while nothing goes wrong; warnings fill a file that becomes the old
-    /// one before it passes its size, so the two hold the latest lines in that much at most.
-    #[test]
-    fn warnings_go_to_two_capped_files_and_nothing_is_written_without_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(FILE);
-        let (tx, rx) = sync_channel(ON_THE_WAY);
-        drop(tx);
-        write_lines(&path, 300, &rx);
-        assert!(!path.exists(), "no warning, no file");
-
-        let (tx, rx) = sync_channel(ON_THE_WAY);
-        let writer = std::thread::spawn(move || write_lines(&path, 300, &rx));
-        for k in 0..40 {
-            tx.send(format!(
-                "2026-11-09 00:00:{k:02} WARN  alpaa_engine: line {k}"
-            ))
-            .unwrap();
-        }
-        drop(tx);
-        writer.join().unwrap();
-        let new = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
-        let old = std::fs::read_to_string(dir.path().join(OLD_FILE)).unwrap();
-        assert!(
-            new.len() <= 300 && old.len() <= 300,
-            "{} {}",
-            new.len(),
-            old.len()
-        );
-        assert!(new.ends_with("line 39\n"), "{new}");
-        assert!(old.lines().count() > 3, "{old}");
-    }
-
-    /// A line said again and again is kept once, with its count, in the ring as in the file.
-    #[test]
-    fn a_line_repeated_is_counted_not_kept_again() {
-        let mut ring = Ring::default();
-        for _ in 0..3 {
-            ring.push(0, "WARN  alpaa_engine: retry".into());
-        }
-        ring.push(0, "INFO  alpaa_engine: done".into());
-        let lines = ring.lines();
-        assert_eq!(lines.len(), 2);
-        assert!(lines[0].ends_with("retry (2 times more)"), "{lines:?}");
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(FILE);
-        let (tx, rx) = sync_channel(ON_THE_WAY);
-        for k in 0..3 {
-            tx.send(format!("2026-11-09 00:00:0{k} WARN  alpaa_engine: retry"))
-                .unwrap();
-        }
-        tx.send("2026-11-09 00:00:09 ERROR alpaa_engine: gave up".into())
-            .unwrap();
-        drop(tx);
-        write_lines(&path, FILE_MAX, &rx);
-        let text = std::fs::read_to_string(&path).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "{text}");
-        assert_eq!(lines[1], "(the line above, 2 times more)");
-    }
-
-    /// A panic lands in the log file at once, from the thread that panics, with where it came
-    /// from; the hook set before it still runs.
-    #[test]
-    fn a_panic_is_written_to_the_log_file_at_once() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(FILE);
-        // The test binary's own hook goes on running for the other tests' panics meanwhile.
-        let original: Arc<Hook> = Arc::new(std::panic::take_hook());
-        let ran = Arc::new(AtomicBool::new(false));
-        let (o, r) = (Arc::clone(&original), Arc::clone(&ran));
-        std::panic::set_hook(crash_hook(
-            path.clone(),
-            Box::new(move |info| {
-                r.store(true, SeqCst);
-                o(info)
-            }),
-        ));
-        let _ = std::thread::Builder::new()
-            .name("worker".into())
-            .spawn(|| panic!("the disk is gone"))
-            .unwrap()
-            .join();
-        // A message made of values may quote a conversation: left out.
-        let quoted = "a private plan";
-        let _ = std::thread::Builder::new()
-            .name("cutter".into())
-            .spawn(move || panic!("cut inside {quoted:?}"))
-            .unwrap()
-            .join();
-        std::panic::set_hook(Box::new(move |info| original(info)));
-        // Other tests' panics meanwhile land here too: each line is looked at by its thread.
-        let text = std::fs::read_to_string(&path).unwrap();
-        let of = |thread: &str| -> Vec<&str> {
-            let mark = format!("panic in thread '{thread}'");
-            text.lines().filter(|l| l.contains(&mark)).collect()
-        };
-        let (worker, cutter) = (of("worker"), of("cutter"));
-        assert!(
-            worker.len() == 1
-                && worker[0].contains("ERROR panic in thread 'worker' at ")
-                && worker[0].contains("logs.rs")
-                && worker[0].ends_with(": the disk is gone"),
-            "{text}"
-        );
-        assert!(cutter.len() == 1 && !text.contains(quoted), "{text}");
-        // One line per panic: every line of the file starts with its time.
-        assert!(text.lines().all(|l| l.starts_with("20")), "{text}");
-        assert!(ran.load(SeqCst), "the hook before it ran");
-    }
-
-    /// The ring keeps the latest lines in its size, and a long line is cut on a character.
-    #[test]
-    fn the_ring_keeps_the_latest_lines_in_its_size() {
-        let mut ring = Ring::default();
-        for k in 0..5_000 {
-            ring.push(0, format!("DEBUG alpaa_engine: step {k}"));
-        }
-        assert!(ring.bytes <= RING_MAX);
-        assert!(ring.lines().last().unwrap().ends_with("step 4999"));
-        let mut long = "é".repeat(LINE_MAX);
-        cut(&mut long, LINE_MAX - 1);
-        assert!(long.len() < LINE_MAX && long.chars().all(|c| c == 'é'));
-    }
-}
+mod tests;

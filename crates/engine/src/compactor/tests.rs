@@ -7,6 +7,8 @@ use crate::config::{ConnectorConfig, ConnectorKind, Paths};
 use crate::demo::DemoProvider;
 use crate::{Engine, Options};
 
+mod recovery;
+
 fn connector(id: &str, kind: ConnectorKind) -> ConnectorConfig {
     ConnectorConfig {
         id: id.into(),
@@ -108,4 +110,81 @@ fn an_unset_compactor_takes_the_light_models_first() {
         e.inner.writer_picks(Some(&id), None),
         [pick("api", "gpt-6.1-sol"), pick("local", "m")]
     );
+}
+
+/// Recovery revisits the preferred compactor instead of sticking to the final one forever.
+#[tokio::test]
+async fn urgent_compactions_cycle_through_the_available_compactors() {
+    use alpaa_core::{Ask, BoxFuture, Caps, End, Event, Input, Provider};
+    use alpaa_memory::{Attempt, CompactorHost};
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+    use tokio_util::sync::CancellationToken;
+
+    struct EchoConnector;
+    impl Provider for EchoConnector {
+        fn caps(&self, model: &str) -> Caps {
+            DemoProvider {
+                pace: Duration::ZERO,
+            }
+            .caps(model)
+        }
+
+        fn call(
+            &self,
+            _: Ask,
+            _: UnboundedSender<Event>,
+            _: UnboundedReceiver<Input>,
+            _: CancellationToken,
+        ) -> BoxFuture<'static, End> {
+            panic!("a summary blocking a turn must use waiting admission");
+        }
+
+        fn call_waited(
+            &self,
+            ask: Ask,
+            _: UnboundedSender<Event>,
+            _: UnboundedReceiver<Input>,
+            _: CancellationToken,
+        ) -> BoxFuture<'static, End> {
+            assert!(!ask.foreground, "summary rejection must remain retryable");
+            Box::pin(async move { End::ok(ask.pick.connector) })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (e, _rx) = Engine::start_on(
+        tokio::runtime::Handle::current(),
+        Options {
+            paths: Paths::in_dir(dir.path()),
+            factory: Arc::new(|_, _| Some(Arc::new(EchoConnector))),
+            pricer: Arc::new(|_, _| 0),
+            features: Default::default(),
+        },
+    );
+    e.tests_without_search_index();
+    e.add_connector(connector("a", ConnectorKind::OpenaiApi));
+    e.add_connector(connector("b", ConnectorKind::OpenaiApi));
+    let id = e.create().id;
+    e.set_pick(&id, pick("a", "gpt-6-luna"));
+    e.set_config(|c| c.compactor = vec![pick("a", "gpt-6-luna"), pick("b", "gpt-6-luna")]);
+    let compactor = super::Compactor {
+        inner: Arc::downgrade(&e.inner),
+        id,
+    };
+    for (failures, expected) in ["a", "b", "a", "b"].into_iter().enumerate() {
+        let end = compactor
+            .compact(
+                Vec::new(),
+                Attempt {
+                    urgent: true,
+                    failures: failures as u32,
+                },
+                CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(end.text, expected);
+    }
+    tokio::task::spawn_blocking(move || e.shutdown())
+        .await
+        .unwrap();
 }

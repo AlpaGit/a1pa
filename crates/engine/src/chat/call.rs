@@ -139,7 +139,7 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
         );
         return Next::Park;
     };
-    let mut reader = Reader::of(inner, &id, provider.as_ref(), &pick.model);
+    let mut reader = Reader::of(inner, &id, provider.as_ref(), &pick);
     // Another model than the conversation's (the switch chose it) may measure the messages
     // otherwise: they start where it gets them whole (`settle::start`).
     if compacts && reader.tools != likely.tools {
@@ -226,6 +226,7 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
     // From now on a crash cuts the call: the next engine resumes it (`resume`).
     inner.waits.fly(&id, &inner.saver);
     inner.turn_state(&id, TurnState::Running);
+    inner.promote_pending(&id, None);
     // A turn comes before a compaction at rest: its session changes.
     native::idle::disarm(&id);
     // A list a former call told belongs to that call: a new agent starts without one.

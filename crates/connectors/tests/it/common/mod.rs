@@ -203,13 +203,13 @@ async fn serve(
 /// A tool host with one tool, `zoom`; its first call hands the running call a message.
 pub struct FakeTools {
     pub calls: Mutex<Vec<(String, Value)>>,
-    pub inbox: Mutex<Option<UnboundedSender<Say>>>,
+    pub inbox: Mutex<Option<UnboundedSender<alpaa_core::Input>>>,
     /// The conversation offers the provider's own web search.
     pub web: std::sync::atomic::AtomicBool,
 }
 
 impl FakeTools {
-    pub fn new(inbox: Option<UnboundedSender<Say>>) -> Arc<FakeTools> {
+    pub fn new(inbox: Option<UnboundedSender<alpaa_core::Input>>) -> Arc<FakeTools> {
         Arc::new(FakeTools {
             calls: Mutex::new(Vec::new()),
             inbox: Mutex::new(inbox),
@@ -234,7 +234,7 @@ impl ToolHost for FakeTools {
     fn call(&self, name: String, input: Value) -> BoxFuture<'static, Say> {
         self.calls.lock().unwrap().push((name, input));
         if let Some(tx) = self.inbox.lock().unwrap().take() {
-            let _ = tx.send(Say::text("Also: say hi."));
+            let _ = tx.send(Say::text("Also: say hi.").into());
         }
         Box::pin(async { Say::text("0+1|hello") })
     }
@@ -272,7 +272,7 @@ pub async fn run(p: &dyn Provider, ask: Ask, says: Vec<Say>) -> (End, Vec<Event>
     let (tx, mut rx) = unbounded_channel();
     let (in_tx, in_rx) = unbounded_channel();
     for s in says {
-        in_tx.send(s).unwrap();
+        in_tx.send(s.into()).unwrap();
     }
     let end = p.call(ask, tx, in_rx, CancellationToken::new()).await;
     drop(in_tx);

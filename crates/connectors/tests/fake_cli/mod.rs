@@ -151,6 +151,10 @@ fn claude(args: &[String]) -> i32 {
             .unwrap_or_default()
             .to_string();
         match text.as_str() {
+            "summary-hold" => {
+                claude_reply(&format!("summary started {}", std::process::id()));
+                std::thread::sleep(Duration::from_secs(600));
+            }
             "hang" => std::thread::sleep(Duration::from_secs(600)),
             "malformed" => {
                 println!("not-json");

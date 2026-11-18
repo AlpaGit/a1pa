@@ -1,9 +1,8 @@
 //! A conversation's thread: messages, the reply being written, failures in place (AGENTS.md §3).
 //!
 //! A virtualized list that follows its end until the user moves up (the wheel, a key, the bar):
-//! never on its own, and by the pixel (`wheel`). A turn the user sends is anchored at the top:
-//! blank room under it while the reply is short keeps the message at the top, the reply growing
-//! below it, then the list follows the end; that room is never content (`room`).
+//! never on its own, and by the pixel (`wheel`). Sending follows the end of the conversation,
+//! with no blank space added below the reply.
 //! A conversation is found again where it was left. Nearing the top loads older messages, the
 //! position held, from the wheel as from the keyboard: a conversation that never ends can be
 //! read back to its first message, while pages far from what is read are given back.
@@ -28,13 +27,13 @@ mod marks;
 mod menu;
 mod pictures;
 mod reports;
-mod room;
 mod rows;
 mod scroll;
 mod sent_files;
 mod shape;
 mod steps;
 mod sync;
+mod timeline;
 mod todos;
 mod tool_details;
 mod turned;
@@ -46,9 +45,7 @@ mod wheel;
 mod worked;
 pub(crate) use wheel::{Glide, TOUCHPAD_GAP, wheel_step};
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::rc::Rc;
 use std::time::Duration;
 
 use alpaa_engine::reading::ReadAt;
@@ -57,8 +54,8 @@ use alpaa_ui::{
 };
 use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, canvas, div, list, prelude::FluentBuilder, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, canvas, div, list, prelude::FluentBuilder, px,
 };
 
 use crate::family::Forks;
@@ -85,11 +82,15 @@ pub struct ThreadView {
     /// The conversation the rows are in step with (its pane's, as of the last sync).
     id: Option<String>,
     rows: Rows,
+    timeline_focus: gpui::FocusHandle,
+    timeline_at: Option<u64>,
+    timeline_preview: Option<alpaa_engine::timeline::Preview>,
+    _timeline: Option<Task<()>>,
     list: ListState,
     /// The items' epoch and edit the rows are in step with (`Thread::epoch`, `Thread::rev`).
     epoch: Option<u64>,
     seen_rev: u64,
-    /// What ends the rows: the reply being written, a failure, the turn from `anchor`.
+    /// What ends the rows: the reply being written and its status.
     shows_live: bool,
     shows_failure: bool,
     /// The agent's questions end the rows (`decisions`), and what their block keeps.
@@ -97,7 +98,6 @@ pub struct ThreadView {
     /// The agent's list of the turn at work, folded to its step at work (`todos`).
     todos_folded: bool,
     cards: decisions::Cards,
-    anchor: Option<u64>,
     /// The thread shown holds a window, not the conversation's end (as of the last sync).
     in_window: bool,
     /// Rendered replies, by conversation and first message, kept across switches.
@@ -116,12 +116,6 @@ pub struct ThreadView {
     /// whether it was a notch (`wheel`).
     glide: Option<wheel::Glide>,
     last_wheel: Option<(std::time::Instant, bool)>,
-    /// The blank room under the turn sent last, and the height of what that turn holds, as
-    /// measured when it was last drawn (`room`).
-    room: room::Room,
-    /// The turn the room is under was seen at work: its end freezes the room (`room::frozen`).
-    room_live: bool,
-    turn_held: Rc<Cell<Pixels>>,
     /// "Jump to bottom" is offered (the user left the end), and was drawn in the last frame:
     /// checked again once the list is laid out.
     pill: bool,
@@ -136,12 +130,6 @@ pub struct ThreadView {
     /// When the turn at work began (ms since the epoch, as the engine says, `waiting::at_work`):
     /// the waiting line's timer counts from there.
     turn_began: Option<i64>,
-    /// The list's height in the frame being drawn, read before the list lays its rows out: the
-    /// turn sent is as tall as the view in that same frame (the composer grown, the window
-    /// resized), never a frame late.
-    list_height: Rc<Cell<Pixels>>,
-    /// The message each conversation's last sent turn starts at.
-    anchors: HashMap<String, u64>,
     /// The message each conversation's last turn started from, as seen here.
     turns: HashMap<String, u64>,
     /// Where the user was reading, by conversation (absent: at the end), the oldest first.
@@ -212,10 +200,20 @@ pub struct ThreadView {
 }
 
 impl ThreadView {
-    pub fn new(model: Entity<Model>, pane: u64, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: Entity<Model>,
+        pane: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // The wheel moves it through the thread's own listener (`wheel`), never its own.
         let list = ListState::new(0, ListAlignment::Bottom, px(800.));
+        let timeline_focus = cx.focus_handle().tab_stop(true);
+        // Subscriptions belong to this view; a blur releases only its temporary preview.
         let subs = vec![
+            cx.on_blur(&timeline_focus, window, |this: &mut ThreadView, _, cx| {
+                this.clear_timeline(cx);
+            }),
             // Another text size: every row measures again, the reader kept where they are.
             cx.observe_global::<alpaa_ui::theme::TextScale>(|this: &mut ThreadView, cx| {
                 let n = this.rows.len();
@@ -234,6 +232,10 @@ impl ThreadView {
             pane,
             id: None,
             rows: Rows::default(),
+            timeline_focus,
+            timeline_at: None,
+            timeline_preview: None,
+            _timeline: None,
             list,
             epoch: None,
             seen_rev: 0,
@@ -242,7 +244,6 @@ impl ThreadView {
             shows_decisions: false,
             todos_folded: false,
             cards: Default::default(),
-            anchor: None,
             in_window: false,
             markdowns: Cache::new(cache::OTHERS),
             commands: Default::default(),
@@ -254,10 +255,6 @@ impl ThreadView {
             following: true,
             glide: None,
             last_wheel: None,
-            room: room::Room::Gone,
-            room_live: false,
-            // Shared with the canvas that measures the turn as it is drawn (`room`).
-            turn_held: Rc::new(Cell::new(px(0.))),
             pill: false,
             pill_drawn: false,
             _pill_timer: None,
@@ -266,8 +263,6 @@ impl ThreadView {
             pulse: 0,
             _pulse: None,
             turn_began: None,
-            list_height: Rc::new(Cell::new(px(0.))),
-            anchors: HashMap::new(),
             turns: HashMap::new(),
             positions: HashMap::new(),
             visits: VecDeque::new(),
@@ -453,8 +448,6 @@ impl Render for ThreadView {
         self.land(window, cx);
         let pill = self.pill && !self.at_end(cx);
         self.pill_drawn = pill;
-        // Shared with the canvas that reads the list's height in this frame.
-        let height = Rc::clone(&self.list_height);
         let this = cx.entity().downgrade();
         div()
             .relative()
@@ -466,16 +459,6 @@ impl Render for ThreadView {
                     .as_ref()
                     .filter(|m| m.menu.at_pointer())
                     .map(|m| m.menu.render()),
-            )
-            // Laid out before the list, at its size: what it reads is the list's height in this
-            // very frame, when the list lays out the turn sent.
-            .child(
-                canvas(
-                    move |bounds, _, _| height.set(bounds.size.height),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
             )
             .child(
                 list(
@@ -506,6 +489,7 @@ impl Render for ThreadView {
                 .left_0()
                 .size_full(),
             )
+            .children(self.render_timeline(window, cx))
             .children(self.render_find(cx))
             .when(pill, |d| {
                 d.child(

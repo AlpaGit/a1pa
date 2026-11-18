@@ -19,8 +19,8 @@ words! {
         en: "Two simultaneous work limits: the whole family, including grandchildren, and each agent's direct children. Ancestor limits still apply.",
     }
     routed {
-        fr: "Une limite active fait déléguer par a1pa : chaque enfant est une conversation avec sa mémoire. Les sous-agents propres au CLI sont coupés.",
-        en: "An active limit routes delegation through a1pa: each child is a conversation with its own memory. The CLI's native subagents are disabled.",
+        fr: "Les enfants Claude et Codex passent par a1pa, chacun avec sa mémoire et en Accès complet.",
+        en: "Claude and Codex children run through a1pa, each with its own memory and Full access.",
     }
     next_call {
         fr: "Les limites portent sur les nouveaux départs. Un appel du CLI déjà ouvert finit avec ses outils ; le suivant utilise les nouveaux réglages.",
@@ -35,7 +35,7 @@ words! {
     effective { fr: "Au travail : {total} au total, {each} par cet agent", en: "Working: {total} in total, {each} for this agent" }
     bounded { fr: "{active} sur {limit}", en: "{active} of {limit}" }
     unbounded { fr: "{active}, sans limite", en: "{active}, unlimited" }
-    track { fr: "Sous-agents : {total}, par agent : {each}", en: "Subagents: {total}, per agent: {each}" }
+    track { fr: "Sous-agents actifs : {total}, enfants directs : {each}", en: "Active subagents: {total}, direct children: {each}" }
 }
 
 /// An empty field means unlimited. The engine's integer type determines the accepted range.

@@ -4,6 +4,7 @@
 //! docs/CONNECTORS.md).
 
 mod call;
+mod input;
 mod jobs;
 mod kind;
 mod part;
@@ -17,6 +18,7 @@ pub use call::{
     Ask, Block, BoxFuture, CacheCaps, Caps, End, Event, FAST, ImageCaps, Img, Native, PDF, Past,
     Pick, Provider, Say, Stop, ToolHost, ToolSpec, ULTRAFAST, Usage,
 };
+pub use input::{Input, PendingInput};
 pub use jobs::{Job, JobControl, JobKind, Subagent};
 pub use kind::Kind;
 pub use part::Part;

@@ -99,11 +99,10 @@ impl ThreadView {
         self.list.scroll_by(top);
     }
 
-    /// The message a row starts at, the turn's row at the user's message; none for the lines
+    /// The message a row starts at; none for the lines
     /// that hold no message.
     fn row_message(&self, ix: usize) -> Option<u64> {
         match self.rows.get(ix)? {
-            Row::Turn => self.anchor,
             Row::Item(first) => Some(first),
             _ => None,
         }

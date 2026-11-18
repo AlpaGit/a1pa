@@ -8,6 +8,7 @@ class Element {
     this.children = [];
     this.events = {};
     this.attrs = {};
+    this.style = {};
     this.classList = { add() {}, remove() {} };
   }
   append(child) { this.children.push(child); }
@@ -15,6 +16,7 @@ class Element {
   setAttribute(name, value) { this.attrs[name] = value; }
   addEventListener(name, handler) { this.events[name] = handler; }
   querySelector() { return null; }
+  get firstChild() { return this.children[0]; }
   get textContent() { return (this.text || "") + this.children.map((c) => c.textContent).join(""); }
   set textContent(text) { this.text = text; this.children = []; }
 }
@@ -33,7 +35,7 @@ globalThis.document = {
 };
 
 const { S, setLink, stopRedrawForTests } = await import("../state.js");
-const { closeSheet, modeOf, modesFor, openAgent, openModes } = await import("../sheet.js");
+const { closeSheet, modeOf, modesFor, openAgent, openModes, openPicker } = await import("../sheet.js");
 const descendants = (node) => [node, ...node.children.flatMap(descendants)];
 const buttons = () => descendants(overlay).filter((node) => node.tagName === "button");
 const calls = [];
@@ -44,13 +46,19 @@ S.welcomed = true;
 S.connectors = [{ config: { id: "code", kind: "chatgpt-account" }, modes: ["supervised", "full"] }];
 
 test("permissions only choose permissions; Agent reaches limits and Python without a folder", () => {
-  S.list.set("c", meta());
-  openModes("c");
-  assert.deepEqual(buttons().map((b) => b.attrs.role), ["menuitemradio", "menuitemradio"]);
-  assert.equal(buttons()[1].attrs["aria-checked"], "true");
-  assert.ok(!overlay.textContent.includes("python.enter"));
-  buttons()[0].events.click();
-  assert.ok(calls.some((c) => c.set_mode?.mode === "supervised"));
+  for (const folders of [["/work"], []]) {
+    S.list.set("c", meta({ folders }));
+    openModes("c");
+    assert.deepEqual(buttons().map((b) => b.attrs.role), ["menuitemradio"]);
+    assert.equal(buttons()[0].attrs["aria-checked"], "true");
+    assert.ok(!overlay.textContent.includes("python.enter"));
+    buttons()[0].events.click();
+    assert.equal(calls.at(-1).set_mode.mode, "full");
+    openModes("c");
+    assert.equal(buttons()[0].attrs["aria-checked"], "true");
+    buttons()[0].events.click();
+    assert.equal(calls.at(-1).set_mode.mode, "full");
+  }
 
   openAgent("c");
   assert.equal(buttons().length, 3);
@@ -66,7 +74,7 @@ test("permissions only choose permissions; Agent reaches limits and Python witho
   for (const folders of [["/work"], []]) {
     S.list.set("c", meta({ folders }));
     openAgent("c");
-    assert.equal(buttons().length, folders.length ? 3 : 2);
+    assert.equal(buttons().length, 3);
     assert.ok(!buttons().some((b) => b.attrs.role === "menuitemradio"));
     buttons().find((b) => b.textContent === "subagents.settings").events.click();
     assert.ok(calls.some((c) => c.subagent_status?.id === "c"));
@@ -88,6 +96,19 @@ test("Python permissions explain Full access and never offer a false permission 
   assert.equal(buttons().length, 1);
   assert.ok(overlay.textContent.includes("python.leave"));
   assert.ok(overlay.textContent.includes("python.codex_transport"));
+  closeSheet();
+  stopRedrawForTests();
+});
+
+test("the model list identifies the signed-in account below its name", () => {
+  S.list.set("c", meta());
+  S.connectors[0].usage = { identity: "work@example.test" };
+  openPicker("c");
+  assert.ok(overlay.textContent.includes("work@example.test"));
+  const choices = buttons().filter((b) => b.attrs.role === "menuitemradio");
+  assert.ok(choices.length > 0);
+  choices[0].events.click();
+  assert.equal(calls.at(-1).set_pick.pick.connector, "code");
   closeSheet();
   stopRedrawForTests();
 });

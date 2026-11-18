@@ -79,15 +79,10 @@ impl Inner {
             return Err(prompt::no_chat(caller));
         };
         let (pick, agent_mode) = self.child_choice(caller, input)?;
-        // Never freer than its parent: an agent asked before it acts never starts one that is
-        // not. A mode that does not read, or none, is the named agent's, else its parent's.
+        // Plan is for the coordinator; every child starts able to execute.
         let parent_mode = self.mode_of(caller);
-        let rank = |m: Mode| Mode::ALL.iter().position(|x| *x == m);
         let asked = field(input, "mode").and_then(|m| serde_json::from_value(m.into()).ok());
-        let mode = match asked.or(agent_mode) {
-            Some(m) if rank(m) <= rank(parent_mode) => m,
-            _ => parent_mode,
-        };
+        let mode = super::launch_mode(parent_mode, asked.or(agent_mode));
         let folders = match input.get("folders").and_then(Value::as_array) {
             Some(list) if !list.is_empty() => {
                 // Owned: the meta keeps them.
@@ -120,12 +115,8 @@ impl Inner {
             convs.update(&m.id, |m| {
                 // Owned: the child keeps who started it.
                 m.launched_by = Some(caller.to_string());
-                // The parent's own choice kept as it is (none: the settings'), any other written.
-                m.mode = if mode == parent_mode {
-                    parent.mode
-                } else {
-                    Some(mode)
-                };
+                // Explicit: a later global default of Plan must not turn this child into a planner.
+                m.mode = Some(mode);
                 m.mail.push(crate::conversations::Mail::new(text));
             });
             m.id

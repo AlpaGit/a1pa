@@ -67,7 +67,6 @@ impl Composer {
         let now = chrono::Utc::now().timestamp_millis();
         let mut col = div()
             .w_full()
-            .max_w(size::READING_WIDTH)
             .flex()
             .flex_col()
             // On the folder chip's and the track's edge, as the wake-ups' lines.

@@ -19,6 +19,7 @@ mod call;
 pub(crate) mod fit;
 pub(crate) mod native;
 mod open;
+pub(crate) mod pending;
 mod queue;
 mod send;
 mod settle;
@@ -27,7 +28,7 @@ mod turns;
 
 use std::sync::Arc;
 
-use alpaa_core::{Pick, Say};
+use alpaa_core::Pick;
 use alpaa_memory::{Memory, NewMsg};
 use parking_lot::Mutex;
 use tokio::sync::mpsc::UnboundedSender;
@@ -106,7 +107,7 @@ pub(crate) struct ChatState {
     /// them: a stop gives them back so, their files as files (the journal holds a text file's
     /// words inside the message). Empty for those a restart found waiting: the journal then.
     pub outs: Vec<(u64, crate::conversations::Out)>,
-    pub inbox: Option<UnboundedSender<Say>>,
+    pub inbox: Option<UnboundedSender<alpaa_core::Input>>,
     /// What the running call's model reads of files, once the call's own messages took their
     /// PDFs: a message it gets between tool calls is made for that model (`send::take`).
     pub reader: crate::attach::Reader,

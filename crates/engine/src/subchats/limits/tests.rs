@@ -33,6 +33,82 @@ fn child(e: &Engine, parent: &str, title: &str) -> String {
     child.id
 }
 
+#[test]
+fn successful_children_are_archived_but_stopped_or_pending_children_are_kept() {
+    let (rt, _dir, e) = engine();
+    let parent = e.create().id;
+    for (stopped, pending) in [(false, false), (true, false), (false, true)] {
+        let id = child(&e, &parent, "Worker");
+        e.inner.convs.lock().update(&id, |m| {
+            if !pending {
+                m.mail.clear();
+            }
+        });
+        let chat = rt.block_on(e.inner.chat(&id)).unwrap();
+        e.inner
+            .turn_ended(&chat, stopped, &crate::TurnState::Idle, None);
+        let m = e.conversations().into_iter().find(|m| m.id == id).unwrap();
+        assert_eq!(m.settled, !stopped && !pending);
+        assert!(!m.ended, "archiving keeps the child reusable");
+    }
+    let coordinator = child(&e, &parent, "Coordinator");
+    let descendant = child(&e, &coordinator, "Worker");
+    e.inner
+        .convs
+        .lock()
+        .update(&coordinator, |m| m.mail.clear());
+    let chat = rt.block_on(e.inner.chat(&coordinator)).unwrap();
+    e.inner
+        .turn_ended(&chat, false, &crate::TurnState::Idle, None);
+    assert!(
+        !e.conversations()
+            .iter()
+            .find(|m| m.id == coordinator)
+            .unwrap()
+            .settled
+    );
+    // The descendant's task is done, but a new coordinator turn won admission meanwhile.
+    e.inner.convs.lock().update(&descendant, |m| m.mail.clear());
+    chat.st.lock().busy = true;
+    e.inner
+        .turn_ended(&chat, false, &crate::TurnState::Idle, None);
+    assert!(
+        !e.conversations()
+            .iter()
+            .find(|m| m.id == coordinator)
+            .unwrap()
+            .settled
+    );
+    chat.st.lock().busy = false;
+    let worker = child(&e, &parent, "Branched worker");
+    e.inner.convs.lock().update(&worker, |m| m.mail.clear());
+    let worker_chat = rt.block_on(e.inner.chat(&worker)).unwrap();
+    worker_chat
+        .mem
+        .push(vec![
+            alpaa_memory::NewMsg::new(alpaa_core::Kind::User, "Task"),
+            alpaa_memory::NewMsg::new(alpaa_core::Kind::Agent, "Done"),
+        ])
+        .unwrap();
+    let branch = e.create().id;
+    e.inner.convs.lock().update(&branch, |m| {
+        m.parent = Some(crate::conversations::Parent {
+            id: worker.clone(),
+            at: 1,
+        })
+    });
+    let chat = rt.block_on(e.inner.chat(&branch)).unwrap();
+    e.inner
+        .turn_ended(&chat, false, &crate::TurnState::Idle, None);
+    assert!(
+        e.conversations()
+            .iter()
+            .filter(|m| m.id == branch || m.id == worker)
+            .all(|m| m.settled)
+    );
+    e.shutdown();
+}
+
 fn limits(total: u32, each: u32) -> Limits {
     Limits {
         total: NonZeroU32::new(total),
@@ -108,6 +184,7 @@ fn ending_a_descendant_is_durable_preserves_unsent_words_and_prevents_agent_rest
     e.inner.end_child(&root, &a).unwrap();
     let metas = e.conversations();
     let ended = metas.iter().find(|m| m.id == a).unwrap();
+    assert!(ended.settled);
     let expected = "Already being logged\n\nUser words kept\n\nLater words\n\nExisting draft";
     assert!(ended.ended);
     assert_eq!(ended.draft, expected);
@@ -186,7 +263,7 @@ fn simultaneous_launches_cannot_take_the_same_last_slot() {
 fn native_work_already_running_keeps_its_places_and_new_calls_use_a1pa() {
     let (_rt, _dir, e) = engine();
     let root = e.create().id;
-    assert!(e.inner.native_subagents(&root));
+    assert!(!e.inner.native_subagents(&root));
     e.inner.cli_agent_told(
         &root,
         alpaa_core::Subagent::Started {
@@ -213,7 +290,7 @@ fn native_work_already_running_keeps_its_places_and_new_calls_use_a1pa() {
     );
     assert!(!e.inner.native_subagents(&root));
     e.set_subagents(&root, Some(Limits::default()));
-    assert!(e.inner.native_subagents(&root));
+    assert!(!e.inner.native_subagents(&root));
     e.shutdown();
 }
 
@@ -347,6 +424,112 @@ fn a_kick_already_on_its_way_cannot_cross_a_durable_end() {
     assert!(!e.inner.began.lock().contains_key(&id));
     assert!(e.conversations().iter().find(|m| m.id == id).unwrap().ended);
     e.shutdown();
+}
+
+#[test]
+fn stop_during_send_now_logging_returns_the_message_without_starting_other_models() {
+    for receipt_ready in [false, true] {
+        let (rt, _dir, e) = engine();
+        let id = e.create().id;
+        let chat = rt.block_on(e.inner.chat(&id)).unwrap();
+        let (inbox, mut inputs) = tokio::sync::mpsc::unbounded_channel();
+        let halt = tokio_util::sync::CancellationToken::new();
+        {
+            let mut st = chat.st.lock();
+            st.busy = true;
+            st.calls = 1;
+            st.halt = Some(halt.clone());
+            st.inbox = Some(inbox);
+        }
+        let (paused_tx, paused_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        *e.inner.subchats.send_gate.lock() = Some((paused_tx, resume_rx));
+        e.send_to_models(
+            &id,
+            Out::text("Return after Stop".into()),
+            if receipt_ready {
+                Vec::new()
+            } else {
+                vec![alpaa_core::Pick {
+                    connector: "another".into(),
+                    model: "model".into(),
+                    effort: None,
+                    speed: None,
+                }]
+            },
+            crate::Going::Now,
+        );
+        rt.block_on(async {
+            // Keep the claim unpolled after its lane receipt arrives: Stop must also handle
+            // this gap before the connector actually receives the admitted message.
+            let mut claim = std::pin::pin!(inputs.recv().await.unwrap().claim());
+            assert!(futures::poll!(claim.as_mut()).is_pending());
+            tokio::time::timeout(std::time::Duration::from_secs(20), paused_rx)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut resume = Some(resume_tx);
+            // The running provider can append a tool result during receipt sync. The user's
+            // actual root then differs from its pre-write recovery watermark.
+            chat.mem
+                .push(vec![alpaa_memory::NewMsg::new(
+                    alpaa_core::Kind::Echo,
+                    "Tool finished meanwhile",
+                )])
+                .unwrap();
+            if receipt_ready {
+                resume.take().unwrap().send(()).unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                    while e.inner.lanes.lock().contains_key(&id) {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+            e.inner
+                .convs
+                .lock()
+                .update(&id, |m| m.draft = "Existing draft".into());
+            e.send(&id, "Queued after".into());
+            if receipt_ready {
+                chat.st.lock().busy = false;
+            }
+            e.stop(&id);
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_secs(20), claim)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            // The provider can finish its stop before the disk lane finishes its old write.
+            {
+                let mut st = chat.st.lock();
+                st.busy = false;
+                st.inbox = None;
+            }
+            if let Some(resume) = resume {
+                resume.send(()).unwrap();
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                while e.inner.lanes.lock().contains_key(&id) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        });
+        let m = e.conversations().into_iter().find(|m| m.id == id).unwrap();
+        assert_eq!(
+            m.draft,
+            "Return after Stop\n\nQueued after\n\nExisting draft"
+        );
+        assert!(chat.st.lock().sent.is_empty());
+        assert!(chat.st.lock().wait.is_empty());
+        assert_eq!(e.conversations().len(), 1);
+        assert!(e.inner.fanned.lock().is_empty());
+        e.shutdown();
+    }
 }
 
 #[test]

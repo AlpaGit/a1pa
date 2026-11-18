@@ -42,6 +42,36 @@ a reason.
   the middle of logic.
 - Small, focused modules. Comments explain why, not what. No commented-out code.
 
+## Types and contracts
+- Make invalid combinations unrepresentable with enums or validated constructors. Use named options or an enum when
+  boolean arguments make a shared API ambiguous; keep simple booleans when their meaning is clear.
+- Use `From` for lossless conversions and `TryFrom` or checked arithmetic when external values may overflow or lose
+  a sign or precision. A narrowing cast needs a proven range, not a guessed default.
+- Keep `Eq`, `Hash`, `PartialOrd` and `Ord` consistent: equal values hash alike, and total ordering agrees with equality
+  and partial ordering. Deriving some and implementing others is fine only when their semantics still agree.
+- Preserve observable ordering explicitly. Hash table iteration is not a stable order; choose a suitable collection or
+  sort when the protocol, output or tie-breaking depends on it.
+- Keep application APIs concrete and small. Add traits, builders and public surface for real callers, not hypothetical
+  reuse. Follow the framework's documented conventions rather than mechanically applying generic style rules.
+- Document non-obvious failures and preconditions: `# Errors`, `# Panics` and `# Safety` where applicable. A review
+  must distinguish a reachable failure from an invariant already proved by the code.
+
+## Async and resource lifetime
+- Keep synchronous lock guards and `RefCell` borrows out of `.await`; take a snapshot or finish the mutation first.
+  Use a consistent lock order, and avoid invoking external callbacks under a lock.
+- Check what a losing `select!` branch drops: an owned future is dropped; a borrowed future can survive. Dropping a
+  task handle need not stop its task or process. Preserve partial I/O and explicit ownership of cancellation and cleanup.
+- Keep teardown infallible and avoid blocking a UI or executor thread in `Drop`. Expose explicit shutdown for cleanup
+  that must report errors or wait, and keep the fallback cleanup consistent with the project's durability contract.
+
+## Porting and reviewing
+- Port observable behavior, not the source language's class hierarchy or runtime. Start with the existing behavioral
+  tests or a few representative fixtures: outputs, failures, ordering, numeric limits and encoding must agree.
+  Record deliberate differences and unresolved ambiguities instead of silently changing them.
+- Review the requested change and what it affects. Put correctness, data loss and concurrency before style. Each
+  finding needs a location, a concrete consequence, the rule or contract involved and the smallest useful fix.
+  Group repeated findings; do not fill a quota or propose unrelated rewrites.
+
 ## Build size and compile time
 - Debug info is most of a debug build's disk and link time. Set `debug = "line-tables-only"` in `[profile.dev]`
   (backtraces keep file and line) and `debug = false` under `[profile.dev.package."*"]`: on a large GUI workspace a

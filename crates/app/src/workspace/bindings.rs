@@ -121,6 +121,9 @@ impl Workspace {
             this.model
                 .update(cx, |m, cx| m.continue_with_python(false, cx));
         }))
+        .on_action(
+            cx.listener(|this, _: &ToggleConversationTree, _, cx| this.toggle_current_tree(cx)),
+        )
         .on_action(cx.listener(|this, _: &TidyChildren, _, cx| this.tidy_children(cx)))
         .on_action(cx.listener(|this, _: &StopChildren, _, cx| this.stop_children(cx)))
         .on_action(cx.listener(|this, _: &DetachChat, _, cx| this.detach_shown(cx)))
@@ -281,7 +284,18 @@ impl Workspace {
                 this.branch(&id, at, (Out::text(text), Vec::new()), false, window, cx);
             }
         }))
+        .on_action(
+            cx.listener(|this, _: &ToggleProgress, window, cx| this.toggle_progress(window, cx)),
+        )
         .on_action(cx.listener(|this, _: &ToggleGit, window, cx| this.toggle_git(window, cx)))
+        .on_action(
+            cx.listener(|this, _: &BrowserWider, _, cx| {
+                this.resize_browser(alpaa_ui::space::S8, cx)
+            }),
+        )
+        .on_action(cx.listener(|this, _: &BrowserNarrower, _, cx| {
+            this.resize_browser(-alpaa_ui::space::S8, cx)
+        }))
         .on_action(
             cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
         )

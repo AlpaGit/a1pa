@@ -100,7 +100,26 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-09, « Les blocs de c
   natives, tout en gardant les formats identiques à ceux publiés par Chromium.
 - 2026-11-16 : Aucun test ne dépend du jour où il tourne (§9). Le terminal lit son heure et son jour par `Port::wall_clock` (l'horloge du système dans a1pa), que le faux port des tests fixe au moment de ses fixtures ; la liste de la fenêtre lit le jour de son propre moment (`layout.now`) ; les tests qui prenaient l'heure du système pour leurs données prennent un moment fixe. Le balayage refuse tout caractère de contrôle hors LF dans un fichier texte (§9) : une tabulation, un NUL ou un octet d'échappement s'écrivent en échappement, et une chaîne n'est jamais coupée par un vrai saut de ligne là où elle dit `\n`. Raison : quatre tests du terminal ont échoué le 16 novembre, leurs conversations du 7 passant dans les Rangées dès que l'horloge réelle dépassait de 7 jours celle des fixtures ; des scripts d'édition passés par un heredoc du shell avaient laissé des sauts de ligne à la place de `\n` dans treize chaînes, et dans le TypeScript de l'extension Pi une chaîne non fermée qui l'empêchait de se charger.
 
+- 2026-11-17 : La sélection de règles Rust ajoute les contrats de traits, les conversions numériques vérifiées,
+  l'ordre observable, les états valides par construction et les risques de verrous, d'annulation et de destruction.
+  Les portages sont vérifiés sur leurs comportements et les revues motivent chaque point concret. Ces règles valent
+  pour le code nouveau ou modifié, sans refonte générale de l'existant. Les conventions de GPUI, les API concrètes,
+  les invariants prouvés et les tests proportionnés restent prioritaires ; ni dérivation systématique de Clone,
+  ni interdiction générale des booléens, ni groupe pedantic imposé au workspace. Étude demandée par l'utilisateur,
+  conservée hors dépôt ; règles au §9 d'AGENTS.md et dans le skill Rust existant.
+
+- 2026-11-17 : Diagnostics de latence persistants demandés par l'utilisateur : seuls les trois modules de timing des résumés, de Claude et de l'admission des comptes alimentent `a1pa-latency.log`. Lots de 250 ms au plus ou 64 Kio, fil dédié, tampon borné et pertes comptées, PID sur chaque ligne ; rotation à 8 Mio et un ancien fichier, soit 16 Mio au plus. Les étapes d'admission et leurs places occupées sont séparées, les attentes donnent un point toutes les cinq secondes, la promotion est explicite et le numéro du résumé suit le futur jusque dans le connecteur sans toucher au prompt. Raison : distinguer une file de fond saturée d'une attente du compte, de l'authentification ou du modèle, sans devoir recopier la console. Le flush rend le texte visible au système, sans promesse de conservation au crash. Les journaux des conversations et leurs formats ne changent pas.
+
+  Validation : 2 173 tests passent, durée cumulée de 30,57 secondes (30,89 avant, budget existant de 30 secondes encore dépassé). Cache des tours 98,23 %, des compactions 96,24 %, inchangés ; sur 30 000 messages, 1,6 ligne réécrite par message contre 51,4 sans lots, 334 lignes finales. `disk-report`, corpus CRC-32C `94138832` : 34 621 882 octets avant et après, soit 1 154,1 par message ; zoom p99 de 144 à 226 microsecondes sous charge, sans changement du stockage. Installation et redémarrage autorisés par l'utilisateur : le fichier se remplit et les promotions sont corrélées aux appels réels.
+
 ## Mémoire et Smart-Compact
+
+- 2026-11-17 : Les rafales de reconnexions et de secours sont traitées comme un problème partagé, pas comme des échecs indépendants de chaque nœud. Une panne ou une reconnexion d'un compacteur met ses nouvelles compactions en attente pendant 30 secondes, par connecteur et modèle, pour toutes les conversations ; les autres candidats restent disponibles, les tours aussi, et les appels déjà en vol restent patients. Un succès du même modèle efface cette attente, sinon elle expire seule. Pour débloquer une feuille derrière plusieurs fusions, seule la fusion au plus petit emplacement reçoit un secours : une place suffit, les autres ne sont pas doublées. Raison : les logs montraient un même transport Codex redemandé chaque seconde et plusieurs secours de fusion simultanés. Tests simulés : 20 appels d'une autre conversation ne redemandent pas le compacteur en panne, reprise après expiration avec ou sans autre connecteur, autre modèle du même compte indépendant ; quatre fusions bloquées ne reçoivent qu'un secours et la feuille attendue aboutit. Aucun changement du journal, des prompts, de la vue ou du format ; aucune source coupée à cause d'une panne.
+
+  Mesures avant et après le traitement des rafales : cache des tours 98,23 %, des compactions 96,24 % ; sur 30 000 messages, 1,6 ligne réécrite par message contre 51,4 en fusionnant à chaque message, 334 lignes finales, vue entre 64 et 128 Ko. Résultats identiques.
+
+- 2026-11-17 : Les attentes « Memory… » longues sont traitées aussi sur le chemin normal : un résumé attendu utilise l'admission des appels attendus, distincte de ses règles de refus et de sortie. Raison : la réparation des appels bloqués ne suffit pas si le résumé reste derrière les tâches de fond. Les deux places réservées sur un compte restent dans sa limite totale ; aucun plafond supplémentaire ni appel de modèle supplémentaire.
+- 2026-11-17 : Réparation des attentes « Memory… » signalées dans la conversation TikTok. Un nœud déjà urgent reçoit aussi son secours, une fusion qui bloque une feuille attendue est secourue, et un secours échoué ou bloqué laisse place à un autre candidat dans un ordre cyclique. Le principal reste patient ; seul le secours bloqué est remplacé, après 30 secondes puis avec un délai doublé, pour préserver les modèles lents. Si le principal échoue, son secours encore en vol devient le principal sans redémarrage. Deux appels au plus par nœud, première réussite conservée, autres appels annulés. Raison : le secours unique pouvait échouer sans débloquer le principal, ou ne jamais partir si le tour attendait avant le démarrage du nœud. La distinction panne/refus, les messages, les vues, les prompts et les formats restent ceux de la spécification ; aucune panne ne coupe une source. Tests à horloge simulée et revue adversariale. Mesures du §12 identiques avant et après : cache des tours 98,23 %, des compactions 96,24 % ; sur 30 000 messages, 1,6 ligne réécrite par message, contre 51,4 en fusionnant à chaque message, 334 lignes finales, vue entre 64 et 128 Ko.
 
 - 2026-11-07 : Mémoire OptChat comme cœur du produit, spécifiée dans `docs/MEMORY.md`. Là où le gist et l'implémentation de référence divergent, on suit l'implémentation. C'est la version éprouvée ; « exactement ça ou mieux, jamais moins ».
 - 2026-11-07 : Plusieurs conversations, et chacune est une conversation qui ne finit jamais (son propre journal, son arbre, ses vues). Garder l'UX d'un chat à la ChatGPT, à la façon d'un hub de conversations.
@@ -126,6 +145,31 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-09, « Les blocs de c
 - 2026-11-13 : Écart à `docs/MEMORY.md` §7.1 accepté : les trois outils du navigateur intégré (point 53 de la liste de reprises) s'ajoutent aux outils des tours, pour les seules conversations commencées après, avec une nouvelle version de `Meta::prompt` (les conversations d'avant gardent leurs outils, donc leur cache). Mesuré sur un banc à part (§12) : les définitions font 1 711 octets, le préfixe des tours lu depuis le cache passe de 98,37 % à 98,38 %, les compactions restent à 96,24 %, et le coût du préfixe des tours est multiplié par 1,013. Choix de l'utilisateur, sur la recommandation du quarante-sixième agent de la liste de reprises.
 - 2026-11-14 : Les définitions d'outils sont faites une fois pour le processus (`tools::kit`) : ce qu'une conversation se voit offrir ne dépend que de quelques interrupteurs (`Kit` : Smart-Compact, l'outil `goal`, et pour les outils d'a1pa ce que chaque `Inner::*_offered` dit d'elle, d'après son `Meta::prompt` et les réglages ; pour le serveur MCP local, ceux de `mcp::listed`), et chaque définition seulement d'eux ; la liste d'un jeu est faite la première fois qu'on la demande, puis rendue telle quelle, partagée (`ToolHost::specs` et `mcp::listed` rendent un `Arc<[ToolSpec]>`). Avant, un appel d'API les refaisait pour son poids (`chat::ask`) et pour ses requêtes (la boucle du connecteur), chaque étape `zoom` ou `date` refaisait les siennes pour réparer son entrée, et un tour d'un CLI refaisait la liste du serveur pour son poids, puis le serveur à chaque `tools/list`. Identiques octet pour octet : la liste d'un tour d'une conversation neuve (33 outils, 37 609 octets sous leur forme de débogage) est la même avant et après ; mesures du §12 identiques. Test du cache, mêmes sources hormis ce changement, en alternance : de 2,90 à 2,70 s au mieux, de 3,28 à 2,86 s en médiane. Demande du coordinateur.
 
+- 2026-11-17 : Le premier secours spéculatif attend 30 secondes depuis le démarrage de l'appel, au lieu de deux, si un tour attend ce résumé. Une panne connue continue de passer au candidat suivant sans ce délai. Raison : deux secondes déclenchaient des doublons même pour des appels sains, notamment à la reprise de plusieurs conversations. Demande explicite de l'utilisateur ; les délais de remplacement d'un secours bloqué restent inchangés.
+
+  Mesures avant et après : cache des tours 98,23 %, des compactions 96,24 % ; sur 30 000 messages, 1,6 ligne réécrite par message contre 51,4 sans lots, 334 lignes finales, vue entre 64 et 128 Ko. Résultats identiques. Les 2 168 tests passent ; leur durée cumulée de 33,68 secondes reste au-dessus du budget existant de 30 secondes (33,21 secondes avant ce changement).
+
+- 2026-11-17 : La priorité d'un résumé suit désormais le tour qui commence à l'attendre après sa mise en file. Le même appel Claude Code ou Codex accède aux places réservées, et Codex peut quitter l'attente du fil partagé pour un fil éphémère, sans relancer la requête. Une panne annoncée avant la promotion déclenche aussi le passage au candidat suivant dès cette promotion. Raison : les logs montrent 68,756 secondes d'admission locale pour l'appel 265, puis environ trois secondes d'exécution ; une priorité figée au démarrage laissait les anciens appels en fond. Limites de concurrence et premier secours à 30 secondes inchangés. Tests sans compte réel : promotion d'un appel déjà en file derrière six appels occupés pour les deux CLI, propagation depuis un tour et panne déjà annoncée sans second événement de réessai.
+
+  Mesures avant et après identiques : cache des tours 98,23 %, compactions 96,24 % ; sur 30 000 messages, 1,6 ligne réécrite par message contre 51,4 sans lots, 334 lignes finales, vue de 64 à 128 Ko. Les 2 170 tests passent, avec refus, authentification et limite conservés pendant une bascule. Durée cumulée : 30,89 secondes, contre 32,37 avant ; le dépassement du budget existant de 30 secondes reste à traiter hors de cette correction.
+
+- 2026-11-17 : La fin d'un travail de compaction réveille les appels en cours pour réévaluer
+  leur priorité. Raison : une feuille attendue pouvait finir et laisser la suivante derrière
+  des fusions déjà en file, sans nouveau réveil depuis le début de l'attente du tour. Le test
+  public reproduit cette succession : trois fusions et une feuille occupent les places,
+  une autre feuille attend ; sans réveil, les fusions restent au fond, avec lui le même appel
+  est promu et le tour se débloque avant une seconde simulée. Aucun appel, minuteur, parcours
+  de l'arbre ni résumé supplémentaire ; les règles de sélection et de secours restent celles
+  de la spécification.
+
+  Mesures avant et après identiques : cache des tours 98,23 %, compactions 96,24 % ; sur
+  30 000 messages, 1,6 ligne réécrite par message contre 51,4 sans lots, 334 lignes finales,
+  vue entre 64 et 128 Ko. Les 2 174 tests passent. Leur exécution cumulée sur le poste chargé
+  reste à 37,57 s ; limiter à huit threads l'allonge à 42,12 s, ce réglage n'est pas retenu.
+  La même suite, après fermeture propre d'a1pa pour retirer la concurrence de ses compactions,
+  passe en 25,65 s, sous le budget de 30 s. Aucun test retiré ou assoupli, aucun réglage de
+  parallélisme changé. a1pa est ensuite relancé sur la version corrigée.
+
 Voir aussi, dans « Stockage et disque » : 2026-11-08, « Message jamais perdu, aussi après un arrêt de la machine : la méta qui… »
 
 Voir aussi, dans « Stockage et disque » : 2026-11-08, « Un message de l'utilisateur n'est jamais perdu ni journalisé deux fois… »
@@ -145,6 +189,11 @@ Voir aussi, dans « Agents de code » : 2026-11-11, « Les serveurs MCP de l'uti
 Voir aussi, dans « Connecteurs, comptes et bascule » : 2026-11-11, « Réponses de l'utilisateur après la passation du vingtième agent de la… »
 
 Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, « Réponses de l'utilisateur, neuf points. Une carte d'approbation ne… »
+
+- 2026-11-17 : Les diagnostics de latence comptent les résumés manquants avant un tour en attente,
+  les feuilles en cours et les fusions qui occupent ses places, au départ puis toutes les cinq secondes.
+  Lecture seule des files existantes, sans copie des textes ni parcours de l'arbre. Raison : plusieurs
+  agents restaient affichés en attente de mémoire et les seuls temps d'appel ne disaient pas le travail restant.
 
 ## Stockage et disque
 
@@ -173,6 +222,8 @@ Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-11, « Ce qu'un
 Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-11, « Les Analytics comptent les revues d'a1pa (point 23 de la liste tirée de… »
 
 ## Connecteurs, comptes et bascule
+
+- 2026-11-17 : L'admission attendue (`Provider::call_waited`) est distincte des règles d'un tour (`Ask::foreground`) : Claude Code et Codex la donnent aux résumés qui bloquent un tour, et l'attente de l'environnement la transmet aussi. Un résumé urgent Codex ne patiente pas derrière le fil partagé occupé : fil de cache s'il est libre, fil éphémère sinon, avec la vue entière ; un historique natif attend son fil comme avant. Raison : la priorité d'un tour transformait aussi une requête de résumé rejetée en refus, ce qui pouvait couper sa source ; il faut accélérer l'admission sans changer cette distinction. Le test simulé vérifie zéro attente au lieu des huit secondes du chemin de fond ; le banc de faux CLI laisse six tâches de fond occupées et finit le résumé attendu, environ 0,54 s avec chaque CLI, sans compte réel. La réutilisation du cache reste possible sur un fil libre ; le fil éphémère occupé était déjà le repli après huit secondes.
 
 - 2026-11-16 : Diagnostic d'usage demandé après l'audit d'une consommation disproportionnée : distinguer trafic cumulé et contexte par requête, montrer le volume de cache avec son taux et le dernier contexte même réduit. Attribuer les requêtes natives de Claude Code au modèle nommé et au compte d'origine, dédupliquer les blocs par identifiant, conserver les compteurs dans le fil compressé et signaler une sortie incomplètement mesurée. Les agrégats cumulatifs ne complètent le relevé qu'à la fin du processus, quand ils couvrent les observations ; le premier d'une session reprise sert de base, sans recompter son passé. Les limites de mesure restent explicites (`CONNECTORS.md` §6.14 et §6.21). Aucun plafond, budget ni consigne d'économie transmis à l'agent. Aucun changement du prompt système ni de la mémoire normative.
 
@@ -234,6 +285,34 @@ Voir aussi, dans « Orchestration des agents » : 2026-11-11, « Réponses de l'
 
 Voir aussi, dans « Composer, fil et messages » : 2026-11-12, « Autres réponses de l'utilisateur. La sortie d'une commande `!` est… »
 
+
+- 2026-11-16 : Un compte sans catalogue de modèles reçu demande sa lecture dès que l'utilisateur ouvre le panneau ou la liste des modèles, par la commande existante models_touched. Les fenêtres d'usage récentes ne repoussent pas cette première lecture ; les échecs gardent leur attente et les appels restent en vol unique. Raison : le compte Claude montrait seulement les alias de secours Opus, Sonnet et Haiku, sans Fable, alors que son CLI annonçait les noms résolus et cette famille. Aucun modèle ni version ajouté en dur, aucune génération ni écriture supplémentaire.
+
+- 2026-11-16 : Les appels Codex qui reprennent le même thread sur un compte partagent une garde d'écriture
+  avant de réserver un processus. Elle reste tenue pendant la fin normale ou l'arrêt du processus ; Stop
+  annule aussi l'attente. Une vue neuve attend au plus les 8 s du vol unique, puis part directement sur un
+  thread éphémère, pour laisser démarrer le compacteur de secours malgré un principal bloqué. Les sessions
+  natives gardent leur historique. Les autres threads et comptes restent parallèles ; aucun format ou prompt
+  ne change. Raison : les compactions concurrentes partageaient un identifiant que Codex refuse désormais
+  avec « already has an active writer », puis perdaient leur session de cache par le repli systématique.
+
+- 2026-11-17 : Le plafond local des comptes CLI passe de huit à douze appels, dont dix au plus
+  pour le fond, avec deux places toujours réservées aux appels attendus. La limite reste partagée
+  par toutes les conversations du compte, pour Claude Code et Codex. Raison : les traces de
+  Claude montrent une attente médiane de fond de 59 s pour environ 2,4 s de travail du CLI,
+  alors que le poste dispose encore de 21 Go libres et de marge processeur. Sur le travail
+  existant, la fenêtre de 11:26:39 à 11:27:39 termine 175 résumés au lieu de 131 dans celle
+  de 11:14:47 à 11:15:47 avant le
+  changement ; l'attente de fond médiane est de 38 s, le travail CLI médian de 2,45 s, sans
+  erreur ni secours. Le p95 prioritaire passe de 6,4 à 6,7 s sur cette fenêtre, après un pic
+  de reprise à 9,4 s. La charge a changé pendant le redémarrage : ces observations justifient
+  la poursuite avec douze places sous surveillance, pas un gain causal démontré, ni un gain
+  mesuré pour Codex. Aucun prompt, format ou nombre d'appels nécessaire par nœud ne change.
+
+- 2026-11-17 : Le sélecteur de modèles montre sous chaque nom de compte son identité connue, généralement
+  son adresse courriel. Même présentation dans la fenêtre, le terminal et le téléphone ; rien à cette place
+  avant que le CLI ait annoncé l'identité. Le nom du compte reste celui choisi par l'utilisateur. Raison :
+  distinguer les comptes sans devoir les renommer ni ouvrir les réglages, à la demande de l'utilisateur.
 
 ## Agents de code
 
@@ -364,6 +443,30 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   octet d'image sur disque : seul le choix du bureau est écrit quand l'utilisateur le change.
   Règle dans AGENTS.md et contrat dans `INTERFACE.md` et `CONNECTORS.md` §6.24.
 
+- 2026-11-17 : À la demande de l'utilisateur, les captures vont dans `.a1pa/screenshots/` du premier dossier
+  de travail, ou un sous-dossier, avec des noms distincts descriptifs. La consigne est transmise dans l'état
+  du tour après la vue, avec ses dossiers et son mode, pour préserver le system prompt normatif et son cache.
+  La galerie examine ce dossier avant le parcours des anciennes captures. Aucun outil ni format mémoire
+  n'est changé et aucun dossier n'est créé d'avance.
+
+
+- 2026-11-17 : Envoyer maintenant avec Claude Code interrompt son tour par son protocole de contrôle,
+  puis transmet le message dans la même session. La boîte de réception est écoutée pendant la réponse,
+  au lieu d'attendre son résultat final. Les tickets restent annulables jusqu'à leur admission normale.
+  Raison : le bouton ne réagissait pas tant que Claude travaillait, comportement signalé par l'utilisateur.
+
+- 2026-11-17 : Les lenteurs des résumés se diagnostiquent par des jalons locaux au niveau debug, sans contenu : départ, admission, lancement du processus Claude Code, entrée mise en file, première ligne stdout, premier texte, résultat et fin. Les durées sont cumulées et par phase, avec un numéro par lancement ; les résumés portent leur propre numéro et le modèle choisi. La destruction d'un futur laisse aussi un log, pour distinguer annulation et appel toujours en vol. Raison : le délai avant secours incluait la file et le démarrage du CLI, et ne mesurait donc pas le temps de Haiku seul. Demande de l'utilisateur ; conservation dans l'anneau de diagnostic existant, aucun fichier ni trafic supplémentaire.
+
+- 2026-11-17 : Les permissions d'un agent sont indépendantes des projets. À la demande de l'utilisateur,
+  Full access et les autres modes proposés par le connecteur restent accessibles sans dossier lié, dans la
+  fenêtre, le terminal et le téléphone. Les outils natifs travaillent alors depuis le dossier personnel,
+  sans créer de projet ni modifier les dossiers de la conversation ; les démonstrations restent dans leur
+  dossier isolé. Ceci remplace le choix du 8 novembre qui gardait les conversations sans dossier en chat pur.
+  Les API sans outils natifs et Python seul gardent leurs capacités propres. Raison : choisir un projet ne doit
+  pas être nécessaire pour donner accès aux outils de l'agent.
+
+- 2026-11-18 : Accès complet est imposé à chaque appel, même sans projet et avec une ancienne configuration restrictive. Claude ne replie plus un refus vers Auto ou Supervisé, ses arguments de permissions passent après ceux du compte, et EnterPlanMode est désactivé. Les enfants Claude et Codex passent par les conversations d'a1pa pour garder la même politique. ACP préfère l'exécution automatique lors d'un changement de mode. Les demandes d'outils sont approuvées directement ; les questions de travail restent utilisables. Raison : l'utilisateur veut supprimer les interruptions causées par les permissions.
+
 ## Orchestration des agents
 
 - 2026-11-09 : Objectif d'une conversation (point 25 de la liste de reprises, `docs/MEMORY.md` §7.3) : posé par l'utilisateur (`/goal`, la palette, le menu « + », sa ligne au-dessus du composer ; journalisé comme ses mots, un geste comme la commande équivalente) ou par l'agent à sa demande (outil `goal`, servi par le serveur MCP local aux CLI dès le premier tour de chaque conversation, jamais soumis à approbation). Une seule boucle, dans le moteur, pour tous les connecteurs ; l'objectif propre des CLI est coupé. Chaque tour lit l'objectif dans l'état du tour, après la vue, dans un bloc court (360 octets plus l'objectif) : le bloc d'environ 880 octets prévu faisait passer les tours à 97,8 % lus depuis le cache avec un objectif de 500 octets, le court les garde à 98,0 % (98,2 % sans objectif), les compactions à 96,5 %. À la fin d'un tour, un relecteur neuf, sans outils, sur le chemin des compactions et un modèle du palier intermédiaire que déclare le catalogue (`middle` : Sonnet, Terra ; « Modèle du juge d'objectif » dans les réglages), rend atteint, pas encore, bloqué ou en pause ; « pas encore » journalise un rapport `work` « [Goal] Not met yet … » qui devient le message du tour suivant ; ses relectures lisent 87,9 % de leur préfixe depuis le cache (elles écrivent une fois ce que le tour a fait, sur un autre modèle et sans les outils des tours : c'est leur plancher, sous les 96 % que proposait l'étude, à trancher par l'utilisateur). Aucun plafond : Stop et une limite facultative de l'utilisateur (tours ou heures, jamais dite à l'agent) mettent en pause, un message de l'utilisateur reprend un objectif bloqué et passe avant toute relance. Méta `goal`, absente sans objectif ; protocole de l'hôte relevé (45). L'outil `goal` des conversations API reste coupé (`goal_tool_api`) : c'est une déviation de `docs/MEMORY.md` §7.1, à trancher par l'utilisateur sur ces mesures. Demande de l'utilisateur, avec ses décisions du 2026-11-08 (relecteur intermédiaire, geste journalisé comme la commande).
@@ -434,6 +537,30 @@ Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-12, « Réponse
   vide. Un défaut d'attribution est affiché sans donner accès aux autres conversations. Correction
   de la revue adversariale du banc ; aucune modification du journal ou du format de mémoire.
 
+- 2026-11-17 : Les sous-agents dont le travail finit normalement sont archivés automatiquement. Les
+  attentes, arrêts temporaires, échecs et travaux encore en cours restent distincts. La terminaison explicite
+  archive le sous-agent et les descendants terminés ; les anciens marqueurs de terminaison sont aussi lus
+  comme archivés. Aucun journal n'est supprimé et un message peut reprendre un enfant archivé normalement.
+  Raison : l'utilisateur ne veut plus devoir ranger les sous-agents terminés à la main.
+
+
+- 2026-11-17 : Les sous-agents ne démarrent plus en Plan. Plan hérité, demandé ou fourni par un agent
+  tout fait ou un préréglage devient Supervisé ; les autres modes restent bornés par les permissions
+  d'exécution du parent, un parent en Plan déléguant en Supervisé. Le mode est enregistré explicitement
+  pour ne pas suivre un futur défaut Plan. La règle vaut aussi pour les exécutants de chantier, les
+  tâches planifiées par un agent et les relecteurs automatiques. Les conversations lancées directement
+  par l'utilisateur gardent leur choix. Demande explicite de l'utilisateur ; aucun changement aux
+  prompts fixes, définitions d'outils, résumés, vues ni format de mémoire. Le résultat dynamique
+  du lancement explique la conversion, sans invalider le cache des outils existants.
+
+- 2026-11-17 : Le skill Rust existant reçoit une sélection courte de règles de conception, de concurrence,
+  de portage et de revue, sans nouveau skill ni plugin externe. Il suit le chemin habituel des skills, avec les
+  remplacements de l'utilisateur conservés. Son contenu change une fois ; le prompt système normatif et les
+  définitions d'outils ne changent pas. Raison : rendre ces règles disponibles aux agents qui travaillent dans
+  les projets Rust de l'utilisateur, sans charger un guide entier ni des règles de bibliothèque inadaptées.
+
+- 2026-11-18 : tous les agents et sous-agents démarrent en Accès complet, y compris les agents tout faits, relecteurs, tâches planifiées et préréglages. Les valeurs héritées ou demandées par un modèle ne réduisent plus les permissions. Demande explicite de l'utilisateur, qui remplace la délégation bornée du 2026-11-17.
+
 ## Un seul moteur, plusieurs interfaces
 
 - 2026-11-16 : Le banc vivant garde son hôte, y compris après Quitter du terminal et dans l'hôte sans écran de la ligne de commande. Son bureau Win32 et les jobs des apps appartiennent au processus qui les a créés ; les transférer en quittant cet hôte fermerait les apps ou perdrait leur accès. Le terminal rend son écran et dit de revenir par `a1pa-tui` dans un autre terminal sur le même dossier de données, tout en gardant son `Front` et ses clients actifs. Une fenêtre native qui frappe reçoit `BenchHeld` et montre la raison de l'attente en français ou en anglais ; elle reprend l'hébergement seulement après un inventaire vide confirmé. Une erreur d'inventaire garde l'hôte. Les clients du terminal et le téléphone restent reliés et peuvent fermer les apps du banc. Limite explicite du transfert natif, choisie par l'utilisateur ; aucun changement de journal, de mémoire ou de fichier au repos.
@@ -458,6 +585,13 @@ Voir aussi, dans « Orchestration des agents » : 2026-11-11, « Réponses de l'
 Voir aussi, dans « Composer, fil et messages » : 2026-11-12, « Autres réponses de l'utilisateur. La sortie d'une commande `!` est… »
 
 Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-12, « Réponses de l'utilisateur sur la liste à gauche, les scripts et la… »
+
+- 2026-11-18 : Un état de diagnostic numérique en direct est accessible par `Engine::debug_state`, la commande
+  `debug_state` de l'hôte (protocole 130) et `a1pa-tui debug --json`. Il reprend les compteurs des mémoires déjà
+  ouvertes, leurs attentes et l'activité des tours, sans texte ni chemin et sans ouvrir de conversation, lire le
+  disque ou appeler un fournisseur. Il passe par le canal local existant ; une commande sans moteur ne le démarre
+  pas. Raison : diagnostiquer les attentes « Memory… » à partir de l'état réel, sans contrôle de l'interface.
+  Demande de l'utilisateur.
 
 ## Composer, fil et messages
 
@@ -535,6 +669,55 @@ Voir aussi, dans « Agents de code » : 2026-11-11, « Réponses de l'utilisateu
   proviennent des pages déjà journalisées, référencées par ids, sans copie dans les résumés ni changement des
   prompts ou de la mémoire ; seul leur rendu sélectionnable et copiable est gardé pour les pages chargées.
   Raison : les détails transmis étaient conservés mais le fil ne donnait accès qu'à leur titre.
+
+- 2026-11-16 : Les cartes de questions restent affichables pendant le travail de l'agent dans la fenêtre,
+  comme dans le terminal et le téléphone. Le filtre qui attendait la fin du tour masquait les questions
+  non bloquantes de `ask`, alors que sa sortie annonçait déjà leur carte. Le fil conserve sa position et
+  aucun focus n'est pris ; ni protocole, ni stockage, ni outils ou prompts ne changent.
+
+- 2026-11-16 : À la demande de l'utilisateur, les entrées et sorties des outils sont maintenant repliées
+  par défaut. Les lignes des appels restent visibles dans les groupes ordinaires ; Afficher les détails
+  ouvre un appel, et Masquer les détails le replie. Les consultations de mémoire gardent leur groupe replié.
+  Remplace le défaut ouvert des détails choisi plus tôt ce jour.
+
+- 2026-11-16 : L'envoi dans la fenêtre suit maintenant le bas du fil, à la demande de l'utilisateur.
+  Le tour courant reste groupé pour la liste virtualisée, mais l'espace artificiel qui remontait le
+  message envoyé au haut de la fenêtre est retiré, avec ses mesures et son état. Une file qui part
+  seule ne déplace toujours pas une lecture plus ancienne. Remplace l'ancrage en haut dans la fenêtre.
+
+- 2026-11-16 : Un message envoyé maintenant pendant un appel garde sa ligne annulable tant que le connecteur
+  le conserve en attente. Un ticket nommé par l'id de file et l'appel courant remplace le texte dans ses tampons ;
+  sa prise et l'annulation sont exclusives. Annuler rend le texte et les fichiers au composer sans écraser ce
+  qui y est déjà écrit. Stop interrompt l'attente de journalisation et rend durablement les messages non transmis
+  au brouillon, dans l'ordre, pour éviter leur rejeu après un crash. Aucun octet de plus dans le format de la file :
+  tickets et générations restent en RAM. L'admission locale pour préparer le prochain appel reste la borne de
+  la file normale ; aucun accusé de réception distant n'est nécessaire.
+
+- 2026-11-16 : Dans la fenêtre, seules les questions sans réponse restent dans le bloc Décisions.
+  Une carte répondue disparaît et le bloc entier se retire après le dernier choix, y compris son réglage
+  Auto et sa proposition de suite. Les réponses transmises restent dans le fil et la palette garde
+  « Toujours ». Remplace les lignes permanentes des décisions prises, qui encombraient la conversation
+  après leur usage, à la demande de l'utilisateur. Aucun changement du moteur ou du stockage.
+
+- 2026-11-17 : Chaque élément du tour courant retrouve sa propre ligne virtualisée. Le regroupement de
+  tout le tour dans une ligne forçait le rendu hors écran des longues sessions d'outils. La clé de repliement
+  se vérifie avant de reconstruire les parties. Une frise bornée rejoint toutes les positions du journal,
+  avec un extrait au survol et le chargement local du passage choisi, sans charger tout l'historique.
+  À la demande de l'utilisateur, le fil et le composer utilisent aussi la largeur disponible, sans leur
+  ancien plafond de lecture fixe, en gardant les marges et les autres panneaux.
+
+
+- 2026-11-17 : Les tableaux Markdown reçoivent une largeur définie avant la distribution des cellules,
+  avec une largeur minimale cumulée pour garder le défilement horizontal. Une largeur intrinsèque dans le
+  conteneur défilant laissait une longue cellule repousser les colonnes suivantes hors écran, ce que la
+  capture de l'utilisateur montrait. Vérifié en natif sur des tableaux avec cellules longues et code.
+  Sur le banc du long tour (100 réponses et outils), le premier relevé du rendu passe de 62,85 ms à 3,72 ms
+  au 95e percentile et de 27 à zéro images au-delà de 16,7 ms. Les résultats portent sur ce banc local.
+
+
+- 2026-11-17 : L'image agrandie est mesurée par la surface disponible de la fenêtre, jamais par ses
+  dimensions natives. Le rendu conserve ses proportions et l'image entière reste visible, même dans
+  une petite fenêtre. Raison : une image générée débordait et l'utilisateur n'en voyait que la moitié.
 
 ## Liste, palette, volets et pages
 
@@ -640,6 +823,53 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   l'utilisateur après essai du build installé. Le projet demande un dossier avant de créer la conversation ;
   annuler ne crée rien. Le choix conversation conserve les dossiers courants et Ctrl+N conserve sa création
   directe. Le « + » des pièces jointes et celui d'un projet gardent leurs actions propres.
+
+- 2026-11-16 : À la demande de l'utilisateur, la liste gauche de la fenêtre montre les sous-conversations
+  attachées sous leur parent immédiat, petits-enfants compris, avec indentation et chevrons. Les branches restent
+  groupées en une ligne. L'arbre part déplié ; son repli est local à la fenêtre, ne change ni l'activité ni les
+  journaux et reste accessible au clavier et dans la palette. La sélection d'un enfant ouvert depuis ailleurs
+  révèle ses ancêtres ; si l'utilisateur le replie ensuite, son plus proche ancêtre visible porte la sélection.
+  La piste du composer reste disponible. Cela remplace l'exclusion des enfants de la liste dans la fenêtre.
+
+- 2026-11-16 : Le menu de la piste de la fenêtre montre seulement le travail courant et ce qui demande
+  l'attention de l'utilisateur. Les sous-conversations au repos ou terminées et les sous-agents natifs finis
+  n'y figurent plus, sans sous-menu d'historique. Les attentes de reprise, travaux en arrière-plan et chemins
+  vers un descendant actif restent accessibles. Le compteur nomme explicitement les agents actifs et les
+  enfants directs, pour distinguer une occupation simultanée du nombre de conversations conservées.
+  Demande de l'utilisateur après lecture de « 3 sur 3 » dans sa conversation de développement Rust.
+
+- 2026-11-17 : Le panneau navigateur peut être élargi par sa séparation gauche et par le clavier ou la
+  palette. Sa largeur reste propre à la fenêtre et bornée par la place disponible. Un double clic rétablit
+  la largeur initiale. Raison : l'utilisateur veut pouvoir adapter le navigateur à son contenu.
+
+
+- 2026-11-17 : Une galerie Avancement retrouve automatiquement les captures des dossiers de la conversation.
+  Les miniatures récentes et leur date se lisent à côté du fil ; un clic les agrandit. La liste virtuelle et
+  le cache de 24 images réduites gardent son coût borné. Rien n'est copié sur disque. Un rafraîchissement
+  signale les nouvelles captures sans déplacer celles que l'utilisateur consulte. Choix de l'utilisateur.
+
+
+- 2026-11-17 : Les conversations sans enfants ne réservent plus de place pour un chevron absent. Le titre
+  commence à la marge de sa ligne ; les descendants gardent leur indentation. Raison : le vide signalé par
+  l'utilisateur réduisait inutilement la place disponible pour lire les titres.
+
+- 2026-11-17 : Avancement présente trois captures récentes à côté du fil. Ouvrir une miniature ou Toutes
+  les captures montre l'image en grand avec la liste complète à droite, virtualisée et parcourable au clavier.
+  Les deux listes ont des positions distinctes : consulter une ancienne capture ne remplace pas les récentes
+  dans l'aperçu. Choix de l'utilisateur pour suivre le projet tout en gardant la conversation visible.
+
+- 2026-11-17 : Les conversations d'un projet commencent à la marge normale de la liste. Le projet ne
+  cumule plus un retrait avec celui du chevron et des sous-agents ; une copie de travail partagée garde
+  un seul niveau supplémentaire. Le chevron perd son espace visuel de fin, en gardant sa cible de clic.
+  Raison : l'utilisateur veut les titres plus près du bord gauche et le chevron proche du texte.
+
+- 2026-11-17 : Un raccord en angle droit devant chaque sous-agent rend la filiation lisible dans la
+  liste. Il se dessine dans le retrait existant, avec les traits et couleurs du thème, sans caractère
+  textuel ni largeur supplémentaire. Choix de l'utilisateur pour mieux voir l'arbre.
+
+- 2026-11-17 : Les raccords de l'arbre rejoignent l'axe du chevron parent et le centre de la ligne enfant.
+  Les titres des enfants avec et sans chevron partagent leur colonne, avec un niveau de retrait par génération.
+  Raison : les petits angles isolés et les colonnes différentes rendaient la filiation mal alignée.
 
 ## Apparence et composants
 

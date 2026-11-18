@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use alpaa_core::{Ask, BoxFuture, Caps, End, Event, ImageCaps, Provider, Say, ToolSpec, Usage};
+use alpaa_core::{Ask, BoxFuture, Caps, End, Event, ImageCaps, Provider, ToolSpec, Usage};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
@@ -92,7 +92,7 @@ impl Provider for AnthropicApi {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<Say>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         Box::pin(self.api.clone().run(ask, events, inbox, stop))

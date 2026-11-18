@@ -44,6 +44,18 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   téléphone) ; les événements du moteur passent tels quels, une commande de plus coûte une ligne. Tout changement de
   sa forme relève sa version ; deux interfaces de versions différentes (de l'app ou du protocole) ne se parlent pas :
   le client le dit en une ligne, puis prend la place de l'hôte quand il part.
+- **Diagnostic en direct** : `a1pa-tui debug --json` lit `debug_state` sur ce même canal local, avec le même jeton
+  d'instance, sans port supplémentaire. La réponse porte le PID, la version du protocole, la date et les compteurs
+  des conversations déjà ouvertes : tour occupé, appel en cours, réessai armé, messages en attente, âge du tour,
+  frontière attendue par la mémoire, feuilles manquantes et compactions de feuilles et de fusions en cours.
+  `call_running` inclut la préparation de l'appel et son attente d'admission ; les logs d'admission distinguent
+  le temps en file du temps chez le fournisseur.
+  Sans attente de mémoire, les feuilles manquantes comptent tout le travail du côté conversation. La file des nœuds
+  inclut les nœuds en cours, les deux côtés compris. Les compteurs de mémoire sont pris ensemble ; l'activité et
+  l'âge du tour sont lus séparément : le moteur peut avancer entre ces lectures. Aucun message, titre, dossier,
+  clé ou jeton n'entre dans la réponse. La lecture n'ouvre aucune
+  conversation, ne lance aucun fournisseur et ne lit pas le disque. Sans moteur joignable, la commande échoue sans
+  en démarrer un. Sans `--json`, le même JSON est indenté pour être lu.
 - **Rien de perdu, rien de fait deux fois** : une commande sans réponse est reposée au nouvel hôte sous le même nom et
   ne s'exécute qu'une fois ; un client relié de nouveau au même hôte (`Welcome.engine`, tiré à chaque démarrage de
   l'hôte) redemande tel quel ce qui attendait, et à un autre hôte comme renvoyé (`again`, le moment du premier envoi)
@@ -91,6 +103,31 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
 
 ## 3. Composer, fil et messages
 
+- **Images agrandies** : une image ouverte depuis le fil ou le brouillon tient entièrement dans la
+  surface disponible de la fenêtre, marges comprises, en gardant ses proportions. Sa taille native
+  ne détermine jamais la taille du panneau ; redimensionner la fenêtre ajuste l'image tout de suite.
+
+- **Position après envoi dans la fenêtre** : l'envoi ramène au bas du fil et la réponse grandit à sa suite,
+  sans espace artificiel sous le tour et sans remonter le message envoyé au haut de la fenêtre.
+  Une lecture plus ancienne reste en place quand un message en file part automatiquement.
+
+- **Largeur et virtualisation dans la fenêtre** : le fil et le composer occupent la largeur disponible de
+  leur panneau, avec les marges du thème, sans plafond fixe sur les grands écrans. Chaque élément du tour
+  reste une ligne de la liste virtuelle ; un tour courant ne regroupe jamais tout son contenu dans une seule
+  ligne. Les éléments hors écran ne sont pas rendus. Le rendu interne d'un message reste celui de son Markdown.
+- **Frise du fil** : une bande discrète à gauche rejoint toute la conversation, même hors des pages chargées.
+  Ses repères expriment des positions dans le journal, pas un décompte des messages rédigés. Le survol montre
+  un extrait court lu en arrière-plan après 150 ms ; le clic ouvre une fenêtre autour du passage. La frise ne
+  charge jamais l'historique entier. Au clavier : Tab la rejoint, les flèches choisissent, Début et Fin
+  atteignent les extrémités, Entrée ouvre. Ctrl+G garde la recherche des messages envoyés et la palette.
+
+- **Questions de l'agent** : les cartes de décisions apparaissent dès la question, même pendant un tour en cours.
+  Elles ne prennent ni le focus ni la place que le lecteur consulte. `ask` laisse l'agent continuer pendant que
+  l'utilisateur répond ; attendre la fin du tour rendrait sa question invisible au moment où il l'annonce.
+  Dans la fenêtre, chaque carte disparaît une fois répondue, sans ligne de décision permanente au bas du fil.
+  Le bloc entier, son réglage Auto et sa proposition de suite disparaissent quand aucune question n'attend.
+  Les réponses transmises restent dans l'historique ; « Toujours » reste accessible depuis la palette.
+
 - **File** : pendant une génération, Entrée met le message en file (pas encore journalisé, donc modifiable ; la
   mémoire n'est pas touchée) ; « Envoyer maintenant » et Ctrl+Entrée le transmettent au tour en cours. Une file restée
   sur disque (arrêt, crash) part toute seule à l'ouverture de sa conversation, et au démarrage pour toute conversation
@@ -98,6 +135,12 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   textes (rien quand elle est vide), plus le nom d'appel du message d'un client (§2) ; un geste cliqué deux fois
   n'agit qu'une fois. Pendant une attente entre deux appels, Entrée envoie (`CONNECTORS.md` §4) ; pendant une demande
   d'approbation, voir `CONNECTORS.md` §6.3.
+  Dans la fenêtre, « Annuler l'envoi et reprendre le message » retire la ligne et rend son texte et ses pièces
+  jointes au composer, avant le brouillon déjà présent. « Envoyer maintenant » conserve cette possibilité tant
+  que le connecteur garde le message en attente : lire sa boîte de réception ne vaut pas admission. À sa prise
+  pour transmission, le moteur retire la ligne et journalise le message. Si le tour finit sans le prendre, la
+  préparation normale du prochain appel prend la file. Une transmission déjà admise ne peut pas être rappelée
+  chez le fournisseur ; Stop rend au brouillon les entrées que le connecteur n'a pas transmises.
 - **Ligne d'attente** : tant qu'un tour attend son premier mot, réfléchit ou attend entre deux étapes, là où la
   réponse va s'écrire, dans les trois interfaces, un verbe tiré pour le tour (`alpaa_engine::waiting::VERBS`, trente
   par langue, un participe présent en « -ant » en français, un gérondif en « -ing » en anglais, écrits chacun pour sa
@@ -114,9 +157,9 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   chaque fichier modifié (`alpaa_engine::changes`, lu dans les appels qui écrivent, sans lire un fichier ni lancer git
   ; 200 lignes par fichier et 400 par tour au plus). Un refus, un échec ou une interruption se disent ; un chemin se
   coupe par son début.
-  Dans la fenêtre, les appels ordinaires et leurs détails sont ouverts par défaut : l'entrée et la sortie
-  réellement journalisées, pages jointes, se lisent, se sélectionnent et se copient. Le bouton texte de chaque
-  appel les masque ou les affiche ; la ligne de résumé replie le groupe entier. Les consultations de mémoire
+  Dans la fenêtre, les appels ordinaires sont ouverts par défaut et leurs détails sont repliés : l'entrée et la sortie
+  réellement journalisées, pages jointes, se lisent, se sélectionnent et se copient après un clic sur Afficher les détails.
+  Le bouton texte de chaque appel les masque ou les affiche ; la ligne de résumé replie le groupe entier. Les consultations de mémoire
   restent repliées par défaut, même au milieu d'autres outils. Les détails se lisent par références au journal,
   puis leur rendu est gardé tant que leurs pages sont chargées ; aucun contenu n'est ajouté au journal ou aux
   résumés pour l'interface. Ce qu'un fournisseur n'a pas transmis ou qu'une sortie journalisée a coupé ne se
@@ -188,9 +231,8 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   texte) ; lu hors du fil de la fenêtre, une fois par bloc fermé ; un bloc en cours ou de plus de 256 Kio reste sans
   couleur.
 - **Défilement** : la molette et le pavé tactile passent par l'écouteur du fil, au pixel (un cran glisse en 120 ms,
-  tout de suite sous « réduire les animations ») ; ce qui tient dans la vue ne bouge jamais. La place sous le tour
-  envoyé n'est pas du contenu : elle s'en va dès que le lecteur remonte, et se fige à la fin du tour ; « Aller en bas
-  » ne se montre que si la dernière ligne du vrai contenu est sous la vue. Un message lointain (une recherche, « Aller
+  tout de suite sous « réduire les animations ») ; ce qui tient dans la vue ne bouge jamais. Aucun espace
+  artificiel n'est ajouté sous le tour ; « Aller en bas » se montre quand le lecteur quitte le bas du fil. Un message lointain (une recherche, « Aller
   à un message ») s'ouvre dans une fenêtre autour de lui, jamais en chargeant tout ce qui le sépare de la fin
   (`AGENTS.md` §8) ; le mot trouvé vient au tiers haut. L'anneau du curseur du fil ne se dessine qu'après le clavier.
 - **Tours repliés** (`alpaa_engine::fold`) : un tour fini montre ce qui l'a ouvert et sa réponse finale ; un tour qui
@@ -237,8 +279,26 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   Téléphone, Réglages) ; Importer ne se masque jamais (choix de l'utilisateur), et le code du téléphone ne vit que sur
   sa page.
 - **Piste des sous-conversations** (`alpaa_engine::subchats::track`, les mêmes règles partout) : les enfants d'une
-  conversation vivent dans sa piste et non dans la liste tant qu'ils ne sont pas détachés, et ce qui attend dans un
-  enfant remonte à son parent. « Ranger les finies » les range sans les détacher, « Tout arrêter » arrête comme un
+  conversation vivent dans sa piste tant qu'ils ne sont pas détachés, et ce qui attend dans un enfant remonte à
+  son parent. La fenêtre les affiche aussi en arborescence dans la liste de gauche, sous leur parent immédiat,
+  petits-enfants compris, une ligne par famille de branches. Hors d'un arbre, une ligne sans enfants ne réserve
+  aucun emplacement de chevron vide devant son titre. Un projet n'ajoute aucun retrait aux conversations : seuls
+  les descendants et les copies de travail partagées sont indentés. Un petit raccord en angle droit,
+  dessiné entre l'axe du chevron parent et celui de l'enfant, identifie les sous-agents. Les titres des enfants
+  suivent la même colonne, qu'ils aient eux-mêmes des enfants ou non. Les traits continuent derrière
+  les descendants jusqu'au dernier enfant. Leur hauteur suit la ligne,
+  même lorsqu'une information secondaire est affichée.
+  Le chevron reste proche du titre sans réduire sa cible de clic. Il replie ou déplie les enfants sans changer
+  leur activité ; ils sont dépliés au défaut. Dans la liste, les touches flèche droite et flèche gauche ouvrent
+  et replient l'arbre, puis passent au premier enfant ou au parent. La palette offre aussi le repli de l'arbre de
+  la conversation courante. Ouvrir un enfant depuis ailleurs révèle ses ancêtres ; replier l'enfant sélectionné
+  marque son plus proche ancêtre visible. Les choix de repli restent dans la fenêtre, sans écriture sur disque.
+  L'ordre reste stable sous le pointeur, et un nouvel enfant attend son départ pour apparaître.
+  Dans la fenêtre, le menu au-dessus du composer ne liste que le travail courant ou ce qui appelle
+  l'utilisateur : les enfants au repos et terminés, et les sous-agents du CLI finis, n'y apparaissent pas.
+  Une attente de reprise, un travail en arrière-plan ou un chemin vers un descendant actif reste visible,
+  avec son état en mots. Ce filtre ne range, n'arrête ni ne supprime aucune conversation.
+  « Ranger les finies » les range sans les détacher, « Tout arrêter » arrête comme un
   Stop sans rien jeter, « Détacher » s'annule. Une ligne de la piste ne montre pas le texte de la tâche, que le titre
   de l'enfant nomme (choix de l'utilisateur). Après les enfants, les sous-agents du CLI (`subchats::track::agents`,
   `CONNECTORS.md` §6.21) : ceux qui tournent puis ceux du dernier tour, sous le nom de leur CLI (« Sous-agents de
@@ -251,13 +311,19 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   CLI pour garantir la famille. Le menu Agent, aussi sur une API, et la palette ouvrent les mêmes champs pour
   la conversation ; « Suivre le parent et les réglages » retire son choix. Elle peut resserrer une limite de ses
   parents, jamais l'élargir. Les valeurs saisies restent les siennes et les comptes indiquent la borne réellement
-  applicable. Une borne active met les comptes dans la piste, jamais un compteur sans limite. Les départs suivants
+  applicable. Une borne active met les comptes dans la piste, jamais un compteur sans limite. La ligne nomme
+  explicitement les sous-agents actifs et les enfants directs ; les conversations au repos ou terminées ne
+  consomment pas de place. Les départs suivants
   suivent les nouveaux réglages ; un appel du CLI déjà ouvert finit avec ses outils. Terminal : dialogue des
   réglages et du mode, Entrée édite un nombre, un champ vide retire sa borne, L ouvre les limites depuis la piste.
   Téléphone : même feuille du menu Agent et de la piste ; le choix global est dans Usage, auprès des agents.
+- **Compte dans le sélecteur de modèles** : le nom du compte reste en tête du groupe, avec l'identité
+  connue (généralement l'adresse courriel) juste dessous, atténuée et coupée à la largeur disponible.
+  Une identité encore inconnue ne réserve aucune ligne vide. Même règle dans les trois interfaces.
 - **Agent et permissions** : deux menus distincts dans le composer. Permissions garde uniquement Plan,
   Supervisé, Accepter les modifications, Auto, Accès complet et le retour au réglage global, selon les modes
-  réellement disponibles. Agent contient les continuations Python seul et outils habituels, les limites des
+  réellement disponibles, avec ou sans projet lié. Sans dossier choisi, l'agent utilise le dossier personnel
+  sans l'associer comme projet. Agent contient les continuations Python seul et outils habituels, les limites des
   sous-agents et la revue adversariale quand elle s'applique. En Python seul, les permissions indiquent l'accès
   complet effectif ; changer les outils se fait depuis Agent. Chaque menu est accessible au clavier et dans la
   palette. Choix explicite de l'utilisateur du 16 novembre 2026.
@@ -370,6 +436,29 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
 - **Dossiers suggérés** : lus par le moteur au plus une fois par minute, dits à toutes les interfaces ; une démo ne
   lit jamais les sessions de l'utilisateur.
 
+### Galerie d'avancement
+
+Dans la fenêtre, Avancement (l'icône œil de la barre de titre, Ctrl+Alt+P ou la palette) montre les captures
+des dossiers de la conversation : un aperçu des trois dernières à droite du fil, avec leur nom et leur date
+locale. Un clic, Entrée ou Toutes les captures ouvre la galerie en grand : image choisie à gauche, liste
+complète des captures à droite. La liste est virtuelle, les miniatures sont réduites hors du thread UI et
+seules 24 restent chargées. Les flèches passent à la précédente ou la suivante et gardent sa miniature visible ;
+Échap ferme l'agrandissement et revient à l'aperçu des trois dernières.
+Tab et F6 rejoignent la galerie, les flèches choisissent une capture, Entrée l'ouvre.
+
+Le dossier convenu est `.a1pa/screenshots/` dans le premier dossier de travail, avec des sous-dossiers libres
+et des noms uniques descriptifs pour garder les étapes précédentes. La consigne accompagne les dossiers et
+le mode après la vue de mémoire, à chaque appel qui dispose d'un dossier de travail ; le system prompt et
+ses marques de cache restent fixes. La galerie cherche ce dossier en priorité, puis les anciens dossiers
+ou noms de captures, preuves et artefacts, en laissant les ressources du jeu et les dépendances hors du
+parcours large. Elle garde les 200 captures récentes trouvées, avec un parcours large borné à 50 000 entrées
+et signalé quand il est partiel. Elle ne crée aucun dossier, index ni copie d'image.
+
+Une vérification toutes les dix secondes, seulement galerie ouverte, signale de nouvelles captures dans
+l'en-tête et le pied déjà en place. Actualiser les affiche : les miniatures que l'utilisateur regarde ne
+changent pas de position sous son pointeur. La fermeture libère leurs images GPU. Une capture supprimée,
+illisible ou invalide le dit dans sa place ; le projet et la conversation restent utilisables.
+
 ### Navigateur partagé
 
 Le navigateur intégré utilise un Chromium sans fenêtre, piloté par CDP dans le moteur. Les onglets
@@ -459,6 +548,11 @@ L'affichage reprend le screencast à la fin de la vidéo. Les interfaces masqué
 Le téléphone montre ces mêmes onglets et peut cliquer, faire défiler, saisir, prendre la main,
 enregistrer ou joindre une annotation de la page visible. Ses images JPEG utilisent des URL Blob
 locales, retirées à leur remplacement et à la fermeture ; elles ne rejoignent aucun cache hors ligne.
+
+Le panneau navigateur se redimensionne par sa séparation gauche. Un double clic rétablit sa largeur
+initiale. Ctrl+Alt+Droite et Ctrl+Alt+Gauche, ou les actions Élargir et Rétrécir le navigateur dans la
+palette, règlent aussi sa largeur. La fenêtre la garde pendant son ouverture ; elle reste bornée à
+l'espace disponible pour laisser la conversation utilisable. En petite fenêtre le panneau reste superposé.
 
 ### Banc d'applications
 
@@ -599,3 +693,9 @@ ne peut viser une fenêtre d'une autre conversation, même en donnant son identi
   à la place de l'ancienne, garde la précédente dans `previous\` et la remet toute seule si la nouvelle ne démarre pas
   (`crates/engine/src/versions.rs`), qu'on l'ait lancée ou que la ligne de commande l'ait lancée en arrière-plan
   (elle a démarré une fois qu'elle héberge) ; le pare-feu, le raccourci et les épingles visent toujours le même chemin.
+
+Les sous-agents dont le travail se termine normalement sont archivés automatiquement, tout en restant
+lisibles et réutilisables. Une attente, une erreur, un arrêt temporaire, des messages à traiter, un objectif
+non terminé ou du travail en arrière-plan ne valent pas fin du travail. Une terminaison explicite par le
+parent archive aussi le sous-agent et ceux qu'elle termine avec lui. Un nouveau message peut reprendre
+une conversation archivée ; l'archivage ne supprime jamais son journal.

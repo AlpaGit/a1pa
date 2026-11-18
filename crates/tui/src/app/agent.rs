@@ -15,7 +15,7 @@ use super::{ANSWERS, App, Focus, TYPING};
 use crate::port::Port;
 
 impl<P: Port> App<P> {
-    /// The folders the conversation shown works in (none: a chat, no coding agent).
+    /// The project folders explicitly linked to the conversation shown.
     pub fn folders(&self) -> &[std::path::PathBuf] {
         self.current
             .as_ref()
@@ -23,48 +23,46 @@ impl<P: Port> App<P> {
             .map_or(&[], |m| m.folders.as_slice())
     }
 
-    /// The modes the conversation shown can work in: its connector's agent's, once it works in
-    /// folders; none: the mode has no effect there (a chat, or a connector that only chats).
+    /// The modes offered by its agent, with or without project folders.
     pub fn modes(&self) -> Vec<Mode> {
         if self.python_only() {
             return Vec::new();
         }
-        if self.folders().is_empty() {
+        if self
+            .current
+            .as_ref()
+            .and_then(|id| self.meta(id))
+            .is_none_or(|m| m.room.is_some())
+        {
             return Vec::new();
         }
         self.pick()
             .and_then(|p| self.connectors.iter().find(|c| c.config.id == p.connector))
-            .map(|c| c.modes.clone())
+            .map(|c| {
+                c.modes
+                    .iter()
+                    .copied()
+                    .filter(|m| *m == Mode::Full)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
     /// How freely the conversation shown's coding agent acts.
     pub fn mode(&self) -> Mode {
-        if self.python_only() {
-            return Mode::Full;
-        }
-        self.current
-            .as_ref()
-            .and_then(|id| self.meta(id))
-            .and_then(|m| m.mode)
-            .unwrap_or(self.default_mode)
+        Mode::Full
     }
 
     /// Whether the conversation shown chose its mode (else it works as the settings say).
     pub fn mode_picked(&self) -> bool {
-        if self.python_only() {
-            return false;
-        }
-        self.current
-            .as_ref()
-            .and_then(|id| self.meta(id))
-            .is_some_and(|m| m.mode.is_some())
+        false
     }
 
     /// The conversation shown works in `mode` from its next call on: the user's choice, kept as
     /// chosen (the window keeps it so too), even when it is the settings' own; None: back to
     /// what the settings say, as they change.
-    pub fn set_mode(&mut self, mode: Option<Mode>) {
+    pub fn set_mode(&mut self, _mode: Option<Mode>) {
+        let mode = Some(Mode::Full);
         if self.python_only() {
             return;
         }

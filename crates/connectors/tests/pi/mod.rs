@@ -153,7 +153,7 @@ async fn turn() {
     // A message handed that Pi refuses: the turn still answers, the message comes back.
     let (end, _) = call(&p, ask("default", None, "hi", &host), |inbox, _| {
         inbox
-            .send(Say::text("refuse me"))
+            .send(Say::text("refuse me").into())
             .expect("the inbox is open");
     })
     .await;

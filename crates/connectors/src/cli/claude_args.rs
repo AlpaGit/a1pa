@@ -87,6 +87,24 @@ pub(crate) fn python_only(line: &mut Vec<String>, mcp: Option<&str>) {
     ]);
 }
 
+/// Enforces Full access after custom account arguments, including the equals form.
+pub(crate) fn full_access(line: &mut Vec<String>) {
+    let mut at = 0;
+    while at < line.len() {
+        if line[at] == "--permission-mode" {
+            line.remove(at);
+            if at < line.len() {
+                line.remove(at);
+            }
+        } else if line[at].starts_with("--permission-mode=") {
+            line.remove(at);
+        } else {
+            at += 1;
+        }
+    }
+    line.extend(["--permission-mode".into(), "bypassPermissions".into()]);
+}
+
 /// Claude Code's permission mode for a mode: `plan` reads and proposes, changing nothing (its
 /// plan mode, code.claude.com, Permission modes); Manual asks before edits,
 /// commands and the network (reads in the folders go); `acceptEdits` lets edits and common file

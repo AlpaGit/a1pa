@@ -20,7 +20,6 @@ impl Composer {
         let (muted, text) = (cx.theme().text_muted, cx.theme().text);
         let line = div()
             .w_full()
-            .max_w(size::READING_WIDTH)
             .flex()
             .items_center()
             .gap(space::S3)

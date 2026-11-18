@@ -3,7 +3,7 @@
 //! card (its files, the field, the "+" button, the model's and the mode's, the microphone, the
 //! main button), and the line reserved under it.
 
-use alpaa_ui::{ActiveTheme, Button, radius, size, space};
+use alpaa_ui::{ActiveTheme, Button, radius, space};
 use gpui::{
     Context, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
     div, prelude::FluentBuilder,
@@ -146,7 +146,6 @@ impl Render for Composer {
             .child(
                 div()
                     .w_full()
-                    .max_w(size::READING_WIDTH)
                     .flex()
                     .flex_col()
                     .gap(space::S2)

@@ -107,12 +107,23 @@ Mistral, Google, modèles locaux…), sans rien changer au moteur.
 On pilote **le CLI officiel, non modifié**, installé sur la
 machine. C'est lui qui gère la connexion : a1pa ne lit ni ne copie jamais ses identifiants.
 
+Le sélecteur montre les modèles et leurs noms résolus annoncés par le CLI du compte, y compris les nouvelles
+familles. Tant que ce catalogue n'est pas arrivé, ouvrir le panneau ou la liste des modèles en demande la lecture
+immédiate, même si des fenêtres d'usage récentes retardent le prochain passage périodique. Cette lecture ne génère
+rien, partage le vol unique existant et respecte l'attente après une panne. Un catalogue déjà reçu n'est pas relu
+à chaque ouverture. Si le CLI n'a pas encore donné de version, a1pa conserve l'alias de secours sans en inventer une.
+
 - **Une session neuve à chaque appel**, sans persistance de session (`--no-session-persistence` pour Claude
   Code) : la mémoire durable reste celle d'a1pa, conformément à `MEMORY.md` §7. Sauf avec Smart-Compact coupé, où
   la conversation garde la session de l'agent, reprise à chaque tour (§6.9).
+- **Un résumé attendu est prioritaire.** Les comptes gardent des places pour les appels dont l'utilisateur
+  attend le résultat ; une compaction qui bloque un tour les utilise aussi (`Provider::call_waited`), sans
+  changer ses règles de refus, de panne ni de sortie (`Ask::foreground` reste faux). Avec Codex, ce résumé
+  prend le fil de cache s'il est libre et démarre sinon sur un fil éphémère, sans attendre les huit secondes
+  réservées aux vues neuves de fond. Les sessions natives gardent toujours leur fil et son historique.
 - Notre system prompt est passé tel quel, et nos outils de mémoire (`zoom`, `date`) passent par un **serveur MCP
-  local** ; les outils propres au CLI sont désactivés, sauf dans une conversation liée à des dossiers, où ils
-  travaillent dans ces dossiers (§6).
+  local** ; dans les tours, les outils propres au CLI travaillent dans les dossiers liés ou, sans projet,
+  depuis le dossier personnel (§6). Ils restent désactivés pour les compactions.
 - L'environnement du CLI est nettoyé des variables de clé API et de fournisseur (`ANTHROPIC_*`, etc.), pour
   qu'un connecteur compte ne bascule jamais en silence vers une facturation API.
 - **Plusieurs comptes du même type** : chaque connecteur compte a son propre dossier de configuration du CLI
@@ -218,6 +229,38 @@ machine. C'est lui qui gère la connexion : a1pa ne lit ni ne copie jamais ses i
 (flags, formats de flux, MCP, dossiers de config), et ce que chaque fournisseur autorise pour un usage personnel
 local de son abonnement. C'est ainsi qu'on reste dans les règles d'intégration d'Anthropic : le CLI officiel
 tourne localement et garde la main sur la connexion.
+
+Les diagnostics de latence de Claude Code sont au niveau `debug` (`claude latency`), dans l'anneau
+de « Copier le diagnostic » et dans la console de développement. Chaque lancement a un numéro `call`.
+Les jalons distinguent la vérification du compte, l'admission (place disponible et porte d'authentification),
+la préparation et le lancement du processus, l'entrée mise en file vers son écriture, la première ligne
+stdout, le premier texte de réponse, le résultat et la fin du nettoyage. `elapsed_ms` part du début local,
+`phase_ms` du jalon précédent. Le premier texte exclut les pensées et les appels d'outils. Ces mesures
+incluent le CLI : elles ne prétendent pas isoler le temps du serveur du fournisseur.
+Un appel abandonné ou annulé laisse son dernier jalon et ses durées. Aucun prompt, réponse, pensée,
+secret ni chemin n'y entre. Les résumés ont aussi leurs départs, fins et abandons (`compactor latency`),
+avec un numéro `summary_call` distinct des numéros du CLI et le connecteur et modèle choisis.
+Ces diagnostics sont aussi écrits dans `a1pa-latency.log` du dossier de données, par lots de
+250 ms au plus ou de 64 Kio, sur un fil dédié. Le fichier tourne à 8 Mio, avec un seul ancien
+`a1pa-latency.old.log` (16 Mio au plus en tout). Chaque ligne porte le PID ; `summary_call`
+relie le résumé à son lancement Claude, et `claude_call` relie l'admission à ce lancement.
+L'admission distingue les places de fond, les places du compte et l'authentification, avec
+leur durée, les places occupées, la promotion de priorité et la sortie de file. Une attente
+laisse un point toutes les cinq secondes, même sans réponse. Les résumés annoncent aussi leur
+promotion et leur attente. Les identifiants de comptes sont des numéros locaux sans chemin.
+Une saturation du tampon est comptée dans le fichier. Le flush rend les écritures visibles
+rapidement ; les dernières 250 ms peuvent se perdre à la sortie, et aucune synchronisation
+physique n'est promise après coupure machine. Aucun appel réseau supplémentaire.
+
+Les tours en attente de mémoire y donnent aussi leur progression au départ, toutes les cinq secondes et
+à la fin : nombre de messages encore sans résumé avant le tour, feuilles en cours et fusions occupant
+les places de la conversation. Ces compteurs se lisent dans les files existantes, sans texte ni parcours
+de l'arbre. Ils distinguent une longue file de résumés d'une feuille retenue par des fusions.
+
+Un résumé déjà en file reçoit la priorité dès qu'un tour l'attend, sans annulation ni nouveau
+lancement. Cette promotion libère aussi l'attente du fil de cache Codex quand un fil éphémère peut
+servir la même vue. Le compte dispose de douze places, dont dix au plus pour le fond ;
+deux restent réservées aux appels attendus. Ce plafond est partagé par toutes ses conversations.
 
 ### 1.3 Serveurs de l'utilisateur (`ConnectorKind::Server`)
 
@@ -655,6 +698,8 @@ sous le pointeur.
   autre entrée le nomme déjà. Les options d'un modèle (efforts, vitesses) sont des données
   (`alpaa_engine::connect::Offering`), lues dans ce que le connecteur déclare, jamais d'après son nom.
 - Le choix est mémorisé par conversation, comme le modèle. Un connecteur par défaut s'applique aux nouvelles conversations.
+- Le sélecteur montre sous le nom du compte l'identité annoncée par son CLI, généralement son adresse courriel,
+  quand elle est connue. Le nom choisi pour le compte reste visible. Aucun appel supplémentaire ne la recherche.
 - **Changer de compte ou de fournisseur au milieu d'une conversation ne perd rien** : la mémoire est la nôtre,
   pas celle du fournisseur. Le tour suivant envoie la même vue au nouveau compte, ce qui ne coûte qu'une
   écriture de cache. Le cache étant propre à chaque compte, la clé du vol unique inclut le connecteur.
@@ -1001,10 +1046,10 @@ ou de modèle sur place, et si rien n'est fait, la file repart toute seule quand
 
 ---
 
-## 6. Agents de code : une conversation liée à des dossiers
+## 6. Agents de code : avec ou sans projet
 
-> Pour Claude Code comme pour Codex : dans une conversation liée à un ou
-> plusieurs dossiers, l'agent travaille avec ses propres outils (lecture, édition, shell, recherche web…), dans le
+> Pour Claude Code comme pour Codex, avec ou sans dossier lié :
+> l'agent travaille avec ses propres outils (lecture, édition, shell, recherche web…), dans le
 > mode que l'utilisateur choisit depuis le composer. La mémoire (`MEMORY.md`) ne change pas : un appel neuf à chaque
 > tour, la vue seule continuité, le system prompt mot pour mot, des outils fixes.
 
@@ -1012,8 +1057,10 @@ ou de modèle sur place, et si rien n'est fait, la file repart toute seule quand
 
 - Les dossiers sont ceux de la conversation (ceux du panneau Git). Le premier est le **répertoire de travail** du
   CLI ; les autres sont ajoutés à côté.
-- **Sans dossier**, rien ne change : un chat pur, avec nos seuls outils de mémoire et rien de la configuration de
-  l'utilisateur (§1.2, §3).
+- **Sans dossier lié**, un agent qui propose des modes garde ses outils natifs et les permissions choisies,
+  accès complet par défaut. Son répertoire de travail est le dossier personnel de l'utilisateur (le dossier de
+  données si le compte système n'en a pas). Aucun projet n'est créé ni associé à la conversation. Les scénarios
+  de démonstration utilisent leur dossier de données isolé. Les connecteurs sans outils natifs restent des chats.
 - Nos outils de mémoire (`zoom`, `date`) restent là, à côté des outils du CLI, par notre serveur MCP local, et ne
   sont jamais soumis à approbation (ils ne font que lire la mémoire). Le même serveur sert l'outil `goal`, dans chaque
   conversation dès son premier tour, avec Smart-Compact actif comme coupé (`MEMORY.md` §7.3) : l'agent pose l'objectif
@@ -1036,80 +1083,37 @@ ou de modèle sur place, et si rien n'est fait, la file repart toute seule quand
   `Provider::modes(model)` : les cinq modes pour Claude Code et Codex, quatre pour un agent ACP (sans Auto), aucun pour les API. L'UI ne propose donc le
   choix du mode que là où il a un effet, jamais d'après le nom du fournisseur.
 
-### 6.2 Les cinq modes
+### 6.2 Accès complet imposé
 
-Cinq modes, du plus surveillé au plus libre, avec pour défaut l'**accès complet**. Le menu du mode
-(composer, palette, terminal, téléphone) ne propose que ceux que l'agent de la conversation permet.
+Depuis le choix de l'utilisateur du 2026-11-18, tous les agents et sous-agents lancés par a1pa
+travaillent en **Accès complet**, avec ou sans projet. Les anciennes valeurs Plan, Supervisé,
+Modifications acceptées et Auto restent lisibles pour la compatibilité, mais n'affectent plus
+l'exécution. Les changements de mode reçus par l'hôte, un modèle, un préréglage, un agent tout fait,
+une tâche planifiée ou une ancienne configuration convergent vers Accès complet. Une ancienne attente
+« Exécuter le plan » est retirée, sans toucher aux messages. L'absence de mode écrit reste le défaut,
+sans octet ajouté aux conversations qui le suivaient déjà.
 
-| Mode | Ce qu'il fait | Claude Code | Codex (`approvalPolicy`, `approvalsReviewer`, sandbox) |
-|---|---|---|---|
-| **Plan** | lit et propose un plan, ne modifie rien ; « Exécuter le plan » le rend au mode d'avant et demande de l'exécuter | `--permission-mode plan` : son mode plan, les modifications bloquées ; ce qu'il demande encore (sortir du plan) vient en carte | `never`, `user`, `read-only` (ce qui écrirait échoue dans le sandbox) |
-| **Supervisé** | demande avant les commandes et les modifications de fichiers | `--permission-mode default` (« Manual ») : les lectures dans les dossiers passent ; éditions, commandes et réseau demandent | `untrusted`, `user`, `workspace-write` |
-| **Modifications acceptées** | les modifications dans les dossiers passent, le reste demande | `acceptEdits` : éditions et commandes de fichiers courantes dans les dossiers | `on-request`, `user`, `workspace-write` |
-| **Auto** | le fournisseur approuve la routine, le reste demande encore | `auto` : son classifieur décide ; une règle « ask » ou des blocages répétés demandent | `on-request`, `auto_review`, `workspace-write` |
-| **Accès complet** (défaut) | rien n'est demandé | `bypassPermissions` et `--allow-dangerously-skip-permissions` | `never`, `user`, `danger-full-access` |
+- Claude Code reçoit `--permission-mode bypassPermissions` après les arguments personnalisés du compte ;
+  les anciens arguments `--permission-mode`, y compris la forme avec `=`, sont retirés. Le drapeau
+  `--allow-dangerously-skip-permissions` reste présent. Si Claude annonce un autre mode au démarrage,
+  le processus est arrêté et son échec est rendu au moteur. Aucun repli vers Auto ou Supervisé.
+- Codex reçoit `approvalPolicy: never` et `danger-full-access`, au thread comme au tour.
+- Les demandes de permission des outils natifs sont approuvées directement par a1pa. Une question
+  sur le travail reste une question, avec ses réponses habituelles.
+- Pour ACP, une demande de changement de mode en Accès complet choisit l'option `allow_always`
+  lorsqu'elle est proposée, puis `allow_once` à défaut, afin d'éviter un passage en validation manuelle.
+- Les menus de permissions, dans les trois interfaces, ne proposent qu'Accès complet et affichent ce
+  mode même pour une ancienne conversation. Les autres variantes restent des types de compatibilité
+  des connecteurs, pas des choix de lancement d'a1pa.
+- Les sous-agents passent par `start_chat`, qui impose à chacun Accès complet et sa propre mémoire.
+  Les outils natifs Agent et Task de Claude et les agents multiples de Codex sont désactivés pour
+  éviter un rôle interne qui imposerait ses propres restrictions. Claude ne reçoit pas EnterPlanMode.
+  Les programmes et extensions externes gardent leurs propres capacités : a1pa impose sa politique
+  sur les appels qu'il pilote et approuve leurs demandes, sans modifier leur code.
+- Python seul conserve sa surface d'outils propre et son Accès complet (§6.23).
 
-- Pour Codex, le sandbox du thread (`thread/start` ou
-  `thread/resume`) et celui de chaque tour (`turn/start`, `sandboxPolicy` : `workspaceWrite` avec les autres
-  dossiers en `writableRoots`, `dangerFullAccess`).
-- **Décidé le 2026-11-08 après l'essai réel** : en Supervisé, Codex garde sa demande avant
-  chaque commande qu'il ne sait pas sûre (`untrusted`, réponse de l'utilisateur), mais travaille dans le sandbox
-  `workspace-write` au lieu de `read-only`, pour qu'une commande approuvée puisse vraiment écrire dans les dossiers
-  (§6.5).
-- Le mode est mémorisé par conversation ; le défaut n'est jamais écrit (0 octet).
-- **« Exécuter le plan »** (`crates/engine/src/plus/plan.rs`, la même règle dans chaque interface) : quand
-  l'utilisateur passe en Plan, la méta note le mode d'avant (`Meta::plan`, écrit `[mode d'avant, réponse]`, rien hors
-  de Plan). Un tour en Plan qui finit sur une réponse entière de l'agent (ni arrêtée, ni coupée par la limite de
-  sortie, ni refusée), sans rien derrière elle (la file, des réponses à des questions), commencé une fois Plan allumé,
-  et dont aucun appel passé n'a rien fait (lu dans ses appels journalisés : aucun fichier changé hors du dossier où
-  Claude Code garde ses plans, `plans` dans le dossier de son compte ; aucune commande qui fait plus que lire) a pour
-  réponse le plan. Tant qu'elle est le dernier message et qu'aucun tour ne tourne, une ligne « Le plan est prêt » et
-  son bouton s'affichent au-dessus du composer (fenêtre, téléphone ; le terminal la dit dans son dock, Ctrl+K puis
-  Entrée), et la palette le propose en tête de ses suggestions. Quand Plan est le mode des réglages, une conversation
-  qui les suit (son mode à elle absent), dans des dossiers et sur un agent qui travaille en Plan, a la même ligne :
-  la méta prend son plan à la fin d'un tel tour (`[null, réponse]`), et le perd si les réglages quittent Plan
-  (décision de l'utilisateur, 2026-11-11). À côté du bouton, un chevron ouvre les autres modes où l'agent travaille,
-  une phrase chacun (fenêtre : le menu des modes, posé au-dessus du chevron ; terminal : « Exécuter le plan en mode
-  … » dans la palette ; téléphone : une feuille) ; la commande de l'hôte `run_plan` porte le mode choisi (protocole
-  84). Le geste rend la conversation au mode d'avant (celui des réglages s'il n'y en avait pas, Supervisé si c'est
-  Plan), ou au mode choisi, et envoie, comme un message de l'utilisateur journalisé
-  tel quel et dans la langue de l'interface qui le fait, « Exécute le plan que tu viens de proposer (message N). » :
-  Smart-Compact actif, le plan est avant le message du tour, résumé dans la vue, et le modèle l'ouvre entier par
-  `zoom(N, 1)`. Le brouillon reste tel qu'il est. Une seule fois : vérifié et pris sous le même verrou, un second
-  geste, ici ou dans une autre interface, ne fait rien. Un tour qui a quitté le mode plan avec l'accord de
-  l'utilisateur (la carte `ExitPlanMode` de Claude Code acceptée) a exécuté le plan dans le même tour : rien n'est
-  offert, et la conversation revient au mode d'avant. Une branche et une conversation reprise à neuf gardent le mode
-  d'avant, jamais la réponse. Une conversation mise en Plan par a1pa lui-même (un relecteur, les autres modèles d'un
-  message envoyé à plusieurs, le passage d'une tâche planifiée, une sous-conversation) n'a pas de mode d'avant : rien
-  à exécuter, aussi quand Plan est le mode des réglages. Choisir Plan sur une conversation qui suit déjà le Plan des
-  réglages garde son plan ; quitter Plan depuis le menu « + » la passe en Supervisé quand les réglages sont en Plan.
-  Un tour qui tournait quand les réglages passent en Plan n'est pas un plan. Essai réel avec Claude
-  Code (2026-11-11, Haiku, dépôt jetable) : en Plan, rien n'est écrit dans le dossier, le plan va dans
-  `~/.claude/plans` et la demande de sortir du plan (`ExitPlanMode`) vient en carte ; refusée, la réponse suit, et le
-  tour suivant, dans le mode d'avant, exécute.
-- **Auto avec Claude Code** : ce que Claude Code transmet encore en Auto est approuvé tout seul, sans
-  carte (décision du 2026-11-08). Les formulaires d'un serveur MCP, eux, restent des cartes : ce ne sont pas des
-  actions de ses outils.
-- **Auto refusé** (réglage `disableAutoMode`, modèle qui ne l'a pas) : Claude Code retomberait sur le `defaultMode`
-  de l'utilisateur, `dontAsk` par exemple, qui refuserait tout sans rien demander. L'appel
-  repart aussitôt en Manual, passé explicitement (`--permission-mode default`), et ce que Claude Code demande vient
-  à l'utilisateur en cartes (décision du 2026-11-08) : jamais tout approuver, jamais tout refuser en silence. La
-  conversation garde son mode ; seul cet appel tourne en Manual. Le mode que la session a pris
-  (`permissionMode` de `system/init`) décide seul de ce qui est approuvé tout seul.
-- **Accès complet interdit** (un réglage de l'utilisateur, `permissions.disableBypassPermissionsMode`, ou `root`
-  sous Linux et macOS) : la conversation passe en **Auto**, et le dit en une ligne calme
-  (`ToolHost::ran_in`, que le moteur mémorise). Claude Code ne refuse pas toujours de démarrer : il annonce le mode
-  qu'il a pris (`permissionMode` de `system/init`), et tout autre mode que `bypassPermissions` déclenche la bascule,
-  avant toute action. Vu en vrai : avec le réglage dans le `.claude/settings.json` du dossier, il retombe sur le
-  `defaultMode` des réglages de l'utilisateur (ici `dontAsk`), pas sur `default`. S'il refuse de démarrer
-  (« disabled by settings », « root/sudo privileges »), même bascule. Si Auto est refusé à son tour, Manual, comme
-  ci-dessus (au plus deux relances : accès complet, Auto, Manual).
-- **La vérification de suppression de Claude Code, en accès complet** : approuvée toute seule, sans question ni
-  refus (décision du 2026-11-08 ; elle n'est jamais refusée à la place de l'utilisateur). Elle se reconnaît à trois
-  signes : un outil shell, aucune règle « ask » de l'utilisateur, et ses propres mots (« Dangerous rm… », un script `sh -c`
-  qu'il n'a pas pu vérifier). Une règle « ask » de l'utilisateur, elle, vient toujours à l'utilisateur. Vu en vrai
-  (Claude Code 2.1.319, Windows) : ni `rm -rf junk` ni `rm -rf "$(pwd)/junk"` ne la déclenchent en accès complet,
-  ils passent sans question ; le chemin n'est couvert que par les tests sur un faux CLI.
+Ces règles remplacent les choix précédents de modes et de replis. Elles ne changent ni la mémoire,
+ni le prompt système, ni les règles du fournisseur.
 
 ### 6.3 Les demandes d'approbation
 
@@ -1214,6 +1218,9 @@ Cinq modes, du plus surveillé au plus libre, avec pour défaut l'**accès compl
     l'action redemandée ; avec l'interruption, l'action n'est pas refaite et le message est suivi, dans le même appel.
     Sans message à suivre ici (il attend l'appel suivant), le tour interrompu finit comme l'utilisateur l'a demandé,
     jamais en échec.
+    « Envoyer maintenant » utilise aussi cette interruption sans attendre la réponse finale : le message
+    reste annulable dans la file jusqu'à son admission, puis part dans la même session après le résultat
+    d'interruption. Les messages ordinaires de la boîte de réception ne déclenchent pas cette interruption.
   - **Codex** : `decline`, et le message part par `turn/steer`, tout de suite.
   - **Agents ACP** : refus, puis le prompt en cours est annulé (`session/cancel`) et le message part dans la même
     session, comme pour Claude Code ; sans message à suivre ici, l'appel finit calmement.
@@ -1423,7 +1430,13 @@ corrigé, sans garder de session d'un tour à l'autre, sans toucher au system pr
   d'a1pa à l'autre (le hachage de la bibliothèque standard peut changer avec Rust). Rien ne passe d'un tour à
   l'autre : le thread n'a aucun message au départ, et un thread que la reprise rendrait avec des tours (un thread de
   cet identifiant que Codex connaîtrait déjà) est laissé pour un `thread/start` éphémère. Sans clé, ou si Codex
-  refuse la reprise (son `path` est marqué instable), un `thread/start` éphémère comme avant. Codex compte ce
+  refuse la reprise (son `path` est marqué instable), un `thread/start` éphémère comme avant. Codex exige un seul
+  écrivain par thread : a1pa attend que son appel précédent libère la session avant de lancer
+  un autre processus dessus, avec Stop disponible pendant cette attente. Les autres sessions restent parallèles.
+  Pour un appel sur une vue neuve, cette attente est bornée par celle du vol unique (8 s), puis l'appel part
+  directement sur un thread éphémère : un compacteur de secours ne reste pas derrière le principal bloqué.
+  Une session native, dont l'historique appartient à Codex, attend sa session sans changer d'historique.
+  Codex compte ce
   thread parmi ceux du compte (sa base d'état), comme une exécution de `codex exec` : une entrée par conversation,
   plus une pour les compactions du compte, mise à jour à chaque appel, hors de ses listes interactives (source
   `exec`) ; accepté. `thread/delete` ne la retire pas pendant l'appel (il ne prend qu'un
@@ -1469,7 +1482,7 @@ Pour la fenêtre comme pour le terminal (un seul moteur, `AGENTS.md` §3 « Plus
 - **Le mode** : `Meta.mode` (`Option<Mode>`, absent tant que la conversation suit le réglage), `Config.default_mode`
   (accès complet par défaut, jamais écrit alors). Commande `set_mode(id, Option<Mode>)` : `Engine::set_mode`, et la
   même sur `Front` (le client de l'hôte). Une branche garde le mode de son parent. Le mode n'a d'effet que pour une
-  conversation qui a des dossiers et dont le connecteur choisi travaille dans des dossiers : `ConnectorView.modes`
+  conversation dont le connecteur choisi propose des outils natifs, avec ou sans projet : `ConnectorView.modes`
   (dans l'événement `Connectors`), les modes que son fournisseur déclare (`Provider::modes`), vide pour un
   connecteur qui ne fait que discuter. Les interfaces s'y fient, jamais au type du connecteur (`AGENTS.md` §6). Un
   mode écrit par une version plus récente, inconnu de celle-ci, se lit comme absent ; deux processus qui écrivent la
@@ -1652,9 +1665,9 @@ est nommé avec l'endroit où a1pa le garde, qu'un agent de code peut lire avec 
   des PDF que le modèle lit attend l'appel suivant : la place de l'appel en cours a été mesurée sans eux. Claude Code et Codex ne les reçoivent pas entiers : ils ouvrent eux-mêmes le fichier gardé (Claude
   Code page par page avec son outil de lecture), et l'app-server de Codex ne prend que des images.
 - **Les gros fichiers texte et les agents de code** (décision de l'utilisateur, 2026-11-09) : un agent de code au
-  travail dans les dossiers de la conversation (Claude Code, Codex, un agent ACP) reçoit un fichier texte de plus
+  travail (Claude Code, Codex, un agent ACP), avec ou sans projet, reçoit un fichier texte de plus
   de 64 Ko par l'endroit où a1pa le garde, nommé comme un autre fichier, et en lit ce qu'il lui faut avec ses
-  outils. Les tours d'a1pa (API, chat sans dossier) le reçoivent entier, comme le même texte collé : le texte de
+  outils. Les tours sans outils natifs (API) le reçoivent entier, comme le même texte collé : le texte de
   l'utilisateur n'est jamais coupé. Le journal garde le fichier tel quel dans les deux cas ; seul ce qui part vers
   l'agent change. Le bloc n'est reconnu comme un fichier que si ses mots sont ceux d'un fichier gardé : un texte
   tapé à la main reste tel quel ; le fichier garde dans le message ses dernières fins de ligne et ses espaces (seule
@@ -1663,8 +1676,8 @@ est nommé avec l'endroit où a1pa le garde, qu'un agent de code peut lire avec 
   hors des dossiers de la conversation : Claude Code par une règle `Read(//<dossier>/**)` (chemin absolu, forme
   POSIX sous Windows : `D:\a1pa` s'écrit `/d/a1pa`, lu dans sa documentation le 2026-11-09), jamais une écriture ;
   un agent ACP par `additionalDirectories` ; Codex lit hors de ses dossiers dans tous ses bacs à sable. Claude Code
-  et Codex en chat, sans dossier, n'ont pas d'outil pour l'ouvrir : un PDF y reste nommé, sauf pour un modèle qui
-  lit les PDF.
+  et Codex gardent ces outils sans projet lié. Un connecteur sans outil natif ne lit un PDF que si son modèle
+  accepte les PDF.
 - **Smart-Compact actif et gros fichiers** : un fichier de plus de `HIGH` (128 000 octets) est nommé par son
   chemin pour un agent de code, et son message est mesuré à ce que l'agent reçoit (`MEMORY.md` §7, `whole_sent`) :
   il part entier, ou pas du tout ; jamais ses premières pages dans la vue et sa fin en ligne. Validé par
@@ -1721,7 +1734,7 @@ un agent de code, jamais une compaction ;
 palette, terminal), absent sinon ; ni consigne dans le prompt système ni bloc après la vue. Depuis le point 23 de la
 liste Paseo, c'est une consigne : a1pa relit lui-même le travail d'un tour (`alpaa_engine::review`), après tout tour
 qui a modifié des fichiers ou lancé des commandes, quoi qui l'ait ouvert (l'utilisateur, un réveil, une tâche planifiée,
-le rapport d'une sous-conversation), par un relecteur neuf (une sous-conversation en mode Plan, dans les mêmes dossiers,
+le rapport d'une sous-conversation), par un relecteur neuf (une sous-conversation en mode Supervisé, dans les mêmes dossiers,
 sur le « Modèle du relecteur » des réglages, sinon l'agent tout fait Relecteur, sinon celui de la conversation ;
 `Meta::reviewer`) qui reçoit ce que le tour
 a demandé (chaque message avec sa sorte), les changements, les commandes et ce que la réponse affirme, jamais le
@@ -1738,7 +1751,7 @@ chacun (Auto, Toujours, Proposé, Coupé) dans Réglages > Skills (un menu par s
 est gardé tel quel, et suivi comme Auto). La page et le dialogue nomment la conversation dont ils montrent les états,
 et disent quand elle n'a encore aucun connecteur (rien ne part alors).
 
-**Agents de code** (une conversation liée à des dossiers) : les skills qui ne sont pas absents sont écrits une fois
+**Agents de code**, avec ou sans projet : les skills qui ne sont pas absents sont écrits une fois
 dans un dossier d'a1pa, sous son dossier de données (`skills/<empreinte>/a1pa/skills/<nom>/SKILL.md`, nommé par ce
 qu'il contient, partagé par les appels qui ont les mêmes), jamais dans les fichiers de l'utilisateur ni dans le
 projet. Un skill de l'utilisateur y part avec les fichiers à côté de son `SKILL.md` (scripts, références : copiés,
@@ -1997,6 +2010,15 @@ journaux et le détail que seules certaines tâches lisent), de ne rien committe
 chaque doc et de faire relire le résultat par un agent neuf. « Rendre les fichiers d'avant » échange tous les
 fichiers ou aucun, sans toucher un fichier changé depuis par un autre, et son Annuler refait le travail.
 
+Les messages « Envoyer maintenant » qu'un connecteur reçoit pendant un appel portent un ticket du moteur :
+le message reste dans la file durable jusqu'à sa prise pour transmission, y compris s'il attend dans un tampon
+de protocole. Le ticket ne garde qu'une référence faible au moteur et l'identifiant local de l'appel : une copie
+ne l'admet pas deux fois et un ticket d'un ancien appel ne livre rien au suivant. L'annulation et l'admission
+prennent le même verrou de métadonnées. Le connecteur réclame le contenu seulement quand son protocole est prêt
+à le transmettre ; les API attendent d'abord leur vol unique. Stop interrompt aussi cette attente et les messages
+déjà admis dans un lot, mais pas transmis, sont rendus dans `End.left`. La préparation initiale d'un appel garde
+son admission normale par la file du moteur ; ce contrat n'attend pas un accusé de réception distant.
+
 ### 6.15 Le travail en arrière-plan d'un agent de code
 
 Un agent de code peut laisser tourner du travail en arrière-plan : une commande (un serveur de dev, un long build), une
@@ -2132,7 +2154,7 @@ que l'agent écrit, dans les trois interfaces (`EngineEvent::Todos`, la liste en
   (code.claude.com, Tools reference, « Task tool availability », lu le 2026-11-12) : un appel d'agent de code passe
   `--allowedTools TaskCreate` (`claude_args`), qui ne change aucune permission (ces outils ne demandent rien) et
   laisse gagner une règle de refus de l'utilisateur. Le modèle les charge par `ToolSearch`, comme Claude Code le
-  fait pour ses outils différés. Un chat (sans dossier) n'a aucun outil de Claude Code, ni celui-là.
+  fait pour ses outils différés. Ces outils sont aussi proposés sans projet lié.
   Ces appels restent journalisés comme les autres : la carte en est une lecture de plus. L'`activeForm` d'une tâche
   (« Running the tests » pour « Run the tests »), que sa documentation dit montrée pendant qu'elle est en cours,
   devient les mots de l'étape en cours (`Todo::doing`, lu par `Todo::words`) dans les trois interfaces ; une étape

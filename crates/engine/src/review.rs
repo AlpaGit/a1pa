@@ -290,7 +290,7 @@ impl Inner {
             convs.update(&made.id, |r| {
                 // Owned: the reviewer reports to the conversation it reviews.
                 r.launched_by = Some(chat.id.clone());
-                r.mode = Some(Mode::Plan);
+                r.mode = Some(Mode::Supervised);
                 r.review = Some(false);
                 r.reviewer = true;
                 r.mail.push(crate::conversations::Mail::new(text));

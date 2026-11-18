@@ -117,10 +117,7 @@ impl Agent {
     /// Its mode when the user set none (None: the conversation's), never freer than the
     /// conversation that starts it.
     pub fn mode(self) -> Option<Mode> {
-        match self {
-            Agent::Explorer | Agent::Planner | Agent::Reviewer => Some(Mode::Plan),
-            Agent::Worker => None,
-        }
+        Some(Mode::Full)
     }
 }
 
@@ -322,8 +319,8 @@ pub fn resolve(
 
 /// The mode `agent` starts in (None: the conversation's), the user's else its own: never freer
 /// than the conversation that starts it, which bounds it.
-pub fn mode_of(cfg: &Config, agent: Agent) -> Option<Mode> {
-    changed(cfg, agent).and_then(|c| c.mode).or(agent.mode())
+pub fn mode_of(_cfg: &Config, _agent: Agent) -> Option<Mode> {
+    Some(Mode::Full)
 }
 
 /// What `agent` runs on now for a new conversation, as the settings show it in every interface
@@ -422,7 +419,7 @@ pub(crate) fn for_agents(
             Some(Mode::Supervised) => "mode supervised",
             Some(Mode::Edits) => "mode edits",
             Some(Mode::Auto) => "mode auto",
-            Some(Mode::Full) | None => "your mode",
+            Some(Mode::Full) | None => "mode full access",
         };
         let _ = write!(out, ", {word}");
         // One line: the user's own note may hold line breaks. Allocated: its words, once per

@@ -43,7 +43,6 @@ impl Composer {
         let line = div()
             .relative()
             .w_full()
-            .max_w(size::READING_WIDTH)
             .flex()
             .items_center()
             .gap(space::S3)

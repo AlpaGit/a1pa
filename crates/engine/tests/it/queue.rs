@@ -12,6 +12,88 @@ use alpaa_engine::{EngineEvent, FailureKind, TurnState};
 use common::*;
 use futures::FutureExt;
 
+/// Inbox receipt is not submission: a promoted message can still be withdrawn, including its
+/// files, without logging it or confusing another message with exactly the same text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_now_stays_retractable_until_the_connector_claims_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let ready = Arc::clone(&gate);
+    let a = Fake::new(move |mut c: Call| {
+        let gate = Arc::clone(&ready);
+        async move {
+            let _permit = gate.acquire().await.unwrap();
+            let say = tokio::time::timeout(Duration::from_secs(20), c.inbox.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(say.text, "same words");
+            reply(&c.events, "received once")
+        }
+        .boxed()
+    });
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("a", ConnectorKind::AnthropicAccount, a.clone())],
+    );
+    let meta = engine.create();
+    engine.send(&meta.id, "begin".into());
+    until(&mut rx, Duration::from_secs(20), running).await;
+    let file = engine
+        .put_file("cancelled.txt".into(), b"must never reach the journal")
+        .unwrap();
+    engine.send_now_out(
+        &meta.id,
+        alpaa_engine::conversations::Out {
+            text: "same words".into(),
+            files: vec![file.clone()],
+        },
+    );
+    engine.send_now(&meta.id, "same words".into());
+    let queued = engine
+        .conversations()
+        .into_iter()
+        .find(|m| m.id == meta.id)
+        .unwrap()
+        .queue;
+    assert_eq!(queued.len(), 2);
+    assert_ne!(queued[0].id, queued[1].id);
+    // A second promotion neither logs nor submits the same ticket twice.
+    engine.send_queued(&meta.id, queued[0].id);
+    let cancelled = engine.unqueue(&meta.id, queued[0].id).unwrap();
+    assert_eq!(cancelled.text, "same words");
+    assert_eq!(cancelled.files, vec![file]);
+    assert!(engine.unqueue(&meta.id, queued[0].id).is_none());
+    gate.add_permits(1);
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
+    let users: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::Logged { roots, .. } => Some(roots),
+            _ => None,
+        })
+        .flatten()
+        .filter(|r| r.kind == Kind::User)
+        .collect();
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0].text, "same words");
+    assert_eq!(a.calls.load(Ordering::SeqCst), 1);
+    assert!(
+        engine
+            .conversations()
+            .into_iter()
+            .find(|m| m.id == meta.id)
+            .unwrap()
+            .queue
+            .is_empty()
+    );
+    assert!(
+        engine.unqueue(&meta.id, queued[1].id).is_none(),
+        "already handed on"
+    );
+    shut_down(engine).await;
+}
+
 // On the paused clock, which the limits' wall clock follows in a test: the reset a second away
 // comes, and goes by, as the test's time does.
 #[tokio::test(start_paused = true)]
@@ -222,10 +304,13 @@ async fn a_message_queued_behind_messages_that_start_no_turn_is_not_left_queued(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn messages_sent_in_a_burst_are_logged_in_order_and_all_answered() {
     let dir = tempfile::tempdir().unwrap();
-    let a = Fake::new(|c: Call| {
+    let n = 40;
+    let last = format!("message {}", n - 1);
+    let a = Fake::new(move |c: Call| {
+        let answered_last = turn_text(&c.ask).ends_with(&last);
         async move {
             tokio::time::sleep(Duration::from_millis(3)).await;
-            reply(&c.events, "ok")
+            reply(&c.events, if answered_last { "last reply" } else { "ok" })
         }
         .boxed()
     });
@@ -234,19 +319,25 @@ async fn messages_sent_in_a_burst_are_logged_in_order_and_all_answered() {
         vec![("a", ConnectorKind::AnthropicApi, a.clone())],
     );
     let meta = engine.create();
-    let n = 40;
     for k in 0..n {
         engine.send(&meta.id, format!("message {k}"));
     }
     let mut logged = Vec::new();
+    let mut last_answered = false;
     let start = Instant::now();
     loop {
         assert!(start.elapsed() < Duration::from_secs(20), "{logged:?}");
-        let ev = tokio::time::timeout(Duration::from_secs(20), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        let ev = tokio::time::timeout(
+            Duration::from_secs(20).saturating_sub(start.elapsed()),
+            rx.recv(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         if let EngineEvent::Logged { roots, .. } = &ev {
+            last_answered |= roots
+                .iter()
+                .any(|r| r.kind == Kind::Agent && r.text == "last reply");
             logged.extend(
                 roots
                     .iter()
@@ -254,8 +345,9 @@ async fn messages_sent_in_a_burst_are_logged_in_order_and_all_answered() {
                     .map(|r| r.text.clone()),
             );
         }
-        // Every message logged, then the queue empty again.
-        if logged.len() == n && idle(&ev) {
+        // An earlier turn's Idle may follow the last user's Logged. Only the unique reply
+        // proves that the call containing the final message has actually answered.
+        if logged.len() == n && last_answered && idle(&ev) {
             break;
         }
     }
@@ -556,15 +648,16 @@ async fn a_queued_message_can_be_taken_back_or_sent_now() {
     assert_eq!(engine.unqueue(&meta.id, ids[0]), None);
     assert_eq!(engine.unqueue(&meta.id, u64::MAX), None);
     // The head left: the other row still names its own message. Sent now, twice (a double
-    // click): logged once, at once, and handed to the running call.
+    // click): retained once until the connector is ready to take it.
     engine.send_queued(&meta.id, ids[1]);
     engine.send_queued(&meta.id, ids[1]);
+    assert_eq!(engine.conversations()[0].queue.len(), 1);
+    gate.notify_one();
     until(&mut rx, Duration::from_secs(20), |e| {
         matches!(e, EngineEvent::Logged { roots, .. } if roots.iter().any(|r| r.kind == Kind::User && r.i > 0))
     })
     .await;
     assert!(engine.conversations()[0].queue.is_empty());
-    gate.notify_one();
     until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(
         handed.load(Ordering::SeqCst),

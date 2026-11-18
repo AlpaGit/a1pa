@@ -371,7 +371,7 @@ async fn a_stop_ends_the_call_at_once_and_keeps_what_streamed() {
     let server = Server::start(vec![full.hang_after(cut)]).await;
     let (tx, mut rx) = unbounded_channel();
     let (in_tx, in_rx) = unbounded_channel();
-    in_tx.send(alpaa_core::Say::text("queued")).unwrap();
+    in_tx.send(alpaa_core::Say::text("queued").into()).unwrap();
     let stop = CancellationToken::new();
     let p = connector(&server);
     let call = tokio::spawn(p.call(ask("claude-opus-5-5", None), tx, in_rx, stop.clone()));

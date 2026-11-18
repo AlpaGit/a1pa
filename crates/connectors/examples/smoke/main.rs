@@ -269,7 +269,7 @@ async fn turn(p: &dyn Provider, name: &str, a: Ask, mut moves: Moves, usage: &mu
                         println!("    {} {}", kind.tag(), clip(text, 200));
                         if !steered && kind.tag() == "tool" && let Some(say) = moves.steer.take() {
                             println!("    STEER {say}");
-                            let _ = in_tx.send(Say::text(say));
+                            let _ = in_tx.send(Say::text(say).into());
                             steered = true;
                         }
                     }

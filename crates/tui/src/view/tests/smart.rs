@@ -75,8 +75,8 @@ fn the_palette_turns_it_off_here_and_in_the_settings() {
 }
 
 /// The adversarial review, for a conversation whose coding agent takes a1pa's skills (an
-/// account's, in a folder): turned off here (its own choice), offered back to the settings once
-/// it chose; the setting has its own entry. A chat with no folder has none of its own.
+/// account's, with or without a project): turned off here (its own choice), offered back to the
+/// settings once it chose; the setting has its own entry.
 #[test]
 fn the_palette_turns_the_review_off_here_and_in_the_settings() {
     in_lang(Lang::En, || {
@@ -84,12 +84,12 @@ fn the_palette_turns_the_review_off_here_and_in_the_settings() {
         a.input(ctrl('k'));
         type_text(&mut a, "adversarial");
         let (lines, _) = draw(&mut a, 120, 40);
-        assert!(!has(&lines, "in this conversation"), "no folder: a chat");
+        assert!(
+            has(&lines, "in this conversation"),
+            "available without a project"
+        );
         assert!(has(&lines, "Adversarial review: turn off in settings"));
         a.input(key(KeyCode::Esc));
-        if let Some(m) = a.list.iter_mut().find(|m| m.id == "a") {
-            m.folders = vec!["/work/app".into()];
-        }
         a.input(ctrl('k'));
         type_text(&mut a, "adversarial");
         let (lines, _) = draw(&mut a, 120, 40);

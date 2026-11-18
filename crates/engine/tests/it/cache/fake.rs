@@ -9,9 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use alpaa_connectors::{FLIGHT_WAIT, Flights, Prefix};
-use alpaa_core::{
-    Ask, Block, BoxFuture, CacheCaps, Caps, End, Event, Kind, Provider, Say, Stop, Usage,
-};
+use alpaa_core::{Ask, Block, BoxFuture, CacheCaps, Caps, End, Event, Kind, Provider, Stop, Usage};
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -486,7 +484,7 @@ impl Provider for Fake {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        _inbox: UnboundedReceiver<Say>,
+        _inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         let me = self.0.clone();

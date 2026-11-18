@@ -25,7 +25,9 @@ impl Render for Workspace {
         let work_open = self.worklist.read(cx).is_open();
         let browser_open = self.browser.read(cx).open;
         let bench_open = self.bench.read(cx).open;
-        let git_open = self.git.read(cx).is_open() || work_open || browser_open || bench_open;
+        let progress_open = self.progress.read(cx).open;
+        let git_open =
+            self.git.read(cx).is_open() || work_open || browser_open || bench_open || progress_open;
         // The git panel given the focus by F6 (itself, not one of its controls) says so too.
         let git_ring = self.zones.git.is_focused(window) && alpaa_ui::focus_visible(cx);
         let ring = |cx: &gpui::App| {
@@ -101,6 +103,11 @@ impl Render for Workspace {
             .focus_navigation()
             .size_full()
             .relative()
+            .on_drag_move(cx.listener(
+                |this, e: &gpui::DragMoveEvent<super::browser_size::BrowserResize>, _, cx| {
+                    this.move_browser(e, cx)
+                },
+            ))
             .flex()
             .bg(theme.bg_app)
             .text_color(theme.text)
@@ -154,11 +161,22 @@ impl Render for Workspace {
                                         .h_full()
                                         .flex_none()
                                         .track_focus(&self.zones.git)
-                                        .when(browser_open, |d| d.child(self.browser.clone()))
+                                        .when(browser_open, |d| {
+                                            // Shared entity: the wrapper owns only window geometry.
+                                            d.w(self.browser_width(cx))
+                                                .child(self.browser.clone())
+                                                .child(self.browser_split(cx))
+                                        })
                                         .when(bench_open, |d| d.child(self.bench.clone()))
+                                        // Shared gallery entity, no image data is copied by the wrapper.
+                                        .when(progress_open, |d| d.child(self.progress.clone()))
                                         .map(|d| match work_open {
                                             true => d.child(self.worklist.clone()),
-                                            false if !browser_open && !bench_open => {
+                                            false
+                                                if !browser_open
+                                                    && !bench_open
+                                                    && !progress_open =>
+                                            {
                                                 d.child(self.git.clone())
                                             }
                                             false => d,
@@ -175,11 +193,22 @@ impl Render for Workspace {
                                         .right_0()
                                         .shadow(theme.floating_shadow())
                                         .track_focus(&self.zones.git)
-                                        .when(browser_open, |d| d.child(self.browser.clone()))
+                                        .when(browser_open, |d| {
+                                            // Shared entity: the wrapper owns only window geometry.
+                                            d.w(self.browser_width(cx))
+                                                .child(self.browser.clone())
+                                                .child(self.browser_split(cx))
+                                        })
                                         .when(bench_open, |d| d.child(self.bench.clone()))
+                                        // Shared gallery entity, no image data is copied by the wrapper.
+                                        .when(progress_open, |d| d.child(self.progress.clone()))
                                         .map(|d| match work_open {
                                             true => d.child(self.worklist.clone()),
-                                            false if !browser_open && !bench_open => {
+                                            false
+                                                if !browser_open
+                                                    && !bench_open
+                                                    && !progress_open =>
+                                            {
                                                 d.child(self.git.clone())
                                             }
                                             false => d,
@@ -224,6 +253,7 @@ impl Render for Workspace {
                 )
             })
             .children(self.render_preview(window, cx))
+            .children(self.progress.update(cx, |p, cx| p.render_zoom(cx)))
             // Last: its paint ends the frame's time (`A1PA_FRAMES` only).
             .children(crate::frames::end())
             .into_any_element();

@@ -298,6 +298,33 @@ enough of the least valuable items to fit before this cut:
   Le même ordre sert au compacteur et au compacteur de secours (décision de l'utilisateur, 2026-11-10). Le
   nœud reste construit une fois et jamais reconstruit. Le compacteur normal reprend dès qu'il répond. Un tour
   n'attend donc jamais une panne.
+  Un appel sans réponse reçoit un secours après 30 secondes depuis son démarrage si un tour l'attend,
+  y compris s'il était déjà urgent. Une panne connue passe toujours au candidat suivant sans attendre ce délai.
+  Au plus deux appels travaillent sur un nœud : le principal reste patient ; un secours bloqué est remplacé
+  après 30 secondes,
+  puis chaque remplacement pour blocage double ce délai pour laisser finir aussi les modèles lents.
+  Un secours en échec est redemandé après cinq secondes ; les candidats sont parcourus cycliquement pour
+  retrouver un modèle revenu. Si le principal échoue, son secours encore en vol devient le principal patient.
+  Si des fusions en cours empêchent une feuille attendue de démarrer, une seule reçoit ce secours :
+  celle du plus petit emplacement dans l'index. Libérer sa place suffit à démarrer la feuille,
+  sans doubler toutes les fusions de la conversation.
+  La première réponse réussie annule l'autre appel ; un arrêt annule les deux. Aucun de ces délais ne coupe
+  une source ni ne remplace son résumé par un texte inventé.
+  Un résumé qui bloque un tour utilise les places réservées aux appels attendus sur un compte,
+  plutôt que de rester derrière les compactions de fond. Cette priorité est distincte du traitement
+  d'un tour et suit aussi un appel déjà en file : dès qu'un tour attend son nœud, le même appel
+  gagne cette priorité, sans redémarrage ni requête supplémentaire. Une panne déjà annoncée pendant
+  son attente de fond passe alors immédiatement au candidat suivant, sans attendre un nouveau réessai.
+  Cette promotion reste acquise jusqu'à la fin de l'appel. La priorité est distincte du traitement
+  d'un tour : le résumé garde ses règles de refus et de sortie. Avec Codex, il reprend le fil de cache
+  s'il est libre, sinon démarre tout de suite sur un fil éphémère avec sa vue entière ; un historique
+  natif attend toujours son propre fil.
+  Une reconnexion ou une panne connue d'un compacteur est partagée entre les conversations pour
+  le même connecteur et le même modèle : pendant 30 secondes, les nouvelles compactions utilisent
+  les autres candidats disponibles. Sans autre candidat, leurs sources attendent le prochain essai.
+  Les appels déjà en vol restent patients. Un succès de ce modèle lève cette attente, sinon elle
+  expire seule ; un succès d'un autre modèle ne l'efface pas. Cela ne déconnecte pas le compte,
+  ne change aucun quota et n'empêche jamais un tour de l'utiliser directement.
 - **Côté retenu** : seul l'utilisateur retient un côté (le côté 1), en mettant un import en pause, ou tant
   qu'il n'a rien écrit dans une conversation importée depuis son import (§9). Ses nœuds attendent alors sans
   aucun appel. **Le côté 0 n'est jamais retenu** dans a1pa : il n'y a pas de
@@ -659,9 +686,11 @@ du modèle logique : chaque conversation reste celle de ce document.
   valeurs à recopier. Les skills `second-opinion`, `committee` et `handoff` les nomment (le Relecteur ; le
   Relecteur et le Planificateur ; l'Exécutant), le relecteur d'a1pa prend le Relecteur quand le « Modèle du
   relecteur » est sur Automatique, et un chantier sans préréglage prend l'Exécutant et ce relecteur.
-- **Parenté** : l'enfant garde son parent (`Meta::launched_by`) ; ses dossiers et son mode sont ceux du parent
-  sauf demande, jamais un mode plus libre que celui du parent (un mode demandé plus libre, ou illisible, devient
-  celui du parent), puis ramené par `Mode::within` à ce que son agent permet. Les dossiers décident où il
+- **Parenté** : l'enfant garde son parent (`Meta::launched_by`) ; ses dossiers sont ceux du parent sauf demande.
+  Toute sous-conversation démarre en Accès complet, quelle que soit une ancienne valeur du parent,
+  du préréglage ou de la demande. La même règle vaut pour les exécutants, les relecteurs et les tâches
+  planifiées. Choix explicite de l'utilisateur du 2026-11-18, remplaçant les modes bornés du 2026-11-17
+  et les replis vers un mode moins libre (`CONNECTORS.md` §6.2). Les dossiers décident où il
   travaille, la parenté à qui il rend compte : ses rapports vont à la conversation qui l'a lancée, même quand
   l'utilisateur lit une branche faite après (décision de l'utilisateur, 2026-11-11).
 - **Rapports**, kind `work`, chacun commençant par `"[Titre] Chat <id> "` : la tâche (« launched this chat for
@@ -685,7 +714,7 @@ du modèle logique : chaque conversation reste celle de ce document.
   Annuler les rend.
 - **Revue d'a1pa** (`crates/engine/src/review.rs`) : après un tour qui a modifié des fichiers ou lancé des commandes
   qui font plus que lire, quoi qui l'ait ouvert, a1pa lance lui-même un relecteur, une sous-conversation ordinaire en
-  mode Plan dans les mêmes dossiers (`Meta::reviewer`), dont le premier message est sa tâche (la demande, les
+  mode Accès complet dans les mêmes dossiers (`Meta::reviewer`), dont le premier message est sa tâche (la demande, les
   changements, les commandes, ce que la réponse affirme). Son rapport, kind `work` : « [Titre] Chat <id> reviewed the
   work of your last turn (modèle, N findings). Fix or contest each finding in this turn: » puis sa réponse ; il ouvre
   un tour, qui n'est pas relu de nouveau (ni aucun tour qu'un rapport d'un relecteur ouvre), sauf une revue sans
@@ -832,7 +861,7 @@ change du modèle logique : chaque passage est une conversation de ce document, 
   l'outil `schedule_chat` (un nom, quand, la tâche, et en option le connecteur, le modèle, l'effort, le mode, les
   dossiers, un nombre de passages et une fin), alors chaque passage est son enfant (§7.2) : la tâche arrive sous la
   tête d'une tâche d'enfant, jamais lue comme une compaction, et son rapport revient à la conversation qui l'a posée,
-  dans un mode jamais plus libre que celui qu'elle a au moment du passage. Cette conversation à la corbeille, la tâche
+  en Accès complet. Cette conversation à la corbeille, la tâche
   attend son retour (sa ligne le dit).
   Le même nom remplace ; `unschedule_chat` retire. Quand : `10m`, `2h`, `1d`, une ligne cron de cinq champs, ou une
   heure du jour (« every day at 09:00 », « weekdays at 08:30 », « chaque lundi à 9h »), en heure locale de la machine,
@@ -871,8 +900,9 @@ d'un clic. Aucun kind nouveau, aucun changement du prompt du §10.
   l'utilisateur**, journalisé tel quel en anglais : « Answers to your questions: » puis un paragraphe par question (la
   question, puis la réponse ; « In my own words: » devant ses propres mots ; « (my answer changes: it was …) » après une
   réponse qui en remplace une prise toute seule ; ses propres mots sans lignes vides, un paragraphe étant une
-  question). Il ouvre un tour comme tout message de l'utilisateur. Pendant un tour, les réponses attendent avec leurs
-  cartes (« Choisi : … », « Changer » encore possible) et la fin du tour les envoie ; un Stop les laisse à
+  question). Il ouvre un tour comme tout message de l'utilisateur. Pendant un tour, les réponses attendent et la
+  fin du tour les envoie ; le terminal et le téléphone gardent leurs cartes (« Choisi : … », « Changer » encore
+  possible), la fenêtre les retire dès le choix (`docs/INTERFACE.md`). Un Stop les laisse à
   l'utilisateur, comme tout ce qu'aucun modèle n'a reçu. Les interfaces relisent le message et le montrent dans leur
   langue (`questions::said`). La puce « Continuer » envoie « Go on with your next step: » suivi de l'étape. Chaque lot
   a un numéro jamais redonné dans la conversation (les secondes de la question, ou un de plus que le dernier) : une
@@ -891,8 +921,9 @@ d'un clic. Aucun kind nouveau, aucun changement du prompt du §10.
 - **Décisions auto** (coupé par défaut ; un réglage global et un choix par conversation qui l'emporte, comme
   Smart-Compact) : une question qui porte un choix recommandé le reçoit tout de suite, celle qui bloque comprise
   (publier, supprimer à distance, dépenser : c'est l'utilisateur qui l'allume ; décision de l'utilisateur,
-  2026-11-11), dit comme pris par l'utilisateur ; la carte se replie en une ligne « Pris tout seul : … (recommandé) »
-  avec « Changer », qui la rouvre (la nouvelle réponse part en message, en disant ce qu'elle remplace). Une question
+  2026-11-11), dit comme pris par l'utilisateur ; dans le terminal et le téléphone, la carte se replie en une ligne
+  « Pris tout seul : … (recommandé) » avec « Changer », qui la rouvre (la nouvelle réponse part en message, en disant
+  ce qu'elle remplace). Dans la fenêtre, la carte disparaît comme toute question répondue. Une question
   sans recommandation attend. Il ne touche jamais aux demandes d'accord des agents de code, qui suivent leur mode.
 - **En attendant** : la carte d'une question qui ne bloque pas dit ce que l'outil a dit à l'agent de faire
   (« En attendant, l'agent applique : … » quand elle porte une recommandation, sinon « continue ce qui n'en dépend
@@ -907,9 +938,10 @@ d'un clic. Aucun kind nouveau, aucun changement du prompt du §10.
   qu'elle a faits s'ils ne tiennent rien d'autre (décision de l'utilisateur, 2026-11-11). Ce n'est ni un message ni un
   changement de la mémoire : l'agent le lit au tour suivant avec le reste de ses instructions.
 - Gardé dans la méta (`Meta::questions`, `Meta::auto_answers`), rien d'écrit sans question ni choix. Une question
-  répondue reste en ligne calme, « Changer » et « Toujours » compris, une fois sa réponse partie en message, prise
-  toute seule ou rendue à l'appel d'un CLI, jusqu'au prochain message que l'utilisateur écrit lui-même, qui retire
-  aussi la prochaine étape offerte.
+  répondue reste dans cette méta jusqu'au prochain message que l'utilisateur écrit lui-même, qui retire aussi
+  la prochaine étape offerte. Le terminal et le téléphone la montrent en ligne calme, « Changer » et « Toujours »
+  compris. Dans la fenêtre, elle disparaît dès sa réponse ; sans question ouverte, tout le bloc se retire,
+  prochaine étape comprise. La palette garde « Toujours » (décision de l'utilisateur, 2026-11-16).
 - **Écart du §7.1** (décision de l'utilisateur, 2026-11-11) : l'outil `ask` est offert aux nouvelles conversations
   d'API ; une conversation commencée avant garde ses outils. Le rejeu du §12 (une conversation neuve, avec `ask` et le
   skill `decisions` dans le bloc des skills) : tours 98,23 % lus depuis le cache avant, 98,24 % après ; compactions
@@ -964,7 +996,7 @@ une couche au-dessus du §7.2, pas un second mécanisme. Aucun kind nouveau, auc
   ouvre une), puis a1pa ouvre une sous-conversation par point libre (prêt, sans conversation vivante qui le tienne),
   `parallel` à la fois (2 par défaut), sur le préréglage exécutant de la liste sinon l'agent tout fait Exécutant (le
   modèle de la coordinatrice tant que l'utilisateur ne l'a pas changé), dans
-  un mode jamais plus libre que le sien, sa tâche étant le point lui-même (`subchats::prompt::task`). Un point fait est
+  le mode Accès complet, sa tâche étant le point lui-même (`subchats::prompt::task`). Un point fait est
   relu par un agent neuf (le relecteur du §7.2, `review_work`), sur le préréglage relecteur de la liste, sinon celui des
   réglages (le Relecteur sur Automatique) : sans remarque,
   le point passe vérifié ; avec, son agent les traite dans un tour de plus, puis le point passe vérifié. Seul a1pa

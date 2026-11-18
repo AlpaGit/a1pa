@@ -475,18 +475,12 @@ impl Inner {
                 .map(|p| self.offered_pick(&cfg, p.clone()))
         };
         let pick = pick.or_else(|| self.pick_in(&s.folders));
-        // Never freer than the conversation that scheduled it, as it is now.
+        // Agent-owned runs are children: execution permissions, bounded by the parent now.
         let mode = match s.by.as_deref() {
-            Some(by) => {
-                let parent = self.mode_of(by);
-                let runs_at = s.mode.unwrap_or(self.config.read().default_mode);
-                let rank = |m: Mode| Mode::ALL.iter().position(|x| *x == m);
-                if rank(runs_at) > rank(parent) {
-                    Some(parent)
-                } else {
-                    s.mode
-                }
-            }
+            Some(by) => Some(crate::subchats::launch_mode(
+                self.mode_of(by),
+                Some(s.mode.unwrap_or(self.config.read().default_mode)),
+            )),
             None => s.mode,
         };
         // Looked for and made under one lock: two callers never both open it.

@@ -22,6 +22,16 @@ pub struct Family {
 /// The conversations by family, most recently updated first. A family whose members are all in
 /// the trash is not shown.
 pub fn families(list: &[Meta]) -> Vec<Family> {
+    grouped(list, false)
+}
+
+/// Attached families for the sidebar tree, grouped just like its top-level rows.
+pub fn track_families(list: &[Meta]) -> Vec<Family> {
+    grouped(list, true)
+}
+
+fn grouped(list: &[Meta], attached: bool) -> Vec<Family> {
+    // Borrowed index: each branch finds its ancestors without rescanning the snapshot.
     let by_id: HashMap<&str, &Meta> = list.iter().map(|m| (m.id.as_str(), m)).collect();
     let root_of = |m: &Meta| -> String {
         let mut at = m;
@@ -33,19 +43,24 @@ pub fn families(list: &[Meta]) -> Vec<Family> {
                 None => break,
             }
         }
+        // Owned: this id becomes the family's key after the snapshot borrow ends.
         at.id.clone()
     };
+    // Owned result and grouping index, built once per list change rather than per drawn row.
     let mut out: Vec<Family> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     // A conversation another one started lives in its track until the user detaches it.
     let tracks = alpaa_engine::subchats::track::Tracks::new(list);
+    // Borrowed sortable view: the shared snapshot itself keeps its order.
     let mut sorted: Vec<&Meta> = list
         .iter()
-        .filter(|m| m.trashed.is_none() && !tracks.attached(&m.id))
+        .filter(|m| m.trashed.is_none() && tracks.attached(&m.id) == attached)
         .collect();
     sorted.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
     for m in sorted {
         let root = root_of(m);
+        // Owned ids and latest meta survive the snapshot in the virtualized list's family.
+        // Existing families append only an id; their latest record is already the first one.
         match index.get(&root) {
             Some(&k) => out[k].members.push(m.id.clone()),
             None => {

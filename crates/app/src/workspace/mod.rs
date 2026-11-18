@@ -4,6 +4,7 @@
 
 mod agent_open;
 mod bindings;
+mod browser_size;
 mod call_back;
 mod chrome;
 mod create;
@@ -51,6 +52,7 @@ mod side_project;
 mod side_rows;
 mod side_section;
 mod side_spend;
+mod side_tree;
 mod sidebar;
 mod slash;
 mod stash;
@@ -137,6 +139,8 @@ pub struct Workspace {
     git: Entity<GitPanel>,
     /// The native browser uses the same right-hand place as the other panels.
     browser: Entity<crate::browser_panel::BrowserPanel>,
+    browser_width: gpui::Pixels,
+    progress: Entity<crate::progress_panel::ProgressPanel>,
     bench: Entity<crate::bench_panel::BenchPanel>,
     /// The work lists' panel, in the git panel's place when it is open (`worklist_panel`).
     worklist: Entity<crate::worklist_panel::WorklistPanel>,
@@ -178,6 +182,10 @@ pub struct Workspace {
     /// two choices of the list holds, for what follows it outside a frame (the foot's code).
     narrow: bool,
     side_rows: Vec<SideRow>,
+    /// Visible tree rows and the user's folds, kept for this window only.
+    side_tree: std::collections::HashMap<String, side_tree::Node>,
+    side_closed: std::collections::HashSet<String>,
+    side_selected: Option<String>,
     side_list: ListState,
     /// The list is under the pointer: it holds its order until the pointer leaves.
     side_held: bool,
@@ -268,6 +276,8 @@ impl Workspace {
         // A counted handle to the shared model; the panel never owns a second browser.
         let browser =
             cx.new(|cx| crate::browser_panel::BrowserPanel::new(model.clone(), window, cx));
+        // The gallery shares the model and reads only the current project folders.
+        let progress = cx.new(|cx| crate::progress_panel::ProgressPanel::new(model.clone(), cx));
         // Counted handle to the same model, without a second engine or app desktop.
         let bench = cx.new(|cx| crate::bench_panel::BenchPanel::new(model.clone(), window, cx));
         let worklist =
@@ -664,6 +674,17 @@ impl Workspace {
                     });
                 }
             }),
+            cx.observe(&progress, |_: &mut Workspace, _, cx| cx.notify()),
+            cx.subscribe_in(
+                &progress,
+                window,
+                |this: &mut Workspace, _, _: &crate::progress_panel::ProgressEvent, window, cx| {
+                    this.progress.update(cx, |p, cx| p.set_open(false, cx));
+                    this.composer.read(cx).focus(window, cx);
+                    this.follow_tabs(cx);
+                    cx.notify();
+                },
+            ),
             Workspace::watch_edits(cx),
             // A window made narrow or wide again shows the list as that width last had it: the
             // foot's code follows.
@@ -714,6 +735,8 @@ impl Workspace {
             _pairing_close: None,
             git,
             browser,
+            browser_width: size::SIDE_PANEL,
+            progress,
             bench,
             worklist,
             diff,
@@ -733,6 +756,9 @@ impl Workspace {
             sidebar_narrow: false,
             narrow: window.viewport_size().width < size::NARROW_WINDOW,
             side_rows: Vec::new(),
+            side_tree: Default::default(),
+            side_closed: Default::default(),
+            side_selected: None,
             side_list: ListState::new(0, ListAlignment::Top, px(400.)),
             side_held: false,
             side_risen: Default::default(),

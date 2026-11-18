@@ -77,19 +77,23 @@ impl Workspace {
     /// position holds: only the changed stretch is replaced.
     pub(super) fn relist(&mut self, cx: &mut Context<Self>) {
         self.follow_risen(cx);
+        let families = self.model.read(cx).families();
+        self.reveal_tree_project(&families, cx);
         let model = self.model.read(cx);
-        let families = model.families();
         let now = chrono::Utc::now().timestamp_millis();
         let config = model.engine.config();
         let current = model.current.clone();
+        // An attached child opens the section containing its top-level launcher first.
+        let list_current = current
+            .as_deref()
+            .map(|c| self.side_tops.get(c).map_or(c, String::as_str));
         // The user just made or opened a conversation the list does not show yet (a project's
         // "+" is pressed under the pointer): the list is laid out afresh, where it belongs.
-        let arrived = current.as_ref().is_some_and(|c| {
-            families.iter().any(|f| f.members.contains(c))
-                && !self
-                    .side_rows
-                    .iter()
-                    .any(|r| matches!(r, SideRow::Conversation(f) if f.members.contains(c)))
+        let arrived = list_current.is_some_and(|c| {
+            families.iter().any(|f| f.members.iter().any(|m| m == c))
+                && !self.side_rows.iter().any(
+                    |r| matches!(r, SideRow::Conversation(f) if f.members.iter().any(|m| m == c)),
+                )
         });
         let projects = projects_of(&families, model);
         let placed = placed(&families, &projects, model);
@@ -104,20 +108,20 @@ impl Workspace {
         // section or a closed project hides, so that they are not taken for new ones.
         let rows = grouped(&families, &placed, &model.projects, &layout);
         let rows = if self.side_held && !self.side_rows.is_empty() && !arrived {
-            held(&self.side_rows, families, &rows, current.as_deref())
+            held(&self.side_rows, families, &rows, list_current)
         } else {
             // A conversation opened from elsewhere (the palette, a search, the key to the next
             // one ended unseen) that a folded section hides: that section opens, so its row shows.
             let changed = current != self.listed_current;
-            let hidden = current.as_ref().is_some_and(|c| {
-                families.iter().any(|f| f.members.contains(c))
+            let hidden = list_current.is_some_and(|c| {
+                families.iter().any(|f| f.members.iter().any(|m| m == c))
                     && !rows
                         .iter()
-                        .any(|r| matches!(r, SideRow::Conversation(f) if f.members.contains(c)))
+                        .any(|r| matches!(r, SideRow::Conversation(f) if f.members.iter().any(|m| m == c)))
             });
             let under = (changed && hidden)
                 .then(|| {
-                    let c = current.as_deref()?;
+                    let c = list_current?;
                     unfolded(&placed, &model.projects, &layout)
                         .into_iter()
                         .find(|&(k, _)| families[k].members.iter().any(|m| m == c))
@@ -140,6 +144,21 @@ impl Workspace {
                 None => rows,
             }
         };
+        let reveal = (current != self.listed_current)
+            .then_some(current.as_deref())
+            .flatten();
+        let held =
+            (self.side_held && reveal.is_none() && !arrived).then_some(self.side_rows.as_slice());
+        let (rows, nodes, selected) = super::side_tree::expand(
+            rows,
+            &model.list,
+            &mut self.side_closed,
+            current.as_deref(),
+            reveal.is_some(),
+            held,
+        );
+        self.side_tree = nodes;
+        self.side_selected = selected;
         self.listed_current = current;
         self.side_facts = facts(model);
         let old = &self.side_rows;

@@ -60,6 +60,8 @@ pub(crate) struct ClaudeStream {
     stop_reason: String,
     /// The API answered: the session works.
     pub began: bool,
+    /// At least one nonempty reply text arrived, independent of thoughts and tool events.
+    pub text_received: bool,
     /// The API error a message carried, and the words Claude Code put in that message.
     pub error: Option<String>,
     pub error_text: String,
@@ -106,6 +108,7 @@ impl ClaudeStream {
             told: false,
             stop_reason: String::new(),
             began: false,
+            text_received: false,
             error: None,
             error_text: String::new(),
             rejected: false,
@@ -265,6 +268,12 @@ impl ClaudeStream {
     }
 
     fn event(&mut self, ev: &Value) {
+        if ev["type"] == "content_block_delta"
+            && ev["delta"]["type"] == "text_delta"
+            && ev["delta"]["text"].as_str().is_some_and(|s| !s.is_empty())
+        {
+            self.text_received = true;
+        }
         match ev["type"].as_str().unwrap_or_default() {
             "message_start" => {
                 self.streamed = true;
@@ -320,6 +329,7 @@ impl ClaudeStream {
                     if text.is_empty() {
                         continue;
                     }
+                    self.text_received = true;
                     if !self.streamed {
                         self.send(Event::Text(text.to_string()));
                     }

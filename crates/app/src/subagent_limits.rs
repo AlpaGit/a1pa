@@ -306,16 +306,7 @@ impl Render for Editor {
                             .text_scale(TextSize::Md)
                             .child(said::only()),
                     )
-                    .child(
-                        Switch::new("subagents-only", limits.a1pa_only).on_toggle(cx.listener(
-                            |this, on: &bool, _, cx| {
-                                let s = this.status(cx);
-                                let mut limits = s.own.unwrap_or(s.limits);
-                                limits.a1pa_only = *on;
-                                this.write(Some(limits), cx);
-                            },
-                        )),
-                    ),
+                    .child(Switch::new("subagents-only", true).disabled(true)),
             )
             .child(
                 div().w_full().flex().child(

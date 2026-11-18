@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -15,6 +15,8 @@ use super::AccountStatus;
 use super::plan::Windows;
 use crate::gate::{self, AuthGate, Pass};
 use crate::models::CLI_JOBS;
+
+mod timing;
 
 /// How long a status that lets calls run is trusted: as long as a session counts as fresh, so
 /// it is read again about when the auth gate makes one call go first again.
@@ -28,9 +30,54 @@ const DOUBTED: Duration = Duration::from_secs(10);
 /// at once: fewer than all its calls, so a call the user waits on always finds room beside them.
 const BACKGROUND: usize = CLI_JOBS - 2;
 
+/// Admission only, separate from a summary's rejection and output semantics. Copied into
+/// async starters. A summary's token shares its later priority with the memory task.
+#[derive(Clone)]
+pub(super) enum Lane {
+    Background,
+    Waiting,
+    Summary(tokio_util::sync::CancellationToken),
+}
+
+impl Lane {
+    pub(super) fn waiting(&self) -> bool {
+        match self {
+            Self::Waiting => true,
+            Self::Summary(priority) => priority.is_cancelled(),
+            Self::Background => false,
+        }
+    }
+
+    pub(super) async fn promoted(&self) {
+        match self {
+            Self::Waiting => {}
+            Self::Summary(priority) => priority.cancelled().await,
+            Self::Background => std::future::pending().await,
+        }
+    }
+
+    pub(super) fn of(ask: &alpaa_core::Ask) -> Self {
+        if ask.foreground {
+            Self::Waiting
+        } else {
+            Self::Background
+        }
+    }
+}
+
+/// Native history must keep its writer; a fresh view can run without it. Copied into admission
+/// as a small policy value rather than allocating another request wrapper.
+#[derive(Clone, Copy)]
+pub(super) enum ThreadUse {
+    Native,
+    Fresh,
+    Urgent,
+}
+
 static ACCOUNTS: LazyLock<Mutex<HashMap<PathBuf, Arc<Account>>>> = LazyLock::new(Default::default);
 
 pub(crate) struct Account {
+    id: u64,
     pub(crate) gate: Arc<AuthGate>,
     /// Every CLI of the account: each is a process of a few hundred MB.
     all: Arc<Semaphore>,
@@ -40,12 +87,15 @@ pub(crate) struct Account {
     status: tokio::sync::Mutex<Option<(Instant, AccountStatus)>>,
     /// The plan windows, read apart from calls.
     pub(crate) windows: Arc<Windows>,
+    /// Codex permits one app-server writer per thread. Weak entries retain no finished call.
+    writers: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
 }
 
 /// Room for one CLI on its account, held while it runs.
 pub(crate) struct Room {
     _all: Option<OwnedSemaphorePermit>,
     _background: Option<OwnedSemaphorePermit>,
+    _timing: timing::Admission,
 }
 
 impl Account {
@@ -56,31 +106,99 @@ impl Account {
             .entry(gate::account_key(dir))
             .or_insert_with(|| {
                 Arc::new(Account {
+                    id: timing::account_id(),
                     gate: AuthGate::for_account(dir),
                     all: Arc::new(Semaphore::new(CLI_JOBS)),
                     background: Arc::new(Semaphore::new(BACKGROUND)),
                     status: tokio::sync::Mutex::new(None),
                     windows: Arc::default(),
+                    // Empty until a Codex thread is used; no session copies or persistent files.
+                    writers: Mutex::new(HashMap::new()),
                 })
             })
             .clone()
     }
 
+    /// One writer per Codex thread, across connector instances using this account directory.
+    pub(crate) fn writer(&self, thread: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut writers = self.writers.lock().unwrap_or_else(|p| p.into_inner());
+        writers.retain(|_, writer| writer.strong_count() > 0);
+        if let Some(writer) = writers.get(thread).and_then(Weak::upgrade) {
+            return writer;
+        }
+        // Shared across async calls: an owned guard survives until its app server has exited.
+        // A borrowed mutex cannot outlive this short registry lock.
+        let writer = Arc::new(tokio::sync::Mutex::new(()));
+        // Owned key: the account outlives the caller's temporary thread id. Weak avoids keeping
+        // every past conversation's lock alive; expired keys leave on the next lookup.
+        writers.insert(thread.to_string(), Arc::downgrade(&writer));
+        writer
+    }
+
+    /// A fresh view can fall back to an ephemeral thread after the cache single-flight wait.
+    /// An urgent summary never waits on its leader: it uses the thread only when already free.
+    /// A native history has no equivalent fresh thread, so only cancellation ends its wait.
+    pub(crate) async fn write_thread(
+        &self,
+        thread: &str,
+        stop: &tokio_util::sync::CancellationToken,
+        usage: ThreadUse,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, ()> {
+        if stop.is_cancelled() {
+            return Err(());
+        }
+        if matches!(usage, ThreadUse::Urgent) {
+            // Its complete view allows an ephemeral thread immediately; preserve cache if free.
+            return Ok(self.writer(thread).try_lock_owned().ok());
+        }
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => Err(()),
+            writer = self.writer(thread).lock_owned() => Ok(Some(writer)),
+            _ = tokio::time::sleep(crate::flight::WAIT), if matches!(usage, ThreadUse::Fresh) => Ok(None),
+        }
+    }
+
     /// Waits for room on the account (a compaction for its own share too), then through its
     /// auth gate: what a call holds while its CLI runs.
-    pub(crate) async fn enter(&self, background: bool) -> (Room, Pass) {
-        // The semaphores are never closed: a permit always comes.
-        let background = if background {
-            self.background.clone().acquire_owned().await.ok()
+    pub(super) async fn enter(&self, lane: Lane) -> (Room, Pass) {
+        self.enter_traced(lane, None).await
+    }
+
+    pub(super) async fn enter_traced(&self, lane: Lane, claude_call: Option<u64>) -> (Room, Pass) {
+        let mut timing = timing::Admission::new(self, claude_call, lane.waiting());
+        // Shared semaphores: owned permits survive these borrows until the CLI exits. The
+        // semaphores are never closed, so a permit always comes while admission remains alive.
+        let background = if !lane.waiting() {
+            let admission = timing.id();
+            // Shared semaphore: its owned permit survives admission until the process ends.
+            let waiting = async {
+                tokio::select! {
+                  biased;
+                  () = lane.promoted() => {
+                      timing::promotion(admission, self.id, claude_call);
+                      None
+                  }
+                  permit = Arc::clone(&self.background).acquire_owned() => permit.ok(),
+                }
+            };
+            timing.wait(self, "background_slots", waiting).await
         } else {
             None
         };
-        let all = self.all.clone().acquire_owned().await.ok();
+        // Owned permit survives the admission future and is held until the CLI exits.
+        let all = timing
+            .wait(self, "account_slots", Arc::clone(&self.all).acquire_owned())
+            .await
+            .ok();
+        let pass = timing.wait(self, "authentication", self.gate.pass()).await;
+        timing.running(self, lane.waiting());
         let room = Room {
             _all: all,
             _background: background,
+            _timing: timing,
         };
-        (room, self.gate.pass().await)
+        (room, pass)
     }
 
     /// The account's status: the last one read while it is trusted, else read now by `check`.
@@ -140,26 +258,97 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_thread_writer_is_exclusive_but_cancellation_and_a_hedge_can_go_on() {
+        let account = Account::of(Path::new("acct-thread-writer"));
+        let first = account.writer("compactions").lock_owned().await;
+        let same = Account::of(Path::new("acct-thread-writer"));
+        assert!(same.writer("compactions").try_lock_owned().is_err());
+        let other_thread = account.writer("conversation-a").try_lock_owned().unwrap();
+        let other_account = Account::of(Path::new("acct-thread-writer-other"));
+        let other = other_account
+            .writer("compactions")
+            .try_lock_owned()
+            .unwrap();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let wait = same.write_thread("compactions", &stop, ThreadUse::Native);
+        tokio::pin!(wait);
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(wait.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        stop.cancel();
+        assert!(wait.await.is_err());
+        assert!(same.writer("compactions").try_lock_owned().is_err());
+        let start = Instant::now();
+        let hedge = same
+            .write_thread(
+                "compactions",
+                &tokio_util::sync::CancellationToken::new(),
+                ThreadUse::Fresh,
+            )
+            .await
+            .unwrap();
+        assert!(hedge.is_none(), "a stuck leader must not hold its backup");
+        assert_eq!(start.elapsed(), crate::flight::WAIT);
+        let start = Instant::now();
+        let urgent = same
+            .write_thread(
+                "compactions",
+                &tokio_util::sync::CancellationToken::new(),
+                ThreadUse::Urgent,
+            )
+            .await
+            .unwrap();
+        assert!(
+            urgent.is_none(),
+            "a waited summary must not queue behind a writer"
+        );
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        drop(first);
+        let next = same.writer("compactions").try_lock_owned().unwrap();
+        drop((next, other_thread, other));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_account_runs_so_many_clis_and_keeps_room_for_turns() {
         let account = Account::of(Path::new("acct-room-jobs"));
         // A fresh session: the gate lets every call through at once.
         account.gate.pass().await.begun();
         let mut held = Vec::new();
         for _ in 0..BACKGROUND {
-            held.push(account.enter(true).await);
+            held.push(account.enter(Lane::Background).await);
         }
         let more = {
             let account = account.clone();
-            tokio::spawn(async move { account.enter(true).await.0 })
+            tokio::spawn(async move { account.enter(Lane::Background).await.0 })
         };
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!more.is_finished(), "compactions have their share");
-        for _ in BACKGROUND..CLI_JOBS {
-            held.push(account.enter(false).await);
+        let priority = tokio_util::sync::CancellationToken::new();
+        let promoted = account.enter(Lane::Summary(priority.clone()));
+        tokio::pin!(promoted);
+        std::future::poll_fn(|cx| {
+            assert!(promoted.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        priority.cancel();
+        held.push(
+            tokio::time::timeout(Duration::from_secs(1), promoted)
+                .await
+                .unwrap(),
+        );
+        assert!(
+            !more.is_finished(),
+            "the older background call stays queued"
+        );
+        for _ in BACKGROUND + 1..CLI_JOBS {
+            held.push(account.enter(Lane::Waiting).await);
         }
         let turn = {
             let account = account.clone();
-            tokio::spawn(async move { account.enter(false).await.0 })
+            tokio::spawn(async move { account.enter(Lane::Waiting).await.0 })
         };
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(

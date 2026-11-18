@@ -50,6 +50,14 @@ fn the_command_line_reads_its_commands() {
         })
     );
     assert_eq!(line(&["ls"]).map(|l| l.asked), Ok(Asked::List));
+    assert_eq!(
+        line(&["debug", "--json"]),
+        Ok(Line {
+            asked: Asked::Debug,
+            json: true
+        })
+    );
+    assert!(line(&["debug", "extra"]).is_err());
     // A send names its conversation by its id, first or as an option; without one, a new
     // conversation, as `run` starts one.
     let to = |words: &[&str]| match line(words).map(|l| l.asked) {
@@ -103,6 +111,37 @@ fn a_childs_title_is_its_first_line() {
     assert!(long.ends_with('…') && long.chars().count() <= 41, "{long}");
 }
 
+/// Explicit Plan, inherited Plan and a later Plan default all leave children able to execute.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn children_start_with_execution_permissions() {
+    use alpaa_core::Mode;
+    let dir = tempfile::tempdir().unwrap();
+    let e = crate::plans::tests::engine(dir.path());
+    let parent = e.create().id;
+    for mode in Mode::ALL {
+        e.set_mode(&parent, Some(mode));
+        for asked in [None, Some(Mode::Plan), Some(Mode::Full)] {
+            let mut input = serde_json::json!({ "title": "Worker", "task": "Work" });
+            if let Some(asked) = asked {
+                input["mode"] = serde_json::to_value(asked).unwrap();
+            }
+            let (id, _, _, _) = e.inner.start_child(&parent, &input).await.unwrap();
+            let expected = Mode::Full;
+            let meta = e.conversations().into_iter().find(|m| m.id == id).unwrap();
+            assert_eq!(
+                meta.mode,
+                Some(expected),
+                "parent {mode:?}, asked {asked:?}"
+            );
+            e.apply_setting(crate::setting_list::Change::DefaultMode(Mode::Plan));
+            assert_eq!(e.inner.mode_of(&id), expected);
+        }
+    }
+    tokio::task::spawn_blocking(move || e.shutdown())
+        .await
+        .unwrap();
+}
+
 /// From an agent's shell: a child of its conversation, in its folders; its words to another
 /// conversation as mail; the journal read back, its count and its last lines.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -140,7 +179,7 @@ async fn an_agents_command_line_starts_a_child_and_writes_to_another() {
         .into_iter()
         .find(|m| m.id == explorer.id)
         .unwrap();
-    assert_eq!(meta.mode, Some(alpaa_core::Mode::Plan));
+    assert_eq!(meta.mode, Some(alpaa_core::Mode::Full));
     // Neither an agent nor a preset, or an agent hidden from the agents: no child, and why.
     let none = e
         .cli_child(&parent, "x", Vec::new(), None, Some("Tester".into()))

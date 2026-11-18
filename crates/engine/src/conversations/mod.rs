@@ -156,8 +156,14 @@ impl Conversations {
                     .ok()
                     .and_then(|b| serde_json::from_slice::<Meta>(b).ok())
                 {
-                    Some(m) => {
+                    Some(mut m) => {
                         base.insert(m.id.clone(), m.clone());
+                        normalize_mode(&mut m);
+                        // Older builds could end a child without archiving it. This derived
+                        // state needs no eager rewrite; the next normal save carries it.
+                        if m.ended && m.launched_by.is_some() {
+                            m.settled = true;
+                        }
                         metas.insert(m.id.clone(), m);
                     }
                     None if e.path().join("lock").exists() => {
@@ -205,7 +211,8 @@ impl Conversations {
     /// `m` in RAM, what another process wrote now in it, and written again from there
     /// (`Merge::written`): bytes queued before it came in are replaced, and when it is what the
     /// disk holds, the saver writes nothing.
-    pub(crate) fn took_in(&mut self, m: Meta) {
+    pub(crate) fn took_in(&mut self, mut m: Meta) {
+        normalize_mode(&mut m);
         self.write(&m);
         // Owned: the map keys each meta by its id.
         self.metas.insert(m.id.clone(), m);
@@ -214,7 +221,7 @@ impl Conversations {
     /// A meta as another process left it on disk (`disk`, read whole: a torn file never comes
     /// here): merged with this process's copy, the base moved on, and the result written back
     /// if it holds something the disk lacks. None: nothing new on disk.
-    pub(crate) fn adopt(&mut self, disk: Meta) -> Option<Merged> {
+    pub(crate) fn adopt(&mut self, mut disk: Meta) -> Option<Merged> {
         let id = disk.id.clone();
         // Read at last: written from now on, merged from the fresh meta it was known as.
         let first = self.unread.remove(&id);
@@ -223,6 +230,8 @@ impl Conversations {
         }
         let Some(ours) = self.metas.get(&id).cloned() else {
             self.base.insert(id.clone(), disk.clone());
+            normalize_mode(&mut disk);
+            self.write(&disk);
             self.metas.insert(id, disk.clone());
             return Some(Merged {
                 meta: disk,
@@ -237,6 +246,7 @@ impl Conversations {
             merged.meta.sending = disk.sending.clone();
         }
         self.base.insert(id.clone(), disk.clone());
+        normalize_mode(&mut merged.meta);
         self.metas.insert(id, merged.meta.clone());
         // Written even when it is the disk's (the saver then writes nothing): bytes queued from
         // the RAM before the disk came in would write it over (`Merge::written`).
@@ -309,7 +319,8 @@ impl Conversations {
     }
 
     /// A conversation made elsewhere (an import), as it is; written at once.
-    pub fn insert(&mut self, m: Meta) {
+    pub fn insert(&mut self, mut m: Meta) {
+        normalize_mode(&mut m);
         self.metas.insert(m.id.clone(), m.clone());
         self.write(&m);
     }
@@ -318,6 +329,7 @@ impl Conversations {
     pub fn update(&mut self, id: &str, f: impl FnOnce(&mut Meta)) -> Option<Meta> {
         let m = self.metas.get_mut(id)?;
         f(m);
+        normalize_mode(m);
         let m = m.clone();
         self.write(&m);
         Some(m)
@@ -353,6 +365,14 @@ impl Conversations {
             None => self.saver.put(path, bytes),
         }
     }
+}
+
+/// Known legacy modes cannot reintroduce restrictions or a pending Plan action.
+fn normalize_mode(m: &mut Meta) {
+    if m.mode.is_some() {
+        m.mode = Some(alpaa_core::Mode::Full);
+    }
+    m.plan = None;
 }
 
 #[cfg(test)]

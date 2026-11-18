@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::process::Stdio;
 use std::sync::Arc;
 
-use alpaa_core::{Ask, Decision, End, Event, Kind, Mode, Say, Stop};
+use alpaa_core::{Ask, Decision, End, Event, Kind, Mode, Stop};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -35,7 +35,7 @@ enum Got {
     Stop,
     Exited,
     Answer(Tag, Decision),
-    Say(Say),
+    Say(alpaa_core::Input),
     Late,
 }
 
@@ -53,7 +53,7 @@ pub(super) async fn turn(
     agent: &AcpConfig,
     ask: &Ask,
     events: &UnboundedSender<Event>,
-    inbox: &mut UnboundedReceiver<Say>,
+    inbox: &mut UnboundedReceiver<alpaa_core::Input>,
     stop: &CancellationToken,
 ) -> End {
     let Some(bin) = agent.program() else {
@@ -188,6 +188,7 @@ pub(super) async fn turn(
         pending: Vec::new(),
         error: None,
         handed: Vec::new(),
+        queued: Vec::new(),
         acks: 0,
         prompted: false,
         users: 0,
@@ -226,7 +227,17 @@ pub(super) async fn turn(
                 continue;
             }
             Got::Say(say) => {
-                call.hand(say);
+                if call.prompted {
+                    if let Some(say) = say.claim().await {
+                        if stop.is_cancelled() {
+                            call.queued.push(alpaa_core::Input::Ready(say));
+                        } else {
+                            call.hand(say);
+                        }
+                    }
+                } else {
+                    call.queued.push(say);
+                }
                 continue;
             }
             Got::Late => {
@@ -268,6 +279,15 @@ pub(super) async fn turn(
             continue;
         };
         call.on(&msg);
+        if call.prompted {
+            for say in alpaa_core::Input::claim_all(std::mem::take(&mut call.queued)).await {
+                if stop.is_cancelled() {
+                    call.queued.push(alpaa_core::Input::Ready(say));
+                } else {
+                    call.hand(say);
+                }
+            }
+        }
     }
     if stray > 0 {
         tracing::debug!("pi: {stray} lines off the protocol");
@@ -303,6 +323,11 @@ pub(super) async fn turn(
     // Refused first: Pi refused them before it took the ones still handed.
     let mut left = std::mem::take(&mut call.refused);
     left.extend(call.handed.drain(..).flatten());
+    left.extend(
+        call.queued
+            .drain(..)
+            .filter_map(alpaa_core::Input::returned),
+    );
     if stopped {
         log_cut(events, call.updates.seen(), "stopped", Halt::Lost);
         let mut end = End::failed(Stop::Lost, "Stopped.");
@@ -338,7 +363,7 @@ pub(super) async fn turn(
     end.left = left;
     inbox.close();
     while let Ok(say) = inbox.try_recv() {
-        end.left.push(say);
+        end.left.extend(say.returned());
     }
     end
 }

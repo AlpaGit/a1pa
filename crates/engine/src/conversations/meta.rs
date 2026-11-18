@@ -27,6 +27,9 @@ pub struct Queued {
     /// The other models it goes to once it leaves, each on a branch (`fan`). In RAM only: a
     /// queue read back from the disk sends to the conversation's model alone.
     pub also: Vec<Pick>,
+    /// RAM only: promoted to the current call, or zero until that call has an inbox.
+    /// The durable queue remains the source of truth until the connector claims it.
+    pub now: Option<u64>,
 }
 
 impl Queued {
@@ -38,6 +41,7 @@ impl Queued {
             files: out.files,
             from: None,
             also: Vec::new(),
+            now: None,
         }
     }
 
@@ -59,6 +63,7 @@ impl Queued {
             files: out.files,
             from: None,
             also: Vec::new(),
+            now: None,
         }
     }
 

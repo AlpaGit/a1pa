@@ -11,7 +11,7 @@ use crate::{EngineEvent, Inner};
 
 impl Inner {
     /// Whether the call of `pick` goes to a coding agent's CLI: an account's model that runs in
-    /// modes, in a conversation linked to folders.
+    /// modes, whether or not the conversation is linked to a project.
     pub(crate) fn coding_cli(&self, id: &str, pick: &Pick, provider: &dyn Provider) -> bool {
         let account = self
             .config
@@ -20,11 +20,7 @@ impl Inner {
             .is_some_and(|c| c.kind.is_account());
         account
             && !provider.modes(&pick.model).is_empty()
-            && self
-                .convs
-                .lock()
-                .get(id)
-                .is_some_and(|m| !m.folders.is_empty())
+            && self.convs.lock().get(id).is_some_and(|m| m.room.is_none())
     }
 
     /// Whether the connector of `pick` says each request of a call apart: an agent of the Agent
@@ -59,11 +55,10 @@ impl Inner {
         if coding {
             // Owned: what the files are looked for with, moved to the blocking pool.
             let (cwd, account) = {
+                // Owned by the blocking lookup, including an agent without a linked project.
                 let cwd = self
-                    .convs
-                    .lock()
-                    .get(&chat.id)
-                    .and_then(|m| m.folders.first().cloned());
+                    .work_with(&chat.id, Some(pick))
+                    .map(|w| w.cwd().to_path_buf());
                 let cfg = self.config.read();
                 let account = cfg
                     .connector(&pick.connector)

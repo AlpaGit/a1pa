@@ -3,13 +3,13 @@
 //! of its CLI to show, its place kept while it does; its menu (a click, the right button,
 //! Shift+F10 or the Menu key) lists each child (its title, model, effort in force, mode and state;
 //! a row opens its latest branch beside), then its CLI's own subagents (`track::agents`: a row
-//! opens its thread, read only), then tidies the finished children (Undo) or stops them all.
+//! opens its thread, read only), then stops them all. Idle and ended agents have no entry.
 
 use std::time::Instant;
 
 use alpaa_engine::conversations::Meta;
 use alpaa_engine::subchats::track::{self, Child, Facts, State};
-use alpaa_ui::{Button, IconName, MenuEntry, MenuItem, size, space};
+use alpaa_ui::{Button, IconName, MenuEntry, MenuItem, space};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
     Window, div,
@@ -53,17 +53,54 @@ pub(crate) fn children_of<'a>(model: &'a Model, id: &str) -> Vec<(Child<'a>, Sta
         .collect()
 }
 
+/// Work still owns a place during a retry, queued delivery or a background command. This is
+/// deliberately separate from `state_of`: waiting for a quota must not be labelled working.
+fn holds_work(model: &Model, m: &Meta) -> bool {
+    !m.ended
+        && m.trashed.is_none()
+        && (model
+            .threads
+            .get(&m.id)
+            .is_some_and(|t| t.running() || !t.jobs.is_empty())
+            || !m.queue.is_empty()
+            || !m.sending.is_empty()
+            || !m.mail.is_empty())
+}
+
+/// Only current work or a request for attention, including the path to an active descendant.
+fn current_children<'a>(model: &'a Model, id: &str) -> Vec<(Child<'a>, State)> {
+    // Reuse the track's borrowed rows, rather than clone metadata for the filtered menu.
+    let mut children = children_of(model, id);
+    if children.is_empty() {
+        return children;
+    }
+    let below = track::Tracks::new(&model.list).below(&model.list, |m| holds_work(model, m));
+    children.retain(|(child, state)| {
+        (*state != State::AtRest && child.members.iter().any(|m| !m.ended))
+            || child
+                .members
+                .iter()
+                .any(|m| holds_work(model, m) || below.contains(m.id.as_str()))
+    });
+    children
+}
+
 impl Composer {
     pub(crate) fn render_track(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.draft_of.as_deref()?;
         let model = self.model.read(cx);
         // Allocated: the children's states, a few, once per drawing.
-        let states: Vec<State> = children_of(model, id).into_iter().map(|(_, s)| s).collect();
+        let states: Vec<State> = current_children(model, id)
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect();
+        // Reuse the borrowed rows for the chip as well as its menu: completed CLI agents hide.
+        let mut agents = model.agents_shown(id);
+        agents.retain(|agent| agent.ended.is_none());
         let limits = alpaa_engine::subchats::limits::said::line(
             self.subagent_counts.read(&model.engine, id),
         );
-        let line = limits
-            .or_else(|| track::agents::line(track::line(&states), &model.agents_shown(id)))?;
+        let line = limits.or_else(|| track::agents::line(track::line(&states), &agents))?;
         let open = self.adds.track.is_some();
         // Its menu floats above it, over the thread, never over the field. Shared, not copied:
         // the menu entity's handle.
@@ -76,7 +113,6 @@ impl Composer {
         Some(
             div()
                 .w_full()
-                .max_w(size::READING_WIDTH)
                 .flex()
                 .relative()
                 .px(space::S1)
@@ -146,19 +182,51 @@ impl Composer {
 
     pub(super) fn close_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = self.adds.track.take() {
+            self.adds.track_children.clear();
+            self.adds.track_agents.clear();
             self.adds.track_closed = Some(Instant::now());
             self.give_focus_back(open, window, cx);
             cx.notify();
         }
     }
 
-    fn track_entries(&self, cx: &mut Context<Self>) -> Vec<MenuEntry> {
+    pub(super) fn track_rows_gone(&self, cx: &gpui::App) -> bool {
+        let Some(id) = self.draft_of.as_deref() else {
+            return true;
+        };
+        let model = self.model.read(cx);
+        let children = current_children(model, id);
+        let agents = model.agents_shown(id);
+        self.adds
+            .track_children
+            .iter()
+            .any(|id| !children.iter().any(|(c, _)| c.root.id == *id))
+            || self
+                .adds
+                .track_agents
+                .iter()
+                .any(|call| !agents.iter().any(|a| a.call == *call && a.ended.is_none()))
+    }
+
+    fn track_entries(&mut self, cx: &mut Context<Self>) -> Vec<MenuEntry> {
         let Some(id) = self.draft_of.clone() else {
             return Vec::new();
         };
         let model = self.model.read(cx);
-        let children = children_of(model, &id);
-        let agents = model.agents_shown(&id);
+        // Reuse the existing borrowed row buffers; idle and ended agents have no menu entry.
+        let children = current_children(model, &id);
+        let mut agents = model.agents_shown(&id);
+        agents.retain(|agent| agent.ended.is_none());
+        // Owned ids: the menu outlives this model borrow and must close when a row ends.
+        // Reuse its buffers instead of retaining whole child metadata or CLI transcripts.
+        self.adds.track_children.clear();
+        self.adds
+            .track_children
+            .extend(children.iter().map(|(c, _)| c.root.id.clone()));
+        self.adds.track_agents.clear();
+        self.adds
+            .track_agents
+            .extend(agents.iter().map(|a| a.call.clone()));
         if children.is_empty()
             && agents.is_empty()
             && alpaa_engine::subchats::limits::said::line(model.engine.subagent_status(&id))
@@ -183,7 +251,7 @@ impl Composer {
                 .into(),
         );
         if !children.is_empty() {
-            out.push(MenuEntry::Header(track::track_title().into()));
+            out.push(MenuEntry::Header(track::track_current().into()));
         }
         for (child, state) in &children {
             // Weak: a row's handler must not keep the composer alive.
@@ -198,7 +266,7 @@ impl Composer {
             out.push(
                 MenuItem::new(title)
                     .icon(IconName::MessageSquare)
-                    .detail(child_detail(model, child.latest, *state))
+                    .detail(child_detail(model, child, *state))
                     .on_select(move |_, cx| {
                         weak.update(cx, |c, cx| {
                             // Copied: the row may run again while its menu lives.
@@ -239,30 +307,9 @@ impl Composer {
                     .into(),
             );
         }
-        let tidy = children.iter().any(|(_, s)| *s == State::AtRest);
-        let stop = children
-            .iter()
-            .any(|(_, s)| matches!(s, State::Working | State::Waiting | State::Below));
-        if tidy || stop {
+        let stop = !children.is_empty() || !agents.is_empty();
+        if stop {
             out.push(MenuEntry::Separator);
-        }
-        if tidy {
-            let weak = weak.clone();
-            // Copied: the row keeps the conversation it tidies.
-            let parent = id.clone();
-            out.push(
-                MenuItem::new(track::track_tidy())
-                    .icon(IconName::Archive)
-                    .on_select(move |_, cx| {
-                        weak.update(cx, |c, cx| {
-                            // Copied: the workspace tidies them, with its notice's Undo.
-                            let parent = parent.clone();
-                            c.model.update(cx, |_, cx| cx.emit(Change::Tidy { parent }));
-                        })
-                        .ok();
-                    })
-                    .into(),
-            );
         }
         if stop {
             // Moved: the row keeps the conversation it stops.
@@ -285,9 +332,19 @@ impl Composer {
 
 /// A child's row, after its title: what it does first (a narrow menu cuts the end), then its
 /// model and the effort it runs at, its mode.
-fn child_detail(model: &Model, child: &Meta, state: State) -> String {
+fn child_detail(model: &Model, family: &Child<'_>, state: State) -> String {
+    let child = family.latest;
+    let words = if state == State::AtRest {
+        if family.members.iter().any(|m| holds_work(model, m)) {
+            track::track_state_pending()
+        } else {
+            track::track_state_descendants()
+        }
+    } else {
+        state.words()
+    };
     // Allocated: the row's words, once when the menu opens.
-    let mut parts: Vec<String> = vec![state.words().to_string()];
+    let mut parts: Vec<String> = vec![words.to_string()];
     if let Some(pick) = &child.pick {
         let view = model
             .connectors

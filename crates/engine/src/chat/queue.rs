@@ -200,23 +200,36 @@ impl Inner {
     /// Queued message `q`, sent now: the running call takes it between two tool calls, else
     /// the next one does. Nothing if it already left.
     pub(crate) fn send_queued(self: &Arc<Self>, id: &str, q: u64) {
-        let _launch = self.subchats.launching.lock();
-        // Queued no more and on their way, in one write.
-        let mut sent = None;
-        {
+        let launch = self.subchats.launching.lock();
+        let busy = self
+            .chats
+            .lock()
+            .get(id)
+            .is_some_and(|chat| chat.st.lock().busy);
+        if busy || self.shared.is_elsewhere(id) {
+            drop(launch);
+            self.promote_pending(id, Some(q));
+            return;
+        }
+        // Shared: resumed approvals belong to the interrupted call, not this explicit send.
+        if let Some(chat) = self.chats.lock().get(id).cloned() {
+            crate::resume::withdraw(self, &chat, true);
+        }
+        let next = {
             let mut convs = self.convs.lock();
             let Some(at) = convs
                 .get(id)
-                .and_then(|m| m.queue.iter().position(|m| m.id == q))
+                .and_then(|m| m.queue.iter().position(|p| p.id == q))
             else {
                 return;
             };
+            let mut next = None;
             convs.update(id, |m| {
                 let mut q = m.queue.remove(at);
-                let from = q.from;
                 let also = std::mem::take(&mut q.also);
+                let from = q.from;
                 let out = q.out();
-                // Allocated: the lane takes one copy, the meta keeps the other.
+                // Owned recovery receipt: queue removal and send registration persist together.
                 m.sending.push(Sending {
                     at: None,
                     out: out.clone(),
@@ -224,13 +237,15 @@ impl Inner {
                     returned: false,
                     taken: false,
                 });
-                sent = Some((out, also));
+                next = Some((out, also));
             });
-        }
-        self.emit_conversations();
-        if let Some((out, also)) = sent {
+            next
+        };
+        if let Some((out, also)) = next {
             self.lane(id, out, also);
         }
+        drop(launch);
+        self.emit_conversations();
     }
 
     /// Queued message `q` taken back, to edit it; None if it already left (sent, or taken
@@ -252,10 +267,18 @@ impl Inner {
     }
 
     /// A stop gives the queue back to the draft, like everything no model got.
-    pub(crate) fn queue_to_draft(self: &Arc<Self>, id: &str) {
+    pub(crate) fn queue_to_draft(
+        self: &Arc<Self>,
+        id: &str,
+        drafted: Option<&mut Vec<super::Range>>,
+    ) {
+        // Shared: the Stop transfer coordinates with the lane's wait registration.
+        let chat = self.chats.lock().get(id).cloned();
         let text = {
             let mut convs = self.convs.lock();
-            if convs.get(id).is_none_or(|m| m.queue.is_empty()) {
+            if convs.get(id).is_none_or(|m| {
+                m.queue.is_empty() && m.sending.iter().all(|s| s.taken || s.returned)
+            }) {
                 return;
             }
             // Owned: one draft event after the queue and draft have been saved together.
@@ -263,10 +286,33 @@ impl Inner {
             convs.update(id, |m| {
                 // Move the queued messages into the draft, with no copy or intermediate
                 // persisted state in which neither the queue nor the draft has their words.
-                let outs = std::mem::take(&mut m.queue)
-                    .into_iter()
-                    .map(Queued::out)
+                // A lane's receipt can still be syncing when Stop ends its connector. Copy its
+                // unsent words into the draft and mark recovery returned in this same write.
+                let mut outs: Vec<Out> = m
+                    .sending
+                    .iter_mut()
+                    .filter_map(|s| {
+                        if s.taken || s.returned {
+                            return None;
+                        }
+                        s.returned = true;
+                        Some(s.out.clone())
+                    })
                     .collect();
+                outs.extend(std::mem::take(&mut m.queue).into_iter().map(Queued::out));
+                let was_returned = |at| {
+                    m.sending
+                        .iter()
+                        .any(|s| s.returned && !s.taken && s.at == Some(at))
+                };
+                if let Some(drafted) = drafted {
+                    drafted.retain(|r| !was_returned(r.0));
+                }
+                if let Some(chat) = &chat {
+                    let mut st = chat.st.lock();
+                    st.wait.retain(|r| !was_returned(r.0));
+                    st.outs.retain(|(at, _)| !was_returned(*at));
+                }
                 text = returned(m, outs);
             });
             text

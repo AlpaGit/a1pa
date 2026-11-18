@@ -478,14 +478,28 @@ impl State {
         self.waiters = keep;
     }
 
-    /// A turn waits on this node: a message of the chat before a waiting turn's end (a turn that
-    /// gave up waiting does not count).
+    /// A turn waits on this leaf, or on a running merge occupying the slot its first leaf needs.
+    /// One merge gets rescue: freeing one slot lets the queued leaf start, without doubling
+    /// every merge at once. The smallest slot makes this choice deterministic.
     pub fn urgent(&mut self, part: Part) -> bool {
-        part.l == 0
-            && self
-                .waiters
-                .iter()
-                .any(|(end, tx)| !tx.is_closed() && part.first() < *end)
+        let first = self.first(0, 0);
+        let blocks_leaf = part.l > 0
+            && self.busy.contains_key(&part.slot())
+            && !self.busy.contains_key(&Part::leaf(first).slot())
+            // Part::slot is even for leaves and odd for merges; no tree traversal is needed.
+            && self.busy.iter()
+                .filter(|(slot, job)| **slot % 2 == 1 && job.side == 0)
+                .map(|(slot, _)| *slot)
+                .min() == Some(part.slot());
+        (part.l == 0 || blocks_leaf)
+            && self.waiters.iter().any(|(end, tx)| {
+                !tx.is_closed()
+                    && if part.l == 0 {
+                        part.first() < *end
+                    } else {
+                        first < *end
+                    }
+            })
             && self.side(part) == 0
     }
 }

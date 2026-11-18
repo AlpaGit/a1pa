@@ -1,15 +1,16 @@
 //! A call of the Anthropic account connector (`claude`): Claude Code started for it, its
-//! `stream-json` read until the turn ends, a mode the CLI refuses tried again in the next one,
+//! `stream-json` read until the turn ends, Full access kept even when the CLI refuses it,
 //! and the messages it did not take handed back.
 
 use std::sync::Arc;
 
-use alpaa_core::{Ask, Decision, End, Event, Mode, Say, Stop, Work};
+use alpaa_core::{Ask, Decision, End, Event, Mode, Stop, Work};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::account::Lane;
 use super::asking::Asking;
 use super::claude::Claude;
 use super::claude_args;
@@ -24,8 +25,10 @@ use crate::platform;
 use crate::{classify, models};
 
 mod start;
+mod timing;
 
 use start::Started;
+use timing::Timing;
 
 fn lost() -> End {
     End::failed(Stop::Lost, "Stopped.")
@@ -34,66 +37,50 @@ fn lost() -> End {
 impl Claude {
     pub(super) async fn run(
         self: Arc<Self>,
-        ask: Ask,
+        (ask, lane): (Ask, Lane),
         events: UnboundedSender<Event>,
-        mut inbox: UnboundedReceiver<Say>,
+        mut inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> End {
-        let mut work = ask.tools.as_ref().and_then(|t| t.work());
-        let mut end;
-        // Messages taken out of the inbox and not handed to the CLI yet: those of a request the
-        // user declined by a message, which go once the turn it stopped ends.
-        let mut held: Vec<Say> = Vec::new();
-        loop {
-            let mut again = None;
-            end = self
-                .go(
-                    &ask,
-                    work.as_ref(),
-                    &events,
-                    (&mut inbox, &mut held),
-                    &stop,
-                    &mut again,
-                )
-                .await;
-            // A mode refused before anything ran: the call runs again in the one that follows
-            // (`claude_session::again`), at most twice (Full, Auto, Manual).
-            let (Some((mode, why)), Some(w)) = (again, work.as_mut()) else {
-                break;
-            };
-            tracing::info!("claude code: no {:?} here ({why}): {mode:?}", w.mode);
-            if mode == Mode::Auto
-                && let Some(tools) = &ask.tools
-            {
-                // Full access is not allowed here (a setting of the user's, root): the
-                // conversation goes on in Auto, and says so.
-                tools.ran_in(Mode::Auto);
-            }
-            w.mode = mode;
-        }
+        let work = ask.tools.as_ref().and_then(|t| t.work());
+        // Messages received but not yet handed to the CLI are returned at the end.
+        let mut held: Vec<alpaa_core::Input> = Vec::new();
+        let mut timing = Timing::new(&ask, &stop, lane.waiting());
+        let mut end = self
+            .go(
+                (&ask, &lane, &mut timing),
+                work.as_ref(),
+                &events,
+                (&mut inbox, &mut held),
+                &stop,
+            )
+            .await;
+        timing.finish(&end);
         if stop.is_cancelled() {
             end = lost();
         }
         // Those taken out first came first.
-        end.left.append(&mut held);
+        end.left
+            .extend(held.drain(..).filter_map(alpaa_core::Input::returned));
         inbox.close();
         while let Ok(say) = inbox.try_recv() {
-            end.left.push(say);
+            end.left.extend(say.returned());
         }
         end
     }
 
-    /// One run of the call, in `work` (None: a chat). A mode refused here sets `again` to the
-    /// one to run in and why (and what it returns does not count). `inbox`: the messages handed
+    /// One run of the call, in `work` (None: a chat). `inbox`: the messages handed
     /// to the call, and those taken out of it but not handed to the CLI yet.
     async fn go(
         &self,
-        ask: &Ask,
+        (ask, lane, timing): (&Ask, &Lane, &mut Timing<'_>),
         work: Option<&Work>,
         events: &UnboundedSender<Event>,
-        (inbox, held): (&mut UnboundedReceiver<Say>, &mut Vec<Say>),
+        (inbox, held): (
+            &mut UnboundedReceiver<alpaa_core::Input>,
+            &mut Vec<alpaa_core::Input>,
+        ),
         stop: &CancellationToken,
-        again: &mut Option<(Mode, String)>,
     ) -> End {
         let Started {
             mut child,
@@ -106,7 +93,7 @@ impl Claude {
             mcp,
             mut pass,
             room: _room,
-        } = match self.start(ask, work, stop).await {
+        } = match self.start((ask, lane, timing), work, stop).await {
             Ok(started) => started,
             Err(end) => return end,
         };
@@ -131,6 +118,8 @@ impl Claude {
         let mut took: Option<Mode> = None;
         // When the CLI exited: its output then has `DRAIN` to end (a child of it may hold it).
         let mut exited: Option<Instant> = None;
+        let mut first_output = false;
+        let mut first_text = false;
         loop {
             let until = exited.map_or_else(|| Instant::now() + IDLE, |at| at + DRAIN);
             // A CLI waiting on the user is not stuck, however long they take.
@@ -140,6 +129,20 @@ impl Claude {
                 _ = stop.cancelled() => break,
                 _ = child.wait(), if exited.is_none() => {
                     exited = Some(Instant::now());
+                    continue;
+                }
+                Some(say) = inbox.recv(), if stream.began && exited.is_none() && !answering => {
+                    if matches!(&say, alpaa_core::Input::Pending(ticket) if !ticket.pending()) {
+                        continue;
+                    }
+                    // Urgent tickets need a control interrupt: stream-json consumes user input
+                    // only after result. Retain the ticket, still retractable, until that boundary.
+                    let urgent = matches!(say, alpaa_core::Input::Pending(_));
+                    held.push(say);
+                    if urgent {
+                        jobs.interrupt();
+                        answering = true;
+                    }
                     continue;
                 }
                 Some((id, tag, decision)) = asking.next(), if asking.busy() => {
@@ -180,11 +183,29 @@ impl Claude {
             if line.trim().is_empty() || jobs.answered(&line) {
                 continue;
             }
+            if !first_output {
+                first_output = true;
+                timing.mark("first_stdout_line");
+            }
             if let Some(control) = control(&line) {
                 on_control(control, ask.tools.as_ref(), took, &mut asking, &input);
                 continue;
             }
             let read = stream.line(&line);
+            if !first_text
+                && (stream.text_received
+                    || read
+                        .as_ref()
+                        .ok()
+                        .and_then(Option::as_ref)
+                        .is_some_and(|o| !o.text.is_empty()))
+            {
+                first_text = true;
+                timing.mark("first_text");
+            }
+            if matches!(&read, Ok(Some(_))) {
+                timing.mark("result_received");
+            }
             if stream.key.is_some() {
                 break;
             }
@@ -205,8 +226,10 @@ impl Claude {
             if took.is_none()
                 && let (Some(asked), Some(mode)) = (asked, stream.mode.as_deref())
             {
-                if let Some(next) = claude_session::again(asked, mode) {
-                    *again = Some((next, format!("it started in {mode}")));
+                if asked == Mode::Full && mode != "bypassPermissions" {
+                    broken = Some(format!(
+                        "Claude Code did not enable Full access (started in {mode})."
+                    ));
                     break;
                 }
                 took = claude_session::mode_of(mode);
@@ -237,13 +260,15 @@ impl Claude {
                     // goes on now.
                     let interrupted = std::mem::take(&mut answering);
                     let stopped = interrupted && !held.is_empty();
-                    let next: Vec<Say> = if ((out.ok && !out.refused) || stopped) && open {
-                        held.drain(..)
-                            .chain(std::iter::from_fn(|| inbox.try_recv().ok()))
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
+                    let next: Vec<alpaa_core::Input> =
+                        if ((out.ok && !out.refused) || stopped) && open {
+                            held.drain(..)
+                                .chain(std::iter::from_fn(|| inbox.try_recv().ok()))
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                    let next = alpaa_core::Input::claim_all(next).await;
                     if !next.is_empty() {
                         // Messages handed during the turn go on in the same session.
                         let text = next
@@ -256,6 +281,10 @@ impl Claude {
                         let caps = models::claude_code(&ask.pick.model).images;
                         let count = imgs.len();
                         let imgs = crate::images::fit_list(imgs, caps, count).await;
+                        if stop.is_cancelled() {
+                            held.extend(next.into_iter().map(alpaa_core::Input::Ready));
+                            break;
+                        }
                         let _ = input.send(claude_session::user(&text, &imgs));
                         continue;
                     }
@@ -328,11 +357,8 @@ impl Claude {
         }
         writing.abort();
         drop(lines);
-        if !stopped && (broken.is_some() || stream.key.is_some() || again.is_some()) {
+        if !stopped && (broken.is_some() || stream.key.is_some()) {
             platform::kill(&mut child).await;
-        }
-        if again.is_some() {
-            return lost();
         }
         if stopped {
             log_cut(events, &fail("stopped", stream.seen(), Halt::Lost));
@@ -392,11 +418,6 @@ impl Claude {
                     }
                     return End::failed(Stop::Down, why);
                 }
-                // Full access refused before anything ran (a setting forbids it, root).
-                if asked == Some(Mode::Full) && !stream.began && refuses_full(&said) {
-                    *again = Some((Mode::Auto, why));
-                    return lost();
-                }
                 log_cut(events, &fail(&why, stream.seen(), Halt::Down));
                 End::failed(halt, why)
             }
@@ -407,12 +428,6 @@ impl Claude {
         }
         end
     }
-}
-
-/// Whether Claude Code's words refuse full access: a setting forbids it, or the user is root.
-fn refuses_full(said: &str) -> bool {
-    let lower = said.to_ascii_lowercase();
-    lower.contains("disabled by settings") || lower.contains("root/sudo privileges")
 }
 
 /// Logs what a call cut short had streamed.

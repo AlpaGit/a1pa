@@ -22,7 +22,7 @@ use crate::usage::{ConnectorUsage, Window};
 use crate::{ConnectorView, Failure, FailureKind, Link, Root};
 
 /// The print of the protocol's shape as `protocol!()` stands for it.
-const SHAPE: u64 = 0x17ac_77b1_7dd5_640d;
+const SHAPE: u64 = 0xf34e_3a8b_64b4_f656;
 
 fn traffic() -> alpaa_core::Traffic {
     alpaa_core::Traffic {
@@ -617,6 +617,7 @@ fn views() -> Vec<ConnectorView> {
 /// Every command; the match below makes adding one fail to build until it is here.
 fn commands() -> Vec<Command> {
     let all = vec![
+        Command::debug_state {},
         Command::open { id: s() },
         Command::load {
             id: s(),
@@ -1452,7 +1453,8 @@ fn commands() -> Vec<Command> {
     ];
     for c in &all {
         match c {
-            Command::open { .. }
+            Command::debug_state { .. }
+            | Command::open { .. }
             | Command::load { .. }
             | Command::create_as { .. }
             | Command::create_in { .. }
@@ -2262,6 +2264,35 @@ fn lines() -> Vec<String> {
         again: Some(1),
     })));
     let outs = events().into_iter().map(Out::Event).chain([
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(crate::debug_state::State {
+                pid: 1,
+                build: s(),
+                at_ms: 2,
+                conversations: vec![crate::debug_state::Conversation {
+                    id: s(),
+                    busy: true,
+                    call_running: false,
+                    retry_armed: true,
+                    waiting_messages: 1,
+                    turn_age_ms: Some(3),
+                    memory: alpaa_memory::Status {
+                        count: 4,
+                        waiting_before: Some(3),
+                        pending: alpaa_memory::Pending {
+                            leaves: 2,
+                            building_leaves: 1,
+                            building_merges: 3,
+                        },
+                        queued_nodes: 5,
+                        view_bytes: 6,
+                        seen_bytes: 7,
+                    },
+                }],
+            })
+            .expect("serializes"),
+        },
         Out::Reply {
             n: 1,
             value: serde_json::Value::Null,

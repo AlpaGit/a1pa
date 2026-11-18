@@ -201,7 +201,9 @@ pub async fn steer() {
     let p = CodexCli::new(cfg.clone());
     let tools = Coding::new(&dirs, Mode::Full, None);
     let (end, _) = call(&p, ask_in("gpt-6.1-sol", "steer", &tools), |inbox, _| {
-        inbox.send(Say::text("next")).expect("the inbox is open");
+        inbox
+            .send(Say::text("next").into())
+            .expect("the inbox is open");
     })
     .await;
     assert!(end.ok, "{end:?}");
@@ -313,7 +315,9 @@ pub async fn steer_late() {
         &p,
         ask_in("gpt-6.1-sol", "steer-late", &tools),
         |inbox, _| {
-            inbox.send(Say::text("next")).expect("the inbox is open");
+            inbox
+                .send(Say::text("next").into())
+                .expect("the inbox is open");
         },
     )
     .await;

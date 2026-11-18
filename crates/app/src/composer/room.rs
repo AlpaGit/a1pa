@@ -7,9 +7,7 @@ use std::rc::Rc;
 
 use alpaa_engine::conversations::Meta;
 use alpaa_engine::rooms::{members, said};
-use alpaa_ui::{
-    ActiveTheme, Button, IconName, MenuItem, PointerMenu, StyledExt, TextSize, size, space,
-};
+use alpaa_ui::{ActiveTheme, Button, IconName, MenuItem, PointerMenu, StyledExt, TextSize, space};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
     Styled, Window, canvas, div,
@@ -113,7 +111,6 @@ impl Composer {
                 .id("room-members")
                 .relative()
                 .w_full()
-                .max_w(size::READING_WIDTH)
                 .child(probe)
                 .child(row)
                 .into_any_element(),

@@ -4,7 +4,7 @@
 
 use std::process::Stdio;
 
-use alpaa_core::{Ask, Decision, End, Event, Say, Stop};
+use alpaa_core::{Ask, Decision, End, Event, Stop};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -26,7 +26,7 @@ enum Got {
     Stop,
     Exited,
     Answer(Tag, Decision),
-    Say(Say),
+    Say(alpaa_core::Input),
     Late,
 }
 
@@ -49,7 +49,7 @@ pub(super) async fn turn(
     agent: &AcpConfig,
     ask: &Ask,
     events: &UnboundedSender<Event>,
-    inbox: &mut UnboundedReceiver<Say>,
+    inbox: &mut UnboundedReceiver<alpaa_core::Input>,
     stop: &CancellationToken,
 ) -> End {
     // Not installed, or not where its settings say: only the user can act.
@@ -173,6 +173,7 @@ pub(super) async fn turn(
             continue;
         };
         call.on(&msg);
+        call.flush_pending(stop).await;
     }
     if stray > 0 {
         tracing::debug!("acp: {stray} lines off the protocol");
@@ -227,7 +228,7 @@ pub(super) async fn turn(
         // those still in the inbox: move them into the existing returned-message buffer.
         inbox.close();
         while let Ok(say) = inbox.try_recv() {
-            end.left.push(say);
+            end.left.extend(say.returned());
         }
         return end;
     }
@@ -265,7 +266,7 @@ pub(super) async fn turn(
     end.left = call.left();
     inbox.close();
     while let Ok(say) = inbox.try_recv() {
-        end.left.push(say);
+        end.left.extend(say.returned());
     }
     end
 }

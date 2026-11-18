@@ -1,5 +1,5 @@
-//! A turn's calls and their journaled details, open by default except memory lookups.
-//! The summary line folds the group; each call can fold its own details.
+//! A turn's calls, open by default except memory lookups, with details folded until requested.
+//! The summary line folds the group; each call can open its own details.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -35,7 +35,6 @@ pub(super) struct Shown {
     more: Option<SharedString>,
     pub(super) input: (u64, u64),
     pub(super) output: Option<(u64, u64)>,
-    pub(super) memory: bool,
 }
 
 impl ThreadView {
@@ -157,7 +156,6 @@ impl ThreadView {
             line: SharedString::from(step.line),
             input: step.input,
             output: step.output,
-            memory: step.memory,
         })
         .collect();
         self.step_lines

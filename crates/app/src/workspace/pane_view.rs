@@ -30,7 +30,11 @@ impl Workspace {
         } else {
             px(0.)
         };
-        let git = if self.git.read(cx).is_open() && self.viewport.width >= size::NARROW_WINDOW {
+        let git = if self.browser.read(cx).open && self.viewport.width >= size::NARROW_WINDOW {
+            self.browser_width(cx)
+        } else if (self.git.read(cx).is_open() || self.progress.read(cx).open)
+            && self.viewport.width >= size::NARROW_WINDOW
+        {
             size::SIDE_PANEL
         } else {
             px(0.)
@@ -345,7 +349,6 @@ impl Workspace {
             .child(
                 div()
                     .w_full()
-                    .max_w(size::READING_WIDTH)
                     .h_full()
                     .flex()
                     .items_center()

@@ -23,9 +23,6 @@ pub(super) enum Row {
     Decisions,
     /// A failure, in place, with its action.
     Failure,
-    /// The turn the user sent last, from their message on: one row at least as tall as the
-    /// view, so their message stays at the top while the reply is short.
-    Turn,
 }
 
 impl Row {
@@ -60,8 +57,6 @@ pub(super) struct Shape<'a> {
     pub items: &'a [Item],
     /// The automatic switch's line goes before the first item at or after this message.
     pub note: Option<u64>,
-    /// The first message of the turn the user sent last, when its item is loaded.
-    pub anchor: Option<u64>,
     pub elsewhere: bool,
     pub live: bool,
     pub decisions: bool,
@@ -98,26 +93,14 @@ impl Head<'_> {
 
 impl<'a> Shape<'a> {
     fn head(&self) -> Head<'a> {
-        let n = match self.anchor {
-            Some(a) => self.items.partition_point(|i| i.first() < a),
-            None => self.items.len(),
-        };
-        let items = &self.items[..n];
+        let items = self.items;
         let note = self
-            .note_in_head()
+            .note
             .map(|at| (items.partition_point(|i| i.first() < at), at));
         Head { items, note }
     }
 
-    /// The note, when it falls before the turn.
-    fn note_in_head(&self) -> Option<u64> {
-        self.note.filter(|at| self.anchor.is_none_or(|a| *at <= a))
-    }
-
     fn tail(&self) -> Vec<Row> {
-        if self.anchor.is_some() {
-            return vec![Row::Turn];
-        }
         let mut tail = Vec::new();
         if self.elsewhere {
             tail.push(Row::Elsewhere);
@@ -133,41 +116,6 @@ impl<'a> Shape<'a> {
         }
         tail
     }
-
-    /// What the turn row shows, from the user's message on.
-    pub(super) fn turn(&self) -> Vec<Row> {
-        let Some(anchor) = self.anchor else {
-            return Vec::new();
-        };
-        let from = self.items.partition_point(|i| i.first() < anchor);
-        let mut note = self.note.filter(|at| *at > anchor);
-        let mut rows = Vec::new();
-        for item in &self.items[from..] {
-            if let Some(at) = note
-                && item.first() >= at
-            {
-                rows.push(Row::Note(at));
-                note = None;
-            }
-            rows.push(Row::Item(item.first()));
-        }
-        if let Some(at) = note {
-            rows.push(Row::Note(at));
-        }
-        if self.elsewhere {
-            rows.push(Row::Elsewhere);
-        }
-        if self.live {
-            rows.push(Row::Live);
-        }
-        if self.decisions {
-            rows.push(Row::Decisions);
-        }
-        if self.failure {
-            rows.push(Row::Failure);
-        }
-        rows
-    }
 }
 
 /// A change the list is told: the rows in `.0` were replaced by `.1` new ones.
@@ -181,8 +129,6 @@ pub(super) struct Rows {
     tail: usize,
     /// The note among the items, if it is there.
     note: Option<u64>,
-    /// Where the turn starts, if it is shown.
-    anchor: Option<u64>,
 }
 
 impl Rows {
@@ -209,8 +155,7 @@ impl Rows {
         let tail = shape.tail();
         self.tail = tail.len();
         self.rows.extend(tail);
-        self.note = shape.note_in_head();
-        self.anchor = shape.anchor;
+        self.note = shape.note;
     }
 
     /// Brings the rows in step with `shape`. Returns the splices to tell the list, in order,
@@ -251,23 +196,15 @@ impl Rows {
         let at = new_len;
         let tail = shape.tail();
         let old: Vec<Row> = self.rows.range(at..).copied().collect();
-        let turn_moved = self.anchor != shape.anchor
-            && old.first() == Some(&Row::Turn)
-            && tail.first() == Some(&Row::Turn);
-        let (same, end) = if turn_moved {
-            (0, 0)
-        } else {
-            let same = old.iter().zip(&tail).take_while(|(a, b)| a == b).count();
-            let room = old.len().min(tail.len()) - same;
-            let end = old
-                .iter()
-                .rev()
-                .zip(tail.iter().rev())
-                .take(room)
-                .take_while(|(a, b)| a == b)
-                .count();
-            (same, end)
-        };
+        let same = old.iter().zip(&tail).take_while(|(a, b)| a == b).count();
+        let room = old.len().min(tail.len()) - same;
+        let end = old
+            .iter()
+            .rev()
+            .zip(tail.iter().rev())
+            .take(room)
+            .take_while(|(a, b)| a == b)
+            .count();
         if same + end < old.len().max(tail.len()) {
             self.rows.truncate(at);
             self.rows.extend(tail.iter().copied());
@@ -285,7 +222,6 @@ impl Rows {
             }
         }
         self.tail = tail.len();
-        self.anchor = shape.anchor;
         (splices, gone)
     }
 
@@ -395,16 +331,6 @@ impl Rows {
     /// The row showing message `index`: the last one starting at or before it, the turn from
     /// its first message on.
     pub fn row_of(&self, index: u64) -> Option<usize> {
-        if let Some(anchor) = self.anchor
-            && index >= anchor
-        {
-            let head = self.head_len();
-            return self
-                .rows
-                .range(head..)
-                .position(|r| *r == Row::Turn)
-                .map(|k| head + k);
-        }
         self.rows
             .partition_point(|r| r.message().is_some_and(|m| m <= index))
             .checked_sub(1)

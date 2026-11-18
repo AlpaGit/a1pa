@@ -46,7 +46,7 @@ export function openSubagentLimits(id = null) {
   };
   const total = field("total");
   const each = field("each");
-  const only = el("input", { type: "checkbox", disabled: !status });
+  const only = el("input", { type: "checkbox", disabled: true, checked: true });
   const inherit = el("button.secondary-btn", { type: "button", disabled: !status, onclick: () => {
     if (!status) return;
     const changed = ++revision;
@@ -77,8 +77,8 @@ export function openSubagentLimits(id = null) {
       inputs[key].disabled = false;
       if (fields) inputs[key].value = local[key] || "";
     }
-    only.disabled = false;
-    if (fields) only.checked = !!local.a1pa_only;
+    only.disabled = true;
+    only.checked = true;
   }
   function keep() {
     const changed = ++revision;
@@ -106,7 +106,6 @@ export function openSubagentLimits(id = null) {
   }
   inputs.total.addEventListener("input", keep);
   inputs.each.addEventListener("input", keep);
-  only.addEventListener("change", keep);
   openSheet(t("subagents.settings"), body);
   if (status) show(true);
   else call("subagent_status", { id }, (s) => {

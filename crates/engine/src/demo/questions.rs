@@ -118,4 +118,12 @@ pub(super) fn seed(engine: &Engine, id: &str, scenario: &str) {
         m.auto_answers = auto.then_some(true);
     });
     engine.inner.emit_conversations();
+    if scenario == "decisions-writing" {
+        engine.inner.emit(crate::EngineEvent::Turn {
+            // Owned: the queued event outlives this borrowed conversation id.
+            id: id.into(),
+            state: crate::TurnState::Running,
+            began: None,
+        });
+    }
 }

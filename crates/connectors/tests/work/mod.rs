@@ -23,6 +23,10 @@ use crate::{SYSTEM, Test};
 
 pub const TESTS: &[Test] = &[
     (
+        "claude: send now interrupts an active reply and continues in the same session",
+        || Box::pin(claude::send_now()),
+    ),
+    (
         "claude: a conversation's folders, in each mode's permission mode",
         || Box::pin(claude::in_folders()),
     ),
@@ -117,11 +121,11 @@ pub const TESTS: &[Test] = &[
         || Box::pin(claude::removal()),
     ),
     (
-        "claude: full access a setting forbids goes on in Auto",
+        "claude: full access refused by settings never falls back",
         || Box::pin(claude::no_bypass()),
     ),
     (
-        "claude: full access refused to root goes on in Auto",
+        "claude: full access refused to root never falls back",
         || Box::pin(claude::root()),
     ),
     (
@@ -156,10 +160,6 @@ pub const TESTS: &[Test] = &[
     (
         "codex: a limit of one model's own is named by that model",
         || Box::pin(codex::model_limit()),
-    ),
-    (
-        "claude: Auto refused falls back to Manual, its prompts asked",
-        || Box::pin(claude::no_auto()),
     ),
     (
         "claude: the view's mark goes to Claude Code with the blocks",

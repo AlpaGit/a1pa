@@ -23,8 +23,13 @@ use crate::context::{Call, Counts, Part, Spread, Weighed};
 use crate::limits::{self, Told};
 use crate::{EngineEvent, Inner, Link, connect};
 
+mod timing;
+
 /// How long a call cut at its first retry may take to end before it is dropped.
 const CUT: Duration = Duration::from_secs(2);
+/// Share an outage across nodes instead of restarting the same failed transport every second.
+/// Calls already running stay patient; turns remain free to use the connector directly.
+const RECOVER: Duration = Duration::from_secs(30);
 
 pub(crate) struct Compactor {
     pub inner: Weak<Inner>,
@@ -43,6 +48,27 @@ pub(crate) enum Tier {
 }
 
 impl Inner {
+    fn compactor_outage(&self, pick: &Pick) {
+        let until = tokio::time::Instant::now() + RECOVER;
+        let mut outages = self.compactor_outages.lock();
+        // Owned connector key and model table only on the first failure for this connector.
+        // Nested tables allow borrowed lookups on every healthy call, without copying picks.
+        if !outages.contains_key(&pick.connector) {
+            outages.insert(pick.connector.clone(), Default::default());
+        }
+        if let Some(models) = outages.get_mut(&pick.connector) {
+            if let Some(at) = models.get_mut(&pick.model) {
+                *at = until;
+            } else {
+                // Owned model key: later nodes share this failure without holding the failed request.
+                models.insert(pick.model.clone(), until);
+                tracing::debug!(
+                    "compactor: summary unavailable; other summaries use the next compactor for 30 s"
+                );
+            }
+        }
+    }
+
     /// The model of `tier` that `connector` offers now (never one its provider no longer
     /// lists), at the tier's effort and normal speed; None: it offers none (a server's models
     /// declare no tier) or it is gone.
@@ -198,23 +224,52 @@ impl CompactorHost for Compactor {
         attempt: Attempt,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
+        let priority = CancellationToken::new();
+        if attempt.urgent {
+            priority.cancel();
+        }
+        self.compact_promotable(blocks, attempt, stop, priority)
+    }
+
+    fn compact_promotable(
+        &self,
+        blocks: Vec<Block>,
+        attempt: Attempt,
+        stop: CancellationToken,
+        priority: CancellationToken,
+    ) -> BoxFuture<'static, End> {
         let Some(inner) = self.inner.upgrade() else {
             return Box::pin(async { End::failed(Stop::Lost, "The engine stopped.") });
         };
-        let picks = inner.compactor_picks(&self.id);
+        let mut picks = inner.compactor_picks(&self.id);
+        // Rotate the configured order before filtering known outages, so removing a failed
+        // candidate does not skip the next fallback at the same failure index.
+        if attempt.urgent && !picks.is_empty() {
+            let first = (attempt.failures as usize) % picks.len();
+            picks.rotate_left(first);
+        }
+        {
+            let now = tokio::time::Instant::now();
+            let mut outages = inner.compactor_outages.lock();
+            outages.retain(|_, models| {
+                models.retain(|_, until| *until > now);
+                !models.is_empty()
+            });
+            picks.retain(|p| {
+                outages
+                    .get(&p.connector)
+                    .is_none_or(|models| !models.contains_key(&p.model))
+            });
+        }
         if picks.is_empty() {
             return Box::pin(async {
                 End::failed(Stop::Down, "No connector can write summaries now.")
             });
         }
-        let k = if attempt.urgent {
-            (attempt.failures as usize).min(picks.len() - 1)
-        } else {
-            0
-        };
         // A fallback waits behind this try: it must not hold the turn through retries.
-        let hurry = attempt.urgent && k + 1 < picks.len();
-        let pick = picks[k].clone();
+        let has_fallback = picks.len() > 1;
+        // Owned by the async call below, beyond this temporary candidate list.
+        let pick = picks[0].clone();
         // A model at its limit is asked only for the turn's one try: the others wait.
         if inner.limited_for(&pick).is_some() && !inner.compact_once(&self.id, true) {
             return Box::pin(async {
@@ -230,6 +285,7 @@ impl CompactorHost for Compactor {
         // conversation's summary.
         let id = self.id.clone();
         Box::pin(async move {
+            let mut timing = timing::Timing::new(&pick, &id, &stop, attempt);
             let about = crate::tally::About {
                 conversation: Some(&id),
                 purpose: crate::tally::Purpose::Summary,
@@ -247,31 +303,64 @@ impl CompactorHost for Compactor {
                 foreground: false,
             };
             let cut = stop.child_token();
-            let call = provider.call(ask, tx, in_rx, cut.clone());
+            // The call owns its stop handle; this task retains one for takeover on a retry.
+            let call = provider.call_promotable(
+                ask,
+                tx,
+                in_rx,
+                cut.clone(),
+                // Shared: memory can promote this queued call after this future starts.
+                priority.clone(),
+            );
+            let call = alpaa_connectors::latency::summary(timing.id(), call);
             tokio::pin!(call);
             let mut spent = false;
             let mut told: Vec<Told> = Vec::new();
             let mut retried: Option<String> = None;
+            let mut pending_retry: Option<String> = None;
             let mut drop_at = tokio::time::Instant::now();
             let mut counts = Counts::default();
+            let mut priority_seen = priority.is_cancelled();
+            let mut pulse = tokio::time::interval_at(
+                tokio::time::Instant::now() + timing::PULSE,
+                timing::PULSE,
+            );
+            pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let end = loop {
+                if priority.is_cancelled()
+                    && has_fallback
+                    && retried.is_none()
+                    && let Some(why) = pending_retry.take()
+                {
+                    tracing::debug!(
+                        "compactor: a turn waits; the next compactor takes over ({why})"
+                    );
+                    cut.cancel();
+                    retried = Some(why);
+                    drop_at = tokio::time::Instant::now() + CUT;
+                }
                 tokio::select! {
-                    Some(ev) = rx.recv() => match ev {
-                        Event::Retry { why, .. } if hurry && retried.is_none() => {
-                            tracing::debug!("compactor: a turn waits; the next compactor takes over ({why})");
-                            cut.cancel();
-                            retried = Some(why);
-                            drop_at = tokio::time::Instant::now() + CUT;
-                        }
-                        ev => spent |= account_seen(&inner, &pick, ev, &mut told, about, &mut counts),
+                    Some(ev) = rx.recv() => {
+                            if let Event::Retry { why, .. } = &ev {
+                                inner.compactor_outage(&pick);
+                                // Keep the owned reason across a later promotion; the event is consumed below.
+                                pending_retry = Some(why.clone());
+                            }
+                            spent |= account_seen(&inner, &pick, ev, &mut told, about, &mut counts);
                     },
                     end = &mut call => break end,
+                    () = priority.cancelled(), if !priority_seen => {
+                        priority_seen = true;
+                        timing.waiting(true, "priority_promoted");
+                    },
+                    _ = pulse.tick() => timing.waiting(priority.is_cancelled(), "still_waiting"),
                     _ = tokio::time::sleep_until(drop_at), if retried.is_some() => break End::default(),
                 }
             };
             while let Ok(ev) = rx.try_recv() {
                 spent |= account_seen(&inner, &pick, ev, &mut told, about, &mut counts);
             }
+            timing.finish(&end, retried.is_some());
             inner.told_side(&pick, Weighed { id: &id, spread }, counts);
             if spent {
                 inner.save_usage();
@@ -279,8 +368,15 @@ impl CompactorHost for Compactor {
             }
             if let Some(why) = retried
                 && !end.ok
+                && matches!(
+                    end.stop,
+                    None | Some(Stop::Lost | Stop::Down | Stop::Unknown)
+                )
             {
                 return End::failed(Stop::Down, why);
+            }
+            if !end.ok && matches!(end.stop, Some(Stop::Down | Stop::Unknown)) {
+                inner.compactor_outage(&pick);
             }
             match end.stop {
                 Some(Stop::Auth) => inner.link(&pick.connector, Link::Disconnected),
@@ -290,6 +386,9 @@ impl CompactorHost for Compactor {
                     inner.limit(&pick, scope, &told);
                 }
                 None if end.ok => {
+                    if let Some(models) = inner.compactor_outages.lock().get_mut(&pick.connector) {
+                        models.remove(&pick.model);
+                    }
                     inner.link(&pick.connector, Link::Connected);
                     inner.unlimit(&pick);
                     inner.relimit(&pick.connector);

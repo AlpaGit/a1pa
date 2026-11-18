@@ -24,9 +24,12 @@ use crate::view::render;
 const QUICK: u32 = 3;
 /// The wait between tries of a node a turn waits on, after the quick ones.
 const URGENT: Duration = Duration::from_secs(5);
-/// How long a call a turn waits on runs before a fallback try races it: a call that answers in
-/// its usual time is never doubled, one that hangs never holds the turn longer than this.
-const HEDGE: Duration = Duration::from_secs(2);
+/// How long a call a turn waits on runs before a fallback try races it. This starts recovery;
+/// finishing still depends on a compactor answering.
+const HEDGE: Duration = Duration::from_secs(30);
+/// Initial patience of a rescue before another one races the original call. A stalled rescue's
+/// successor gets twice as long; the original call stays patient so slow models can still finish.
+const RESCUE_GRACE: Duration = Duration::from_secs(30);
 
 /// How a job ended.
 enum Outcome {
@@ -78,6 +81,9 @@ pub(super) async fn job(shared: Arc<Shared>, part: Part, source: String, token: 
     }
     shared.pump();
     shared.state.lock().fit(false);
+    // A completed leaf can leave the next one behind a different merge already in admission.
+    // Wake running tries so that their priority follows the new blocker without another call.
+    shared.urgent.notify_waiters();
 }
 
 /// Node `part`'s summary: its view up to the node and its task, asked until a line fits,
@@ -179,35 +185,63 @@ async fn try_once(
         return Answer::Stopped;
     }
     let urgent = shared.state.lock().urgent(part);
-    let main_token = token.child_token();
-    let mut main = Some(shared.host.compact(
+    let mut priority = CancellationToken::new();
+    if urgent {
+        priority.cancel();
+    }
+    let mut main_token = token.child_token();
+    // The provider owns its request and stop handle; keep the originals for rescue and cancellation.
+    let mut main = Some(shared.host.compact_promotable(
         blocks.clone(),
         Attempt { urgent, failures },
         main_token.clone(),
+        // Shared signal: this running try follows a later turn's wait without another call.
+        priority.clone(),
     ));
-    let hedge_at = Instant::now() + HEDGE;
-    let hedge_token = token.child_token();
+    let mut hedge_at = Instant::now() + HEDGE;
+    let mut hedge_token = token.child_token();
     let mut hedge: Option<BoxFuture<'static, End>> = None;
-    let mut hedged = urgent;
+    let mut hedged = false;
+    let mut rescue_at = None;
+    let mut rescue_grace = RESCUE_GRACE;
+    let mut next_failure = failures.saturating_add(1);
     let mut failed: Option<End> = None;
     loop {
         let wake = shared.urgent.notified();
         tokio::pin!(wake);
         wake.as_mut().enable();
-        let waited = !hedged && main.is_some() && shared.state.lock().urgent(part);
-        if waited && Instant::now() >= hedge_at {
+        let waited = main.is_some() && shared.state.lock().urgent(part);
+        if waited && !priority.is_cancelled() {
+            priority.cancel();
+            tracing::debug!("compactor: node {part}: its queued call now has waiting priority");
+        }
+        let now = Instant::now();
+        if waited
+            && ((!hedged && now >= hedge_at) || (hedged && rescue_at.is_some_and(|at| now >= at)))
+        {
+            if hedged {
+                hedge_token.cancel();
+                if hedge.take().is_some() {
+                    rescue_grace = rescue_grace.saturating_mul(2);
+                }
+                hedge_token = token.child_token();
+            }
             hedged = true;
+            // An unrepresentably distant retry keeps the rescue patient rather than wrapping time.
+            rescue_at = now.checked_add(rescue_grace);
             tracing::debug!(
                 "compactor: node {part}: a turn waits on it; a fallback try races the call in flight"
             );
+            // The rescue owns the same request bytes and a cancellable handle, beside the primary.
             hedge = Some(shared.host.compact(
                 blocks.clone(),
                 Attempt {
                     urgent: true,
-                    failures: failures + 1,
+                    failures: next_failure,
                 },
                 hedge_token.clone(),
             ));
+            next_failure = next_failure.saturating_add(1);
         }
         let end = tokio::select! {
             end = pending_or(&mut main), if main.is_some() => {
@@ -218,8 +252,9 @@ async fn try_once(
                 hedge = None;
                 end
             }
-            _ = &mut wake, if !hedged => continue,
+            _ = &mut wake => continue,
             _ = tokio::time::sleep_until(hedge_at), if waited && !hedged => continue,
+            _ = tokio::time::sleep_until(rescue_at.unwrap_or(hedge_at)), if waited && hedged && rescue_at.is_some() => continue,
             _ = token.cancelled() => return Answer::Stopped,
         };
         if end.ok {
@@ -230,6 +265,22 @@ async fn try_once(
         // A refusal says more than an outage: it is kept over a later failure of the other try.
         if failed.as_ref().is_none_or(|f| f.stop != Some(Stop::Fail)) {
             failed = Some(end);
+        }
+        if main.is_none() && hedge.is_some() {
+            // Preserve the pending rescue as the patient primary instead of restarting its work.
+            main = hedge.take();
+            // The rescue was already urgent; a later promotion must refer to this primary.
+            priority = CancellationToken::new();
+            priority.cancel();
+            main_token.cancel();
+            main_token = hedge_token;
+            hedge_token = token.child_token();
+            hedged = false;
+            hedge_at = Instant::now() + HEDGE;
+            rescue_at = None;
+        } else if main.is_some() && hedge.is_none() && hedged {
+            // A failed rescue need not hold the turn for its full stall grace; avoid a hot loop.
+            rescue_at = Some(Instant::now() + URGENT);
         }
         if main.is_none() && hedge.is_none() {
             break;

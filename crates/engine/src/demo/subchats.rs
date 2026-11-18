@@ -10,12 +10,53 @@ use alpaa_memory::NewMsg;
 use crate::Engine;
 use crate::subchats::prompt;
 
+/// Nested branches and secondary labels exercise the sidebar's connector geometry without accounts.
+pub(super) fn tree_layout(engine: &Engine) {
+    subchats(engine, false, false);
+    // Owned metadata snapshots and ids let the fixture add descendants after releasing the list lock.
+    let Some(mut parent) = engine
+        .conversations()
+        .into_iter()
+        .find(|m| m.launched_by.is_some())
+    else {
+        return;
+    };
+    for depth in 1..=5 {
+        let child = engine.create();
+        engine.rename(&child.id, format!("Sous-agent niveau {depth}"));
+        engine.inner.convs.lock().update(&child.id, |m| {
+            m.launched_by = Some(parent.id.clone());
+            if depth == 1 {
+                // Owned fixture facts make a secondary branch label without running git.
+                m.copy = Some(crate::copies::WorkCopy {
+                    repo: std::path::PathBuf::from("demo"),
+                    path: std::path::PathBuf::from("demo-copy"),
+                    branch: "a1pa/interface".into(),
+                    ..Default::default()
+                });
+            }
+        });
+        parent = child;
+    }
+    engine.inner.emit_conversations();
+}
+
 pub(super) fn subchats(engine: &Engine, child: bool, states: bool) {
     let review = engine.create();
     let migrate = engine.create();
     let parent = engine.create();
     let (p, r, m) = (parent.id.as_str(), review.id.as_str(), migrate.id.as_str());
     engine.rename(p, "Plan de migration".into());
+    if states {
+        engine.set_subagents(
+            p,
+            Some(crate::subchats::limits::Limits {
+                total: std::num::NonZeroU32::new(3),
+                each: std::num::NonZeroU32::new(3),
+                a1pa_only: true,
+            }),
+        );
+    }
     engine.rename(r, "Revue du parser".into());
     engine.rename(m, "Migration de la base".into());
     engine
@@ -122,6 +163,20 @@ pub(super) fn subchats(engine: &Engine, child: bool, states: bool) {
 /// Two more children of `p`, one at work and one failed (its account signed out), and child
 /// `waits` waiting for an approval: the events a call would send.
 fn more_states(engine: &Engine, p: &str, waits: &str) {
+    // A second level exercises the sidebar's immediate parent, not just its top-level owner.
+    let grandchild = engine.create();
+    engine.rename(&grandchild.id, "Vérification du schéma".into());
+    engine.inner.convs.lock().update(&grandchild.id, |m| {
+        // Owned: the scenario's child keeps its launcher beyond this borrowed id.
+        m.launched_by = Some(waits.to_string());
+    });
+    engine.seed(
+        &grandchild.id,
+        vec![NewMsg::new(
+            Kind::Agent,
+            "Les contraintes du schéma sont cohérentes.",
+        )],
+    );
     // Owned: the two ids the events name, once for the demo.
     let mut kids = Vec::new();
     for (title, task) in [

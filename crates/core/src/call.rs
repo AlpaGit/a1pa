@@ -235,9 +235,9 @@ pub struct Ask {
     pub tools: Option<Arc<dyn ToolHost>>,
     /// Someone waits on the answer (a turn, a side question, a commit message): the call takes
     /// the foreground lane, its reply cut by the output limit goes on, and a request the provider
-    /// rejects fails it at once. False: a summary nobody watches (a compaction, a title), which
-    /// leaves room to the others, ends at a cut, and only waits out a rejection as an outage
-    /// (docs/MEMORY.md §4.4).
+    /// rejects fails it at once. False: a summary (a compaction, a title), which ends at a cut
+    /// and waits out a rejection as an outage (docs/MEMORY.md §4.4). It normally leaves room to
+    /// the others; `Provider::call_waited` changes admission only when a turn needs that summary.
     pub foreground: bool,
 }
 
@@ -459,7 +459,37 @@ pub trait Provider: Send + Sync {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<Say>,
+        inbox: UnboundedReceiver<crate::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End>;
+
+    /// A dependency the user is waiting for, such as an urgent summary. Connectors with a
+    /// background admission queue may bypass that queue, while keeping the request, error
+    /// classification and output handling unchanged. Connectors without one use the same call.
+    fn call_waited(
+        &self,
+        ask: Ask,
+        events: UnboundedSender<Event>,
+        inbox: UnboundedReceiver<crate::Input>,
+        stop: CancellationToken,
+    ) -> BoxFuture<'static, End> {
+        self.call(ask, events, inbox, stop)
+    }
+
+    /// A background summary may become waited on while queued. Cancelling `priority` only
+    /// promotes admission; it never cancels the request or changes its rejection semantics.
+    fn call_promotable(
+        &self,
+        ask: Ask,
+        events: UnboundedSender<Event>,
+        inbox: UnboundedReceiver<crate::Input>,
+        stop: CancellationToken,
+        priority: CancellationToken,
+    ) -> BoxFuture<'static, End> {
+        if priority.is_cancelled() {
+            self.call_waited(ask, events, inbox, stop)
+        } else {
+            self.call(ask, events, inbox, stop)
+        }
+    }
 }

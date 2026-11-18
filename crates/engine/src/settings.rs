@@ -12,7 +12,10 @@ use crate::{ConnectorView, Engine, EngineEvent, Inner, Link};
 
 impl Engine {
     pub fn config(&self) -> Config {
-        self.inner.config.read().clone()
+        // Owned configuration for the requesting front end; old stored modes are ignored.
+        let mut config = self.inner.config.read().clone();
+        config.default_mode = Mode::Full;
+        config
     }
 
     /// The connector of the default pick, and whether Smart-Compact is on by default, read in
@@ -170,6 +173,7 @@ impl Inner {
             let mode = c.default_mode;
             let long = c.long_cache;
             f(&mut c);
+            c.default_mode = Mode::Full;
             // Queued under the lock: never after a write from a newer RAM (`Merge::written`).
             self.save_config(&c);
             (before, phone, mode, long, c.clone())
@@ -303,7 +307,7 @@ impl Inner {
 /// The modes a connector's coding agent works in, with any model it lists.
 fn modes(provider: &dyn Provider, c: &ConnectorConfig) -> Vec<Mode> {
     let models = crate::connect::models(c);
-    Mode::ALL
+    [Mode::Full]
         .into_iter()
         .filter(|m| models.iter().any(|model| provider.modes(model).contains(m)))
         .collect()

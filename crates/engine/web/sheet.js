@@ -168,7 +168,7 @@ function presetLine(p) {
   if (level) parts.push(level.label.toLowerCase());
   const speed = p.speed && speedsOf(p.connector, p.model).find((s) => s.id === p.speed);
   if (speed) parts.push(speed.label.toLowerCase());
-  if (p.mode) parts.push(modeLabel(p.mode).toLowerCase());
+  if (p.mode) parts.push(modeLabel("full").toLowerCase());
   if (S.connectors.length > 1) parts.push(view.config.name);
   return parts.join(", ");
 }
@@ -181,7 +181,8 @@ function applyPreset(id, p) {
     m.pick = { connector: p.connector, model: p.model };
     if (p.effort) m.pick.effort = p.effort;
     if (p.speed) m.pick.speed = p.speed;
-    if (p.mode) m.mode = p.mode;
+    m.mode = "full";
+    m.plan = null;
   }
   call("apply_preset", { id: id || null, name: p.name });
   changed("composer", "thread:" + id);
@@ -249,6 +250,7 @@ export function openPicker(id) {
         el("span.picker-kind", { text: view.config.name && view.config.name !== kindLabel(view.config.kind) ? kindLabel(view.config.kind) : "" }),
         el("span.picker-usage", { text: detail }),
       ),
+      view.usage?.identity?.trim() ? el("div.picker-identity", { text: view.usage.identity.trim(), title: view.usage.identity.trim() }) : null,
       gauge(usageFill(view, now)),
     );
     const group = el("div.picker-group", { role: "group", "aria-label": view.config.name }, head);
@@ -308,7 +310,7 @@ export function openAgent(id) {
   else {
     const pick = pickOf(id);
     const view = pick && S.connectors.find((c) => c.config.id === pick.connector);
-    if (m?.folders?.length && view && isAccount(view.config.kind)) {
+    if (m && view && isAccount(view.config.kind)) {
       const global = S.config?.review !== false;
       const on = typeof m.review === "boolean" ? m.review : global;
       body.append(el("button.picker-row.tall" + (on ? ".on" : ""), {
@@ -332,26 +334,22 @@ export function openAgent(id) {
   openSheet(t("python.options"), body);
 }
 
-/** The modes the conversation's coding agent works in: a conversation linked to folders. */
+/** The agent's modes, independent of the conversation's project folders. */
 export function modesFor(id) {
   if (pythonOnly(id)) return [];
   const m = S.list.get(id);
-  if (!m || !m.folders || !m.folders.length) return [];
+  if (!m || m.room) return [];
   const pick = pickOf(id);
   const view = pick && S.connectors.find((c) => c.config.id === pick.connector);
-  return (view && view.modes) || [];
+  return ((view && view.modes) || []).filter((m) => m === "full");
 }
 
 export function modeOf(id) {
-  if (pythonOnly(id)) return "full";
-  const m = S.list.get(id);
-  return (m && m.mode) || (S.config && S.config.default_mode) || "full";
+  return "full";
 }
 
 function modeChoices(id, modes, titled = true) {
   const m = S.list.get(id);
-  const chosen = m && m.mode;
-  const settings = (S.config && S.config.default_mode) || "full";
   const head = el("div.picker-head", null, el("div.picker-head-line", null, el("span.picker-account", { text: t("action_mode") })));
   const box = el("div.picker-group", { role: "group", "aria-label": t("action_mode") }, titled ? head : null);
   if (m?.python_only) {
@@ -378,8 +376,6 @@ function modeChoices(id, modes, titled = true) {
     );
   };
   for (const mode of MODES.filter((x) => modes.includes(x))) box.append(row(mode, modeLabel(mode), t(`mode_${mode}_detail`)));
-  // Back to the settings' mode, once the conversation picked one.
-  if (chosen && modes.length) box.append(row(null, t("mode_as_settings", { mode: modeLabel(settings) }), ""));
   return box;
 }
 

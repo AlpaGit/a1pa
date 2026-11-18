@@ -54,10 +54,10 @@ impl Model {
 
 impl Model {
     /// Conversation `id`'s adversarial review (the skill `adversarial-review`), where its agent
-    /// takes a1pa's skills (an account's coding agent, in folders): whether it is on, and
+    /// takes a1pa's skills (an account's coding agent): whether it is on, and
     /// whether that is its own choice (else the settings'). None: its agent gets none.
     pub fn review_of(&self, id: &str) -> Option<(bool, bool)> {
-        let meta = self.meta(id).filter(|m| !m.folders.is_empty())?;
+        let meta = self.meta(id).filter(|m| m.room.is_none())?;
         // Copied: the conversation's pick, else the settings', a few short names, read when a
         // menu opens.
         let pick = meta

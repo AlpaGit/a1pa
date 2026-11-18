@@ -6,7 +6,7 @@
 
 use alpaa_engine::fresh::said as fresh_said;
 use alpaa_engine::subchats::said;
-use alpaa_ui::{Button, IconName, size, space};
+use alpaa_ui::{Button, IconName, space};
 use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, div};
 
 use super::Composer;
@@ -47,7 +47,6 @@ impl Composer {
         };
         let row = div()
             .w_full()
-            .max_w(size::READING_WIDTH)
             .flex()
             .flex_wrap()
             // On the folder chip's and the track's edge.
@@ -74,7 +73,6 @@ impl Composer {
         Some(
             div()
                 .w_full()
-                .max_w(size::READING_WIDTH)
                 .flex()
                 // On the folder chip's and the track's edge.
                 .px(space::S1)

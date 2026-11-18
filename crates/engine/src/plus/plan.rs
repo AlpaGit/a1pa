@@ -248,16 +248,19 @@ impl Inner {
         self.emit_conversations();
     }
 
-    /// Whether conversation `id` works in Plan when the settings say Plan: in folders, on a
-    /// coding agent that works in Plan with its model (a chat, or an API's turns, never plan).
+    /// Whether conversation `id` works in Plan when the settings say Plan: on a
+    /// coding agent that works in Plan with its model (an API's turns never plan).
     /// One a1pa runs for itself (a sub-conversation, a reviewer, a scheduled run) has no plan to
     /// offer: its work goes back to who launched it.
     fn plans_here(&self, id: &str) -> bool {
+        if self.python_only(id) {
+            return false;
+        }
         let Some(pick) = self.pick_of(id) else {
             return false;
         };
         let users = self.convs.lock().get(id).is_some_and(|m| {
-            !m.folders.is_empty() && m.launched_by.is_none() && !m.reviewer && m.run.is_none()
+            m.room.is_none() && m.launched_by.is_none() && !m.reviewer && m.run.is_none()
         });
         users
             && self

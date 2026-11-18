@@ -44,6 +44,10 @@ pub(super) struct Adds {
     /// The track's menu (`track`).
     track: Option<Open>,
     track_closed: Option<Instant>,
+    /// Owned row ids while the menu is open: a completed row closes it without moving targets.
+    /// Buffers are reused between openings; borrowing the changing model would not survive.
+    track_children: Vec<String>,
+    track_agents: Vec<String>,
 }
 
 /// A menu open: the conversation it was made for, where the focus goes back, and its dismissal
@@ -296,12 +300,7 @@ impl Composer {
             || adds.track.as_ref().is_some_and(|o| {
                 // Its last child detached or tidied elsewhere, and no subagent of its CLI to
                 // show: the menu goes with the track.
-                stale(&o.conv)
-                    || current.is_none_or(|id| {
-                        let model = self.model.read(cx);
-                        alpaa_engine::subchats::track::children(&model.list, id).is_empty()
-                            && model.agents_shown(id).is_empty()
-                    })
+                stale(&o.conv) || self.track_rows_gone(cx)
             })
             || adds.context.as_ref().is_some_and(|p| stale(p.conv()));
         if gone {

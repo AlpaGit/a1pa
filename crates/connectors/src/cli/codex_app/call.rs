@@ -31,6 +31,7 @@ mod thread;
 
 /// A call's state, from the first request to the end.
 pub(super) struct Call<'a> {
+    pub(super) stop: tokio_util::sync::CancellationToken,
     ask: &'a Ask,
     /// Where Codex works: the first folder, or a chat's steady empty folder.
     cwd: PathBuf,
@@ -47,7 +48,7 @@ pub(super) struct Call<'a> {
     imgs: usize,
     thread: Option<String>,
     /// The thread id this conversation's calls resume (`session`); None: a fresh thread.
-    key: Option<String>,
+    pub(super) key: Option<String>,
     /// Smart-Compact off: the conversation's own thread, kept and resumed with its turns (the
     /// one to resume, or a new one); None: a thread opened empty.
     pub(super) native: Option<Native>,
@@ -95,6 +96,7 @@ impl<'a> Call<'a> {
     ) -> Call<'a> {
         let key = session::key(ask).map(|k| session::thread_id(&ask.pick.connector, &k));
         Call {
+            stop: tokio_util::sync::CancellationToken::new(),
             ask,
             cwd,
             tools: ask.tools.clone(),
@@ -128,7 +130,11 @@ impl<'a> Call<'a> {
 
 impl Call<'_> {
     /// One message from Codex: an answer to ours, a request, a notification.
-    pub(super) async fn on(&mut self, msg: &Value, inbox: &mut UnboundedReceiver<Say>) {
+    pub(super) async fn on(
+        &mut self,
+        msg: &Value,
+        inbox: &mut UnboundedReceiver<alpaa_core::Input>,
+    ) {
         let method = msg["method"].as_str();
         match (method, msg.get("id")) {
             (Some(method), Some(id)) => self.request(id.clone(), method, &msg["params"]),
@@ -142,7 +148,12 @@ impl Call<'_> {
         }
     }
 
-    async fn answered(&mut self, sent: Sent, msg: &Value, inbox: &mut UnboundedReceiver<Say>) {
+    async fn answered(
+        &mut self,
+        sent: Sent,
+        msg: &Value,
+        inbox: &mut UnboundedReceiver<alpaa_core::Input>,
+    ) {
         let failed = msg["error"]["message"]
             .as_str()
             .map(|why| format!("Codex: {why}"));
@@ -246,6 +257,10 @@ impl Call<'_> {
     /// Starts a turn on the thread with `text` and `imgs`; `says`: the messages it carries, if
     /// it follows another turn, given back if it cannot start.
     async fn start(&mut self, text: &str, imgs: &[Img], says: Vec<Say>) {
+        if self.stop.is_cancelled() {
+            self.back.extend(says);
+            return;
+        }
         let Some(thread) = self.thread.clone() else {
             self.back.extend(says);
             return self.end(failure("Codex started no thread.".into()));
@@ -258,6 +273,10 @@ impl Call<'_> {
             }
         };
         let p = &self.policy;
+        if self.stop.is_cancelled() {
+            self.back.extend(says);
+            return;
+        }
         let mut params = json!({
             "threadId": thread,
             "input": input,
@@ -278,14 +297,28 @@ impl Call<'_> {
     }
 
     /// Hands messages to the turn under way.
-    pub(super) async fn steer(&mut self, says: Vec<Say>) {
+    pub(super) async fn steer(&mut self, inputs: Vec<alpaa_core::Input>) {
         let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else {
-            self.back.extend(says);
+            // Ready messages already admitted by older calls must still be returned.
+            self.back
+                .extend(inputs.into_iter().filter_map(alpaa_core::Input::returned));
             return;
         };
+        let says = alpaa_core::Input::claim_all(inputs).await;
+        if self.stop.is_cancelled() {
+            self.back.extend(says);
+            return;
+        }
+        if says.is_empty() {
+            return;
+        }
         let (text, imgs) = joined(&says);
         match self.input(&text, &imgs).await {
             Ok(input) => {
+                if self.stop.is_cancelled() {
+                    self.back.extend(says);
+                    return;
+                }
                 let params = json!({"threadId": thread, "expectedTurnId": turn, "input": input});
                 self.rpc.request("turn/steer", params, Sent::Steer(says));
             }
@@ -315,7 +348,12 @@ impl Call<'_> {
         Ok(Value::Array(items))
     }
 
-    async fn note(&mut self, method: &str, p: &Value, inbox: &mut UnboundedReceiver<Say>) {
+    async fn note(
+        &mut self,
+        method: &str,
+        p: &Value,
+        inbox: &mut UnboundedReceiver<alpaa_core::Input>,
+    ) {
         match method {
             "serverRequest/resolved" => self.asking.withdraw(&key(&p["requestId"])),
             "account/rateLimits/updated" => self.windows_from(p),
@@ -355,10 +393,12 @@ impl Call<'_> {
 
     /// What follows a turn: messages handed as it ended go on in the same thread, as Claude
     /// Code's do; else the call ends.
-    async fn after_turn(&mut self, out: Outcome, inbox: &mut UnboundedReceiver<Say>) {
+    async fn after_turn(&mut self, out: Outcome, inbox: &mut UnboundedReceiver<alpaa_core::Input>) {
         if out.ok {
             let mut more = std::mem::take(&mut self.back);
-            more.extend(std::iter::from_fn(|| inbox.try_recv().ok()));
+            more.extend(
+                alpaa_core::Input::claim_all(std::iter::from_fn(|| inbox.try_recv().ok())).await,
+            );
             if !more.is_empty() {
                 let (text, imgs) = joined(&more);
                 return self.start(&text, &imgs, more).await;

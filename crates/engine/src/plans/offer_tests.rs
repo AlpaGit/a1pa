@@ -47,6 +47,89 @@ fn failing() -> PlanReader {
     })
 }
 
+/// Fresh usage is not a model catalogue. The picker's gesture must fetch the actual names
+/// and newly offered families without waiting for another usage pass or generating a turn.
+#[tokio::test(start_paused = true)]
+async fn opening_an_accounts_picker_reads_its_missing_catalogue() {
+    crate::tests_without_disk_flush();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path());
+    for id in ["busy-one", "busy-two"] {
+        engine.add_connector(ConnectorConfig {
+            id: id.into(),
+            ..account()
+        });
+    }
+    engine
+        .inner
+        .usage
+        .lock()
+        .window_read("acct", "five_hour", 0.42, Some(3_600));
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&reads);
+    let entered = Arc::new(tokio::sync::Semaphore::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (started, proceed) = (Arc::clone(&entered), Arc::clone(&release));
+    engine.read_plans(Arc::new(move |connector, _, every| {
+        assert_eq!(
+            every,
+            Duration::ZERO,
+            "fresh windows cannot postpone the missing catalogue"
+        );
+        if connector.id != "acct" {
+            let (started, proceed) = (Arc::clone(&started), Arc::clone(&proceed));
+            return Box::pin(async move {
+                started.add_permits(1);
+                proceed.acquire().await.unwrap().forget();
+                Some(Ok(PlanLimits::default()))
+            });
+        }
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {
+            Some(Ok(PlanLimits {
+                offer: Some(Offer {
+                    models: vec![OfferedModel {
+                        id: "fable".into(),
+                        model: "claude-fable-5-2".into(),
+                        name: "Fable 5.2".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }))
+        })
+    }));
+    engine.models_touched("busy-one");
+    engine.models_touched("busy-two");
+    tokio::time::timeout(Duration::from_secs(20), entered.acquire_many(2))
+        .await
+        .unwrap()
+        .unwrap()
+        .forget();
+    for _ in 0..4 {
+        engine.models_touched("acct");
+    }
+    // Drain the gestures into the occupied read queue before either permit is released.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    release.add_permits(2);
+    // Paused time advances after ready tasks have drained, including the queued gestures.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let view = engine
+        .connectors()
+        .into_iter()
+        .find(|v| v.config.id == "acct")
+        .unwrap();
+    let offered = crate::connect::Offering::of(&view);
+    assert_eq!(offered.models(), ["fable"]);
+    assert_eq!(offered.label("fable", ""), "Fable 5.2");
+    engine.models_touched("acct");
+    engine.models_touched("not-configured");
+    tokio::task::yield_now().await;
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    engine.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_accounts_offer_is_kept_and_another_account_starts_from_nothing() {
     let dir = tempfile::tempdir().unwrap();

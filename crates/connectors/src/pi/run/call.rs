@@ -90,6 +90,8 @@ pub(super) struct Call<'a> {
     pub(super) error: Option<String>,
     /// Sent to Pi, not yet taken in a prompt it answered; a slot emptied once Pi refused it.
     pub(super) handed: Vec<Option<Say>>,
+    /// Unadmitted tickets wait until the session's prompt is ready.
+    pub(super) queued: Vec<alpaa_core::Input>,
     /// The prompts Pi has answered: the turn's, then each message handed, in order.
     pub(super) acks: usize,
     /// The turn's prompt went: a message handed is sent at once.

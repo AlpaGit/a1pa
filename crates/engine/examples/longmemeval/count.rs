@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use alpaa_core::{Ask, BoxFuture, Caps, End, Event, Mode, Provider, Say, Usage};
+use alpaa_core::{Ask, BoxFuture, Caps, End, Event, Mode, Provider, Usage};
 use serde::Serialize;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_util::sync::CancellationToken;
@@ -91,7 +91,7 @@ impl Provider for Counted {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<Say>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         // Owned: the counts outlive the ask, which the connector takes.

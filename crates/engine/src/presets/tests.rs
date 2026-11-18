@@ -62,7 +62,7 @@ fn a_preset_writes_its_values_and_is_forgotten() {
     e.apply_preset(Some(&to), "Review");
     let m = meta(&e, &to);
     assert_eq!(m.pick, Some(pick("high")));
-    assert_eq!(m.mode, Some(Mode::Plan));
+    assert_eq!(m.mode, Some(Mode::Full));
 
     e.set_effort(Some(&to), Some("medium".into()));
     let kept = &e.config().presets[0];
@@ -128,7 +128,7 @@ fn the_command_line_chooses_for_its_conversation_alone() {
     e.set_mode(&from, Some(Mode::Plan));
     let name = e.save_preset(Some(&from)).unwrap();
     e.set_pick(&from, pick("low"));
-    // Freer than the preset: an agent's child in Plan has it from the preset alone.
+    // Freer than the preset: only a person's direct launch keeps the preset's Plan mode.
     e.set_mode(&from, Some(Mode::Auto));
     let line = |model: &str| Pick {
         model: model.into(),
@@ -145,9 +145,9 @@ fn the_command_line_chooses_for_its_conversation_alone() {
         e.cli_pick(&person, Some(&name), Some(on.clone()));
         let child = e.cli_child(&from, "x", Vec::new(), Some(on), Some(name.clone()));
         let agents = rt.block_on(child).unwrap().id;
-        for id in [person, agents] {
+        for (id, mode) in [(person, Mode::Full), (agents, Mode::Full)] {
             let m = meta(&e, &id);
-            assert_eq!((m.pick, m.mode), (Some(kept.clone()), Some(Mode::Plan)));
+            assert_eq!((m.pick, m.mode), (Some(kept.clone()), Some(mode)));
         }
     }
     let alone = e.create().id;

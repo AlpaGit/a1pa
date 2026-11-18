@@ -4,9 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use alpaa_core::{
-    Ask, BoxFuture, CacheCaps, Caps, End, Event, Kind, Pick, Provider, Say, Stop, Usage,
-};
+use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, Kind, Pick, Provider, Stop, Usage};
 use alpaa_engine::config::{ConnectorConfig, ConnectorKind, Paths};
 use alpaa_engine::context::Call;
 use alpaa_engine::{Engine, EngineEvent, FailureKind, Options, TurnState};
@@ -57,7 +55,7 @@ impl Provider for Fake {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        _inbox: UnboundedReceiver<Say>,
+        _inbox: UnboundedReceiver<alpaa_core::Input>,
         _stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;

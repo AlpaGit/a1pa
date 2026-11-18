@@ -34,6 +34,7 @@ mod opening;
 mod palette;
 mod phone;
 mod phone_code;
+mod progress_panel;
 mod providers;
 mod quitting;
 mod screen;

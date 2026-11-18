@@ -210,7 +210,13 @@ pub(crate) struct Reader {
 impl Reader {
     /// What `model` of `provider` reads, in conversation `id` (as the model says: never by its
     /// name).
-    pub(crate) fn of(inner: &Inner, id: &str, provider: &dyn Provider, model: &str) -> Reader {
+    pub(crate) fn of(
+        inner: &Inner,
+        id: &str,
+        provider: &dyn Provider,
+        pick: &alpaa_core::Pick,
+    ) -> Reader {
+        let model = &pick.model;
         let caps = provider.caps(model);
         Reader {
             vision: caps.vision,
@@ -220,7 +226,7 @@ impl Reader {
             } else {
                 0
             },
-            tools: !provider.modes(model).is_empty() && inner.work_of(id).is_some(),
+            tools: !provider.modes(model).is_empty() && inner.work_with(id, Some(pick)).is_some(),
             paths: inner.began(id) >= crate::conversations::IMAGE_FROM,
         }
     }
@@ -233,7 +239,7 @@ impl Reader {
         inner
             .provider(&pick.connector)
             .map_or_else(Reader::default, |p| {
-                Reader::of(inner, id, p.as_ref(), &pick.model)
+                Reader::of(inner, id, p.as_ref(), &pick)
             })
     }
 }

@@ -183,7 +183,6 @@ impl Composer {
         // (nothing moves under the pointer), on a surface of its own: it is not the thread's.
         let card = div()
             .w_full()
-            .max_w(size::READING_WIDTH)
             .mb(space::S2)
             .flex()
             .flex_col()

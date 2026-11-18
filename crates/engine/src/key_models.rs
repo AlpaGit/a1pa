@@ -116,9 +116,10 @@ impl Engine {
     /// A gesture of the user's touched connector `id`'s models (its row opened in the settings,
     /// the picker opened on it, one of its models chosen): a key its provider refused to list
     /// them to is read at once, even during its wait, once a minute at most that way
-    /// (`Cadence::touch`); without a gesture, its wait stays. Anything else: nothing. Never
-    /// blocks.
+    /// (`Cadence::touch`); without a gesture, its wait stays. An account whose catalogue has
+    /// not arrived reads it without waiting for the next usage pass. Never blocks.
     pub fn models_touched(&self, id: &str) {
+        self.inner.account_models_touched(id);
         self.inner.key_touched(id);
     }
 }

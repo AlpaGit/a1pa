@@ -255,14 +255,11 @@ impl<P: Port> App<P> {
                     Cow::Borrowed(""),
                     Some(Act::Action(Action::GlobalSubagentLimits)),
                 ));
-                let mode = self.default_mode;
-                let at = Mode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
+                let mode = Mode::Full;
                 out.push(line(
                     words::coding_agents(),
                     Cow::Borrowed(super::overlay::mode_label(mode)),
-                    Some(Act::Change(Change::DefaultMode(
-                        Mode::ALL[(at + 1) % Mode::ALL.len()],
-                    ))),
+                    None,
                 ));
                 // Elsewhere, the agents keep their CLI's own shell.
                 if cfg!(windows) {

@@ -20,7 +20,7 @@ mod tune;
 use std::sync::Arc;
 use std::time::Duration;
 
-use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, ImageCaps, Provider, Say};
+use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, ImageCaps, Provider};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
@@ -317,7 +317,7 @@ impl Provider for ServerApi {
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<Say>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         // Each call owns a share of the connector, which outlives the borrow of `self`.

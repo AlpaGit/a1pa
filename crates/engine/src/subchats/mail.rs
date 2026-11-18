@@ -390,9 +390,11 @@ fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[How])
     let mut says = says.into_iter();
     for (k, range) in ranges.into_iter().enumerate() {
         let given = takes
-            && says
-                .next()
-                .is_some_and(|say| st.inbox.as_ref().is_some_and(|i| i.send(say).is_ok()));
+            && says.next().is_some_and(|say| {
+                st.inbox
+                    .as_ref()
+                    .is_some_and(|i| i.send(say.into()).is_ok())
+            });
         let how = match quiet.get(k).copied().unwrap_or(How::Opens) {
             How::Opens if held => How::Waits,
             how => how,

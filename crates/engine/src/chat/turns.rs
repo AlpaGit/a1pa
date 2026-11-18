@@ -275,7 +275,7 @@ pub(crate) fn stop(inner: &Arc<Inner>, chat: &Arc<Chat>) {
     crate::resume::withdraw(inner, chat, false);
     // The goal pauses, never cleared; its reviewer stops.
     inner.goal_stopped(chat);
-    let drafted = {
+    let mut drafted = {
         let mut st = chat.st.lock();
         if let Some(halt) = &st.halt {
             halt.cancel();
@@ -298,8 +298,8 @@ pub(crate) fn stop(inner: &Arc<Inner>, chat: &Arc<Chat>) {
             drafted
         })
     };
+    inner.queue_to_draft(&chat.id, drafted.as_mut());
     // The queue goes back to the draft now; what waited and no model got, in front of it.
-    inner.queue_to_draft(&chat.id);
     if let Some(drafted) = drafted {
         to_draft(inner, chat, drafted);
     }

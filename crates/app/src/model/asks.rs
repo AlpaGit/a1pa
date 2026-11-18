@@ -268,21 +268,16 @@ fn within(after: Option<u64>, from: u64, until: Option<u64>) -> bool {
     at >= from && until.is_none_or(|u| at < u)
 }
 
-/// Whether a conversation's mode has an effect: it works in folders, on a connector whose
-/// coding agent works there (its `modes`, docs/CONNECTORS.md §6.1).
-pub fn modes_apply(has_folders: bool, modes: &[Mode]) -> bool {
-    has_folders && !modes.is_empty()
-}
-
 impl Model {
     /// Whether conversation `id`'s mode has an effect (the mode picker shows only then).
     pub fn modes_apply(&self, id: &str) -> bool {
         if self.python_only(id) {
             return false;
         }
-        let Some(meta) = self.meta(id) else {
+        let Some(meta) = self.meta(id).filter(|m| m.room.is_none()) else {
             return false;
         };
+        // Owned pick: the default comes from the engine's configuration snapshot.
         let pick = meta
             .pick
             .clone()
@@ -293,7 +288,7 @@ impl Model {
                 .find(|c| c.config.id == p.connector)
                 .map(|c| c.modes.as_slice())
         });
-        modes_apply(!meta.folders.is_empty(), modes.unwrap_or_default())
+        modes.is_some_and(|modes| !modes.is_empty())
     }
 
     /// The approvals of the conversation shown.
@@ -616,13 +611,5 @@ mod tests {
         assert!(asks.all()[0].open);
         asks.toggle_open("p1");
         assert!(!asks.all()[0].open);
-    }
-
-    /// The mode picker shows only for a conversation in folders, on a coding agent's connector.
-    #[test]
-    fn modes_apply_to_a_coding_agent_in_folders() {
-        assert!(modes_apply(true, &Mode::ALL));
-        assert!(!modes_apply(false, &Mode::ALL), "no folder: a chat");
-        assert!(!modes_apply(true, &[]), "a connector that only chats");
     }
 }

@@ -17,7 +17,14 @@ use crate::drafts::LOCAL;
 use crate::{Edited, Engine, Going, Inner};
 
 /// A message on its way to be logged, with the other models it goes to.
-pub(crate) type Laned = (Out, Vec<Pick>);
+// Clone: the lane keeps its entry while its worker logs a copy outside the lane lock.
+#[derive(Clone)]
+pub(crate) struct Laned {
+    pub out: Out,
+    pub also: Vec<Pick>,
+    /// Shared only until the worker answers the connector waiting for admission.
+    pub handoff: Option<Arc<crate::chat::pending::Handoff>>,
+}
 
 impl Engine {
     /// The user's message to conversation `id`, as `going` says (`Going`), and to each model of
@@ -44,7 +51,7 @@ impl Engine {
         self.inner.sent_draft(LOCAL, id);
         self.inner.sent_files(id, &out.files);
         match going {
-            Going::Now => self.inner.post_also(id, out, None, also),
+            Going::Now => self.inner.send_pending(id, out, None, also),
             Going::Send => self.inner.send_or_queue(id, out, None, also, Vec::new()),
             Going::Answer(cards) => self.inner.send_or_queue(id, out, None, also, cards),
         }
@@ -79,15 +86,27 @@ impl Inner {
     /// Conversation `id` logged a message, its turn's messages ending before `end`: each model
     /// of `also` answers it anew on a branch cut there. Those branches are its last message's:
     /// a stop of the conversation stops them too.
-    pub(crate) fn fan_out(self: &Arc<Self>, id: &str, also: Vec<Pick>, end: u64) {
+    pub(crate) fn fan_out(
+        self: &Arc<Self>,
+        id: &str,
+        also: Vec<Pick>,
+        end: u64,
+        halt: Option<&tokio_util::sync::CancellationToken>,
+    ) {
+        let mut fanned = self.fanned.lock();
+        // Stop cancels before removing this entry: a stopped handoff cannot recreate it.
+        if halt.is_some_and(|h| h.is_cancelled()) {
+            return;
+        }
         if also.is_empty() {
-            self.fanned.lock().remove(id);
+            fanned.remove(id);
             return;
         }
         // Listed before they are made: each branch's answer starts only while it is listed
         // (`branch_on`), so a stop that comes first leaves it unanswered. Owned: the map
         // outlives the call.
-        self.fanned.lock().insert(id.to_string(), Vec::new());
+        fanned.insert(id.to_string(), Vec::new());
+        drop(fanned);
         for pick in also {
             self.branch_on(None, id, end, None, Some(pick));
         }

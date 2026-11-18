@@ -227,7 +227,7 @@ impl alpaa_core::Provider for Gated {
         &self,
         _ask: alpaa_core::Ask,
         events: tokio::sync::mpsc::UnboundedSender<alpaa_core::Event>,
-        _inbox: UnboundedReceiver<alpaa_core::Say>,
+        _inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: tokio_util::sync::CancellationToken,
     ) -> alpaa_core::BoxFuture<'static, alpaa_core::End> {
         Box::pin(async move {
@@ -386,7 +386,7 @@ impl alpaa_core::Provider for Heard {
         &self,
         ask: alpaa_core::Ask,
         events: tokio::sync::mpsc::UnboundedSender<alpaa_core::Event>,
-        inbox: UnboundedReceiver<alpaa_core::Say>,
+        inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: tokio_util::sync::CancellationToken,
     ) -> alpaa_core::BoxFuture<'static, alpaa_core::End> {
         self.systems.lock().push(ask.system.to_string());

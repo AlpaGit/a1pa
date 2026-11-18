@@ -258,7 +258,7 @@ async fn answered_by_message() {
         ask("default", "run tools by message", &host),
         |inbox, _| {
             inbox
-                .send(alpaa_core::Say::text("keep the logs"))
+                .send(alpaa_core::Say::text("keep the logs").into())
                 .expect("the inbox is open");
         },
     )
@@ -379,7 +379,7 @@ async fn handed() {
     // Handed as the call starts, while its first prompt has not ended (the agent holds it a
     // moment): never a race with how fast the machine runs the agent.
     let (end, events) = call(&p, ask("default", "say twice", &host), |inbox, _| {
-        let _ = inbox.send(Say::text("and this"));
+        let _ = inbox.send(Say::text("and this").into());
     })
     .await;
     assert!(end.ok, "{}", end.text);

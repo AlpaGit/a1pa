@@ -151,7 +151,7 @@ impl alpaa_core::Provider for Judging {
         &self,
         ask: alpaa_core::Ask,
         _events: tokio::sync::mpsc::UnboundedSender<alpaa_core::Event>,
-        _inbox: tokio::sync::mpsc::UnboundedReceiver<alpaa_core::Say>,
+        _inbox: tokio::sync::mpsc::UnboundedReceiver<alpaa_core::Input>,
         _stop: tokio_util::sync::CancellationToken,
     ) -> alpaa_core::BoxFuture<'static, alpaa_core::End> {
         self.asks.lock().push(ask.blocks[0].text.clone());

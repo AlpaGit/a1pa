@@ -5,7 +5,7 @@
 use alpaa_core::{Mode, Pick};
 use serde::{Deserialize, Serialize};
 
-use super::{Agent, Changed, for_new, mode_of, resolve};
+use super::{Agent, Changed, for_new, resolve};
 
 /// What a ready-made agent runs on now for a new conversation (`for_new`), as the PC tells a
 /// front end that cannot resolve it (the phone's page): its name, and its connector and model
@@ -35,8 +35,8 @@ impl crate::Engine {
     /// Conversation `id` as ready-made agent `name` starts one, for the user's own run of the
     /// command line (`a1pa-tui run -p`): the model its rule finds for the conversation's own
     /// pick (kept when nothing can run it), or `pick`, the model named on the line, which wins
-    /// with its own effort as beside `start_chat`'s `agent`; and the agent's mode, never freer
-    /// than the conversation's. The default of new conversations is left as it is. Nothing for a
+    /// with its own effort as beside `start_chat`'s `agent`, always in Full access.
+    /// The default of new conversations is left as it is. Nothing for a
     /// name of no agent.
     pub fn apply_agent(&self, id: &str, name: &str, pick: Option<Pick>) {
         let Some(agent) = Agent::named(name) else {
@@ -44,16 +44,11 @@ impl crate::Engine {
         };
         // Read before the settings' lock: both read the settings.
         let (views, own) = (self.inner.connector_views(), self.inner.pick_of(id));
-        let (found, mode) = {
+        let found = {
             let cfg = self.inner.config.read();
-            let found = resolve(&cfg, agent, own.as_ref(), &views).map(|(pick, _)| pick);
-            (found, mode_of(&cfg, agent))
+            resolve(&cfg, agent, own.as_ref(), &views).map(|(pick, _)| pick)
         };
         let pick = pick.or(found);
-        // Bounded by the conversation's own mode, as a child's by its parent's.
-        let rank = |m: Mode| Mode::ALL.iter().position(|x| *x == m);
-        let bound = self.inner.mode_of(id);
-        let mode = mode.filter(|m| rank(*m) < rank(bound));
         self.inner.convs.lock().update(id, |m| {
             if let Some(pick) = pick {
                 m.pick = Some(pick);
@@ -63,9 +58,8 @@ impl crate::Engine {
             }
             // Written as a child's is (`start_child`): a1pa set it, no plan waits to run after
             // the agent's turns.
-            if let Some(mode) = mode {
-                m.mode = Some(mode);
-            }
+            m.mode = Some(Mode::Full);
+            m.plan = None;
         });
         self.inner.emit_conversations();
     }

@@ -86,7 +86,7 @@ impl Render for BrowserPanel {
             .on_action(
                 cx.listener(|p, _: &crate::actions::BrowserZoomReset, _, cx| p.zoom_by(0., cx)),
             )
-            .w(size::SIDE_PANEL)
+            .w_full()
             .h_full()
             .flex()
             .flex_col()

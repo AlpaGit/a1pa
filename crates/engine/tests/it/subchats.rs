@@ -1,5 +1,5 @@
 //! Conversations that launch conversations (`alpaa_engine::subchats`): a child started by a tool,
-//! its parent's folders and mode (never freer), its report back to its parent as a `work`
+//! its parent's folders and execution permissions, its report back to its parent as a `work`
 //! message, reports in the quiet gathered into one turn, the trash taking the children with their
 //! parent, a report after the user's Stop waiting for the user's next message, and mail an
 //! earlier run left logged once.
@@ -118,10 +118,10 @@ async fn a_child_works_like_its_parent_and_reports_back() {
         .into_iter()
         .find(|m| m.launched_by.as_deref() == Some(parent.id.as_str()))
         .expect("a child");
-    // Where its parent works, as freely, under the title it was given.
+    // The planning coordinator delegates execution with approvals, under the requested title.
     assert_eq!(child.title, "Review");
     assert_eq!(child.folders, vec![work.path().to_path_buf()]);
-    assert_eq!(child.mode, Some(Mode::Plan));
+    assert_eq!(child.mode, Some(Mode::Full));
     // Its task is its first message, from its parent; its last reply goes back whole and opens
     // the parent's next turn.
     let task = reports(&evs, &child.id);
@@ -156,7 +156,17 @@ async fn a_child_works_like_its_parent_and_reports_back() {
     assert!(trashed(&engine).is_some());
     engine.restore(&parent.id);
     assert!(trashed(&engine).is_none());
-    // Tidied out of the track (still its parent's), then back by Undo.
+    // Successful completion archived the child while retaining its parentage. Bring it back
+    // before exercising manual tidying and its Undo.
+    assert!(
+        engine
+            .conversations()
+            .iter()
+            .find(|m| m.id == child.id)
+            .unwrap()
+            .settled
+    );
+    engine.untidy(&parent.id, vec![child.id.clone()]);
     let tidied = engine.tidy(&parent.id);
     assert_eq!(tidied, vec![child.id.clone()]);
     let kept = |e: &alpaa_engine::Engine| {
@@ -314,7 +324,7 @@ async fn a_child_starts_as_a_ready_made_agent_or_a_preset() {
     });
     let (engine, mut rx) = engine(dir.path(), vec![("a", ConnectorKind::AnthropicApi, a)]);
     let parent = engine.create_in(vec![work.path().to_path_buf()]);
-    engine.set_mode(&parent.id, Some(Mode::Supervised));
+    engine.set_mode(&parent.id, Some(Mode::Full));
     // The user's preset named as the Planner: theirs, not a1pa's.
     let saved = engine.save_preset(Some(&parent.id)).unwrap();
     engine.edit_preset(&saved, "planner".into(), String::new());
@@ -329,10 +339,10 @@ async fn a_child_starts_as_a_ready_made_agent_or_a_preset() {
     };
     let look = child("Look");
     assert_eq!(look.pick.unwrap().model, "claude-haiku-5-5");
-    assert_eq!(look.mode, Some(Mode::Plan));
-    assert_eq!(child("Free").mode, Some(Mode::Supervised));
+    assert_eq!(look.mode, Some(Mode::Full));
+    assert_eq!(child("Free").mode, Some(Mode::Full));
     let mine = child("Mine");
-    assert_eq!(mine.mode, Some(Mode::Supervised));
+    assert_eq!(mine.mode, Some(Mode::Full));
     assert_eq!(mine.pick.unwrap().effort, None);
     engine.shutdown();
 }

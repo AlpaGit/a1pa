@@ -26,13 +26,14 @@ mod tidy;
 use std::process::Stdio;
 use std::time::Duration;
 
-use alpaa_core::{Ask, Decision, End, Event, Say, Stop, Work};
+use alpaa_core::{Ask, Decision, End, Event, Stop, Work};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::account::{Lane, ThreadUse};
 use super::codex::{Codex, log_cut, lost};
 use super::codex_args;
 use super::process::{DRAIN, Errors, IDLE, ended_with, fatal, finish, writer};
@@ -54,7 +55,7 @@ enum Got {
     Stop,
     Exited,
     Answer(Tag, Decision),
-    Say(Say),
+    Say(alpaa_core::Input),
     /// Silent too long, or the windows' read over its time.
     Late,
     /// The skills' root not answered in time: the thread opens without waiting more.
@@ -63,10 +64,10 @@ enum Got {
 
 pub(super) async fn turn(
     codex: &Codex,
-    ask: &Ask,
+    (ask, lane): (&Ask, Lane),
     work: Option<&Work>,
     events: &UnboundedSender<Event>,
-    inbox: &mut UnboundedReceiver<Say>,
+    inbox: &mut UnboundedReceiver<alpaa_core::Input>,
     stop: &CancellationToken,
 ) -> End {
     // Not installed, or not where its settings say: only the user can act, so a turn says so
@@ -93,8 +94,41 @@ pub(super) async fn turn(
     // Its config before it starts: the servers a chat turns off are read from it, and a
     // conversation's agent works with the user's setup.
     codex.share_setup().await;
+    // Only this thread's writer is serialized, not the account: different conversations keep
+    // running concurrently. Take the lease before an account slot or a process is reserved.
+    let native = ask.tools.as_ref().and_then(|t| t.native());
+    // Owned id: held across asynchronous admission; native fresh threads have no shared id.
+    let thread = match &native {
+        Some(native) => native.resume.clone(),
+        None => session::key(ask).map(|key| session::thread_id(&ask.pick.connector, &key)),
+    };
+    let _writer = if let Some(thread) = thread {
+        let lease = if native.is_some() {
+            codex
+                .account
+                .write_thread(&thread, stop, ThreadUse::Native)
+                .await
+        } else if !ask.foreground {
+            tokio::select! {
+                biased;
+                () = lane.promoted() => codex.account.write_thread(&thread, stop, ThreadUse::Urgent).await,
+                lease = codex.account.write_thread(&thread, stop, ThreadUse::Fresh) => lease,
+            }
+        } else {
+            codex
+                .account
+                .write_thread(&thread, stop, ThreadUse::Fresh)
+                .await
+        };
+        match lease {
+            Ok(writer) => writer,
+            Err(()) => return lost(),
+        }
+    } else {
+        None
+    };
     let (_room, mut pass) = tokio::select! {
-        entered = codex.account.enter(!ask.foreground) => entered,
+        entered = codex.account.enter(lane) => entered,
         _ = stop.cancelled() => return lost(),
     };
     let scratch = match Scratch::new(ScratchFor::Codex).await {
@@ -103,7 +137,6 @@ pub(super) async fn turn(
     };
     // Smart-Compact off: the conversation's own thread, with Codex's own prompt (docs/MEMORY.md
     // §9 bis); else ours, on a thread opened empty.
-    let native = ask.tools.as_ref().and_then(|t| t.native());
     let prompt = scratch.path().join("instructions.md");
     if native.is_none()
         && let Err(e) = tokio::fs::write(&prompt, ask.system.as_bytes()).await
@@ -209,6 +242,13 @@ pub(super) async fn turn(
     let (input, writing) = writer(stdin);
     let windows = codex.account.windows.clone();
     let mut call = Call::new(ask, cwd, policy, input, events, windows, scratch.path());
+    if _writer.is_none() {
+        // No shared writer was acquired: go directly to an ephemeral thread, without probing
+        // the busy session again. Native history calls never take this fallback.
+        call.key = None;
+    }
+    // Shared cancellation: async input admission observes the same Stop as the read loop.
+    call.stop = stop.clone();
     call.native = native;
     // Allocated: the path of the skills' folder, once per call.
     call.skills = work.and_then(Work::skills).map(|s| s.join("skills"));

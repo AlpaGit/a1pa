@@ -173,15 +173,18 @@ impl<W: Wire> Api<W> {
         &self,
         ask: &Ask,
         body: &Body,
-        prefix: &Prefix,
+        flight: (&Prefix, Option<Flight>, &mut Vec<alpaa_core::Say>),
         events: &UnboundedSender<Event>,
         stop: &CancellationToken,
         held: &mut Option<String>,
     ) -> Step {
+        let (prefix, mut first, unsubmitted) = flight;
         let mut asking = None;
         let mut k = 1;
         loop {
-            let sent = self.request(ask, body, prefix, events, stop).await;
+            let sent = self
+                .request(ask, body, prefix, events, stop, (first.take(), unsubmitted))
+                .await;
             let step = sent.step;
             if matches!(step.halt, Halt::Down | Halt::Reject | Halt::Unknown) {
                 tracing::warn!("{}: {}", ask.pick.model, clip(&step.why, 300));
@@ -228,19 +231,26 @@ impl<W: Wire> Api<W> {
         prefix: &Prefix,
         events: &UnboundedSender<Event>,
         stop: &CancellationToken,
+        pending: (Option<Flight>, &mut Vec<alpaa_core::Say>),
     ) -> Sent {
         let stopped = || Sent {
             retry_after: None,
             step: fail("stopped", &[], Halt::Lost),
         };
-        let mut flight = tokio::select! {
-            f = self.flights.enter(prefix, self.wire.ttl(&ask.pick.model)) => f,
-            _ = stop.cancelled() => return stopped(),
+        let (first, unsubmitted) = pending;
+        let mut flight = match first {
+            Some(flight) => flight,
+            None => tokio::select! {
+                f = self.flights.enter(prefix, self.wire.ttl(&ask.pick.model)) => f,
+                _ = stop.cancelled() => return stopped(),
+            },
         };
         if stop.is_cancelled() {
             return stopped();
         }
-        let mut sent = self.send(ask, body, &mut flight, events, stop).await;
+        let mut sent = self
+            .send(ask, body, &mut flight, events, stop, unsubmitted)
+            .await;
         flight.end();
         // A server that echoes the key in its error: never in a log, a turn or a client.
         sent.step.why = classify::scrub(&sent.step.why, &self.key);
@@ -257,6 +267,7 @@ impl<W: Wire> Api<W> {
         flight: &mut Flight,
         events: &UnboundedSender<Event>,
         stop: &CancellationToken,
+        unsubmitted: &mut Vec<alpaa_core::Say>,
     ) -> Sent {
         let mut live = Live::new(events.clone());
         let idle = self.wire.idle();
@@ -275,9 +286,13 @@ impl<W: Wire> Api<W> {
             req = req.header(name.as_str(), value.as_str());
         }
         let res = tokio::select! {
-            r = req.send() => r,
-            _ = tokio::time::sleep(idle) => return Sent { retry_after: None, step: fail(&silent(), &[], Halt::Busy) },
+            biased;
             _ = stop.cancelled() => return Sent { retry_after: None, step: fail("stopped", &[], Halt::Lost) },
+            r = async {
+                unsubmitted.clear();
+                req.send().await
+            } => r,
+            _ = tokio::time::sleep(idle) => return Sent { retry_after: None, step: fail(&silent(), &[], Halt::Busy) },
         };
         let res = match res {
             Ok(res) => res,

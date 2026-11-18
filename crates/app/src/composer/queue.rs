@@ -102,10 +102,9 @@ impl Composer {
                         .child(OneLine::new(words)),
                 )
                 .child(
-                    IconButton::new(("queued-edit", q), IconName::Pencil, s::queue_edit())
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.unqueue(q, window, cx)),
-                        ),
+                    IconButton::new(("queued-edit", q), IconName::X, s::queue_cancel()).on_click(
+                        cx.listener(move |this, _, window, cx| this.unqueue(q, window, cx)),
+                    ),
                 )
                 .child(
                     IconButton::new(("queued-send", q), IconName::ArrowUp, s::queue_send_now())
@@ -115,7 +114,6 @@ impl Composer {
         Some(
             div()
                 .w_full()
-                .max_w(size::READING_WIDTH)
                 .flex()
                 .flex_col()
                 .pb(space::S2)

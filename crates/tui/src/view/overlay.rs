@@ -324,6 +324,19 @@ fn picker<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, p: &Picker) -> Shown
                 }
                 let head = vec![Span::styled(name, theme::faint().patch(theme::strong()))];
                 lines.push((split(head, right, inner_w), None));
+                if let Some(who) = c
+                    .usage
+                    .identity
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    // Owned by the drawn line, clipped to the available terminal width.
+                    lines.push((
+                        Line::styled(wrap::truncate(who, inner_w), theme::faint()),
+                        None,
+                    ));
+                }
             }
             PickRow::Model(pick) => {
                 let view = app.connector_view(&pick.connector);

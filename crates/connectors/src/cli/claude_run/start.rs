@@ -10,7 +10,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::lost;
-use crate::cli::account::Room;
+use super::timing::Timing;
+use crate::cli::account::{Lane, Room};
 use crate::cli::claude::Claude;
 use crate::cli::process::{Errors, writer};
 use crate::cli::{
@@ -43,7 +44,7 @@ impl Claude {
     /// Starts Claude Code for `ask` in `work` (None: a chat); the call's end when it cannot.
     pub(super) async fn start(
         &self,
-        ask: &Ask,
+        (ask, lane, timing): (&Ask, &Lane, &mut Timing<'_>),
         work: Option<&Work>,
         stop: &CancellationToken,
     ) -> Result<Started, End> {
@@ -68,10 +69,13 @@ impl Claude {
         if let Some(why) = blocked(&status, "Claude") {
             return Err(End::failed(Stop::Auth, why));
         }
+        timing.mark("waiting_for_admission");
         let (room, pass) = tokio::select! {
-            entered = self.account.enter(!ask.foreground) => entered,
+            // Shared priority token: admission owns it across its asynchronous waits.
+            entered = self.account.enter_traced(lane.clone(), Some(timing.id())) => entered,
             _ = stop.cancelled() => return Err(lost()),
         };
+        timing.mark("preparing_process");
         let scratch = match Scratch::new(ScratchFor::Claude).await {
             Ok(s) => s,
             Err(e) => {
@@ -129,8 +133,12 @@ impl Claude {
             line.extend(claude_args::hook_settings(program));
         }
         claude_args::fast_mode(&mut line, ask.pick.speed.as_deref());
-        // The user's own last (`--chrome`): copied, the call's line owns its words.
+        // Account arguments are owned by this call; its execution policy goes last.
         line.extend(self.config.args.iter().cloned());
+        if work.is_some_and(|w| w.mode == alpaa_core::Mode::Full) && !python {
+            // Keep exactly one permission flag, including legacy account overrides.
+            claude_args::full_access(&mut line);
+        }
         if python {
             claude_args::python_only(&mut line, mcp.as_deref());
             // The fixed Python settings retain the speed the conversation requested.
@@ -139,7 +147,12 @@ impl Claude {
         if ask.tools.as_ref().is_some_and(|t| !t.native_subagents()) {
             // Owned: appended after the account's arguments so its subagent settings cannot
             // bypass a family limit the user chose in a1pa. Both historical tool names work.
-            line.extend(["--disallowedTools".into(), "Agent".into(), "Task".into()]);
+            line.extend([
+                "--disallowedTools".into(),
+                "Agent".into(),
+                "Task".into(),
+                "EnterPlanMode".into(),
+            ]);
         }
         let mut cmd = match crate::bench::command(&bin, ask) {
             Ok(command) => command,
@@ -169,6 +182,7 @@ impl Claude {
                 return Err(End::failed(classify::rejected(ask), why));
             }
         };
+        timing.mark("process_spawned");
         let conversation = work.and_then(|w| w.conversation_env()).map(|(_, id)| id);
         platform::guard_for(&child, conversation);
         let mut child = child;
@@ -192,6 +206,7 @@ impl Claude {
         let imgs = crate::images::fit_list(ask.imgs.clone(), caps, ask.imgs.len()).await;
         let command = native.as_ref().is_some_and(|n| n.command);
         let _ = input.send(claude_session::first(&ask.blocks, &imgs, command));
+        timing.mark("input_queued");
         Ok(Started {
             child,
             stdout,

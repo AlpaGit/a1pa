@@ -96,28 +96,6 @@ fn line(content: Vec<Value>) -> String {
     format!("{line}\n")
 }
 
-/// What a session that started in `took` (its `permissionMode`, from `system/init`) leaves to do
-/// when `asked` was asked: run on, or run again in another mode.
-///
-/// - Full access refused (a setting of the user's, root): Auto; the
-///   conversation switches and says so.
-/// - Auto refused (`disableAutoMode`, a model without it): Manual, passed explicitly, so what
-///   Claude Code forwards comes to the user as cards. Never left where it
-///   fell (`dontAsk`, the user's `defaultMode`, would refuse everything without a word).
-/// - Accepting edits refused, or plan mode: Manual alike (its cards let the user refuse what
-///   a plan would not do). Manual itself is never run again.
-pub(crate) fn again(asked: Mode, took: &str) -> Option<Mode> {
-    match (asked, took) {
-        (Mode::Full, "bypassPermissions")
-        | (Mode::Plan, "plan")
-        | (Mode::Auto, "auto" | "default")
-        | (Mode::Edits, "acceptEdits" | "default")
-        | (Mode::Supervised, _) => None,
-        (Mode::Full, _) => Some(Mode::Auto),
-        (Mode::Auto | Mode::Edits | Mode::Plan, _) => Some(Mode::Supervised),
-    }
-}
-
 /// The mode a session runs in, from its `permissionMode`: what decides whether its prompts are
 /// approved on their own (Auto) or come to the user. None: one we do not run in.
 pub(crate) fn mode_of(took: &str) -> Option<Mode> {
@@ -185,27 +163,6 @@ mod tests {
         assert_eq!(got[0]["text"], "look");
         assert!(got[0].get("cache_control").is_none());
         assert_eq!(got[1]["type"], "image");
-    }
-
-    #[test]
-    fn a_mode_refused_falls_back_and_never_lands_in_dont_ask() {
-        assert_eq!(again(Mode::Full, "bypassPermissions"), None);
-        assert_eq!(again(Mode::Full, "default"), Some(Mode::Auto));
-        assert_eq!(again(Mode::Full, "dontAsk"), Some(Mode::Auto));
-        assert_eq!(again(Mode::Auto, "auto"), None);
-        assert_eq!(again(Mode::Auto, "default"), None, "Manual: cards");
-        assert_eq!(again(Mode::Auto, "dontAsk"), Some(Mode::Supervised));
-        assert_eq!(again(Mode::Edits, "acceptEdits"), None);
-        assert_eq!(again(Mode::Edits, "dontAsk"), Some(Mode::Supervised));
-        assert_eq!(again(Mode::Supervised, "dontAsk"), None, "no loop");
-        assert_eq!(again(Mode::Plan, "plan"), None);
-        assert_eq!(
-            again(Mode::Plan, "dontAsk"),
-            Some(Mode::Supervised),
-            "cards, not silence"
-        );
-        assert_eq!(mode_of("auto"), Some(Mode::Auto));
-        assert_eq!(mode_of("dontAsk"), None);
     }
 
     /// A user's message that starts with `/` reaches the model as words, at a call's start and

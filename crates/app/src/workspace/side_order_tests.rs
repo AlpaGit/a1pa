@@ -280,3 +280,149 @@ fn the_unfolded_order_reaches_folded_sections() {
         ]
     );
 }
+
+#[test]
+fn the_sidebar_tree_keeps_launchers_branches_and_the_selected_child_together() {
+    let parent = family("parent", 1).latest;
+    let mut child = family("child", 2).latest;
+    child.launched_by = Some(parent.id.clone());
+    let mut fork = family("child-branch", 3).latest;
+    fork.parent = Some(alpaa_engine::conversations::Parent {
+        id: child.id.clone(),
+        at: 0,
+    });
+    let mut grandchild = family("grandchild", 4).latest;
+    grandchild.launched_by = Some(fork.id.clone());
+    let list = vec![parent, child, fork, grandchild];
+    let roots = || {
+        crate::family::families(&list)
+            .into_iter()
+            .map(|f| SideRow::Conversation(Box::new(f)))
+            .collect()
+    };
+    let mut closed = std::collections::HashSet::new();
+    let (rows, nodes, selected) = crate::workspace::side_tree::expand(
+        roots(),
+        &list,
+        &mut closed,
+        Some("grandchild"),
+        false,
+        None,
+    );
+    assert_eq!(names(&rows), ["parent", "child", "grandchild"]);
+    assert_eq!(nodes["child"].parent.as_deref(), Some("parent"));
+    assert_eq!(nodes["grandchild"].parent.as_deref(), Some("child"));
+    assert_eq!(nodes["grandchild"].depth, 2);
+    assert_eq!(selected.as_deref(), Some("grandchild"));
+    if let SideRow::Conversation(child) = &rows[1] {
+        assert_eq!(child.latest.id, "child-branch");
+        assert_eq!(child.members.len(), 2);
+    } else {
+        panic!("the child's family is missing");
+    }
+    closed.insert("child".into());
+    let (rows, _, selected) = crate::workspace::side_tree::expand(
+        roots(),
+        &list,
+        &mut closed,
+        Some("grandchild"),
+        false,
+        None,
+    );
+    assert_eq!(names(&rows), ["parent", "child"]);
+    assert_eq!(selected.as_deref(), Some("child"));
+    let (held, nodes, _) = crate::workspace::side_tree::expand(
+        roots(),
+        &list,
+        &mut closed,
+        Some("grandchild"),
+        false,
+        Some(&rows),
+    );
+    assert_eq!(names(&held), ["parent", "child"]);
+    assert!(nodes["child"].children && !nodes["child"].open);
+    closed.insert("parent".into());
+    let (rows, _, selected) = crate::workspace::side_tree::expand(
+        roots(),
+        &list,
+        &mut closed,
+        Some("grandchild"),
+        true,
+        None,
+    );
+    assert_eq!(names(&rows), ["parent", "child", "grandchild"]);
+    assert_eq!(selected.as_deref(), Some("grandchild"));
+    assert!(closed.is_empty());
+}
+
+#[test]
+fn tree_stems_continue_past_descendants_until_the_last_sibling() {
+    let parent = family("parent", 1).latest;
+    let mut first = family("first", 4).latest;
+    first.launched_by = Some(parent.id.clone());
+    let mut last = family("last", 2).latest;
+    last.launched_by = Some(parent.id.clone());
+    let mut grandchild = family("grandchild", 3).latest;
+    grandchild.launched_by = Some(first.id.clone());
+    let list = vec![parent, first, last, grandchild];
+    let roots = crate::family::families(&list)
+        .into_iter()
+        .map(|f| SideRow::Conversation(Box::new(f)))
+        .collect();
+    let (rows, nodes, _) = crate::workspace::side_tree::expand(
+        roots,
+        &list,
+        &mut std::collections::HashSet::new(),
+        None,
+        false,
+        None,
+    );
+    assert_eq!(names(&rows), ["parent", "first", "grandchild", "last"]);
+    assert!(!nodes["first"].last);
+    assert_eq!(nodes["grandchild"].guides, 1);
+    assert!(nodes["last"].last);
+    assert_eq!(nodes["last"].guides, 0);
+}
+
+#[test]
+fn a_tree_under_the_pointer_keeps_siblings_in_place_and_defers_a_new_agent() {
+    let parent = family("parent", 1).latest;
+    let mut a = family("a", 2).latest;
+    let mut b = family("b", 3).latest;
+    a.launched_by = Some(parent.id.clone());
+    b.launched_by = Some(parent.id.clone());
+    let mut list = vec![parent, a, b];
+    let roots = |list: &[Meta]| {
+        crate::family::families(list)
+            .into_iter()
+            .map(|f| SideRow::Conversation(Box::new(f)))
+            .collect()
+    };
+    let mut closed = std::collections::HashSet::new();
+    let (old, _, _) =
+        crate::workspace::side_tree::expand(roots(&list), &list, &mut closed, None, false, None);
+    assert_eq!(names(&old), ["parent", "b", "a"]);
+    list[1].updated = 10;
+    let mut new = family("new", 20).latest;
+    new.launched_by = Some("parent".into());
+    list.push(new);
+    let (held, _, _) = crate::workspace::side_tree::expand(
+        roots(&list),
+        &list,
+        &mut closed,
+        None,
+        false,
+        Some(&old),
+    );
+    assert_eq!(names(&held), ["parent", "b", "a"]);
+    let (fresh, _, _) =
+        crate::workspace::side_tree::expand(roots(&list), &list, &mut closed, None, false, None);
+    assert_eq!(names(&fresh), ["parent", "new", "a", "b"]);
+    // Detaching a child gives it a normal top-level row without copying its conversation.
+    list[1].launched_by = None;
+    let (detached, nodes, _) =
+        crate::workspace::side_tree::expand(roots(&list), &list, &mut closed, None, false, None);
+    assert_eq!(names(&detached), ["a", "parent", "new", "b"]);
+    assert_eq!(nodes["a"].depth, 0);
+    assert!(nodes["a"].parent.is_none());
+}

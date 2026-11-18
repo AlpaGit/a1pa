@@ -261,6 +261,15 @@ Dépendances candidates, soumises aux règles d'`AGENTS.md` et à vérifier au m
 
 ## 8. État de la v0 (provisoire, non gelée)
 
+**Diagnostics de latence** (2026-11-17, demandés par l'utilisateur) : `a1pa-latency.log` et
+`a1pa-latency.old.log` ajoutent au plus 16 Mio de texte de diagnostic (8 Mio chacun), sans
+modifier les fichiers des conversations. Un lot est écrit et flushé toutes les 250 ms au plus
+quand des lignes arrivent, ou dès 64 Kio, hors du fil qui journalise. Les seules données
+conservées sont les étapes, durées, identifiants locaux et occupations de places des résumés
+et des CLI, sans contenu ni sortie brute. La mémoire du tampon est bornée ; les lignes
+perdues si le disque prend du retard sont comptées. Le flush vise la lecture rapide du
+fichier et ne fait pas de synchronisation physique supplémentaire.
+
 **Banc d'applications** (2026-11-16) : aucune capture ni liste de fenêtres n'est écrite sur
 disque. Le panneau et les outils gardent seulement leurs images courantes en mémoire, partagées
 dans le processus, encodées en base64 pour une interface distante. Le défaut n'écrit rien dans

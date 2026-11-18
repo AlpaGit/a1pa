@@ -110,7 +110,7 @@ impl Renderer {
     }
 
     pub(super) fn table(&mut self, table: &Table, ctx: TextCtx) -> AnyElement {
-        let theme = self.theme.clone();
+        let text = self.theme.text;
         let columns = table
             .head
             .len()
@@ -123,6 +123,7 @@ impl Renderer {
             weight: gpui::FontWeight::SEMIBOLD,
             ..cell_ctx
         };
+        // GPUI owns these elements through layout; build the exact row count once per render.
         let mut rows = Vec::with_capacity(table.rows.len() + 1);
         rows.push(self.table_row(&table.head, &table.aligns, columns, head_ctx, true));
         let count = table.rows.len();
@@ -132,9 +133,9 @@ impl Renderer {
             rows.push(self.table_row(row, &table.aligns, columns, cell_ctx, !last));
         }
         self.scrollers += 1;
-        // A row that scrolls across, the table growing to fill it: as wide as the text around
-        // it, wider and scrolled when its cells need more (a percentage of the scroller's width
-        // was left unresolved, and the table hugged its cells in a message's bubble).
+        // Give every row the same finite width before flex distributes its cells. An intrinsic
+        // width lets a long cell stretch the whole table and hide subsequent columns.
+        // Many columns still scroll across at the shared minimum width.
         let mut scroller = div()
             .id(("md-table", self.scrollers))
             .flex()
@@ -146,9 +147,10 @@ impl Renderer {
                 div()
                     .flex()
                     .flex_col()
-                    .flex_grow()
+                    .w_full()
+                    .min_w(size::TABLE_CELL_MIN * columns as f32)
                     .flex_shrink_0()
-                    .text_color(theme.text)
+                    .text_color(text)
                     .children(rows),
             )
             .into_any_element()

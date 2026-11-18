@@ -1,5 +1,5 @@
 //! a1pa's own review of a turn's work (`review`): one fresh reviewer after a turn that changed
-//! files, in Plan mode, in the same folders; its report says its model and its findings, and
+//! files, in Supervised mode, in the same folders; its report says its model and its findings, and
 //! opens a turn that is not reviewed again; a turn that only answered, or a conversation whose
 //! review is off, gets none; the conversation's Stop stops its reviewer.
 
@@ -200,8 +200,8 @@ async fn one_reviewer_reads_a_turn_that_did_work_and_its_answer_is_not_reviewed(
     engine.send(&parent.id, "Fix the parser.".into());
     until(&mut rx, WITHIN, |e| said(e, &parent.id, "Fixed.")).await;
     let reviewer_of = reviewer(&engine, &parent.id).await;
-    // Where the conversation works, reading only, and known for what it is.
-    assert_eq!(reviewer_of.mode, Some(Mode::Plan));
+    // Where the conversation works, with supervised execution, and known for what it is.
+    assert_eq!(reviewer_of.mode, Some(Mode::Full));
     assert_eq!(reviewer_of.folders, vec![work.path().to_path_buf()]);
     assert!(reviewer_of.reviewer);
     until(&mut rx, WITHIN, |e| {

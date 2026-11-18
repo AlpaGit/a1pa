@@ -16,7 +16,6 @@ fn items(firsts: &[u64]) -> Vec<Item> {
 struct S {
     firsts: Vec<u64>,
     note: Option<u64>,
-    anchor: Option<u64>,
     live: bool,
     failure: bool,
 }
@@ -34,7 +33,6 @@ fn shape<'a>(s: &S, items: &'a [Item]) -> Shape<'a> {
     Shape {
         items,
         note: s.note,
-        anchor: s.anchor,
         elsewhere: false,
         live: s.live,
         decisions: false,
@@ -114,40 +112,6 @@ fn messages_logged_at_the_end_come_after_the_others() {
 }
 
 #[test]
-fn what_the_turn_gets_changes_no_row() {
-    let old = S {
-        anchor: Some(10),
-        live: true,
-        ..S::of(&[0, 5, 10])
-    };
-    let new = S {
-        anchor: Some(10),
-        failure: true,
-        ..S::of(&[0, 5, 10, 11, 14])
-    };
-    assert!(step(&old, &new, &[]).0.is_empty());
-    let items = items(&new.firsts);
-    assert_eq!(
-        shape(&new, &items).turn(),
-        vec![Row::Item(10), Row::Item(11), Row::Item(14), Row::Failure]
-    );
-}
-
-#[test]
-fn a_new_turn_leaves_the_last_one_above_it() {
-    let old = S {
-        anchor: Some(10),
-        ..S::of(&[0, 5, 10, 11])
-    };
-    let new = S {
-        anchor: Some(20),
-        live: true,
-        ..S::of(&[0, 5, 10, 11, 20])
-    };
-    assert_eq!(step(&old, &new, &[]).0, vec![(2..3, 3)]);
-}
-
-#[test]
 fn pages_given_back_leave_the_rows_read() {
     let old = S {
         live: true,
@@ -186,17 +150,6 @@ fn the_switch_line_comes_where_it_happened_and_moves() {
         ..S::of(&[0, 5, 10, 20])
     };
     assert_eq!(step(&answered, &moved, &[]).0, vec![(2..3, 0), (3..3, 2)]);
-    // In the turn, the line is drawn by the turn's row.
-    let turn = S {
-        note: Some(20),
-        anchor: Some(10),
-        ..S::of(&[0, 5, 10, 20])
-    };
-    let items = items(&turn.firsts);
-    assert_eq!(
-        shape(&turn, &items).turn(),
-        vec![Row::Item(10), Row::Note(20), Row::Item(20)]
-    );
 }
 
 #[test]
@@ -215,17 +168,16 @@ fn a_window_elsewhere_replaces_every_row() {
 fn a_message_is_found_in_its_row() {
     let s = S {
         note: Some(7),
-        anchor: Some(10),
         ..S::of(&[0, 5, 10, 11])
     };
     let items = items(&s.firsts);
     let mut rows = Rows::default();
     rows.build(&shape(&s, &items));
-    // Rows: 0, 5, the note before 7, the turn from 10.
+    // Rows: 0, 5, the note before 7, 10, 11.
     assert_eq!(rows.row_of(0), Some(0));
     assert_eq!(rows.row_of(4), Some(0));
     assert_eq!(rows.row_of(6), Some(1));
     assert_eq!(rows.row_of(8), Some(2));
-    assert_eq!(rows.row_of(12), Some(3));
-    assert_eq!(rows.get(3), Some(Row::Turn));
+    assert_eq!(rows.row_of(12), Some(4));
+    assert_eq!(rows.get(4), Some(Row::Item(11)));
 }

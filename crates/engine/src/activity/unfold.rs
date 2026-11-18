@@ -55,8 +55,6 @@ pub struct Step {
     /// Inclusive page ids in the journal, never another copy of the input or its result.
     pub input: (u64, u64),
     pub output: Option<(u64, u64)>,
-    /// Memory lookups stay folded even among other tools.
-    pub memory: bool,
 }
 
 impl Step {
@@ -148,7 +146,6 @@ pub fn lines<'a>(roots: impl IntoIterator<Item = &'a Root>, live: bool) -> Vec<S
                         sources: Vec::new(),
                         input: (r.i, r.i),
                         output: None,
-                        memory: matches!(action, super::Act::Memory),
                     },
                     searches_the_web(&r.text),
                 ));
@@ -337,7 +334,6 @@ mod tests {
         );
         assert!(steps[1].output.is_none());
         assert_eq!(steps[1].line, "Command: echo next (running)");
-        assert!(!steps[0].memory && steps[2].memory);
     }
 
     /// A call cut into pages is one call, read whole for its change; a call declined or failed

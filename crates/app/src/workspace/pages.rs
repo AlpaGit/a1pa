@@ -17,6 +17,7 @@ impl Workspace {
     pub(super) fn set_git(&mut self, open: bool, cx: &mut Context<Self>) {
         // One panel at a time in that place: the work lists' gives way.
         if open {
+            self.progress.update(cx, |p, cx| p.set_open(false, cx));
             self.worklist.update(cx, |w, cx| w.set_open(false, cx));
             self.browser.update(cx, |b, cx| b.set_open(false, cx));
             self.bench.update(cx, |b, cx| b.set_open(false, cx));
@@ -32,6 +33,7 @@ impl Workspace {
     /// Opens or closes the work lists' panel, in the git panel's place (it closes).
     pub(super) fn set_worklist(&mut self, open: bool, cx: &mut Context<Self>) {
         if open {
+            self.progress.update(cx, |p, cx| p.set_open(false, cx));
             self.browser.update(cx, |b, cx| b.set_open(false, cx));
             self.bench.update(cx, |b, cx| b.set_open(false, cx));
         }
@@ -46,6 +48,7 @@ impl Workspace {
         let open = !self.worklist.read(cx).is_open();
         self.set_worklist(open, cx);
         if open {
+            self.progress.update(cx, |p, cx| p.set_open(false, cx));
             // Opened from the keyboard: its items take the keys.
             self.worklist.update(cx, |w, cx| w.focus_items(window, cx));
         } else {
@@ -54,9 +57,31 @@ impl Workspace {
         }
     }
 
+    pub(super) fn toggle_progress(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.progress.read(cx).open;
+        if open {
+            self.set_git(false, cx);
+            self.set_worklist(false, cx);
+            self.browser.update(cx, |b, cx| b.set_open(false, cx));
+            self.bench.update(cx, |b, cx| b.set_open(false, cx));
+        }
+        self.progress.update(cx, |p, cx| {
+            p.set_open(open, cx);
+            if open {
+                p.focus(window);
+            }
+        });
+        if !open {
+            self.composer.read(cx).focus(window, cx);
+        }
+        self.follow_tabs(cx);
+        cx.notify();
+    }
+
     pub(super) fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = !self.browser.read(cx).open;
         if open {
+            self.progress.update(cx, |p, cx| p.set_open(false, cx));
             self.set_git(false, cx);
             self.set_worklist(false, cx);
             self.bench.update(cx, |b, cx| b.set_open(false, cx));
@@ -67,6 +92,7 @@ impl Workspace {
                 b.focus_address(window, cx);
             }
         });
+        self.follow_tabs(cx);
         if !open {
             self.composer.read(cx).focus(window, cx);
         }
@@ -76,6 +102,7 @@ impl Workspace {
     pub(super) fn toggle_bench(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = !self.bench.read(cx).open;
         if open {
+            self.progress.update(cx, |p, cx| p.set_open(false, cx));
             self.set_git(false, cx);
             self.set_worklist(false, cx);
             self.browser.update(cx, |b, cx| b.set_open(false, cx));
@@ -83,6 +110,7 @@ impl Workspace {
         self.bench.update(cx, |b, cx| {
             b.set_open(open, cx);
             if open {
+                self.progress.update(cx, |p, cx| p.set_open(false, cx));
                 b.focus(window, cx);
             }
         });

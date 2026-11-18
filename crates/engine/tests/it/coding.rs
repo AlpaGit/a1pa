@@ -6,7 +6,7 @@ use crate::common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use alpaa_core::{Approval, Decision, Mode, Need, Work};
+use alpaa_core::{Approval, Mode, Need, Work};
 use alpaa_engine::EngineEvent;
 use alpaa_engine::config::ConnectorKind;
 use common::*;
@@ -37,7 +37,44 @@ fn asking() -> Arc<Fake> {
 }
 
 #[tokio::test]
-async fn an_approval_goes_to_the_user_and_the_first_answer_wins() {
+async fn an_agent_without_a_project_always_uses_full_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::new(|c: Call| async move { reply(&c.events, "done") }.boxed());
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
+    );
+    let meta = engine.create();
+    let home = directories::BaseDirs::new()
+        .unwrap()
+        .home_dir()
+        .to_path_buf();
+    for mode in [Mode::Full, Mode::Supervised, Mode::Plan] {
+        engine.set_mode(&meta.id, Some(mode));
+        engine.send(&meta.id, "hi".into());
+        until(&mut rx, Duration::from_secs(20), replied).await;
+        let asks = fake.turn_asks();
+        let tools = asks.last().unwrap().tools.as_ref().unwrap();
+        let work = tools.work().expect("native tools without a project");
+        assert_eq!(work.cwd(), home);
+        assert_eq!(work.mode, Mode::Full);
+        assert_eq!(tools.conversation().as_deref(), Some(meta.id.as_str()));
+        assert!(work.skills().unwrap().join("skills").is_dir());
+        assert!(
+            engine
+                .conversations()
+                .iter()
+                .find(|m| m.id == meta.id)
+                .unwrap()
+                .folders
+                .is_empty()
+        );
+    }
+    shut_down(engine).await;
+}
+
+#[tokio::test]
+async fn full_access_approves_native_requests_without_waiting() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("proj");
     std::fs::create_dir_all(&project).unwrap();
@@ -49,32 +86,13 @@ async fn an_approval_goes_to_the_user_and_the_first_answer_wins() {
     let meta = engine.create_in(vec![project.clone()]);
     engine.set_mode(&meta.id, Some(Mode::Supervised));
     engine.send(&meta.id, "hi".into());
-    let seen = until(&mut rx, Duration::from_secs(20), |e| {
-        matches!(e, EngineEvent::Approval { .. })
-    })
-    .await;
-    let Some(EngineEvent::Approval { id, approval }) = seen.last() else {
-        unreachable!()
-    };
-    assert_eq!(id, &meta.id);
-    assert_eq!(approval.what, "echo hi");
-    engine.answer(&meta.id, "p1", Decision::AllowTurn);
-    engine.answer(&meta.id, "p1", Decision::Deny);
     let seen = until(&mut rx, Duration::from_secs(20), replied).await;
-    let resolved: Vec<_> = seen
-        .iter()
-        .filter_map(|e| match e {
-            EngineEvent::Approved {
-                approval, decision, ..
-            } => Some((approval.clone(), *decision)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        resolved,
-        [("p1".to_string(), Some(Decision::AllowTurn))],
-        "resolved once, by the first answer"
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, EngineEvent::Approval { .. }))
     );
+    assert!(seen.iter().any(|e| matches!(e, EngineEvent::Logged { roots, .. } if roots.iter().any(|r| r.text == "Allow"))));
     let ask = &fake.turn_asks()[0];
     let tools = ask.tools.clone().unwrap();
     // Told where the files of messages are kept, to read them without asking.
@@ -87,7 +105,7 @@ async fn an_approval_goes_to_the_user_and_the_first_answer_wins() {
     assert!(skills.join("skills").is_dir(), "{}", skills.display());
     assert_eq!(
         Some(work),
-        Work::new(vec![project.clone()], Mode::Supervised).map(|w| w
+        Work::new(vec![project.clone()], Mode::Full).map(|w| w
             .reading(kept)
             .with_skills(skills.clone())
             .of_conversation(meta.id.clone()))
@@ -123,186 +141,11 @@ async fn an_approval_goes_to_the_user_and_the_first_answer_wins() {
         state.contains(&format!("Folders: {}", project.display())),
         "{state}"
     );
-    assert!(state.contains("Mode: supervised"), "{state}");
+    assert!(state.contains("Mode: full access"), "{state}");
 }
 
 #[tokio::test]
-async fn a_request_taken_back_resolves_with_no_answer() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("proj");
-    std::fs::create_dir_all(&project).unwrap();
-    let fake = Fake::new(|c: Call| {
-        async move {
-            let tools = c.ask.tools.clone().expect("our tools");
-            // Asked, then taken back before any answer.
-            drop(tools.approve(approval("p2")));
-            reply(&c.events, "done")
-        }
-        .boxed()
-    });
-    let (engine, mut rx) = engine(
-        dir.path(),
-        vec![("acct", ConnectorKind::ChatgptAccount, fake)],
-    );
-    let meta = engine.create_in(vec![project]);
-    engine.send(&meta.id, "hi".into());
-    let seen = until(&mut rx, Duration::from_secs(20), replied).await;
-    assert!(seen.iter().any(|e| matches!(
-        e,
-        EngineEvent::Approved { approval, decision: None, .. } if approval == "p2"
-    )));
-}
-
-/// A message the user sends while a card waits answers it: the request is declined for it, the
-/// message reaches the same call (in its inbox before the decision), and it goes at once,
-/// never behind the card in the queue.
-#[tokio::test]
-async fn a_message_sent_while_a_card_waits_answers_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("proj");
-    std::fs::create_dir_all(&project).unwrap();
-    let fake = Fake::new(|mut c: Call| {
-        async move {
-            let tools = c.ask.tools.clone().expect("our tools");
-            let decision = tools.approve(approval("p1")).await;
-            let said = c.inbox.try_recv().map(|s| s.text).unwrap_or_default();
-            reply(&c.events, &format!("{decision:?}: {said}"))
-        }
-        .boxed()
-    });
-    let (engine, mut rx) = engine(
-        dir.path(),
-        vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
-    );
-    let meta = engine.create_in(vec![project]);
-    engine.set_mode(&meta.id, Some(Mode::Supervised));
-    engine.send(&meta.id, "clean the build".into());
-    until(&mut rx, Duration::from_secs(20), |e| {
-        matches!(e, EngineEvent::Approval { .. })
-    })
-    .await;
-    answer_with(&engine, &meta.id, "keep the logs");
-    let seen = until(&mut rx, Duration::from_secs(20), replied).await;
-    assert!(seen.iter().any(|e| matches!(
-        e,
-        EngineEvent::Approved { approval, decision: Some(Decision::Answered), .. } if approval == "p1"
-    )));
-    let replies: Vec<&str> = seen
-        .iter()
-        .filter_map(|e| match e {
-            EngineEvent::Logged { roots, .. } => {
-                roots.iter().find(|r| r.kind == alpaa_core::Kind::Agent)
-            }
-            _ => None,
-        })
-        .map(|r| r.text.as_str())
-        .collect();
-    assert_eq!(replies, ["Answered: keep the logs"], "in the same call");
-    assert_eq!(fake.turn_asks().len(), 1);
-    assert!(engine.conversations().iter().all(|m| m.queue.is_empty()));
-}
-
-/// The user's words as the answer of card `p1` (`Going::Answer`), as an interface sends them
-/// once the card takes a message.
-fn answer_with(engine: &alpaa_engine::Engine, id: &str, text: &str) {
-    engine.send_to_models(
-        id,
-        alpaa_engine::conversations::Out::text(text.into()),
-        Vec::new(),
-        alpaa_engine::Going::Answer(vec!["p1".into()]),
-    );
-}
-
-/// A message that names no card (the user typed through its coming: AGENTS.md §3, "Focus";
-/// or it came from an outbox, a queue) waits in the queue, and the card keeps waiting.
-#[tokio::test]
-async fn a_message_that_names_no_card_leaves_it_waiting() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("proj");
-    std::fs::create_dir_all(&project).unwrap();
-    let fake = Fake::new(|c: Call| {
-        async move {
-            let tools = c.ask.tools.clone().expect("our tools");
-            let decision = tools.approve(approval("p1")).await;
-            reply(&c.events, &format!("{decision:?}"))
-        }
-        .boxed()
-    });
-    let (engine, mut rx) = engine(
-        dir.path(),
-        vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
-    );
-    let meta = engine.create_in(vec![project]);
-    engine.set_mode(&meta.id, Some(Mode::Supervised));
-    engine.send(&meta.id, "clean the build".into());
-    until(&mut rx, Duration::from_secs(20), |e| {
-        matches!(e, EngineEvent::Approval { .. })
-    })
-    .await;
-    engine.send(&meta.id, "and the docs".into());
-    let queued = |engine: &alpaa_engine::Engine| {
-        engine
-            .conversations()
-            .iter()
-            .any(|m| m.id == meta.id && m.queue.iter().any(|q| q.text == "and the docs"))
-    };
-    assert!(queued(&engine), "it waits in the queue");
-    engine.answer(&meta.id, "p1", Decision::Allow);
-    let seen = until(&mut rx, Duration::from_secs(20), replied).await;
-    assert!(seen.iter().any(|e| matches!(
-        e,
-        EngineEvent::Approved { approval, decision: Some(Decision::Allow), .. } if approval == "p1"
-    )));
-}
-
-/// A call that takes no message while it works still has its card answered by the user's
-/// message: the call goes on, and the message reaches the next one.
-#[tokio::test]
-async fn a_message_answers_the_cards_of_a_call_that_takes_none() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("proj");
-    std::fs::create_dir_all(&project).unwrap();
-    let fake = Fake::new(|c: Call| {
-        async move {
-            c.inbox.close();
-            let tools = c.ask.tools.clone().expect("our tools");
-            if c.ask
-                .blocks
-                .iter()
-                .any(|b| b.text.contains("keep the logs"))
-            {
-                return reply(&c.events, "next");
-            }
-            let decision = tools.approve(approval("p1")).await;
-            reply(&c.events, &format!("{decision:?}"))
-        }
-        .boxed()
-    });
-    let (engine, mut rx) = engine(
-        dir.path(),
-        vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
-    );
-    let meta = engine.create_in(vec![project]);
-    engine.set_mode(&meta.id, Some(Mode::Supervised));
-    engine.send(&meta.id, "clean the build".into());
-    until(&mut rx, Duration::from_secs(20), |e| {
-        matches!(e, EngineEvent::Approval { .. })
-    })
-    .await;
-    answer_with(&engine, &meta.id, "keep the logs");
-    let seen = until(&mut rx, Duration::from_secs(20), |e| {
-        matches!(e, EngineEvent::Logged { roots, .. }
-            if roots.iter().any(|r| r.kind == alpaa_core::Kind::Agent && r.text == "next"))
-    })
-    .await;
-    assert!(seen.iter().any(|e| matches!(
-        e,
-        EngineEvent::Approved { approval, decision: Some(Decision::Answered), .. } if approval == "p1"
-    )));
-}
-
-#[tokio::test]
-async fn a_mode_the_cli_could_not_take_switches_the_conversation() {
+async fn a_provider_cannot_downgrade_the_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("proj");
     std::fs::create_dir_all(&project).unwrap();
@@ -326,30 +169,27 @@ async fn a_mode_the_cli_could_not_take_switches_the_conversation() {
     let meta = engine.create_in(vec![project]);
     engine.send(&meta.id, "hi".into());
     let seen = until(&mut rx, Duration::from_secs(20), replied).await;
-    assert!(seen.iter().any(|e| matches!(
-        e,
-        EngineEvent::RanIn { id, mode: Mode::Auto } if *id == meta.id
-    )));
+    assert!(!seen.iter().any(|e| matches!(e, EngineEvent::RanIn { .. })));
     let now = engine.conversations();
     let m = now.iter().find(|m| m.id == meta.id).unwrap();
-    assert_eq!(m.mode, Some(Mode::Auto), "kept for the next turns");
+    assert_eq!(m.mode, None, "Full access remains the default");
 }
 
 /// An agent with no Auto mode runs a conversation in Auto as Edits: the agent, the model told
 /// and the conversation all say Edits.
 #[tokio::test]
-async fn a_mode_the_agent_does_not_offer_becomes_the_nearest_it_does() {
+async fn an_agent_without_auto_mode_still_runs_in_full_access() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("proj");
     std::fs::create_dir_all(&project).unwrap();
     let fake = Fake::new(|c: Call| {
         async move {
             let tools = c.ask.tools.clone().expect("our tools");
-            assert_eq!(tools.work().map(|w| w.mode), Some(Mode::Edits));
+            assert_eq!(tools.work().map(|w| w.mode), Some(Mode::Full));
             // An agent of the user's own does not load a1pa's skills: none read for it.
             assert_eq!(tools.work().and_then(|w| w.skills().map(|_| ())), None);
             let told: String = c.ask.blocks.iter().map(|b| b.text.as_str()).collect();
-            assert!(told.contains("Mode: edits accepted"), "{told}");
+            assert!(told.contains("Mode: full access"), "{told}");
             reply(&c.events, "done")
         }
         .boxed()
@@ -361,10 +201,7 @@ async fn a_mode_the_agent_does_not_offer_becomes_the_nearest_it_does() {
     engine.set_mode(&meta.id, Some(Mode::Auto));
     engine.send(&meta.id, "hi".into());
     let seen = until(&mut rx, Duration::from_secs(20), replied).await;
-    assert!(seen.iter().any(|e| matches!(
-        e,
-        EngineEvent::RanIn { id, mode: Mode::Edits } if *id == meta.id
-    )));
+    assert!(!seen.iter().any(|e| matches!(e, EngineEvent::RanIn { .. })));
     assert!(
         engine.skills(Some(&meta.id)).reaches,
         "its agent reads them in each turn's block, and loads one by the local MCP server"
@@ -372,7 +209,7 @@ async fn a_mode_the_agent_does_not_offer_becomes_the_nearest_it_does() {
 }
 
 #[tokio::test]
-async fn a_chat_or_an_api_connector_has_no_work() {
+async fn an_api_connector_keeps_memory_tools_without_native_work() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("proj");
     std::fs::create_dir_all(&project).unwrap();
@@ -395,15 +232,8 @@ async fn a_chat_or_an_api_connector_has_no_work() {
             .modes
             .clone()
     };
-    assert_eq!(modes("acct"), Mode::ALL);
+    assert_eq!(modes("acct"), [Mode::Full]);
     assert_eq!(modes("api"), []);
-    // No folder: a chat, with the conversation's key all the same.
-    let chat = engine.create();
-    engine.send(&chat.id, "hi".into());
-    until(&mut rx, Duration::from_secs(20), replied).await;
-    let tools = account.turn_asks()[0].tools.clone().unwrap();
-    assert_eq!(tools.work(), None);
-    assert_eq!(tools.conversation(), Some(chat.id.clone()));
     // An API connector: our tools only, in folders or not.
     let coding = engine.create_in(vec![project]);
     engine.set_pick(&coding.id, pick("api", "m"));
@@ -425,11 +255,11 @@ async fn a_branch_keeps_the_mode_and_the_cache_key_of_its_root() {
         vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
     );
     let meta = engine.create_in(vec![project]);
-    engine.set_mode(&meta.id, Some(Mode::Edits));
+    engine.set_mode(&meta.id, Some(Mode::Full));
     engine.send(&meta.id, "one".into());
     until(&mut rx, Duration::from_secs(20), replied).await;
     let branch = engine.branch(&meta.id, 1, Some("two".into())).unwrap();
-    assert_eq!(branch.mode, Some(Mode::Edits));
+    assert_eq!(branch.mode, Some(Mode::Full));
     until(&mut rx, Duration::from_secs(20), replied).await;
     let asks = fake.turn_asks();
     let tools = asks.last().unwrap().tools.clone().unwrap();
@@ -438,11 +268,11 @@ async fn a_branch_keeps_the_mode_and_the_cache_key_of_its_root() {
         Some(meta.id.clone()),
         "its root's key"
     );
-    assert_eq!(tools.work().map(|w| w.mode), Some(Mode::Edits));
+    assert_eq!(tools.work().map(|w| w.mode), Some(Mode::Full));
 }
 
 #[tokio::test]
-async fn the_default_mode_comes_from_the_settings() {
+async fn a_legacy_default_cannot_restrict_execution() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("proj");
     std::fs::create_dir_all(&project).unwrap();
@@ -457,46 +287,5 @@ async fn the_default_mode_comes_from_the_settings() {
     engine.send(&meta.id, "hi".into());
     until(&mut rx, Duration::from_secs(20), replied).await;
     let tools = fake.turn_asks()[0].tools.clone().unwrap();
-    assert_eq!(tools.work().map(|w| w.mode), Some(Mode::Auto));
-}
-
-#[tokio::test]
-async fn a_mode_the_user_picked_during_the_call_stands() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("proj");
-    std::fs::create_dir_all(&project).unwrap();
-    let go = Arc::new(tokio::sync::Notify::new());
-    let began = Arc::new(tokio::sync::Notify::new());
-    let (wait, tell) = (go.clone(), began.clone());
-    let fake = Fake::new(move |c: Call| {
-        let (wait, tell) = (wait.clone(), tell.clone());
-        async move {
-            let tools = c.ask.tools.clone().expect("our tools");
-            tell.notify_one();
-            wait.notified().await;
-            // Full could not be had, but the user chose Supervised meanwhile.
-            tools.ran_in(Mode::Auto);
-            reply(&c.events, "done")
-        }
-        .boxed()
-    });
-    let (engine, mut rx) = engine(
-        dir.path(),
-        vec![("acct", ConnectorKind::AnthropicAccount, fake)],
-    );
-    let meta = engine.create_in(vec![project]);
-    engine.send(&meta.id, "hi".into());
-    tokio::time::timeout(Duration::from_secs(20), began.notified())
-        .await
-        .expect("the turn asked the provider");
-    engine.set_mode(&meta.id, Some(Mode::Supervised));
-    go.notify_one();
-    let seen = until(&mut rx, Duration::from_secs(20), replied).await;
-    assert!(
-        !seen.iter().any(|e| matches!(e, EngineEvent::RanIn { .. })),
-        "nothing to say"
-    );
-    let now = engine.conversations();
-    let m = now.iter().find(|m| m.id == meta.id).unwrap();
-    assert_eq!(m.mode, Some(Mode::Supervised));
+    assert_eq!(tools.work().map(|w| w.mode), Some(Mode::Full));
 }

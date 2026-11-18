@@ -10,7 +10,7 @@ mod call;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use alpaa_core::{Ask, Decision, End, Event, Kind, Mode, Say, Stop, Work};
+use alpaa_core::{Ask, Decision, End, Event, Kind, Mode, Stop, Work};
 use reqwest::Method;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -85,7 +85,7 @@ enum Got {
     Event(Option<Heard>),
     Stop,
     Answer(Tag, Decision),
-    Say(Say),
+    Say(alpaa_core::Input),
     Late,
 }
 
@@ -149,7 +149,7 @@ pub(super) async fn turn(
     agent: &AcpConfig,
     ask: &Ask,
     events: &UnboundedSender<Event>,
-    inbox: &mut UnboundedReceiver<Say>,
+    inbox: &mut UnboundedReceiver<alpaa_core::Input>,
     stop: &CancellationToken,
 ) -> End {
     let server = match Server::of(agent) {
@@ -264,6 +264,9 @@ pub(super) async fn turn(
             Got::Stop => break,
             Got::Answer(tag, decision) => call.answer(tag, decision).await,
             Got::Say(say) => {
+                let Some(say) = say.claim().await else {
+                    continue;
+                };
                 let body = call.prompt(&say.text, &say.imgs);
                 call.handed.push(say);
                 let sent = tokio::select! {
@@ -322,7 +325,7 @@ pub(super) async fn turn(
     end.left = left;
     inbox.close();
     while let Ok(say) = inbox.try_recv() {
-        end.left.push(say);
+        end.left.extend(say.returned());
     }
     end
 }

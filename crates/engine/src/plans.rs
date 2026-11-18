@@ -76,6 +76,32 @@ impl Engine {
 }
 
 impl Inner {
+    /// Opening an account's picker needs its real catalogue, independently of recent windows
+    /// from a turn or disk. A failed probe still keeps its backoff; an already read catalogue
+    /// needs no extra process merely because the picker opens again.
+    pub(crate) fn account_models_touched(self: &Arc<Self>, id: &str) {
+        if self.plans.get().is_none()
+            || self.pretend.get().is_some()
+            || self.usage.lock().offered(id).is_some()
+        {
+            return;
+        }
+        // Owned by the asynchronous read; a settings borrow cannot cross its lifetime.
+        let Some(c) = self
+            .config
+            .read()
+            .connector(id)
+            .filter(|c| c.kind.is_account())
+            .cloned()
+        else {
+            return;
+        };
+        // Shared with the task that outlives this gesture; it reuses the existing read gate.
+        let inner = Arc::clone(self);
+        self.rt
+            .spawn(async move { inner.read_plan(&c, cadence::FLOOR).await });
+    }
+
     fn accounts(&self) -> Vec<ConnectorConfig> {
         self.config
             .read()
@@ -202,6 +228,16 @@ impl Inner {
         }
         // Two reads at a time, whoever asks (`cadence`).
         let _turn = self.cadence.reading.acquire().await.ok();
+        // Another queued gesture may have read the catalogue, or failed, while this one
+        // waited. Recheck both before starting any CLI after that wait.
+        if (!offered && self.usage.lock().offered(&c.id).is_some())
+            || !self.cadence.may_read(&c.id, now_ms(), every_ms)
+        {
+            return;
+        }
+        // A call's fresh windows do not contain its model catalogue. Bypass the CLI's
+        // window-only cache for the first catalogue; the engine's failure backoff still holds.
+        let every = if offered { every } else { Duration::ZERO };
         match reader(c, &self.paths, every).await {
             Some(Ok(limits)) => {
                 let now = now_ms();

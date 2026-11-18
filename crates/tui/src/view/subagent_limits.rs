@@ -24,10 +24,7 @@ pub fn render<P: Port>(f: &mut Frame, area: Rect, _app: &App<P>, d: &Dialog) -> 
         [
             number(s.total),
             number(s.each),
-            match s.a1pa_only {
-                true => alpaa_engine::setting_list::words::setting_on().to_string(),
-                false => alpaa_engine::setting_list::words::setting_off().to_string(),
-            },
+            alpaa_engine::setting_list::words::setting_on().to_string(),
         ]
     });
     for (k, label) in [said::total(), said::each(), said::only()]

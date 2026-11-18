@@ -279,7 +279,7 @@ impl Settings {
             details = details.child(choice_row(s::schedule_effort(), Choice::Effort, level, cx));
         }
         if !t.folders.is_empty() {
-            let mode = t.mode.map_or(said::schedule_mode_default(), s::mode_label);
+            let mode = s::mode_label(alpaa_core::Mode::Full);
             details = details.child(choice_row(
                 s::schedule_mode(),
                 Choice::Mode,

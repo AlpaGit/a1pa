@@ -18,8 +18,8 @@ pub(super) type Cache = RefCell<HashMap<u64, (Key, Entity<Markdown>)>>;
 impl ThreadView {
     pub(super) fn render_tool_details(&self, step: &Shown, cx: &mut Context<Self>) -> AnyElement {
         let first = step.input.0;
-        // Memory calls default closed even within a mixed group; other tools default open.
-        let open = step.memory == self.tool_toggles.contains(&first);
+        // Details open only on request; each call's summary remains visible in the group.
+        let open = self.tool_toggles.contains(&first);
         div()
             .w_full()
             .min_w_0()

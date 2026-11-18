@@ -166,8 +166,8 @@ impl Inner {
             // Copied: the user's modes, a few, once per listing.
             (cfg.skills.clone(), kind, review, served)
         };
-        let coding = !folders.is_empty()
-            && kind.is_some_and(|k| k.is_account() || k == crate::config::ConnectorKind::Agent);
+        let coding =
+            kind.is_some_and(|k| k.is_account() || k == crate::config::ConnectorKind::Agent);
         // Every turn of a1pa's reads them (`turn`), a CLI's coding agent lists them too.
         let reaches = kind.is_some();
         let facts = self.facts_of(&folders, now);

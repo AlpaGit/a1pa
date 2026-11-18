@@ -22,6 +22,8 @@ pub enum Asked {
         wait: Wait,
     },
     List,
+    /// Numeric live state only, without starting a host.
+    Debug,
     /// The conversation's turn waited for, its last reply said.
     WaitFor {
         id: String,
@@ -229,6 +231,12 @@ pub fn read(args: impl IntoIterator<Item = String>) -> Result<Line, String> {
             }
         }
         "ls" => (Asked::List, &[Opt::Json][..]),
+        "debug" => {
+            if let Some(extra) = words.first() {
+                return Err(said(super::said::extra_words(), extra));
+            }
+            (Asked::Debug, &[Opt::Json][..])
+        }
         "wait" => {
             let asked = Asked::WaitFor {
                 id: alone(&mut words)?,

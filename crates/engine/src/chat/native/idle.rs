@@ -184,7 +184,7 @@ async fn compact(inner: &Arc<Inner>, id: &str, pick: &Pick, session: &crate::sma
 
 #[cfg(test)]
 mod tests {
-    use alpaa_core::{BoxFuture, End, Event, Provider, Say};
+    use alpaa_core::{BoxFuture, End, Event, Provider};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
     use super::*;
@@ -209,7 +209,7 @@ mod tests {
             &self,
             ask: Ask,
             _events: UnboundedSender<Event>,
-            _inbox: UnboundedReceiver<Say>,
+            _inbox: UnboundedReceiver<alpaa_core::Input>,
             _stop: CancellationToken,
         ) -> BoxFuture<'static, End> {
             let resume = ask

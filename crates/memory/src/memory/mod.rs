@@ -63,6 +63,18 @@ pub trait CompactorHost: Send + Sync + 'static {
         stop: CancellationToken,
     ) -> BoxFuture<'static, End>;
 
+    /// The same try can acquire urgency after starting, without restarting its provider.
+    /// Hosts with no admission queue need only the initial priority in `attempt`.
+    fn compact_promotable(
+        &self,
+        blocks: Vec<Block>,
+        attempt: Attempt,
+        stop: CancellationToken,
+        _priority: CancellationToken,
+    ) -> BoxFuture<'static, End> {
+        self.compact(blocks, attempt, stop)
+    }
+
     /// How many summaries may build at once (JOBS, capped by the compactor's provider; 0 is
     /// taken as 1).
     fn jobs(&self) -> usize {
@@ -141,6 +153,27 @@ pub struct Snapshot {
     pub held: usize,
     /// Nodes built whose record could not be written yet (a disk error): logged again later.
     pub unsaved: usize,
+}
+
+/// A turn's missing summaries and the work occupying this conversation's slots.
+/// Copied as three counters for diagnostics, without cloning the memory's views or texts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Pending {
+    pub leaves: usize,
+    pub building_leaves: usize,
+    pub building_merges: usize,
+}
+
+/// Numeric live state only: reading it neither opens messages nor changes the memory.
+/// Copied as plain counters and one optional boundary, with no owned text or collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Status {
+    pub count: u64,
+    pub waiting_before: Option<u64>,
+    pub pending: Pending,
+    pub queued_nodes: usize,
+    pub view_bytes: u64,
+    pub seen_bytes: u64,
 }
 
 pub(crate) struct Shared {

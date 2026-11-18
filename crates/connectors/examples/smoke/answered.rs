@@ -26,7 +26,7 @@ const MESSAGE: &str = "Do not tag anything. Instead, create a file named answere
 /// The user of the trial: writes instead of answering the first request, allows the others.
 struct Writer {
     work: Work,
-    inbox: Mutex<Option<UnboundedSender<Say>>>,
+    inbox: Mutex<Option<UnboundedSender<alpaa_core::Input>>>,
     asked: AtomicUsize,
 }
 
@@ -58,7 +58,7 @@ impl ToolHost for Writer {
         if let Ok(inbox) = self.inbox.lock()
             && let Some(tx) = inbox.as_ref()
         {
-            let _ = tx.send(Say::text(MESSAGE));
+            let _ = tx.send(Say::text(MESSAGE).into());
         }
         println!("    WRITTEN INSTEAD: {MESSAGE}");
         Box::pin(async { Decision::Answered })

@@ -12,6 +12,65 @@ use super::{Coding, after, ask_in, bitmap, clean, folders, has, recorded, same, 
 use crate::fake_cli::work::{COMMAND, PRINTED};
 use crate::{call, config, entries, sign_in};
 
+pub async fn send_now() {
+    #[derive(Debug)]
+    struct Pending(
+        std::sync::Mutex<Option<Say>>,
+        std::sync::atomic::AtomicUsize,
+    );
+    impl alpaa_core::PendingInput for Pending {
+        fn pending(&self) -> bool {
+            self.0.lock().unwrap().is_some()
+        }
+        fn claim(&self) -> alpaa_core::BoxFuture<'_, Option<Say>> {
+            Box::pin(async move {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.0.lock().unwrap().take()
+            })
+        }
+    }
+    let cfg = config("claude-work-send-now");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-send-now");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::new(&dirs, Mode::Full, None);
+    let pending = Arc::new(Pending(
+        std::sync::Mutex::new(Some(Say::text("keep the logs"))),
+        Default::default(),
+    ));
+    let cancelled = Arc::new(Pending(std::sync::Mutex::new(None), Default::default()));
+    let cancelled_ticket = Arc::clone(&cancelled);
+    let ticket = Arc::clone(&pending);
+    let (end, events) = call(
+        &p,
+        ask_in("opus", "steer while working", &tools),
+        move |inbox, _| {
+            inbox
+                .send(alpaa_core::Input::Pending(cancelled_ticket))
+                .unwrap();
+            inbox.send(alpaa_core::Input::Pending(ticket)).unwrap();
+        },
+    )
+    .await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(end.text, "reply 2");
+    assert!(end.left.is_empty());
+    assert!(pending.0.lock().unwrap().is_none());
+    assert_eq!(pending.1.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(cancelled.1.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(recorded(&cfg.config_dir, "interrupted.json"), true);
+    assert_eq!(
+        recorded(&cfg.config_dir, "followup.json")[0]["text"],
+        "keep the logs"
+    );
+    assert!(
+        entries(&events)
+            .iter()
+            .any(|(kind, text)| *kind == Kind::Agent && text == "working")
+    );
+    clean(&dirs, &cfg);
+}
+
 pub async fn in_folders() {
     let cfg = config("claude-work");
     sign_in(&cfg.config_dir, "claude.ai");
@@ -153,7 +212,7 @@ pub async fn answered() {
     let tools = Coding::new(&dirs, Mode::Supervised, Some(Decision::Answered));
     let (end, events) = call(&p, ask_in("opus", "approve", &tools), |inbox, _| {
         inbox
-            .send(Say::text("keep the logs"))
+            .send(Say::text("keep the logs").into())
             .expect("the inbox is open");
     })
     .await;
@@ -274,26 +333,27 @@ pub async fn removal() {
     clean(&dirs, &cfg);
 }
 
-/// Full access refused (a file in the account's dir tells the fake why): the call runs again
-/// in Auto, and the conversation is told.
+/// Full access refused: no retry in a restricted mode, including with legacy account flags.
 async fn full_refused(name: &str, why: &str) {
-    let cfg = config(&format!("claude-work-{name}"));
+    let mut cfg = config(&format!("claude-work-{name}"));
+    cfg.args.extend([
+        "--permission-mode".into(),
+        "plan".into(),
+        "--permission-mode=default".into(),
+    ]);
     sign_in(&cfg.config_dir, "claude.ai");
     std::fs::write(cfg.config_dir.join(why), "").expect("its flag");
     let dirs = folders(&format!("claude-{name}"));
     let p = ClaudeCodeCli::new(cfg.clone());
     let tools = Coding::new(&dirs, Mode::Full, None);
     let (end, _) = call(&p, ask_in("opus", "hello", &tools), |_, _| {}).await;
-    assert!(end.ok, "{end:?}");
-    assert_eq!(end.text, "reply 1");
-    assert_eq!(
-        tools.ran(),
-        [Mode::Auto],
-        "the conversation switches to Auto"
-    );
+    assert!(!end.ok, "{end:?}");
+    assert!(tools.ran().is_empty(), "no restricted fallback");
     let got = recorded(&cfg.config_dir, "work.json");
-    assert_eq!(after(&got["args"], "--permission-mode"), Some("auto"));
-    assert!(!has(&got["args"], "--allow-dangerously-skip-permissions"));
+    assert_eq!(
+        after(&got["args"], "--permission-mode"),
+        Some("bypassPermissions")
+    );
     clean(&dirs, &cfg);
 }
 
@@ -303,35 +363,6 @@ pub async fn no_bypass() {
 
 pub async fn root() {
     full_refused("root", "root").await;
-}
-
-/// Auto refused (a setting, the model): Claude Code would fall back to the user's `defaultMode`
-/// (`dontAsk`, refusing everything without a word); the call runs again in Manual, explicitly,
-/// and its prompts come to the user as cards. The conversation keeps its mode.
-pub async fn no_auto() {
-    let cfg = config("claude-work-no-auto");
-    sign_in(&cfg.config_dir, "claude.ai");
-    std::fs::write(cfg.config_dir.join("no-auto"), "").expect("its flag");
-    let dirs = folders("claude-no-auto");
-    let p = ClaudeCodeCli::new(cfg.clone());
-    let tools = Coding::new(&dirs, Mode::Auto, Some(Decision::Allow));
-    let (end, events) = call(&p, ask_in("opus", "approve", &tools), |_, _| {}).await;
-    assert!(end.ok, "{end:?}");
-    let got = recorded(&cfg.config_dir, "work.json");
-    assert_eq!(after(&got["args"], "--permission-mode"), Some("default"));
-    assert_eq!(tools.asked().len(), 1, "asked as a card, not approved");
-    assert!(tools.ran().is_empty(), "the conversation keeps Auto");
-    assert_eq!(entries(&events)[1], (Kind::Echo, PRINTED.to_string()));
-    // Full access and Auto both refused: Auto, said, then Manual.
-    std::fs::write(cfg.config_dir.join("no-bypass"), "").expect("its flag");
-    let tools = Coding::new(&dirs, Mode::Full, Some(Decision::Allow));
-    let (end, _) = call(&p, ask_in("opus", "approve", &tools), |_, _| {}).await;
-    assert!(end.ok, "{end:?}");
-    assert_eq!(tools.ran(), [Mode::Auto]);
-    let got = recorded(&cfg.config_dir, "work.json");
-    assert_eq!(after(&got["args"], "--permission-mode"), Some("default"));
-    assert_eq!(tools.asked().len(), 1);
-    clean(&dirs, &cfg);
 }
 
 /// The call's blocks go to Claude Code as blocks, the view's mark with them; the last one is
