@@ -45,10 +45,10 @@ pub fn specs() -> Vec<ToolSpec> {
 // The tools' answers.
 
 pub const NEEDS_TEXT: &str = "room_post takes a text.";
-pub const NO_ROOM: &str = "This chat is in no room: the user puts chats in rooms (a chat working in a project's folder is in that project's room).";
+pub const NO_ROOM: &str = "This chat is in no room: the user puts chats in rooms (a chat working in a project's folder is in that project's room, and a chat another one started is in that one's room).";
 pub const OFF: &str = "This chat is disconnected from its room: it neither reads nor posts there until the user connects it again.";
 pub const NOT_LOGGED: &str = "The room could not take your post now: say it in your reply.";
-pub const NO_POST_YET: &str = "Nothing was posted in your project's room yet: room_post starts it.";
+pub const NO_POST_YET: &str = "Nothing was posted in your room yet: room_post starts it.";
 
 pub fn posted(room: &str, to: &[&str], off: &[&str]) -> String {
     use std::fmt::Write as _;

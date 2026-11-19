@@ -365,6 +365,20 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
 - **Volets** : jusqu'à quatre, une conversation ouverte une fois ; Alt+1 à 4 (Ctrl sous macOS) vont au volet N
   (validé), Ctrl+1 à 9 restant la N-ième conversation de la liste ; 360 px de large et 320 px de haut au moins par
   volet, sinon des onglets ; la disposition dans `panes.json`, rien pour un seul volet. Le terminal n'a pas de volets.
+- **Salons** : un salon n'est jamais une ligne de la liste, dans aucune des trois interfaces (ni section, ni
+  ligne : `alpaa_engine::sections` ne le place pas). On y entre par ses membres. Dans la fenêtre, la barre de titre
+  d'une conversation qui est dans un salon porte un bouton (l'icône de groupe, absent tant que le salon n'existe
+  pas) : il ouvre le salon dans un volet à droite, où l'on écrit ensuite, et referme ce volet, sans notice puisque
+  le bouton le rouvre ; « Ouvrir le salon de cette conversation » et « Nouveau salon avec cette conversation » de
+  la palette l'ouvrent de la même façon. Un salon montré seul n'a pas ce bouton. Le terminal, sans volets, l'ouvre
+  depuis sa palette à la place de la conversation. Le téléphone, depuis les actions d'une conversation membre
+  (`roomOf` de `web/state.js`, la même règle que `rooms::room_of`). Une conversation lancée par une autre est
+  dans le salon de celle-ci (`docs/MEMORY.md` §7.8) : son bouton ouvre le salon de son coordinateur. Quand les
+  quatre volets sont pris, le salon prend la place de la conversation montrée (la règle du cinquième volet), et
+  le bouton la lui rend au lieu de fermer le volet. Précédent et suivant ne s'arrêtent jamais sur un salon. Un
+  salon fusionné dans un autre ferme le volet qui le montrait encore, et Annuler le rouvre. Un salon où personne
+  n'a écrit dit à quoi il sert (« Rien n'a encore été dit ici »), sans la question ni les dossiers d'une
+  conversation neuve.
 - **Notice « Annuler »** : 5 s comptées fenêtre active, Cmd/Ctrl+Z annule même depuis un champ (`AGENTS.md` §3). Sur
   une conversation, elle flotte en bas à droite de la zone du fil, à l'écart de ce qui est mesuré sur son chemin,
   jamais déplacée sous le pointeur, sans prendre le focus ni Entrée ; sur une page sans composer (Réglages, Usage,

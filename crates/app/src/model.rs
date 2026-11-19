@@ -82,6 +82,8 @@ pub enum Change {
     Draft(String),
     /// The panes changed: one opened, closed or made active (`Model::panes`).
     Panes,
+    /// A room to open beside the conversation shown (the palette's gesture).
+    Beside(String),
     /// A split between the panes moved: only the window lays them out again.
     Split,
     /// The machine's memory in use (`Model::load`): the line under the composer follows.

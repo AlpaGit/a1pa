@@ -2,9 +2,10 @@
 //! its own whose meta holds `room`: its thread is a journal like any other (the posts, its
 //! members' and the user's), Smart-Compact off (nobody reads its view), and no turn ever starts
 //! in it. By default the conversations of a project are in that project's room, made at the
-//! first post; the user puts any conversation in a room (it leaves its project's then: one room
-//! at most), takes one out, disconnects one (it neither reads nor writes there, nor gets
-//! anything), and merges two rooms.
+//! first post, and a conversation another one started is in that one's room, whatever its
+//! folders: a coordinator and its agents talk in one room. The user puts any conversation in a
+//! room (it leaves its own then: one room at most), takes one out, disconnects one (it neither
+//! reads nor writes there, nor gets anything), and merges two rooms.
 //!
 //! An agent posts with `room_post`, naming the members it speaks to with `@name`; a mention goes
 //! to that member's conversation by its mail (`subchats::mail`): between two tool calls while it
@@ -17,7 +18,7 @@ pub mod said;
 mod tests;
 mod tools;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -39,7 +40,7 @@ pub struct Room {
     /// Conversations the user put in it, from anywhere.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<String>,
-    /// Conversations of its projects the user took out of it.
+    /// Conversations in it by their project or their launcher, which the user took out of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub without: Vec<String>,
     /// Members disconnected: they neither read nor write in it, nor get anything from it.
@@ -71,28 +72,96 @@ fn live_room(m: &Meta) -> bool {
     m.trashed.is_none() && m.room.is_some()
 }
 
-/// The room conversation `m` is in (None: none, or none made yet for its project). A room the
-/// user put it in wins over its project's; a room is in none.
+/// How far up a chain of launches a room is looked for: a chain is short, and a loop in damaged
+/// metas never runs forever.
+const LAUNCHES: u8 = 16;
+
+/// Where a conversation's room is.
+enum Place<'a, 'p> {
+    /// A live room it is in.
+    In(&'a Meta),
+    /// The room of this project, not made yet: its first post makes it, or the user opening it.
+    ToCome(&'p Path),
+}
+
+/// The room conversation `m` is in (None: none, or none made yet). A room the user put it in
+/// wins; else the room of the conversation that started it; else its project's. A room is in
+/// none.
 pub fn room_of<'a>(list: &[&'a Meta], m: &Meta, projects: &Projects) -> Option<&'a Meta> {
     // Borrowed: the few live rooms, found once.
     let rooms: Vec<&'a Meta> = list.iter().copied().filter(|r| live_room(r)).collect();
-    room_among(&rooms, m, projects)
+    // One conversation's chain of launches is short: read from the list as it is.
+    let get = |id: &str| list.iter().copied().find(|x| x.id == id);
+    match place(&rooms, &get, m, projects, LAUNCHES) {
+        Some(Place::In(r)) => Some(r),
+        Some(Place::ToCome(_)) | None => None,
+    }
 }
 
-/// `room_of` among `rooms`, the live rooms of the list.
-fn room_among<'a>(rooms: &[&'a Meta], m: &Meta, projects: &Projects) -> Option<&'a Meta> {
+/// Whether conversation `m` has a room to open: one made, or one that opening it makes.
+pub fn has_room(list: &[&Meta], m: &Meta, projects: &Projects) -> bool {
+    // Borrowed: the few live rooms, found once.
+    let rooms: Vec<&Meta> = list.iter().copied().filter(|r| live_room(r)).collect();
+    let get = |id: &str| list.iter().copied().find(|x| x.id == id);
+    place(&rooms, &get, m, projects, LAUNCHES).is_some()
+}
+
+/// Where the room of `m` is among `rooms`, the live rooms of the list whose conversations
+/// `get` finds; `steps` launches up at most.
+fn place<'a: 'p, 'p, G>(
+    rooms: &[&'a Meta],
+    get: &G,
+    m: &'p Meta,
+    projects: &'p Projects,
+    steps: u8,
+) -> Option<Place<'a, 'p>>
+where
+    G: Fn(&str) -> Option<&'a Meta>,
+{
     if m.room.is_some() || m.trashed.is_some() {
         return None;
     }
     let held = |r: &&&'a Meta| r.room.as_ref().is_some_and(|x| x.with.contains(&m.id));
     if let Some(r) = rooms.iter().find(held) {
-        return Some(r);
+        return Some(Place::In(r));
+    }
+    let found = by_default(rooms, get, m, projects, steps)?;
+    // One the user took out of its room is in none.
+    match found {
+        Place::In(r) if r.room.as_ref().is_some_and(|x| x.without.contains(&m.id)) => None,
+        found => Some(found),
+    }
+}
+
+/// The room `m` is in when the user decided nothing for it: the one of the conversation that
+/// started it, wherever that one is (a coordinator and its agents talk in one room, whatever
+/// their folders); its project's when nothing started it, or when its launcher is in none.
+fn by_default<'a: 'p, 'p, G>(
+    rooms: &[&'a Meta],
+    get: &G,
+    m: &'p Meta,
+    projects: &'p Projects,
+    steps: u8,
+) -> Option<Place<'a, 'p>>
+where
+    G: Fn(&str) -> Option<&'a Meta>,
+{
+    let launcher = match steps {
+        0 => None,
+        _ => m.launched_by.as_deref().and_then(get),
+    };
+    if let Some(found) = launcher.and_then(|by| place(rooms, get, by, projects, steps - 1)) {
+        return Some(found);
     }
     let project = project_of(m, projects)?;
-    rooms.iter().copied().find(|r| {
+    let made = rooms.iter().copied().find(|r| {
         r.room
             .as_ref()
-            .is_some_and(|x| x.projects.iter().any(|p| p == project) && !x.without.contains(&m.id))
+            .is_some_and(|x| x.projects.iter().any(|p| p == project))
+    });
+    Some(match made {
+        Some(r) => Place::In(r),
+        None => Place::ToCome(project),
     })
 }
 
@@ -109,11 +178,16 @@ pub fn members<'a>(list: &[&'a Meta], room: &Meta, projects: &Projects) -> Vec<M
         list.iter()
             .any(|b| b.trashed.is_none() && b.parent.as_ref().is_some_and(|p| p.id == m.id))
     };
+    // Allocated: the list by id, once per call. Every conversation another one started looks
+    // its launcher up, and a scan of the list for each would cost the list squared.
+    let by_id: HashMap<&str, &'a Meta> = list.iter().map(|m| (m.id.as_str(), *m)).collect();
+    let get = |id: &str| by_id.get(id).copied();
+    let here = |m: &'a Meta| matches!(place(&rooms, &get, m, projects, LAUNCHES), Some(Place::In(x)) if x.id == room.id);
     // Borrowed: the list's own metas, sorted once per call.
     let mut found: Vec<&'a Meta> = list
         .iter()
         .copied()
-        .filter(|m| room_among(&rooms, m, projects).is_some_and(|x| x.id == room.id))
+        .filter(|m| here(m))
         .filter(|m| !forked(m))
         .collect();
     found.sort_by_key(|m| (m.created, m.id.as_str()));
@@ -202,38 +276,24 @@ impl Inner {
         self.convs.lock().get(id).is_some_and(|m| m.room.is_some())
     }
 
-    /// The room of conversation `id`, made for its project when it has none yet (`make`).
-    /// None: it is in none (no folder, taken out, a room itself).
+    /// The room of conversation `id`, made when it has none yet (`make`): its launcher's
+    /// project's, or its own. None: it is in none (no folder, taken out, a room itself).
     pub(crate) fn room_for(self: &Arc<Self>, id: &str, make: bool) -> Option<String> {
         let projects = self.projects.get();
         let mut convs = self.convs.lock();
-        let m = convs.get(id)?;
-        if m.room.is_some() || m.trashed.is_some() {
-            return None;
-        }
-        {
-            // Borrowed: the list's own metas, read under its lock.
-            let list: Vec<&Meta> = convs.iter().collect();
-            if let Some(r) = room_of(&list, m, &projects) {
+        let project = {
+            let m = convs.get(id)?;
+            // Borrowed: the few live rooms, read under the list's lock.
+            let rooms: Vec<&Meta> = convs.iter().filter(|r| live_room(r)).collect();
+            match place(&rooms, &|by: &str| convs.get(by), m, &projects, LAUNCHES)? {
                 // Owned: the id outlives the list's lock.
-                return Some(r.id.clone());
+                Place::In(r) => return Some(r.id.clone()),
+                Place::ToCome(_) if !make => return None,
+                // Owned: the room made below keeps its project.
+                Place::ToCome(project) => project.to_path_buf(),
             }
-        }
-        if !make {
-            return None;
-        }
-        // Its project's room, made now: named by its project; none when that room left it out.
-        // Owned: the room keeps its project.
-        let project = project_of(m, &projects)?.to_path_buf();
-        let has = convs.iter().any(|r| {
-            live_room(r)
-                && r.room
-                    .as_ref()
-                    .is_some_and(|x| x.projects.contains(&project))
-        });
-        if has {
-            return None;
-        }
+        };
+        // Made now, named by its project.
         // Allocated: the room's name, once when it is made.
         let name = format!("{} {}", said::room_name(), projects.name(&project));
         let made = convs.create(None, None, name, Vec::new());
@@ -247,6 +307,21 @@ impl Inner {
         drop(convs);
         self.emit_conversations();
         Some(made.id)
+    }
+
+    /// Whether conversation `id` has a room nobody posted in yet: its first post makes it.
+    pub(crate) fn room_to_come(&self, id: &str) -> bool {
+        let projects = self.projects.get();
+        let convs = self.convs.lock();
+        let Some(m) = convs.get(id) else {
+            return false;
+        };
+        // Borrowed: the few live rooms, read under the list's lock.
+        let rooms: Vec<&Meta> = convs.iter().filter(|r| live_room(r)).collect();
+        matches!(
+            place(&rooms, &|by: &str| convs.get(by), m, &projects, LAUNCHES),
+            Some(Place::ToCome(_))
+        )
     }
 
     /// Logs `text` of kind `kind` in room `room`'s thread, then says it to the interfaces.
@@ -393,16 +468,22 @@ impl Engine {
                     });
                 }
                 Change::Remove { id } => {
-                    // By its project: kept out from now on; put in by the user: out.
-                    let of_project = convs.get(id).and_then(|m| project_of(m, &projects));
-                    // Owned: compared under the room's update.
-                    let of_project = of_project.map(Path::to_path_buf);
+                    // In it by its project or its launcher: kept out from now on; put in by
+                    // the user: out.
+                    let stays = convs.get(id).is_some_and(|m| {
+                        // Borrowed: the few live rooms, read under the list's lock.
+                        let rooms: Vec<&Meta> = convs.iter().filter(|r| live_room(r)).collect();
+                        let get = |by: &str| convs.get(by);
+                        matches!(
+                            by_default(&rooms, &get, m, &projects, LAUNCHES),
+                            Some(Place::In(r)) if r.id == room
+                        )
+                    });
                     convs.update(room, |r| {
                         if let Some(x) = r.room.as_mut() {
                             x.with.retain(|w| w != id);
                             x.off.retain(|w| w != id);
-                            let by_project = of_project.is_some_and(|p| x.projects.contains(&p));
-                            if by_project && !x.without.contains(id) {
+                            if stays && !x.without.contains(id) {
                                 // Owned: the room keeps who it leaves out.
                                 x.without.push(id.clone());
                             }

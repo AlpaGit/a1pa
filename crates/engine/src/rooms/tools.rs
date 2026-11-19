@@ -38,13 +38,8 @@ impl Inner {
     ) -> String {
         let make = name == POST;
         let Some(seen) = self.room_seen(caller, make) else {
-            // Its project's room, not made before its first post: nothing said there yet.
-            let in_project = self
-                .convs
-                .lock()
-                .get(caller)
-                .is_some_and(|m| m.room.is_none() && !m.folders.is_empty());
-            return match in_project && !make {
+            // Its room, not made before its first post: nothing said there yet.
+            return match !make && self.room_to_come(caller) {
                 true => prompt::NO_POST_YET.into(),
                 false => prompt::NO_ROOM.into(),
             };
@@ -60,8 +55,8 @@ impl Inner {
         }
     }
 
-    /// Conversation `caller`'s room as the tools read it (`make`: its project's made when it
-    /// has none yet). None: in no room.
+    /// Conversation `caller`'s room as the tools read it (`make`: made when it has none yet).
+    /// None: in no room.
     fn room_seen(self: &Arc<Self>, caller: &str, make: bool) -> Option<Seen> {
         let room = self.room_for(caller, make)?;
         let projects = self.projects.get();

@@ -20,15 +20,6 @@ test("without a project the list stays as it was", () => {
   assert.deepEqual(laid(families, "projects"), [heading("Pinned", 1, true), fam(1), fam(0), fam(2), heading("Settled", 1, false)]);
 });
 
-test("rooms have their own section", () => {
-  const room = (updated, more = {}) => at(updated, { room: true, ...more });
-  const families = [at(NOW - DAY), room(NOW - 2 * DAY), room(NOW), room(NOW - 3 * DAY, { pinned: 5 })];
-  const rooms = [heading("Pinned", 1, true), fam(3), heading("Rooms", 2, true), fam(2), fam(1)];
-  assert.deepEqual(laid(families, "projects"), [...rooms, fam(0)]);
-  // By status, the rooms after the statuses; a pinned one goes by its status.
-  assert.deepEqual(laid(families, "status"), [heading("Done", 2, true), fam(3), fam(0), heading("Rooms", 2, true), fam(2), fam(1)]);
-});
-
 test("conversations go under their project", () => {
   const families = [
     at(NOW - 3 * DAY, { project: "C:/work/app", created: NOW - 6 * DAY }),

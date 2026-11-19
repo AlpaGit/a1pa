@@ -2,7 +2,7 @@
 // thin usage gauge each), the agent's mode, a conversation's actions, renaming; and the notice
 // that offers to undo (AGENTS.md §3: undo rather than confirm). The model's panel is `panel.js`.
 
-import { S, call, changed, ensureCreated, modelsTouched, pickOf, rename, restore, setMode, setPick, setProject, setSettled, setSnoozed, trash } from "./state.js";
+import { S, call, changed, ensureCreated, modelsTouched, pickOf, rename, restore, roomOf, setMode, setPick, setProject, setSettled, setSnoozed, trash } from "./state.js";
 import { openSubagentLimits } from "./subagent_limits.js";
 import { pythonChoice, pythonOnly } from "./python.js";
 import {
@@ -495,10 +495,13 @@ export function openActions(id, { onTrashed } = {}) {
     days,
     now,
   );
+  // A room is no row of the list: a member's actions lead to it.
+  const room = roomOf(m0);
   const body = el(
     "div.actions",
     null,
     cardOf(m0.id ? m0 : null),
+    room && hooks.openConversation ? actionRow("users", t("room_open_entry"), () => hooks.openConversation(room.id)) : null,
     el("button.action-row", { type: "button", onclick: () => openRename(id) }, icon("pencil"), el("span", { text: t("action_rename") })),
     snoozed
       ? actionRow("bell", t("wake"), () => rest(id, { snoozed: null }))

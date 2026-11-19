@@ -83,11 +83,7 @@ async fn a_room_carries_mentions_between_its_members() {
     // Before any post, no room is made: the tools say so.
     engine.send(&alpha, "Who".into());
     until(&mut rx, WITHIN, |e| {
-        said(
-            e,
-            &alpha,
-            "members: Nothing was posted in your project's room yet",
-        )
+        said(e, &alpha, "members: Nothing was posted in your room yet")
     })
     .await;
 
@@ -141,5 +137,29 @@ async fn a_room_carries_mentions_between_its_members() {
             if *id == room && roots.iter().any(|r| r.kind == Kind::Agent))),
         "no turn in the room"
     );
+    shut_down(engine).await;
+}
+
+/// A conversation another one started is in that one's room, whatever its folder, and the user
+/// takes it out of it like any other member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_launched_conversation_joins_its_launchers_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (engine, _rx) = engine(
+        dir.path(),
+        vec![("a", ConnectorKind::AnthropicApi, member())],
+    );
+    let lead = engine.create().id;
+    let front = engine.create().id;
+    engine.set_folders(&lead, vec![here.path().to_path_buf()]);
+    engine.set_folders(&front, vec![there.path().to_path_buf()]);
+    engine.reattach(&front, &lead);
+
+    let room = engine.room_open(&front).expect("its launcher's room, made");
+    assert_eq!(engine.room_open(&lead).as_deref(), Some(room.as_str()));
+    engine.room_change(&room, Change::Remove { id: front.clone() });
+    assert_eq!(engine.room_open(&front), None, "taken out, it is in none");
+    assert_eq!(engine.room_open(&lead).as_deref(), Some(room.as_str()));
     shut_down(engine).await;
 }

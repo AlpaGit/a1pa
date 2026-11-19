@@ -3,6 +3,7 @@
 //! which offers it back where it changed a room.
 
 use alpaa_engine::conversations::Meta;
+use alpaa_engine::panes::Closed;
 use alpaa_engine::rooms::gesture::{self, Gesture};
 use alpaa_engine::rooms::{Change as RoomChange, Room, said};
 use gpui::Context;
@@ -10,11 +11,13 @@ use gpui::Context;
 use super::{Change, Model};
 
 /// What a gesture changed, to put back: each room as it was, and a room merged away (back from
-/// the trash). Cloned with the notice that offers it.
+/// the trash, in the pane that showed it). Cloned with the notice that offers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomUndo {
     pub rooms: Vec<(String, Room)>,
     pub restore: Option<String>,
+    /// The panes that still showed the room merged away, closed with it.
+    pub panes: Vec<Closed>,
 }
 
 impl Model {
@@ -26,13 +29,15 @@ impl Model {
         let list: Vec<&Meta> = self.list.iter().collect();
         let before = gesture::snapshot(&list);
         let words = gesture::done_words(&list, &g);
+        // Allocated only by a merge that closes a pane.
+        let mut panes = Vec::new();
         let restore = match g {
             Gesture::Open => {
                 let Some(id) = self.current.clone() else {
                     return;
                 };
                 match engine.room_open(&id) {
-                    Some(room) => self.select(&room, cx),
+                    Some(room) => cx.emit(Change::Beside(room)),
                     None => cx.emit(Change::Room {
                         said: said::room_none().into(),
                         undo: None,
@@ -45,7 +50,7 @@ impl Model {
                     return;
                 };
                 let room = engine.room_new(gesture::new_name(&list, &id), vec![id]);
-                self.select(&room, cx);
+                cx.emit(Change::Beside(room));
                 return;
             }
             Gesture::Add { room, id } => {
@@ -65,6 +70,9 @@ impl Model {
                     return;
                 }
                 self.select(&into, cx);
+                // The room it joined was open beside it: the pane that still shows the one
+                // merged away closes with it.
+                panes = self.went(std::slice::from_ref(&from), None, cx);
                 Some(from)
             }
         };
@@ -77,14 +85,18 @@ impl Model {
             undo: Some(Box::new(RoomUndo {
                 rooms: before,
                 restore,
+                panes,
             })),
         });
     }
 
-    /// The notice's Undo: each room as it was, a room merged away back.
-    pub fn room_undo(&mut self, undo: RoomUndo) {
+    /// The notice's Undo: each room as it was, a room merged away back, in its pane.
+    pub fn room_undo(&mut self, undo: RoomUndo, cx: &mut Context<Model>) {
         if let Some(id) = &undo.restore {
             self.engine.restore(id);
+        }
+        for closed in undo.panes.into_iter().rev() {
+            self.reopen_pane(closed, cx);
         }
         for (id, mut held) in undo.rooms {
             let Some(now) = self.meta(&id).and_then(|m| m.room.as_ref()) else {

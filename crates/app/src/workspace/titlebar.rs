@@ -120,6 +120,18 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_bench(window, cx))),
                 )
             })
+            // The room of the conversation shown, only when it has one: opened beside it.
+            .when_some(self.room_beside.as_ref(), |d, room| {
+                d.child(
+                    IconButton::new(
+                        "room-toggle",
+                        IconName::Users,
+                        alpaa_engine::rooms::said::room_beside(),
+                    )
+                    .selected(room.open)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_room(window, cx))),
+                )
+            })
             .child(
                 IconButton::new("progress-toggle", IconName::Eye, s::progress_title())
                     .shortcut(crate::progress_panel::TOGGLE_KEYS)

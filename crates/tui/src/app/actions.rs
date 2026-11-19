@@ -608,16 +608,21 @@ impl<P: Port> App<P> {
 
     /// The previous or next conversation of the list, shown.
     pub(super) fn step_conversation(&mut self, by: isize) {
-        let fams = self.families();
+        let mut fams = self.families();
+        // A room is no row of the list: previous and next never stop on one.
+        fams.retain(|f| f.latest.room.is_none());
         if fams.is_empty() {
             return;
         }
         let at = self
             .current
             .as_ref()
-            .and_then(|id| fams.iter().position(|f| f.members.contains(id)))
-            .unwrap_or(0);
-        let next = (at as isize + by).clamp(0, fams.len() as isize - 1) as usize;
+            .and_then(|id| fams.iter().position(|f| f.members.contains(id)));
+        let next = match at {
+            Some(at) => (at as isize + by).clamp(0, fams.len() as isize - 1) as usize,
+            // From a room: the first conversation of the list.
+            None => 0,
+        };
         let id = fams[next].latest.id.clone();
         self.select(&id);
     }

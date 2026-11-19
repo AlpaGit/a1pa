@@ -95,6 +95,22 @@ impl Composer {
     /// The draft of its pane's conversation: when the pane shows another, its own comes back in
     /// the field. Text given back by the engine comes through `draft_came_back`, never from the
     /// meta here: a copy of the meta older than the last send would put the text just sent back.
+    /// A room's field says how to speak to its members: set when what is shown becomes a
+    /// room or stops being one, never at each change of the list.
+    fn follow_hint(&mut self, cx: &mut Context<Self>) {
+        let room = self.in_room(cx);
+        if room == self.hint_of_room {
+            return;
+        }
+        self.hint_of_room = room;
+        let hint: fn() -> &'static str = match room {
+            true => alpaa_engine::rooms::said::room_hint,
+            false => crate::strings::composer_placeholder,
+        };
+        self.input
+            .update(cx, |input, cx| input.set_placeholder_fn(hint, cx));
+    }
+
     pub(super) fn follow_conversation(&mut self, cx: &mut Context<Self>) {
         // Its pane closed: nothing moves, the window sets its draft and edit aside (`set_aside`).
         if self.model.read(cx).panes.index_of(self.pane).is_none() {
@@ -103,6 +119,8 @@ impl Composer {
         // Copied: the field follows it until the pane shows another.
         let current = self.model.read(cx).pane_conv(self.pane).cloned();
         if current == self.draft_of {
+            // A room just made is known as one when the list brings its meta.
+            self.follow_hint(cx);
             return;
         }
         // The messages to go to were the conversation left's.
@@ -143,13 +161,7 @@ impl Composer {
         self.draft_of = current;
         // The work an output was open for belongs to the conversation before.
         self.jobs_shown(cx);
-        // A room's field says how to speak to its members.
-        let hint: fn() -> &'static str = match self.in_room(cx) {
-            true => alpaa_engine::rooms::said::room_hint,
-            false => crate::strings::composer_placeholder,
-        };
-        self.input
-            .update(cx, |input, cx| input.set_placeholder_fn(hint, cx));
+        self.follow_hint(cx);
         self.held_back = None;
         self._held_until_pause = None;
         let carry = carried.is_some();

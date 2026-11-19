@@ -23,7 +23,6 @@ macro_rules! words {
 words! {
     /// The sections (`sections::Section`).
     pinned_group { fr: "Épinglées", en: "Pinned" }
-    rooms_group { fr: "Salons", en: "Rooms" }
     projects_group { fr: "Projets", en: "Projects" }
     conversations_group { fr: "Conversations", en: "Conversations" }
     working_group { fr: "Au travail", en: "Working" }
@@ -129,7 +128,6 @@ pub fn section_label(section: super::Section) -> &'static str {
     use super::Section;
     match section {
         Section::Pinned => pinned_group(),
-        Section::Rooms => rooms_group(),
         Section::Projects => projects_group(),
         Section::Conversations => conversations_group(),
         Section::Yours => yours_group(),

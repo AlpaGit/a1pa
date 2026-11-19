@@ -1,7 +1,7 @@
 //! The conversation list's sections, the same in the window, the terminal and the phone.
 //!
-//! The rooms (`rooms`) come in their own section: after the pinned by project, after the
-//! statuses by status.
+//! A room (`rooms`) is never a row of the list: it belongs to its members, and each interface
+//! opens it from one of them.
 //! By project (the default): Pinned; Projects, one entry per project (a linked folder, or the
 //! root of the git repository it is in; a conversation in a working copy goes with its
 //! repository) holding its active conversations, a working one staying there with its mark, the
@@ -13,7 +13,7 @@
 //! copy's own line. Without any project, the list is the one it always was: the pinned, then the
 //! others by recency (the window puts its day headings in that stretch), then Snoozed and Settled.
 //! By status: Needs you (waiting for the user), Failed (a turn failed, not seen yet), To review (a
-//! turn ended, not seen yet), Working, Done, each with the pinned ones first, then the rooms, then
+//! turn ended, not seen yet), Working, Done, each with the pinned ones first, then
 //! Snoozed and Settled, folded; a conversation goes where its row's mark says (waiting, a failure
 //! not seen, at work, a finish not seen), so one at work with an earlier finish unseen is at work.
 //! An empty section does not show.
@@ -51,7 +51,7 @@ pub struct Placed<'a> {
     /// Brought back from the settled ones then (ms since the epoch): the inactive delay counts
     /// from there, not from its last activity.
     pub back: Option<i64>,
-    /// It is a room (`rooms`): at hand, it goes to the Rooms section.
+    /// It is a room (`rooms`): it takes no row.
     pub room: bool,
     /// A turn of it ended while the user looked elsewhere (`unseen`): failed, or finished.
     pub failed_unseen: bool,
@@ -86,7 +86,6 @@ pub enum Grouping {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
     Pinned,
-    Rooms,
     Projects,
     Conversations,
     /// By status: waiting for the user.
@@ -235,33 +234,24 @@ pub fn rows(
     choices: &Choices,
 ) -> Vec<Row> {
     // The families' places, by where they go: one list each, made once per list laid out. A
-    // room at hand goes to its own section; pinned, snoozed or settled, it goes as the others.
-    let mut by: [Vec<usize>; 6] = Default::default();
-    for (k, p) in families.iter().enumerate() {
+    // room takes none: it is reached from its members.
+    let mut by: [Vec<usize>; 5] = Default::default();
+    for (k, p) in families.iter().enumerate().filter(|(_, p)| !p.room) {
         let slot = match place(p, days, now) {
             Place::Snoozed => 0,
             Place::Settled => 1,
             Place::Pinned => 2,
-            Place::Working | Place::Active if p.room => 5,
             Place::Working => 3,
             Place::Active => 4,
         };
         by[slot].push(k);
     }
-    let [
-        mut snoozed,
-        mut settled,
-        mut pinned,
-        working,
-        active,
-        mut rooms,
-    ] = by;
+    let [mut snoozed, mut settled, mut pinned, working, active] = by;
     let recent = |v: &mut Vec<usize>| v.sort_by_key(|&k| std::cmp::Reverse(families[k].updated));
     pinned.sort_by_key(|&k| std::cmp::Reverse(families[k].pinned));
     // Snoozed: the soonest back first.
     snoozed.sort_by_key(|&k| families[k].snoozed);
     recent(&mut settled);
-    recent(&mut rooms);
     let open = |s: Section| (choices.section)(s).unwrap_or(!s.folded_at_first());
     // The rows, the list's own (one per row shown).
     let mut out = Vec::new();
@@ -308,11 +298,9 @@ pub fn rows(
             section(&mut out, Section::Review, &review, true);
             section(&mut out, Section::Working, &at_work, true);
             section(&mut out, Section::Done, &done, true);
-            section(&mut out, Section::Rooms, &rooms, true);
         }
         Grouping::Projects => {
             section(&mut out, Section::Pinned, &pinned, true);
-            section(&mut out, Section::Rooms, &rooms, true);
             // A working conversation stays among the others, with its mark (the two lists moved
             // into one, sorted together).
             let mut rest: Vec<usize> = active.into_iter().chain(working).collect();

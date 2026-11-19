@@ -61,7 +61,7 @@ test("permissions only choose permissions; Agent reaches limits and Python witho
   }
 
   openAgent("c");
-  assert.equal(buttons().length, 3);
+  assert.equal(buttons().length, 4);
   assert.equal(buttons()[0].attrs.role, "menuitemcheckbox");
   assert.equal(buttons()[0].attrs["aria-checked"], "true");
   buttons()[0].events.click();
@@ -74,7 +74,7 @@ test("permissions only choose permissions; Agent reaches limits and Python witho
   for (const folders of [["/work"], []]) {
     S.list.set("c", meta({ folders }));
     openAgent("c");
-    assert.equal(buttons().length, 3);
+    assert.equal(buttons().length, 4);
     assert.ok(!buttons().some((b) => b.attrs.role === "menuitemradio"));
     buttons().find((b) => b.textContent === "subagents.settings").events.click();
     assert.ok(calls.some((c) => c.subagent_status?.id === "c"));

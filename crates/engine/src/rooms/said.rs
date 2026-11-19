@@ -34,6 +34,12 @@ words! {
         fr: "Aucun membre : mets une conversation dans ce salon depuis la palette",
         en: "No member: put a conversation in this room from the palette",
     }
+    /// A room nobody wrote in yet, in the place of its thread.
+    room_empty_title { fr: "Rien n'a encore été dit ici", en: "Nothing was said here yet" }
+    room_empty_body {
+        fr: "Écris au salon : @nom s'adresse à un membre, les autres le lisent en y passant.",
+        en: "Write to the room: @name speaks to a member, the others read it when they come by.",
+    }
     /// A member in the room's menu: its `@name`, and that it is disconnected.
     room_member_off { fr: "@{name} (déconnecté)", en: "@{name} (disconnected)" }
     room_connect { fr: "Reconnecter", en: "Connect" }
@@ -44,6 +50,8 @@ words! {
     room_hint { fr: "Écrire dans le salon, @nom pour parler à un membre", en: "Write in the room, @name to speak to a member" }
     /// A room's name when the user makes one.
     room_name { fr: "Salon", en: "Room" }
+    /// The window's button on a member: its room, opened beside it.
+    room_beside { fr: "Salon de cette conversation", en: "This conversation's room" }
     /// The palettes.
     room_open_entry { fr: "Ouvrir le salon de cette conversation", en: "Open this conversation's room" }
     room_new_entry { fr: "Nouveau salon avec cette conversation", en: "New room with this conversation" }

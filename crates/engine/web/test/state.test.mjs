@@ -8,7 +8,7 @@ globalThis.self = globalThis;
 globalThis.location = { pathname: "/" };
 globalThis.requestAnimationFrame = (f) => setTimeout(f, 0);
 
-const { S, answersByMessage, armCards, armedCards, call, cardsShown, cutoverOf, line, productionOf, setProject, linkState, setLink, stopRedrawForTests, thread } = await import("../state.js");
+const { S, answersByMessage, armCards, armedCards, call, cardsShown, cutoverOf, line, productionOf, roomOf, setProject, linkState, setLink, stopRedrawForTests, thread } = await import("../state.js");
 
 const welcome = () => line(JSON.stringify({ Welcome: { config: null } }));
 
@@ -184,4 +184,29 @@ test("a project's state goes whole, its icon, editor and development kept", () =
   setProject("D:/w/shop", { name: "Boutique", icon: "f1", editor: "zed", dev: true, pinned: null });
   assert.deepEqual(lines.at(-1).command.set_project, { key: "D:/w/shop", state: { name: "Boutique", icon: "f1", editor: "zed", dev: true } });
   stopRedrawForTests();
+});
+
+// A conversation's room, found as the PC finds it (`rooms::room_of`): one the user put it in
+// wins, then its launcher's whatever its folder, then its project's; one taken out of its
+// project's has none, and a room is in none.
+test("a conversation finds its room as the PC does", async () => {
+  const { createRequire } = await import("node:module");
+  globalThis.A1paSections = createRequire(import.meta.url)("../sections.js");
+  S.projects = { keys: { "D:/w/shop/copy": "D:/w/shop" }, states: {} };
+  const shop = { id: "r1", room: { projects: ["D:/w/shop"], without: ["out"] } };
+  const team = { id: "r2", room: { with: ["put"] } };
+  const gone = { id: "r3", trashed: 5, room: { projects: ["D:/w/api"] } };
+  for (const r of [shop, team, gone]) S.list.set(r.id, r);
+  assert.equal(roomOf({ id: "a", folders: ["D:/w/shop/copy"] }), shop, "its project's, by its working copy");
+  assert.equal(roomOf({ id: "put", folders: ["D:/w/shop"] }), team, "the one the user put it in");
+  assert.equal(roomOf({ id: "out", folders: ["D:/w/shop"] }), null, "taken out of its project's");
+  assert.equal(roomOf({ id: "b", folders: ["D:/w/api"] }), null, "a room in the trash is none");
+  assert.equal(roomOf({ id: "c", folders: [] }), null);
+  assert.equal(roomOf(shop), null, "a room is in none");
+  const lead = { id: "lead", folders: ["D:/w/shop"] };
+  const far = { id: "far", folders: ["D:/w/api"] };
+  for (const m of [lead, far]) S.list.set(m.id, m);
+  assert.equal(roomOf({ id: "kid", folders: ["D:/w/api"], launched_by: "lead" }), shop, "its launcher's, whatever its folder");
+  assert.equal(roomOf({ id: "kid", folders: ["D:/w/shop"], launched_by: "far" }), null, "its launcher's is not made yet");
+  for (const r of [shop, team, gone, lead, far]) S.list.delete(r.id);
 });

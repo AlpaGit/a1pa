@@ -2,7 +2,7 @@
 //! its room opened, a new room with it, put in another room, disconnected or connected again,
 //! taken out of its own; for a room, merged into another.
 
-use super::{room_of, said};
+use super::{has_room, room_of, said};
 use crate::conversations::Meta;
 use crate::projects::Projects;
 
@@ -46,7 +46,7 @@ pub fn offered(list: &[&Meta], projects: &Projects, m: &Meta) -> Vec<(Gesture, S
         return out;
     }
     let mine = room_of(list, m, projects);
-    if mine.is_some() || !m.folders.is_empty() {
+    if has_room(list, m, projects) {
         out.push((Gesture::Open, said::room_open_entry().into()));
     }
     out.push((Gesture::New, said::room_new_entry().into()));

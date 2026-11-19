@@ -131,6 +131,8 @@ pub struct Composer {
     edit_saves: HashMap<String, Task<()>>,
     /// The conversation whose draft the field holds.
     draft_of: Option<String>,
+    /// The field's hint is a room's (`follow_hint`).
+    hint_of_room: bool,
     /// Each conversation's draft, handed to the engine a moment after its last keystroke: one
     /// wait per conversation, so typing in another never cancels it.
     draft_saves: HashMap<String, Task<()>>,
@@ -303,6 +305,7 @@ impl Composer {
             editing: None,
             edit_saves: HashMap::new(),
             draft_of: None,
+            hint_of_room: false,
             draft_saves: HashMap::new(),
             held_back: None,
             _held_until_pause: None,

@@ -1,11 +1,11 @@
 // The list's sections, the same as the window's and the terminal's (`crates/engine/src/sections.rs`),
-// rule for rule. By project (the default): Pinned; Rooms; Projects, one entry per project holding
+// rule for rule. A room is never a row. By project (the default): Pinned; Projects, one entry per project holding
 // its active conversations (the pinned projects first, and kept, quieter, when nothing in them is
 // active), its latest `SHOWN`, then only those still to see and the one shown, "Show more" for the
 // others, those sharing a working copy under the copy's line; Conversations, those with no
 // folder; then Snoozed and Settled, folded. Without any project, the pinned, then the others by
 // recency (where the list puts its date groups), then Snoozed and Settled. By status: Needs you,
-// Failed, To review, Working, Done (the pinned first in each), Rooms, Snoozed, Settled. An empty
+// Failed, To review, Working, Done (the pinned first in each), Snoozed, Settled. An empty
 // section does not show. A snoozed conversation stays hidden until its time unless it waits for
 // the user; a settled one was settled by hand or has been inactive for the settings' days.
 (function (root, make) {
@@ -64,16 +64,15 @@
    * `more(key)` (its "Show more" open). "flat" is read as "status", which took its place.
    */
   function rows(families, grouping, days, now, choices) {
-    const by = { snoozed: [], settled: [], pinned: [], working: [], active: [], rooms: [] };
+    const by = { snoozed: [], settled: [], pinned: [], working: [], active: [] };
     families.forEach((p, k) => {
-      const at = place(p, days, now);
-      (p.room && (at === "working" || at === "active") ? by.rooms : by[at]).push(k);
+      // A room takes no row: it is reached from its members.
+      if (!p.room) by[place(p, days, now)].push(k);
     });
     const recent = (v) => v.sort((a, b) => families[b].updated - families[a].updated);
     by.pinned.sort((a, b) => (families[b].pinned || 0) - (families[a].pinned || 0));
     by.snoozed.sort((a, b) => families[a].snoozed - families[b].snoozed);
     recent(by.settled);
-    recent(by.rooms);
     const open = (s) => {
       const chosen = choices.section(s);
       return chosen === undefined ? !FOLDED_AT_FIRST.has(s) : chosen;
@@ -101,10 +100,8 @@
       section("Review", status[2], true);
       section("Working", status[3], true);
       section("Done", status[4], true);
-      section("Rooms", by.rooms, true);
     } else {
       section("Pinned", by.pinned, true);
-      section("Rooms", by.rooms, true);
       const rest = recent(by.active.concat(by.working));
       const inProjects = rest.filter((k) => families[k].project);
       const loose = rest.filter((k) => !families[k].project);

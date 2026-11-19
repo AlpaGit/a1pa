@@ -160,7 +160,8 @@ async function run(theme, [w, h]) {
     await b.eval(press(row("Plan de migration")));
     await b.until(`!!document.querySelector('#overlay.open .sheet')`);
     await b.shot(`row-actions-${tag}`);
-    await b.click(`[...document.querySelectorAll('.action-row')][1]`);
+    // Its room's row comes first, then Rename, then Snooze.
+    await b.click(`[...document.querySelectorAll('.action-row')][2]`);
     await sleep(400);
     await b.shot(`snooze-presets-${tag}`);
     // Its own sheet took the row's place: closed by its backdrop, the history as it was.
@@ -168,12 +169,14 @@ async function run(theme, [w, h]) {
     await sleep(600);
   }
 
-  // A room: its members' posts, its field without a model, a mode or "+".
+  // A room, reached from a member's actions (it is no row of the list): its members' posts,
+  // its field without a model, a mode or "+".
   if (want("room")) {
-    await b.eval(`${row("Salon équipe")}.scrollIntoView({ block: "center" })`);
-    await sleep(300);
-    await b.shot(`room-list-${tag}`);
-    await b.click(row("Salon équipe"));
+    const press = (sel) => `${sel}.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))`;
+    await b.eval(press(row("Plan de migration")));
+    await b.until(`!!document.querySelector('#overlay.open .sheet .actions')`);
+    await b.shot(`room-entry-${tag}`);
+    await b.click(`document.querySelector('.action-row')`);
     await b.until(`!!document.querySelector('.composer .field-input[placeholder*="@"]')`);
     await sleep(400);
     await b.shot(`room-${tag}`);

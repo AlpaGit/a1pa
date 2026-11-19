@@ -128,6 +128,73 @@ fn a_branch_takes_its_parent_place() {
     assert_eq!(ids, [("b", "fix-parser")]);
 }
 
+/// A conversation another one started is in that one's room, whatever its folder: none before
+/// that room is made (never its own project's), and its own project's when its launcher is in
+/// no room. A loop of launchers ends.
+#[test]
+fn a_launched_conversation_is_in_its_launchers_room() {
+    let launched = |id: &str, title: &str, by: &str| {
+        let mut m = meta(id, title, Some("C:/work/carte"));
+        m.launched_by = Some(by.into());
+        m.created = 2;
+        m
+    };
+    let lead = meta("lead", "Coordinateur", Some("C:/work/app"));
+    let front = launched("front", "Front carte", "lead");
+    let review = launched("review", "Revue carte", "front");
+    let local = meta("local", "Carte", Some("C:/work/carte"));
+    let loose = meta("loose", "Sans dossier", None);
+    let stray = launched("stray", "Front seul", "loose");
+    let (ping, pong) = (
+        launched("ping", "Ping", "pong"),
+        launched("pong", "Pong", "ping"),
+    );
+    let carte = room(
+        "r-carte",
+        Room {
+            projects: vec!["C:/work/carte".into()],
+            ..Room::default()
+        },
+    );
+    let projects = Projects::default();
+
+    let before = [
+        &lead, &front, &review, &local, &loose, &stray, &ping, &pong, &carte,
+    ];
+    let in_room = |m: &Meta| room_of(&before, m, &projects).map(|r| r.id.as_str());
+    assert_eq!(in_room(&front), None, "its launcher's room is not made yet");
+    assert!(
+        has_room(&before, &front, &projects),
+        "its first post makes it"
+    );
+    assert_eq!(in_room(&local), Some("r-carte"));
+    assert_eq!(
+        in_room(&stray),
+        Some("r-carte"),
+        "its launcher is in no room"
+    );
+    assert_eq!(in_room(&ping), Some("r-carte"), "a loop of launchers ends");
+
+    let app = room(
+        "r-app",
+        Room {
+            projects: vec!["C:/work/app".into()],
+            without: vec!["review".into()],
+            ..Room::default()
+        },
+    );
+    let after = [&lead, &front, &review, &local, &carte, &app];
+    let in_room = |m: &Meta| room_of(&after, m, &projects).map(|r| r.id.as_str());
+    assert_eq!(in_room(&front), Some("r-app"));
+    assert_eq!(in_room(&review), None, "taken out of its launcher's room");
+    let names = |r: &Meta| -> Vec<String> {
+        let found = members(&after, r, &projects);
+        found.into_iter().map(|m| m.handle).collect()
+    };
+    assert_eq!(names(&app), ["coordinateur", "front-carte"]);
+    assert_eq!(names(&carte), ["carte"]);
+}
+
 #[test]
 fn both_languages_carry_the_same_placeholders() {
     fn holes(s: &str) -> Vec<&str> {

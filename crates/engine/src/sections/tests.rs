@@ -67,47 +67,6 @@ fn without_a_project_the_list_stays_as_it_was() {
     );
 }
 
-/// The rooms at hand have their own section after the pinned, in either layout; a pinned room
-/// stays with the pinned.
-#[test]
-fn rooms_have_their_own_section() {
-    let room = |updated| Placed {
-        room: true,
-        ..at(updated)
-    };
-    let families = [
-        at(NOW - DAY),
-        room(NOW - 2 * DAY),
-        room(NOW),
-        Placed {
-            pinned: Some(5),
-            ..room(NOW - 3 * DAY)
-        },
-    ];
-    let rooms = vec![
-        heading(Section::Pinned, 1, true),
-        Row::Family(3),
-        heading(Section::Rooms, 2, true),
-        Row::Family(2),
-        Row::Family(1),
-    ];
-    let mut by_project = rooms.clone();
-    by_project.push(Row::Family(0));
-    assert_eq!(laid(&families, Grouping::Projects), by_project);
-    // By status, the rooms after the statuses; a pinned one goes by its status.
-    assert_eq!(
-        laid(&families, Grouping::Status),
-        vec![
-            heading(Section::Done, 2, true),
-            Row::Family(3),
-            Row::Family(0),
-            heading(Section::Rooms, 2, true),
-            Row::Family(2),
-            Row::Family(1),
-        ]
-    );
-}
-
 /// Projects hold their active conversations, each project in the order it was made (its oldest
 /// conversation, a snoozed one too) whatever its activity, a working one in its place; the ones
 /// with no folder follow; snoozed and settled go to the bottom.

@@ -19,7 +19,6 @@ const { rows: sectionRows, projectName, projectOf } = self.A1paSections;
 const PUT_AWAY_DAYS = 7;
 const SECTION_WORDS = {
   Pinned: "pinned_group",
-  Rooms: "rooms_group",
   Projects: "projects_group",
   Conversations: "conversations_group",
   Yours: "yours_group",

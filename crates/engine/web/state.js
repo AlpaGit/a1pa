@@ -1284,6 +1284,33 @@ export function setSettled(id, settled) {
   changed("list");
 }
 
+/** The live room conversation `m` is in, found as the PC finds it (`rooms::room_of`): one the
+ * user put it in, else the one of the conversation that started it, else its project's, unless
+ * it was taken out of it. Null: in none, none made yet, or a room itself. */
+export function roomOf(m) {
+  const rooms = [...S.list.values()].filter((r) => r.room && !r.trashed);
+  const found = placeOf(rooms, m, 16);
+  return (found && found.room) || null;
+}
+
+/** Where the room of `m` is among the live `rooms` (`rooms::place`), `steps` launches up at
+ * most: `{ room }` with the room made, or null when none is made yet; null: in none. */
+function placeOf(rooms, m, steps) {
+  if (!m || m.room || m.trashed) return null;
+  const held = rooms.find((r) => (r.room.with || []).includes(m.id));
+  if (held) return { room: held };
+  // Its launcher's, wherever that one is; its own project's when that one is in none.
+  const by = steps > 0 && m.launched_by ? S.list.get(m.launched_by) : null;
+  let found = by ? placeOf(rooms, by, steps - 1) : null;
+  if (!found) {
+    const folder = (m.folders || [])[0];
+    if (!folder) return null;
+    const project = self.A1paSections.projectOf(S.projects, folder);
+    found = { room: rooms.find((r) => (r.room.projects || []).includes(project)) || null };
+  }
+  return found.room && (found.room.room.without || []).includes(m.id) ? null : found;
+}
+
 /** What is said of a project (its name, closed, pinned...), shown at once; every interface
  * follows. The PC takes the state whole: every field said goes back as it is (none at its
  * default), whatever a newer PC added. */

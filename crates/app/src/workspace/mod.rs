@@ -39,6 +39,7 @@ mod removals;
 mod rename;
 mod reset;
 mod rest;
+mod room_side;
 mod row_menu;
 mod selection;
 mod settings_side;
@@ -116,6 +117,10 @@ pub struct Workspace {
     /// Every pane's views, in the panes' order (`panes`), and the active one's key.
     panes: Vec<panes::PaneViews>,
     composer_key: u64,
+    /// The room of the conversation shown, for the title bar's button (`room_side`).
+    room_beside: Option<room_side::RoomBeside>,
+    /// The conversation whose pane that room took when none was left (`room_side`).
+    room_took: Option<room_side::RoomTook>,
     /// A conversation dragged from the list, while its chip lives: the drop places show.
     conv_drag: Option<gpui::WeakEntity<pane_drop::DraggedConversation>>,
     /// The panes show as tabs (too small side by side), and the window's size they are laid
@@ -401,9 +406,15 @@ impl Workspace {
                     | Change::Older(_)
                     | Change::Import => {}
                     // A pane opened, closed or made active: the views follow.
-                    Change::Panes => this.follow_panes(window, cx),
+                    Change::Panes => {
+                        this.follow_panes(window, cx);
+                        this.follow_room(cx);
+                    }
+                    // A room opened from the palette: beside the conversation shown.
+                    Change::Beside(id) => this.open_room(id, window, cx),
                     Change::List => {
                         this.relist(cx);
+                        this.follow_room(cx);
                         this.follow_badge(window, cx);
                         cx.notify();
                     }
@@ -732,6 +743,8 @@ impl Workspace {
             composer,
             panes: pane_views,
             composer_key: active_key,
+            room_beside: None,
+            room_took: None,
             conv_drag: None,
             tabs: false,
             viewport: window.viewport_size(),
@@ -814,6 +827,7 @@ impl Workspace {
             _load: None,
         };
         this.relist(cx);
+        this.follow_room(cx);
         crate::badge::watch(window);
         this.follow_badge(window, cx);
         this.hear_clicks(window, cx);

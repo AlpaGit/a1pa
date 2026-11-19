@@ -50,8 +50,9 @@ pub struct Rect {
     pub h: f32,
 }
 
-/// A pane just closed: what brings it back where it was (`Panes::reopen`).
-#[derive(Debug, PartialEq)]
+/// A pane just closed: what brings it back where it was (`Panes::reopen`). Cloned with the
+/// event that carries it to a notice's Undo (a room merged away, its pane closed with it).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Closed {
     /// Its conversation.
     pub conv: String,

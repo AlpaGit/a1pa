@@ -232,15 +232,20 @@ impl Workspace {
     }
 
     pub(super) fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let families = self.model.read(cx).families();
+        let mut families = self.model.read(cx).families();
+        // A room is no row of the list: previous and next never stop on one.
+        families.retain(|f| f.latest.room.is_none());
         if families.is_empty() {
             return;
         }
         let current = self.model.read(cx).current.clone();
-        let at = current
-            .and_then(|c| families.iter().position(|f| f.members.contains(&c)))
-            .unwrap_or(0) as isize;
-        let next = (at + delta).rem_euclid(families.len() as isize) as usize;
+        let at = current.and_then(|c| families.iter().position(|f| f.members.contains(&c)));
+        let next = match at {
+            Some(at) => (at as isize + delta).rem_euclid(families.len() as isize) as usize,
+            // From a room shown alone: the first conversation, the last going back.
+            None if delta < 0 => families.len() - 1,
+            None => 0,
+        };
         let id = families[next].latest.id.clone();
         self.select(&id, window, cx);
     }

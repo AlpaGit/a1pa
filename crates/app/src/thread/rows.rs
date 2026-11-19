@@ -374,7 +374,44 @@ impl ThreadView {
             .into_any_element()
     }
 
+    /// A room nobody wrote in yet: what a room is for, without the question, the folders or
+    /// the connectors of a new conversation (no turn runs in a room).
+    fn render_empty_room(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use alpaa_engine::rooms::said;
+        let theme = cx.theme();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(space::S3)
+            .px(space::S6)
+            .pb(space::S16)
+            .child(
+                div()
+                    .text_scale(TextSize::Xl)
+                    .text_color(theme.text)
+                    .child(said::room_empty_title()),
+            )
+            .child(
+                div()
+                    .text_scale(TextSize::Md)
+                    .text_color(theme.text_muted)
+                    .child(said::room_empty_body()),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_empty(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let in_room = {
+            let model = self.model.read(cx);
+            let shown = self.id.as_deref().and_then(|id| model.meta(id));
+            shown.is_some_and(|m| m.room.is_some())
+        };
+        if in_room {
+            return self.render_empty_room(cx);
+        }
         let theme = cx.theme().clone();
         let no_connector = self.model.read(cx).connectors.is_empty();
         let (title, body) = if no_connector {

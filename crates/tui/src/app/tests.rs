@@ -1181,6 +1181,30 @@ fn the_list_row_stays_on_its_conversation() {
     assert_eq!(fams[app.list_sel].latest.id, "b");
 }
 
+/// A room is no row of the list: next and previous go past it, and from a room they reach the
+/// list's first conversation.
+#[test]
+fn next_and_previous_never_stop_on_a_room() {
+    let mut app = app();
+    let mut list = app.list.clone();
+    let mut room = meta("room", "Salon", at(10));
+    room.room = Some(alpaa_engine::rooms::Room::default());
+    list.push(room);
+    app.apply(EngineEvent::Conversations(list));
+    let alt = |code| Event::Key(KeyEvent::new(code, KeyModifiers::ALT));
+    app.input(alt(KeyCode::Down));
+    assert_eq!(app.current.as_deref(), Some("b"), "past the room");
+    app.input(alt(KeyCode::Up));
+    assert_eq!(app.current.as_deref(), Some("a"));
+    app.select("room");
+    app.input(alt(KeyCode::Down));
+    assert_eq!(
+        app.current.as_deref(),
+        Some("a"),
+        "from a room, the list's first"
+    );
+}
+
 /// The colors chosen from the palette: kept in the settings, drawn at once, held while the
 /// settings catch up; the window's dark and light followed.
 #[test]

@@ -434,10 +434,21 @@ impl Workspace {
 
     /// Pane `k` closes (Ctrl+W, its button): never the last one; Undo brings it back.
     pub(super) fn close_pane(&mut self, k: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(closed) = self.shut_pane(k, window, cx) {
+            self.notify(s::pane_closed(), Some(Undoable::Pane(closed)), cx);
+        }
+    }
+
+    /// Pane `k` closes, never the last one, and the views follow: what brings it back, for the
+    /// caller to offer (a toggle that opens it again offers nothing).
+    pub(super) fn shut_pane(
+        &mut self,
+        k: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<alpaa_engine::panes::Closed> {
         let was_active = k == self.model.read(cx).panes.active();
-        let Some(closed) = self.model.update(cx, |m, cx| m.close_pane(k, cx)) else {
-            return;
-        };
+        let closed = self.model.update(cx, |m, cx| m.close_pane(k, cx))?;
         // The side question beside its conversation goes with it.
         if was_active {
             self.close_side(cx);
@@ -446,6 +457,6 @@ impl Workspace {
         self.follow_panes(window, cx);
         self.follow_looking(cx);
         self.composer.read(cx).focus(window, cx);
-        self.notify(s::pane_closed(), Some(Undoable::Pane(closed)), cx);
+        Some(closed)
     }
 }

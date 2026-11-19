@@ -607,6 +607,21 @@ Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-12, « Réponse
 
 - 2026-11-18 : tous les agents et sous-agents démarrent en Accès complet, y compris les agents tout faits, relecteurs, tâches planifiées et préréglages. Les valeurs héritées ou demandées par un modèle ne réduisent plus les permissions. Demande explicite de l'utilisateur, qui remplace la délégation bornée du 2026-11-17.
 - 2026-11-19 : Un skill intégré `orchestrator` (`docs/CONNECTORS.md` §6.12), demandé par l'utilisateur après lecture d'une vraie conversation de coordination : sur ses 1 000 derniers messages, 41 conversations lancées dont 24 relectures, des plans réécrits jusqu'à douze versions, des empreintes, des scellés et des dossiers réservés, un long état écrit à l'utilisateur après chaque rapport, et presque rien de posé avant qu'il ne dise « on avance pas aussi vite qu'on pourrait comparé au nombre de tokens utilisé ». Le skill juge le coordinateur à ce qui est posé et vérifié : un exécutant par tâche du début à la fin (pas de planificateur quand la voie est claire, jamais de plan en versions), une relecture au plus, du résultat, là où un défaut coûterait plus qu'elle, et qui ne retient une pose que pour ce qui casse le produit ou perd des données ; deux tours au plus sur un plan, une correction ou une relance de la même approche (un débat demandé par l'utilisateur, comité ou second avis, suit ses propres étapes) ; aucune cérémonie, git est le filet ; un briefing écrit une fois, qui nomme les fichiers par leur chemin (cités seulement pour un connecteur qui ne peut pas les ouvrir), des tâches qui finissent par quelque chose que l'utilisateur voit, un exécutant qui répare au lieu de s'arrêter, les pièges que chaque exécutant suivant rencontrerait écrits une fois là où il les lira (le fichier d'instructions pour ce qui vaut pour toute tâche, sinon la doc de sa partie) ; on retourne à la conversation qui sait plutôt que d'en lancer une neuve ; poses par lots, le produit lancé pour de vrai une fois par lot ; des tours du coordinateur courts, un état tenu dans un seul fichier, un mot à l'utilisateur quand quelque chose est posé ou l'attend, pas à chaque rapport. Les règles du projet l'emportent là où elles demandent plus, et le coordinateur dit une fois à l'utilisateur celle qui coûte le temps. Présent tant que la conversation tient une conversation qu'elle a lancée elle-même (une à la corbeille compte encore, le relecteur qu'a1pa lance pour un tour non, une que l'utilisateur a détachée non plus), proposé sinon ; le réglage du skill l'emporte comme pour les autres. Le bloc des skills d'une conversation change donc à son premier lancement (un défaut de cache), puis reste le même tant qu'il lui reste une conversation lancée : détacher la dernière, ou annuler ce geste, le change de nouveau, un geste de l'utilisateur comme ajouter un dossier ou régler un skill. La condition se lit dans les liens de lancement : rien n'est gardé sur disque pour elle (un drapeau durable aurait coûté un champ du méta, ses écritures à chaque lancement et sa règle de fusion, pour un geste rare). Raison : une conversation qui coordonne reçoit la consigne sans réglage, les autres ne la paient pas.
+- 2026-11-19 : Une conversation qu'une autre a lancée est dans le salon de celle-ci, quels que soient ses
+  dossiers (`rooms::place`, sa copie `placeOf` de `web/state.js`). Avant, chacune était dans le salon du projet
+  de son premier dossier : un coordinateur qui avait lancé onze agents dans onze dossiers les trouvait chacun
+  seul dans son salon, où chacun avait posté un message que personne ne lisait. La règle remonte les lancements
+  (seize au plus, une boucle de métas abîmés s'arrête) ; ce que l'utilisateur a décidé passe avant (mise dans un
+  salon, retrait) ; tant que le salon du lanceur n'est pas fait, la conversation lancée n'est dans aucun, jamais
+  dans celui de son propre projet, sinon son premier message referait un salon à part ; un lanceur sans salon
+  (sans dossier, retiré, à la corbeille) laisse la conversation dans le salon de son propre projet. Retirer du
+  salon une conversation qui y est par son lanceur la garde dehors, comme une qui y est par son projet. Les
+  définitions des trois outils ne changent pas (les mêmes octets dans chaque préfixe, `docs/MEMORY.md` §6) ;
+  seules deux de leurs réponses disent la règle. Un salon de projet que ses conversations ont quitté pour celui
+  de leur lanceur reste tel quel, sans membre : on l'ouvre par la palette, et rien ne le met à la corbeille tout
+  seul (les projets d'un dossier se résolvent après le démarrage : un salon aurait l'air vide à tort). Change la
+  règle des membres par défaut du 2026-11-11 (`docs/MEMORY.md` §7.8). Choix de l'utilisateur (« Oui, le salon de
+  celle qui les lance »).
 
 ## Un seul moteur, plusieurs interfaces
 
@@ -980,6 +995,23 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   notre attention » ; un travail fini se voit aux marques de la liste. Le badge de la barre des tâches suit la même
   règle : il ne compte plus que les conversations qui attendent l'utilisateur, plus celles finies ou en échec sans
   être vues (l'utilisateur : « j'ai toujours le badge de notif quand un truc est fini »).
+- 2026-11-19 : Un salon n'est plus une ligne de la liste. La section « Salons » part des trois interfaces
+  (`alpaa_engine::sections` ne place plus un salon, sa copie `web/sections.js` non plus) : un salon portait le nom
+  de son projet et se rangeait comme une conversation, si bien qu'un coordinateur qui lance onze agents dans onze
+  dossiers ajoutait onze lignes en tête de liste, qui avaient l'air de projets et se comportaient en conversations.
+  On y entre par ses membres : dans la fenêtre, un bouton dans la barre de titre d'une conversation membre, présent
+  seulement quand son salon existe, l'ouvre dans un volet à droite et le referme (les volets du 2026-11-09, rien de
+  nouveau à dessiner), comme les gestes de la palette qui ouvrent un salon ; dans le terminal, la palette, à la
+  place de la conversation ; sur le téléphone, une ligne dans les actions d'une conversation membre. Remplace,
+  pour l'affichage seulement, la section « Salons » des décisions du 2026-11-11 (Orchestration des agents) et du
+  2026-11-12 (la liste repensée) ; les outils et le journal d'un salon ne changent pas (ses membres : la décision
+  du même jour dans Orchestration des agents). Demande de l'utilisateur (« c'est un peu bizarre d'afficher les
+  rooms comme des conversations / projets »), qui a choisi la forme parmi trois : « À côté de sa conversation ».
+  La revue a fait ajouter : avec quatre volets pris, le salon prend la place de la conversation montrée et le
+  bouton la lui rend (sans cela, refermer le salon enlevait un volet et la conversation avec) ; précédent et
+  suivant passent les salons, qui ne sont plus des lignes ; une fusion ferme le volet du salon parti à la
+  corbeille, qu'Annuler rouvre (`panes::Closed` se copie pour suivre l'événement jusqu'à la notice) ; un salon
+  vide a son propre état vide, et son champ prend l'invite du salon dès que la liste apporte sa méta.
 
 ## Apparence et composants
 

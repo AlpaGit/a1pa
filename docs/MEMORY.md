@@ -983,9 +983,15 @@ mécanisme. Aucun kind nouveau, aucun changement du prompt du §10.
   coupé (§9 bis : aucun résumé, personne ne lit sa vue), et aucun tour n'y démarre jamais. Par défaut, les conversations
   d'un projet (le projet de leur premier dossier) sont dans le salon de ce projet, fait au premier message qu'on y
   poste (ou quand l'utilisateur l'ouvre) ; avant, les outils disent que rien n'y a encore été posté. Une conversation
+  qu'une autre a lancée (`launched_by`, §7.2) est dans le salon de celle-ci, quels que soient ses dossiers, et ainsi
+  en remontant les lancements : un coordinateur et ses agents se parlent dans un seul salon, où les conversations du
+  projet du coordinateur restent aussi. Tant que ce salon n'est pas fait, elle n'est dans aucun (jamais dans celui de
+  son propre projet), et son premier message le fait. Si celle qui l'a lancée n'est dans aucun salon (sans dossier,
+  retirée du sien, à la corbeille), elle est dans celui de son propre projet. Une conversation
   d'où part une branche vivante n'en est plus membre : sa branche prend sa place et son nom court. Un salon ne se
-  branche jamais (ni modification ni relance : aucun tour n'y démarre). L'utilisateur met n'importe quelle conversation dans un salon (elle quitte alors celui de son projet : un salon
-  au plus), en retire une (gardée hors du salon de son projet), en déconnecte une (elle n'y lit ni n'y écrit, et n'en
+  branche jamais (ni modification ni relance : aucun tour n'y démarre). L'utilisateur met n'importe quelle conversation
+  dans un salon (elle quitte alors le sien : un salon au plus), en retire une (gardée hors du salon où son projet ou
+  son lanceur la mettait, et alors dans aucun), en déconnecte une (elle n'y lit ni n'y écrit, et n'en
   reçoit rien), et fusionne deux salons (l'un prend les membres et les projets de l'autre, qui part à la corbeille ;
   Annuler le rend). Tout cela vit dans la méta du salon.
 - **Outils** : `room_post` (poster ; `@nom` s'adresse à un membre, par le nom court tiré de son titre ou son

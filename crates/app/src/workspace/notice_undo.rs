@@ -45,7 +45,7 @@ impl Workspace {
             Undoable::Import { ids } => self.trash_imported(ids, cx),
             Undoable::Always(rule) => self.model.update(cx, |m, cx| m.always_undo(*rule, cx)),
             Undoable::Rules(added) => self.model.update(cx, |m, cx| m.tool_rules_undo(added, cx)),
-            Undoable::Room(undo) => self.model.update(cx, |m, _| m.room_undo(*undo)),
+            Undoable::Room(undo) => self.model.update(cx, |m, cx| m.room_undo(*undo, cx)),
             Undoable::Optimize { conversation } => self
                 .model
                 .update(cx, |m, cx| m.optimize_undo(conversation, false, cx)),
