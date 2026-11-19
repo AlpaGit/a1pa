@@ -61,6 +61,6 @@ fn shows_something(blocks: &[Block]) -> bool {
         Block::List { items, .. } => items.iter().any(|item| shows_something(&item.blocks)),
         Block::Quote(blocks) => shows_something(blocks),
         Block::Rule => false,
-        Block::Table(_) | Block::Math { .. } | Block::Diagram { .. } => true,
+        Block::Table(_) | Block::Math { .. } | Block::Diagram { .. } | Block::Changes(_) => true,
     })
 }

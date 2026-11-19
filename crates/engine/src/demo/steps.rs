@@ -27,7 +27,7 @@ pub(super) fn steps(engine: &Engine) {
             Some("The file src/parse.rs has been updated."),
         ),
         (
-            r##"Write {"file_path":"tests/parse_empty.rs","content":"#[test]\nfn parse_empty() {\n    assert_eq!(parse(\"\").unwrap(), Ast::default());\n}"}"##,
+            r##"Write {"file_path":"tests/parse_empty.rs","content":"#[test]\nfn parse_empty() {\n    assert_eq!(parse(\"\").unwrap(), Ast::default());\n    assert_eq!(parse(\"   \").unwrap(), Ast::default(), \"spaces alone read as an empty input does, whatever their number, as the grammar's first rule says\");\n}"}"##,
             Some("File created successfully at: tests/parse_empty.rs"),
         ),
         (

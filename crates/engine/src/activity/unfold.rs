@@ -15,8 +15,8 @@ use crate::changes::{self, Line, Mark};
 pub const FILE_MOST: usize = 200;
 pub const TURN_MOST: usize = 400;
 
-/// The characters of a line kept: past the widest window's column a line is cut anyway, and a
-/// minified file's single line is not shaped whole.
+/// The characters of a line kept, in every interface: a minified file's single line is not
+/// shaped whole, and past the widest window's column a line is cut or scrolled across anyway.
 pub const LINE_MOST: usize = 400;
 
 /// Whether `r` is a later page of the message before it (`prev`: its kind, and whether it had

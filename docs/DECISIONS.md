@@ -780,8 +780,10 @@ Voir aussi, dans « Agents de code » : 2026-11-11, « Réponses de l'utilisateu
 - 2026-11-19 : Les lignes d'un fichier modifié se sélectionnent dans le fil, à la demande de l'utilisateur
   (« faudrait pouvoir selectionner les lignes de code sur les bloc de modification dans le chat »). Elles sont
   dessinées par le texte des réponses (`Markdown::changes`) : même sélection, même copie, même citation. Le signe
-  de chaque ligne est dans une marge, hors du texte : on copie du code, pas un diff. Une ligne trop longue ne se
-  coupe plus par « … » : le bloc défile en travers, pour que ce qui se sélectionne soit ce qui se copie. Un texte
+  de chaque ligne est dans une marge, hors du texte : on copie du code, pas un diff. Une ligne plus large
+  que le bloc ne se coupe plus à sa largeur : le bloc défile en travers, pour que ce qui se sélectionne soit ce
+  qui se copie. La coupe à 400 caractères reste, marquée par « … » (la relecture demandait des lignes entières ;
+  refusé : la ligne unique d'un fichier minifié serait dessinée entière à chaque tour déplié). Un texte
   par fichier : une sélection ne passe pas d'un fichier à l'autre. Les étapes d'un tour n'avaient pas de menu :
   un clic droit sur une sélection (lignes modifiées, détails d'un appel) offre Copier et Citer. Fenêtre
   seulement : le terminal sélectionne par lui-même, le téléphone par son navigateur.

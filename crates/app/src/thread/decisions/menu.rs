@@ -1,5 +1,6 @@
-//! The menu of words selected in a decision's card (a right click on them, Shift+F10 or the Menu
-//! key): copy them, or quote them in the message being written, as for a reply's.
+//! The menu of words selected outside a message, in a decision's card or in a turn's steps (a
+//! call's details, a file's changed lines), on a right click on them, Shift+F10 or the Menu key:
+//! copy them, or quote them in the message being written, as for a reply's.
 
 use alpaa_ui::markdown::{QuoteSelection, held_selection};
 use alpaa_ui::{IconName, MenuEntry, MenuItem, Pointed, PointerMenu};
@@ -21,17 +22,19 @@ impl ThreadView {
         };
         alpaa_ui::focus::note_pointer(window, cx);
         // Owned: the menu's items outlive the card's borrow.
-        self.open_card_menu(at, text.to_string(), window, cx);
+        self.open_words_menu(at, text.to_string(), window, cx);
     }
 
-    /// Shift+F10 or the Menu key with words selected in a card: their menu, under the
-    /// selection's end. False when no card holds the window's selection.
-    pub(in crate::thread) fn open_card_menu_by_keys(
+    /// Shift+F10 or the Menu key with words selected in a card or in a turn's steps: their menu,
+    /// under the selection's end. False when neither holds the window's selection.
+    pub(in crate::thread) fn open_words_menu_by_keys(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(held) = held_selection(cx).filter(|held| self.cards.holds(held)) else {
+        let Some(held) =
+            held_selection(cx).filter(|held| self.cards.holds(held) || self.steps_hold(held))
+        else {
             return false;
         };
         let (text, at) = {
@@ -41,11 +44,12 @@ impl ThreadView {
         let (Some(text), Some(at)) = (text, at) else {
             return false;
         };
-        self.open_card_menu(at, text, window, cx);
+        self.open_words_menu(at, text, window, cx);
         true
     }
 
-    fn open_card_menu(
+    /// The menu of the words `text`, selected in a card or in a turn's steps, at `at`.
+    pub(in crate::thread) fn open_words_menu(
         &mut self,
         at: Point<Pixels>,
         text: String,

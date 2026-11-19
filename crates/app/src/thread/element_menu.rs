@@ -38,7 +38,8 @@ pub(crate) fn targets(source: &str) -> Vec<Pointed> {
                         inline(i, out);
                     }
                 }
-                Block::Rule => {}
+                // A file's changed lines are no reply's: a reply's source never reads as one.
+                Block::Rule | Block::Changes(_) => {}
             }
         }
     }

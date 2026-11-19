@@ -3,7 +3,9 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use super::tint::Tints;
 use super::{diagram, math};
 
 /// The address of a command a reply writes in inline code (`/review`): a link only where the
@@ -83,6 +85,21 @@ pub enum Block {
         chart: Rc<diagram::Flowchart>,
         source: String,
     },
+    /// A file's changed lines (`Document::changes`): code, each line's sign beside it. Only the
+    /// code is selected and copied.
+    Changes(Changes),
+}
+
+/// A file's changed lines. `code` holds them one under the other, without their signs; `signs`
+/// holds the sign of each, as many lines. Each is colored line by line (`tints`, `sign_tints`:
+/// a line added or removed, a line kept takes none). Cloned with its block: four handles, no
+/// text copied (`Arc`, the handle GPUI's text and the colors take as they are).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Changes {
+    pub code: Arc<str>,
+    pub signs: Arc<str>,
+    pub tints: Tints,
+    pub sign_tints: Tints,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

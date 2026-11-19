@@ -378,3 +378,35 @@ fn a_replys_commands_in_inline_code_are_found() {
     let message = Document::lines("Run `/review 12`.");
     assert!(commands_in(&message.blocks).is_empty());
 }
+
+/// A file's changed lines: the code as written, indents and blank lines kept, apart from the
+/// signs drawn beside it; a line added or removed takes its color, a line kept none.
+#[test]
+fn changed_lines_keep_their_code_apart_from_their_signs() {
+    use crate::markdown::tint::Tint;
+    let doc = Document::changes("+    let a = 1;\n \n-b\n kept\n+\n");
+    let [Block::Changes(changes)] = &doc.blocks[..] else {
+        panic!("{:?}", doc.blocks)
+    };
+    assert_eq!(&*changes.code, "    let a = 1;\n\nb\nkept\n");
+    assert_eq!(&*changes.signs, "+\n \n\u{2212}\n \n+");
+    let tinted = |text: &'static str, tints: &[(std::ops::Range<usize>, Tint)]| {
+        tints
+            .iter()
+            .map(|(range, tint)| (&text[range.clone()], *tint))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        tinted("    let a = 1;\n\nb\nkept\n", &changes.tints),
+        [("    let a = 1;", Tint::Inserted), ("b", Tint::Deleted)]
+    );
+    assert_eq!(
+        tinted("+\n \n\u{2212}\n \n+", &changes.sign_tints),
+        [
+            ("+", Tint::Inserted),
+            ("\u{2212}", Tint::Deleted),
+            ("+", Tint::Inserted)
+        ]
+    );
+    assert!(Document::changes("").blocks.is_empty());
+}

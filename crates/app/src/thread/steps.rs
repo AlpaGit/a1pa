@@ -181,7 +181,8 @@ impl ThreadView {
 
     /// Folds or unfolds the steps starting at `first`.
     pub(super) fn toggle_steps(&mut self, first: u64, cx: &mut Context<Self>) {
-        // A tool selection hidden by folding its whole group cannot remain Copy's target.
+        // A selection hidden by folding its whole group (a call's details, a file's changed
+        // lines) cannot remain Copy's target.
         let group = self
             .model
             .read(cx)
@@ -197,11 +198,12 @@ impl ThreadView {
             });
         if let Some((last, _)) = group
             && let Some(selected) = alpaa_ui::markdown::select::held(cx)
-            && self
+            && (self
                 .tool_details
                 .borrow()
                 .iter()
                 .any(|(id, (_, md))| (first..=last).contains(id) && *md == selected)
+                || self.step_changes_hold(first, &selected))
         {
             alpaa_ui::markdown::clear_selection(cx);
         }

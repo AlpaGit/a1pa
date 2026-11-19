@@ -10,6 +10,7 @@
 use pulldown_cmark::{Event, Options, Parser, TagEnd};
 
 mod build;
+mod changes;
 mod figures;
 mod message;
 
@@ -36,6 +37,8 @@ enum Reading {
     Lines,
     /// Words as written, no Markdown read in them (`plain`).
     Plain,
+    /// A file's changed lines (`changes`).
+    Changes,
 }
 
 impl Document {
@@ -77,26 +80,39 @@ impl Document {
         }
     }
 
+    /// A file's changed lines, one per line of `source`, the first character of each its sign
+    /// (`+` added, `-` removed, anything else kept): drawn as code, the signs beside it. Nothing
+    /// else is read in them.
+    pub fn changes(source: &str) -> Self {
+        Self {
+            blocks: changes::read(source),
+            // One block at most, read whole each time: its start, made once per text read.
+            starts: vec![0],
+            reading: Reading::Changes,
+        }
+    }
+
     /// Whether this is a user's message (`lines`).
     pub fn is_message(&self) -> bool {
         self.reading == Reading::Lines
     }
 
-    /// Reads another text in place of this one, the same way (a reply's, a message's, or as
-    /// written).
+    /// Reads another text in place of this one, the same way (a reply's, a message's, as
+    /// written, or a file's changed lines).
     pub fn reparse(&mut self, source: &str) {
         *self = match self.reading {
             Reading::Reply => Self::parse(source),
             Reading::Lines => Self::lines(source),
             Reading::Plain => Self::plain(source),
+            Reading::Changes => Self::changes(source),
         };
     }
 
     /// Updates the document after `source` grew at its end: settled blocks are kept, the rest is
     /// parsed again. `source` must start with the text parsed before.
     pub fn reparse_tail(&mut self, source: &str) {
-        // A message, or words as written, is never streamed: read whole, which keeps its rules
-        // whole.
+        // A message, words as written or changed lines are never streamed: read whole, which
+        // keeps their rules whole.
         if self.reading != Reading::Reply {
             return self.reparse(source);
         }

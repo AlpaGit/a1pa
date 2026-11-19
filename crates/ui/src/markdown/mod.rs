@@ -131,6 +131,16 @@ impl Markdown {
         Self::with(source, document)
     }
 
+    /// A file's changed lines, one per line of `source`, the first character of each its sign
+    /// (`Document::changes`): drawn as code, selected, copied and quoted as a reply's is, the
+    /// signs left out. A text that grows at its end keeps what is selected in it
+    /// (`set_source`).
+    pub fn changes(source: impl Into<String>) -> Self {
+        let source = source.into();
+        let document = Document::changes(&source);
+        Self::with(source, document)
+    }
+
     fn with(source: String, document: Document) -> Self {
         Self {
             source,

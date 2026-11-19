@@ -120,7 +120,7 @@ impl ThreadView {
     /// Shift+F10, the Menu key: the menu of the text selected in a reply, else of the cursor's
     /// message (the newest, if none).
     pub fn cursor_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_selection_menu(window, cx) || self.open_card_menu_by_keys(window, cx) {
+        if self.open_selection_menu(window, cx) || self.open_words_menu_by_keys(window, cx) {
             return;
         }
         if self.cursor.is_none() {

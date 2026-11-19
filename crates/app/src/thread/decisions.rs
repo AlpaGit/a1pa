@@ -36,7 +36,7 @@ pub(super) struct Cards {
     _own: Option<Subscription>,
     /// Each card's words, as text the pointer selects and copies, by its question.
     texts: HashMap<Key, card::Texts>,
-    /// The menu of words selected in a card, while it is open (`menu`).
+    /// The menu of words selected in a card or in a turn's steps, while it is open (`menu`).
     menu: Option<alpaa_ui::PointerMenu>,
 }
 
@@ -46,7 +46,8 @@ impl Cards {
         self.texts.values().any(|t| t.holds(md))
     }
 
-    /// The menu of words selected in a card, drawn over the thread while it is open.
+    /// The menu of words selected in a card or in a turn's steps, drawn over the thread while
+    /// it is open.
     pub(super) fn menu(&self) -> Option<AnyElement> {
         self.menu.as_ref().map(alpaa_ui::PointerMenu::render)
     }

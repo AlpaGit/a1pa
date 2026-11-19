@@ -161,6 +161,11 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   chaque fichier modifié (`alpaa_engine::changes`, lu dans les appels qui écrivent, sans lire un fichier ni lancer git
   ; 200 lignes par fichier et 400 par tour au plus). Un refus, un échec ou une interruption se disent ; un chemin se
   coupe par son début.
+  Dans la fenêtre, les lignes d'un fichier modifié se sélectionnent, se copient et se citent comme le texte d'une
+  réponse, un fichier à la fois ; le signe de chaque ligne (+, −) est dessiné dans une marge, hors de la sélection et
+  de la copie. Une ligne plus large que le bloc ne se coupe pas à sa largeur : le bloc défile en travers, comme un
+  bloc de code. Au-delà de 400 caractères elle reste coupée, marquée par « … », dans chaque interface (la ligne
+  unique d'un fichier minifié ne se dessine pas entière) : ce qui se copie est ce qui se voit.
   Dans la fenêtre, les appels ordinaires sont ouverts par défaut et leurs détails sont repliés : l'entrée et la sortie
   réellement journalisées, pages jointes, se lisent, se sélectionnent et se copient après un clic sur Afficher les détails.
   Le bouton texte de chaque appel les masque ou les affiche ; la ligne de résumé replie le groupe entier. Les consultations de mémoire
@@ -243,7 +248,9 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   ne finit pas par sa réponse reste entier ; ce qui a été vu au travail reste entier jusqu'à ce que la conversation se
   montre de nouveau : rien ne bouge sous le lecteur.
 - **Sélection et citation** : le texte des réponses et des bulles se sélectionne et se copie en texte brut ; « Citer »
-  (Alt+Q, Ctrl+Q sous macOS) le met en Markdown à la place du curseur du composer, sans rien remplacer.
+  (Alt+Q, Ctrl+Q sous macOS) le met en Markdown à la place du curseur du composer, sans rien remplacer. De même
+  dans les étapes d'un tour (les détails d'un appel, les lignes d'un fichier modifié), où un clic droit sur la
+  sélection, Maj+F10 ou la touche Menu offrent Copier et Citer.
 - **Historique** (Cmd/Ctrl+R) : les messages envoyés (trouvés par l'index, rien de gardé en plus ; ceux d'un CLI lancé
   hors d'a1pa compris) et les textes effacés du champ (`cleared.json`) ; celui choisi revient après ce que tient le
   champ, jamais par-dessus ; jamais un texte qu'a1pa a écrit pour un geste.

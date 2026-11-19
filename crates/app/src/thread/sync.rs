@@ -59,7 +59,7 @@ impl ThreadView {
         alpaa_ui::markdown::select::held(cx).is_some_and(|held| {
             held == self.live
                 || self.markdowns.shown().any(|(_, m)| *m == held)
-                || self.tool_details.borrow().values().any(|(_, m)| *m == held)
+                || self.steps_hold(&held)
                 || self.cards.holds(&held)
         })
     }
@@ -272,6 +272,9 @@ impl ThreadView {
                 .retain(|first, _| t.roots.contains_key(first));
             self.tool_toggles
                 .retain(|first| t.roots.contains_key(first));
+            self.step_changes
+                .borrow_mut()
+                .retain(|first, _| t.roots.contains_key(first));
             self.step_open
                 .retain(|first, _| t.roots.contains_key(first));
             // Replies kept from before: those no longer held go, the others are brought up to

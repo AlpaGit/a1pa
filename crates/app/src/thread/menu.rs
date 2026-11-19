@@ -180,7 +180,15 @@ impl ThreadView {
             Item::User { text, images, .. } => (Shown::User, text, Some(images)),
             Item::Agent { text, .. } => (Shown::Agent, text, None),
             Item::Other { text, .. } => (Shown::Other, text, None),
-            Item::Steps { .. } => return,
+            Item::Steps { .. } => {
+                // A turn's steps have no menu of their own; words selected in them (a call's
+                // details, a file's changed lines) have theirs.
+                if let (Some(at), Some(Pointed::Selection(words))) = (at, pointed) {
+                    // Owned: the menu's items outlive this press.
+                    self.open_words_menu(at, words.to_string(), window, cx);
+                }
+                return;
+            }
         };
         let pressed = self.pointed_image.take();
         let image = match (at, pressed, images) {

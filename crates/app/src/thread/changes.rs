@@ -1,15 +1,18 @@
 //! What a turn's steps changed in its folders, under its unfolded steps: each file, how many
 //! lines it gained and lost, and its changes, read from the calls logged (`alpaa_engine::
-//! changes`). Nothing shows for steps that changed nothing.
+//! changes`). Nothing shows for steps that changed nothing. A file's lines are selected, copied
+//! and quoted as a reply's text is, their signs left out.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use alpaa_engine::activity::unfold::{changed, sign};
+use alpaa_engine::activity::unfold::{self, changed};
 use alpaa_engine::changes::Mark;
-use alpaa_ui::{ActiveTheme, OneLine, StyledExt, TextSize, radius, space};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div};
+use alpaa_ui::{ActiveTheme, Markdown, OneLine, StyledExt, TextSize, radius, space};
+use gpui::{
+    AnyElement, AppContext, Context, Entity, IntoElement, ParentElement, SharedString, Styled, div,
+};
 
 use super::ThreadView;
 use crate::strings as s;
@@ -24,29 +27,96 @@ pub(super) struct Shown {
     /// The lines gained and lost, as drawn ("+3", "−1"); None for none.
     added: Option<SharedString>,
     removed: Option<SharedString>,
-    lines: Vec<(Mark, SharedString)>,
+    /// Its changed lines, drawn by the text that holds what is selected in them.
+    lines: Entity<Markdown>,
     /// What says the lines left out, past the file's or the turn's share.
     more: Option<SharedString>,
 }
 
+/// The sign a line starts with in the text `Markdown::changes` reads.
+fn sign(mark: Mark) -> char {
+    match mark {
+        Mark::Added => '+',
+        Mark::Removed => '-',
+        Mark::Kept => ' ',
+    }
+}
+
 impl ThreadView {
+    /// Whether `md` draws a text of a turn's steps here: a call's details, a file's changed
+    /// lines.
+    pub(super) fn steps_hold(&self, md: &Entity<Markdown>) -> bool {
+        self.tool_details.borrow().values().any(|(_, m)| m == md)
+            || self
+                .step_changes
+                .borrow()
+                .values()
+                .any(|(_, files)| files.iter().any(|f| f.lines == *md))
+    }
+
+    /// Whether `md` draws the lines of a file the steps starting at `first` changed.
+    pub(super) fn step_changes_hold(&self, first: u64, md: &Entity<Markdown>) -> bool {
+        self.step_changes
+            .borrow()
+            .get(&first)
+            .is_some_and(|(_, files)| files.iter().any(|f| f.lines == *md))
+    }
+
     /// The files the steps `first..=last` changed: read again only when a call came since.
-    fn shown_changes(&self, first: u64, last: u64, cx: &Context<Self>) -> Rc<[Shown]> {
-        if let Some((end, files)) = self.step_changes.borrow().get(&first)
-            && *end == last
-        {
-            // A share of what was read, not a copy.
-            return Rc::clone(files);
-        }
-        let files: Rc<[Shown]> = self.read_changes(first, last, cx).into();
+    fn shown_changes(&self, first: u64, last: u64, cx: &mut Context<Self>) -> Rc<[Shown]> {
+        // The files drawn until now, if any (a share of the list, not a copy).
+        let before = match self.step_changes.borrow().get(&first) {
+            Some((end, files)) if *end == last => return Rc::clone(files),
+            Some((_, files)) => Some(Rc::clone(files)),
+            None => None,
+        };
+        let files: Rc<[Shown]> = self
+            .read_changes(first, last, cx)
+            .into_iter()
+            .enumerate()
+            .map(|(n, f)| {
+                // Owned by the text that draws them: the lines as `Markdown::changes` reads
+                // them, built once per reading of the calls.
+                let mut source =
+                    String::with_capacity(f.lines.iter().map(|l| l.text.len() + 2).sum());
+                for l in &f.lines {
+                    source.push(sign(l.mark));
+                    source.push_str(&l.text);
+                    source.push('\n');
+                }
+                // A file drawn before keeps its text (files stay in the order of their first
+                // change), and with it what is selected there when its lines only grew.
+                let was = before
+                    .as_deref()
+                    .and_then(|b| b.get(n))
+                    .filter(|was| was.path.as_ref() == f.path.as_str());
+                let lines = match was {
+                    Some(was) => {
+                        was.lines.update(cx, |md, cx| md.set_source(source, cx));
+                        // A second handle to the same text, not a copy of it.
+                        was.lines.clone()
+                    }
+                    None => cx.new(|_| Markdown::changes(source)),
+                };
+                Shown {
+                    // The path moves in; the counts as drawn, made once.
+                    path: f.path.into(),
+                    added: (f.added > 0).then(|| format!("+{}", f.added).into()),
+                    removed: (f.removed > 0).then(|| format!("\u{2212}{}", f.removed).into()),
+                    more: (f.more > 0)
+                        .then(|| s::changes_more().replace("{n}", &f.more.to_string()).into()),
+                    lines,
+                }
+            })
+            .collect();
         self.step_changes
             .borrow_mut()
             .insert(first, (last, Rc::clone(&files)));
         files
     }
 
-    /// The files the steps changed, their texts made once (`alpaa_engine::activity::unfold`).
-    fn read_changes(&self, first: u64, last: u64, cx: &Context<Self>) -> Vec<Shown> {
+    /// The files the steps changed, as read from their calls (`alpaa_engine::activity::unfold`).
+    fn read_changes(&self, first: u64, last: u64, cx: &Context<Self>) -> Vec<unfold::Shown> {
         let model = self.model.read(cx);
         let Some(thread) = model.thread_of(self.id.as_deref()) else {
             return Vec::new();
@@ -58,22 +128,6 @@ impl ThreadView {
             .and_then(|id| model.meta(id))
             .map_or(&[][..], |m| &m.folders[..]);
         changed(thread.roots.range(first..=last).map(|(_, r)| r), folders)
-            .into_iter()
-            .map(|f| Shown {
-                // The path moves in; the counts as drawn, made once.
-                path: f.path.into(),
-                added: (f.added > 0).then(|| format!("+{}", f.added).into()),
-                removed: (f.removed > 0).then(|| format!("\u{2212}{}", f.removed).into()),
-                more: (f.more > 0)
-                    .then(|| s::changes_more().replace("{n}", &f.more.to_string()).into()),
-                lines: f
-                    .lines
-                    .into_iter()
-                    // Each line with its sign, made once for every frame that draws it.
-                    .map(|l| (l.mark, format!("{} {}", sign(l.mark), l.text).into()))
-                    .collect(),
-            })
-            .collect()
     }
 
     /// The changes of the steps `first..=last`, under their unfolded calls; None when they
@@ -82,22 +136,19 @@ impl ThreadView {
         &self,
         first: u64,
         last: u64,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let files = self.shown_changes(first, last, cx);
         if files.is_empty() {
             return None;
         }
         let theme = cx.theme();
-        let color = |mark: Mark| match mark {
-            Mark::Added => theme.success,
-            Mark::Removed => theme.danger,
-            Mark::Kept => theme.text_faint,
-        };
         let file =
             |f: &Shown| {
                 // Shares of the texts made when the calls were read: no copy per frame.
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(space::S1)
@@ -119,6 +170,8 @@ impl ThreadView {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .px(space::S3)
@@ -127,11 +180,8 @@ impl ThreadView {
                             .bg(theme.code_bg)
                             .font_family(theme.font_mono.clone())
                             .text_scale(TextSize::Xs)
-                            .children(f.lines.iter().map(|(mark, text)| {
-                                div()
-                                    .text_color(color(*mark))
-                                    .child(OneLine::new(text.clone()))
-                            }))
+                            // A handle to the text that draws the lines, not a copy of them.
+                            .child(f.lines.clone())
                             .children(f.more.clone().map(|more| {
                                 div().pt(space::S1).text_color(theme.text_faint).child(more)
                             })),
@@ -139,6 +189,8 @@ impl ThreadView {
             };
         Some(
             div()
+                .w_full()
+                .min_w_0()
                 .pl(space::S6)
                 .pr(space::S4)
                 .pt(space::S2)

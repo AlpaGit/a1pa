@@ -1,6 +1,7 @@
 //! The parsed model turned into native GPUI elements, styled with theme tokens only. Each piece
 //! of text drawn is listed with its layout, in order, for the selection (`select`).
 
+mod changes;
 mod figures;
 mod lists;
 
@@ -200,6 +201,7 @@ impl Renderer {
             Block::Table(table) => self.table(table, ctx),
             Block::Math { nodes, tex } => self.display_math(nodes, tex, ctx.color),
             Block::Diagram { chart, source } => self.diagram(chart, source),
+            Block::Changes(changes) => self.changes(changes),
         }
     }
 
