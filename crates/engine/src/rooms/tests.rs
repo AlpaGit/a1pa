@@ -193,6 +193,21 @@ fn a_launched_conversation_is_in_its_launchers_room() {
     };
     assert_eq!(names(&app), ["coordinateur", "front-carte"]);
     assert_eq!(names(&carte), ["carte"]);
+
+    // A branch of the launched conversation takes its place in its launcher's room.
+    let mut cut = meta("cut", "Front carte", Some("C:/work/carte"));
+    cut.created = 3;
+    cut.parent = Some(crate::conversations::Parent {
+        id: "front".into(),
+        at: 1,
+    });
+    let branched = [&lead, &front, &cut, &local, &carte, &app];
+    let ids = |r: &Meta| -> Vec<&str> {
+        let found = members(&branched, r, &projects);
+        found.into_iter().map(|m| m.meta.id.as_str()).collect()
+    };
+    assert_eq!(ids(&app), ["lead", "cut"]);
+    assert_eq!(ids(&carte), ["local"]);
 }
 
 #[test]

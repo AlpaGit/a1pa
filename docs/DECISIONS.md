@@ -621,7 +621,10 @@ Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-12, « Réponse
   de leur lanceur reste tel quel, sans membre : on l'ouvre par la palette, et rien ne le met à la corbeille tout
   seul (les projets d'un dossier se résolvent après le démarrage : un salon aurait l'air vide à tort). Change la
   règle des membres par défaut du 2026-11-11 (`docs/MEMORY.md` §7.8). Choix de l'utilisateur (« Oui, le salon de
-  celle qui les lance »).
+  celle qui les lance »). La revue a fait ajouter : une branche d'une conversation lancée garde le salon de son
+  lanceur (`launcher_of` remonte les branches jusqu'à celle qui porte le lancement, 64 au plus, comme les
+  pistes), sinon ses messages partaient dans le salon de son propre projet ; et les conversations d'où part
+  une branche vivante se cherchent une fois par appel de `members`, pas une fois par membre.
 
 ## Un seul moteur, plusieurs interfaces
 
@@ -1010,7 +1013,8 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   La revue a fait ajouter : avec quatre volets pris, le salon prend la place de la conversation montrée et le
   bouton la lui rend (sans cela, refermer le salon enlevait un volet et la conversation avec) ; précédent et
   suivant passent les salons, qui ne sont plus des lignes ; une fusion ferme le volet du salon parti à la
-  corbeille, qu'Annuler rouvre (`panes::Closed` se copie pour suivre l'événement jusqu'à la notice) ; un salon
+  corbeille, qu'Annuler rouvre (`panes::Closed` se copie pour suivre l'événement jusqu'à la notice), et quand
+  le salon rejoint a pris son volet au lieu de le fermer, Annuler l'y remontre (`RoomUndo::took`) ; un salon
   vide a son propre état vide, et son champ prend l'invite du salon dès que la liste apporte sa méta.
 
 ## Apparence et composants

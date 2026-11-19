@@ -18,7 +18,7 @@ pub mod said;
 mod tests;
 mod tools;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -75,6 +75,26 @@ fn live_room(m: &Meta) -> bool {
 /// How far up a chain of launches a room is looked for: a chain is short, and a loop in damaged
 /// metas never runs forever.
 const LAUNCHES: u8 = 16;
+
+/// How far up its branches a conversation's launcher is looked for, as its track looks
+/// (`subchats::track`): a loop in damaged metas never runs forever.
+const BRANCHES: u8 = 64;
+
+/// The conversation that started `m`: the launch is kept by the conversation its branches
+/// grew from, so a branch has its parent's launcher and takes its place in the room.
+fn launcher_of<'a: 'p, 'p, G>(get: &G, m: &'p Meta) -> Option<&'a Meta>
+where
+    G: Fn(&str) -> Option<&'a Meta>,
+{
+    let mut first = m;
+    for _ in 0..BRANCHES {
+        match first.parent.as_ref().and_then(|p| get(&p.id)) {
+            Some(p) => first = p,
+            None => break,
+        }
+    }
+    first.launched_by.as_deref().and_then(get)
+}
 
 /// Where a conversation's room is.
 enum Place<'a, 'p> {
@@ -148,7 +168,7 @@ where
 {
     let launcher = match steps {
         0 => None,
-        _ => m.launched_by.as_deref().and_then(get),
+        _ => launcher_of(get, m),
     };
     if let Some(found) = launcher.and_then(|by| place(rooms, get, by, projects, steps - 1)) {
         return Some(found);
@@ -174,10 +194,13 @@ pub fn members<'a>(list: &[&'a Meta], room: &Meta, projects: &Projects) -> Vec<M
     };
     // Borrowed: the few live rooms, found once per call (not once per conversation).
     let rooms: Vec<&'a Meta> = list.iter().copied().filter(|r| live_room(r)).collect();
-    let forked = |m: &Meta| {
-        list.iter()
-            .any(|b| b.trashed.is_none() && b.parent.as_ref().is_some_and(|p| p.id == m.id))
-    };
+    // Borrowed: the conversations a live branch grew from, found once per call (a scan of the
+    // list for each member would cost the list times the members).
+    let forked: HashSet<&str> = list
+        .iter()
+        .filter(|b| b.trashed.is_none())
+        .filter_map(|b| b.parent.as_ref().map(|p| p.id.as_str()))
+        .collect();
     // Allocated: the list by id, once per call. Every conversation another one started looks
     // its launcher up, and a scan of the list for each would cost the list squared.
     let by_id: HashMap<&str, &'a Meta> = list.iter().map(|m| (m.id.as_str(), *m)).collect();
@@ -188,7 +211,7 @@ pub fn members<'a>(list: &[&'a Meta], room: &Meta, projects: &Projects) -> Vec<M
         .iter()
         .copied()
         .filter(|m| here(m))
-        .filter(|m| !forked(m))
+        .filter(|m| !forked.contains(m.id.as_str()))
         .collect();
     found.sort_by_key(|m| (m.created, m.id.as_str()));
     // Allocated: the members, with their names, once per call.

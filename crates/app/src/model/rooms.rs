@@ -18,6 +18,9 @@ pub struct RoomUndo {
     pub restore: Option<String>,
     /// The panes that still showed the room merged away, closed with it.
     pub panes: Vec<Closed>,
+    /// The room that took the pane of the one merged away, shown when the one it joined was
+    /// not: the one merged away shows there again.
+    pub took: Option<String>,
 }
 
 impl Model {
@@ -31,6 +34,7 @@ impl Model {
         let words = gesture::done_words(&list, &g);
         // Allocated only by a merge that closes a pane.
         let mut panes = Vec::new();
+        let mut took = None;
         let restore = match g {
             Gesture::Open => {
                 let Some(id) = self.current.clone() else {
@@ -69,10 +73,15 @@ impl Model {
                 if engine.room_merge(&from, &into).is_none() {
                     return;
                 }
+                // Shown where the user is, the room it joins not open: that one takes its pane.
+                let takes =
+                    self.current.as_deref() == Some(from.as_str()) && !self.panes.holds(&into);
                 self.select(&into, cx);
                 // The room it joined was open beside it: the pane that still shows the one
                 // merged away closes with it.
                 panes = self.went(std::slice::from_ref(&from), None, cx);
+                // Copied: the undo keeps which room to look for in the panes.
+                took = takes.then(|| into.clone());
                 Some(from)
             }
         };
@@ -86,6 +95,7 @@ impl Model {
                 rooms: before,
                 restore,
                 panes,
+                took,
             })),
         });
     }
@@ -97,6 +107,12 @@ impl Model {
         }
         for closed in undo.panes.into_iter().rev() {
             self.reopen_pane(closed, cx);
+        }
+        // Its pane was taken by the room it joined: it shows there again, unless that pane
+        // shows something else by now.
+        let taken = undo.took.as_deref().and_then(|into| self.panes.find(into));
+        if let (Some(from), Some(k)) = (&undo.restore, taken) {
+            self.put_in_pane(k, from, cx);
         }
         for (id, mut held) in undo.rooms {
             let Some(now) = self.meta(&id).and_then(|m| m.room.as_ref()) else {

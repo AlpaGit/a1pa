@@ -988,7 +988,9 @@ mécanisme. Aucun kind nouveau, aucun changement du prompt du §10.
   projet du coordinateur restent aussi. Tant que ce salon n'est pas fait, elle n'est dans aucun (jamais dans celui de
   son propre projet), et son premier message le fait. Si celle qui l'a lancée n'est dans aucun salon (sans dossier,
   retirée du sien, à la corbeille), elle est dans celui de son propre projet. Une conversation
-  d'où part une branche vivante n'en est plus membre : sa branche prend sa place et son nom court. Un salon ne se
+  d'où part une branche vivante n'en est plus membre : sa branche prend sa place et son nom court, dans le salon
+  de son lanceur aussi (le lancement est porté par la conversation d'où partent les branches, comme pour les
+  pistes du §7.2). Un salon ne se
   branche jamais (ni modification ni relance : aucun tour n'y démarre). L'utilisateur met n'importe quelle conversation
   dans un salon (elle quitte alors le sien : un salon au plus), en retire une (gardée hors du salon où son projet ou
   son lanceur la mettait, et alors dans aucun), en déconnecte une (elle n'y lit ni n'y écrit, et n'en

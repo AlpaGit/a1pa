@@ -208,5 +208,9 @@ test("a conversation finds its room as the PC does", async () => {
   for (const m of [lead, far]) S.list.set(m.id, m);
   assert.equal(roomOf({ id: "kid", folders: ["D:/w/api"], launched_by: "lead" }), shop, "its launcher's, whatever its folder");
   assert.equal(roomOf({ id: "kid", folders: ["D:/w/shop"], launched_by: "far" }), null, "its launcher's is not made yet");
+  const kid = { id: "kid", folders: ["D:/w/api"], launched_by: "lead" };
+  S.list.set(kid.id, kid);
+  assert.equal(roomOf({ id: "cut", folders: ["D:/w/api"], parent: { id: "kid", at: 2 } }), shop, "a branch has its parent's launcher");
+  S.list.delete(kid.id);
   for (const r of [shop, team, gone, lead, far]) S.list.delete(r.id);
 });

@@ -1299,8 +1299,15 @@ function placeOf(rooms, m, steps) {
   if (!m || m.room || m.trashed) return null;
   const held = rooms.find((r) => (r.room.with || []).includes(m.id));
   if (held) return { room: held };
-  // Its launcher's, wherever that one is; its own project's when that one is in none.
-  const by = steps > 0 && m.launched_by ? S.list.get(m.launched_by) : null;
+  // Its launcher's, wherever that one is; its own project's when that one is in none. The
+  // launch is kept by the conversation its branches grew from (`rooms::launcher_of`).
+  let first = m;
+  for (let k = 0; k < 64; k++) {
+    const parent = first.parent && S.list.get(first.parent.id);
+    if (!parent) break;
+    first = parent;
+  }
+  const by = steps > 0 && first.launched_by ? S.list.get(first.launched_by) : null;
   let found = by ? placeOf(rooms, by, steps - 1) : null;
   if (!found) {
     const folder = (m.folders || [])[0];
