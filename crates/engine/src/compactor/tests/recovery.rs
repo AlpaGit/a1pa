@@ -59,7 +59,7 @@ async fn promotion_releases_a_retry_already_reported_in_the_background() {
             inner: Arc::downgrade(&e.inner),
             id,
         };
-        let priority = CancellationToken::new();
+        let admission = alpaa_core::Admission::new();
         let call = compactor.compact_promotable(
             Vec::new(),
             Attempt {
@@ -67,7 +67,7 @@ async fn promotion_releases_a_retry_already_reported_in_the_background() {
                 failures: 0,
             },
             CancellationToken::new(),
-            priority.clone(),
+            admission.clone(),
         );
         tokio::pin!(call);
         std::future::poll_fn(|cx| {
@@ -82,7 +82,7 @@ async fn promotion_releases_a_retry_already_reported_in_the_background() {
             !e.inner.compactor_outages.lock().is_empty(),
             "the retry was consumed before promotion"
         );
-        priority.cancel();
+        admission.promote();
         let end = tokio::time::timeout(Duration::from_secs(1), call)
             .await
             .expect("known outage hands over without a second Retry or the thirty-second hedge");

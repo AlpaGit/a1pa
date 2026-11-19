@@ -205,7 +205,7 @@ impl Provider for Gated {
         events: UnboundedSender<Event>,
         inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
-        priority: CancellationToken,
+        admission: alpaa_core::Admission,
     ) -> BoxFuture<'static, End> {
         // Shared connector survives the environment wait without losing the live priority.
         let inner = Arc::clone(&self.0);
@@ -216,9 +216,13 @@ impl Provider for Gated {
                 () = stop.cancelled() => {}
             }
             inner
-                .call_promotable(ask, events, inbox, stop, priority)
+                .call_promotable(ask, events, inbox, stop, admission)
                 .await
         })
+    }
+
+    fn room(&self) -> bool {
+        self.0.room()
     }
 }
 

@@ -52,10 +52,12 @@ impl<'a> Timing<'a> {
         );
     }
 
-    pub fn waiting(&self, urgent: bool, state: &'static str) {
+    /// A turn came to wait on the call while it was queued; the account's own line tells how
+    /// long its queue is (one line per account, not one per call).
+    pub fn promoted(&self) {
         tracing::debug!(summary_call = self.call, conversation = self.conversation,
-            connector = %self.pick.connector, model = %self.pick.model, urgent, state,
-            elapsed_ms = self.started.elapsed().as_millis(), "compactor latency: waiting");
+            connector = %self.pick.connector, model = %self.pick.model,
+            elapsed_ms = self.started.elapsed().as_millis(), "compactor latency: promoted");
     }
 }
 

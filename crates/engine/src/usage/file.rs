@@ -52,6 +52,8 @@ impl UsageBook {
             path: path.to_path_buf(),
             by,
             offers: BTreeMap::new(),
+            restored: BTreeMap::new(),
+            removed: BTreeMap::new(),
         };
         (book, read)
     }

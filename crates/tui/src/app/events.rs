@@ -205,8 +205,6 @@ impl<P: Port> App<P> {
                 // A turn at work that ends in a conversation not shown: marked in the list.
                 let ended = t.running() && idle;
                 let failed = t.failure.is_some();
-                // How long it ran, from when the engine began it (none known: not long).
-                let ran_ms = t.began.map_or(0, |b| self.now_ms - b.at);
                 t.turn = Some(state);
                 t.mark_live();
                 if ended {
@@ -216,7 +214,7 @@ impl<P: Port> App<P> {
                         Some(_) => None,
                     };
                     self.seen.ended(&id, failed, looking);
-                    self.call_back(&id, Moment::Ended { ran_ms }, Instant::now());
+                    self.call_back(&id, Moment::Ended, Instant::now());
                 }
             }
             EngineEvent::Failure { id, failure } => {

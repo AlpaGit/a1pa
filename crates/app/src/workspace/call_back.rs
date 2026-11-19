@@ -1,5 +1,6 @@
-//! The system's notifications (`alpaa_engine::notify`, `crate::notify`): a long turn that ended,
-//! a failure only the user repairs, the agent asking, while the window is not in front and the
+//! The system's notifications (`alpaa_engine::notify`, `crate::notify`): only what waits on the
+//! user (a question or an approval, a failure only the user repairs, a reply cut at its length
+//! limit, a goal blocked on the user's answer), while the window is not in front and the
 //! settings let it (`Config::notifications`), for the conversations this window sent to in this
 //! run (`Model::sent_here`: a turn driven from the terminal or the phone is theirs, nor does a
 //! turn the engine resumes at start call anyone back). A click on one brings the window forward
@@ -74,11 +75,12 @@ impl Workspace {
                 let now = Now {
                     running: t.running(),
                     failure: t.failure.as_ref().map(|f| f.kind),
-                    // An approval, or a question the agent waits on (`questions`).
+                    // An approval, or a question waiting for the user's answer, its agent
+                    // waiting on it or not (`questions`).
                     asking: t.asks.all().iter().any(|a| a.answer.is_none())
                         || model
                             .meta(&id)
-                            .is_some_and(alpaa_engine::questions::waits_for_user),
+                            .is_some_and(alpaa_engine::questions::asks_user),
                     goal_on: model
                         .meta(&id)
                         .and_then(|m| m.goal.as_ref())

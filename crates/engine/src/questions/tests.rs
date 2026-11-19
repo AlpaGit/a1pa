@@ -2,7 +2,7 @@ use alpaa_core::{Answer, Choice, Kind, Question};
 use serde_json::json;
 
 use super::said::{Line, Said, read};
-use super::{prompt, waits_for_user};
+use super::{asks_user, prompt, waits_for_user};
 
 fn question(text: &str, labels: &[&str], recommended: Option<usize>) -> Question {
     Question {
@@ -147,13 +147,15 @@ fn the_answers_message_reads_back_as_made() {
     );
 }
 
-/// A conversation waits for the user while a question that blocks has no answer.
+/// A conversation waits for the user while a question that blocks has no answer; any question
+/// without an answer, blocking or not, asks the user.
 #[test]
 fn a_question_that_blocks_makes_the_conversation_wait() {
     let mut m = crate::conversations::fresh("c".into(), None, None, String::new(), Vec::new());
     assert!(!waits_for_user(&m));
+    assert!(!asks_user(&m));
     let q = Question {
-        blocks: true,
+        blocks: false,
         secret: false,
         closed: false,
         ..question("Publish?", &["Publish"], None)
@@ -170,6 +172,9 @@ fn a_question_that_blocks_makes_the_conversation_wait() {
         next: None,
         from: None,
     });
+    assert!(!waits_for_user(&m), "the agent went on");
+    assert!(asks_user(&m), "the decision is still the user's");
+    m.questions[0].questions[0].question.blocks = true;
     assert!(waits_for_user(&m));
     m.questions[0].questions[0].answer = Some(super::Taken {
         answer: Answer::Picked(vec![0]),
@@ -177,6 +182,7 @@ fn a_question_that_blocks_makes_the_conversation_wait() {
         told: false,
     });
     assert!(!waits_for_user(&m));
+    assert!(!asks_user(&m));
 }
 
 /// Own words with a blank line and what looks like the next answer stay one answer, for the

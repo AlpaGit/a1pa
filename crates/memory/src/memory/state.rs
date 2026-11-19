@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use alpaa_core::Part;
+use alpaa_core::{Admission, Part};
 use tokio::sync::oneshot;
 // The runtime's clock, not the system's: a paused clock (tests) moves the retries with it.
 use tokio::time::Instant;
@@ -29,10 +29,13 @@ pub type Waiter = (u64, oneshot::Sender<Result<(), String>>);
 /// Nodes with their sources.
 pub type Sourced = Vec<(Part, String)>;
 
-/// A node building: its side, and what stops its calls (a stop, or its side paused).
+/// A node building: its side, what stops its calls (a stop, or its side paused), and its call's
+/// admission: while it waits for room in its connector's queue, it holds no place for a node a
+/// turn waits on.
 pub struct Job {
     pub side: usize,
     pub token: CancellationToken,
+    pub admission: Admission,
 }
 
 /// A node asked again after failures: not before `at`. A wait set while no turn waited on it is
@@ -243,15 +246,47 @@ impl State {
             .unwrap_or(self.count)
     }
 
-    pub fn running(&self, side: usize) -> usize {
+    /// The side's summaries in flight, queued or running.
+    pub fn in_flight(&self, side: usize) -> usize {
         self.busy.values().filter(|j| j.side == side).count()
     }
 
+    /// The side's summaries that run: not those waiting for room in their connector's queue.
+    pub fn running(&self, side: usize) -> usize {
+        self.busy
+            .values()
+            .filter(|j| j.side == side && !j.admission.queued())
+            .count()
+    }
+
+    /// Whether node `p` finds every place taken. A node a turn waits on counts only the
+    /// summaries that run, so it starts beside those queued behind other conversations' calls
+    /// (docs/MEMORY.md §4.1); the others count every summary in flight, which bounds what a
+    /// conversation queues, and holds in RAM.
+    fn full(&mut self, p: Part, side: usize, jobs: usize) -> bool {
+        let taken = if self.urgent(p) {
+            self.running(side)
+        } else {
+            self.in_flight(side)
+        };
+        taken >= jobs
+    }
+
+    /// The call node `p` runs now: what tells whether it waits for room.
+    pub fn track(&mut self, p: Part, admission: &Admission) {
+        if let Some(job) = self.busy.get_mut(&p.slot()) {
+            // Shared: the memory reads the mark that the connector sets.
+            job.admission = admission.clone();
+        }
+    }
+
     /// Of each side not held, the nodes ready up to its `jobs`-th message not built, in the
-    /// order the messages came (`ctx`; at a tie, a merge first). Answers the nodes whose source
+    /// order the messages came (`ctx`; at a tie, a merge first; while a turn waits on a leaf
+    /// without a place, its leaves before any merge). Answers the nodes whose source
     /// fits (built at once, no call; merges even while every slot is taken) and the jobs to
-    /// start, while fewer than `jobs` run (marked busy, each with its token, a child of `stop`).
-    /// A node asked again after a failure waits for its time, unless a turn waits on it.
+    /// start while a place is free (`full`; marked busy, each with its token, a child of
+    /// `stop`). A node asked again after a failure waits for its time, unless a turn waits on
+    /// it.
     pub fn starts(
         &mut self,
         jobs: usize,
@@ -277,6 +312,24 @@ impl State {
                 }
             }
             next.sort_by(|a, b| a.ctx().cmp(&b.ctx()).then(b.l.cmp(&a.l)));
+            // A turn waits on a leaf that holds no place yet: the places that free go to the
+            // leaves it waits on, and a merge waits for them, whatever its `ctx` (docs/MEMORY.md
+            // §4.1). Each leaf built readies a merge of a smaller `ctx` than the next leaf: in
+            // `ctx` order, those merges would take every place, and the turn would wait for them.
+            // Only while the view holds in its budget: past `high`, or in a batch, the merges it
+            // needs go in `ctx` order again, so that a long backlog never leaves the view over
+            // its budget by all of its leaves.
+            let in_budget = !self.view.batch && self.view.size <= self.view.high;
+            let leaf_waits = in_budget
+                && next.iter().any(|&p| {
+                    p.l == 0
+                        && !self.busy.contains_key(&p.slot())
+                        && self
+                            .retry
+                            .get(&p.slot())
+                            .is_none_or(|r| r.at <= now || !r.urgent)
+                        && self.urgent(p)
+                });
             for p in next {
                 if self.done {
                     break;
@@ -293,19 +346,21 @@ impl State {
                 }
                 // A merge's source is in RAM, a message's on disk: with every slot taken, only
                 // merges are looked at (those that fit need none).
-                if p.l == 0 && self.running(side) >= jobs {
+                if p.l == 0 && self.full(p, side, jobs) {
                     continue;
                 }
                 match self.source(p) {
                     Source::Text(text) if text.len() <= NODE => free.push((p, text)),
                     Source::Text(text) => {
-                        if self.running(side) < jobs {
+                        if (!leaf_waits || p.l == 0) && !self.full(p, side, jobs) {
                             let token = stop.child_token();
                             self.busy.insert(
                                 slot,
                                 Job {
                                     side,
                                     token: token.clone(),
+                                    // Holds a place until its call says it waits for room.
+                                    admission: Admission::new(),
                                 },
                             );
                             started.push((p, text, token));
@@ -480,7 +535,8 @@ impl State {
 
     /// A turn waits on this leaf, or on a running merge occupying the slot its first leaf needs.
     /// One merge gets rescue: freeing one slot lets the queued leaf start, without doubling
-    /// every merge at once. The smallest slot makes this choice deterministic.
+    /// every merge at once. The smallest slot makes this choice deterministic. A merge waiting
+    /// for room in its connector's queue holds no place: rescuing it would free none.
     pub fn urgent(&mut self, part: Part) -> bool {
         let first = self.first(0, 0);
         let blocks_leaf = part.l > 0
@@ -488,7 +544,7 @@ impl State {
             && !self.busy.contains_key(&Part::leaf(first).slot())
             // Part::slot is even for leaves and odd for merges; no tree traversal is needed.
             && self.busy.iter()
-                .filter(|(slot, job)| **slot % 2 == 1 && job.side == 0)
+                .filter(|(slot, job)| **slot % 2 == 1 && job.side == 0 && !job.admission.queued())
                 .map(|(slot, _)| *slot)
                 .min() == Some(part.slot());
         (part.l == 0 || blocks_leaf)

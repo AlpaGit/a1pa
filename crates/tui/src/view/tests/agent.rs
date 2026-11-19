@@ -107,7 +107,14 @@ fn agent_options_are_available_for_api_chats() {
         }
         assert_eq!(a.port.count("mode "), 0);
         assert_eq!(a.port.count("python "), 0);
+        // Auto decisions first, beside the usual tools: Enter turns them on here.
         a.input(key(KeyCode::Home));
+        a.input(key(KeyCode::Enter));
+        assert_eq!(a.port.count("auto_answers "), 1);
+        assert!(a.overlay.is_none());
+        a.run(crate::app::Action::AgentOptions);
+        a.input(key(KeyCode::Home));
+        a.input(key(KeyCode::Down));
         a.input(key(KeyCode::Enter));
         assert!(matches!(a.overlay, Some(Overlay::SubagentLimits(_))));
         a.input(key(KeyCode::Esc));

@@ -8,6 +8,7 @@ use crate::demo::DemoProvider;
 use crate::{Engine, Options};
 
 mod recovery;
+mod room;
 
 fn connector(id: &str, kind: ConnectorKind) -> ConnectorConfig {
     ConnectorConfig {

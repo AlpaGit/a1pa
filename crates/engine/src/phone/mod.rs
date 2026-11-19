@@ -332,13 +332,14 @@ fn told(inner: &Inner, st: &State) -> Routes {
         crate::lang::Lang::En => "Demo",
     };
     // Owned: the line is serialized on the bridge's task, once per connection (a few dozen
-    // models). What an account told it offers counts (`connect::Offering`).
+    // models). What an account told it offers counts (`connect::Offering`), shown as the
+    // window shows it (`UsageBook::shown`).
     let usage = inner.usage.lock();
     let models = config
         .connectors
         .iter()
         .map(|c| {
-            let offer = usage.offered(&c.id);
+            let offer = usage.shown(&c.id);
             let offered = offer.as_deref().map_or(&[][..], |o| o.models.as_slice());
             let o = crate::connect::Offering { config: c, offered };
             let listed = o.models();

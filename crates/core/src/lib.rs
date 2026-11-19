@@ -3,6 +3,7 @@
 //! No IO and no GPUI here: only the vocabulary every other crate speaks (docs/MEMORY.md,
 //! docs/CONNECTORS.md).
 
+mod admission;
 mod call;
 mod input;
 mod jobs;
@@ -14,6 +15,7 @@ pub mod todos;
 mod traffic;
 mod work;
 
+pub use admission::{Admission, Queued};
 pub use call::{
     Ask, Block, BoxFuture, CacheCaps, Caps, End, Event, FAST, ImageCaps, Img, Native, PDF, Past,
     Pick, Provider, Say, Stop, ToolHost, ToolSpec, ULTRAFAST, Usage,

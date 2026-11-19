@@ -315,6 +315,9 @@ pub struct Modes {
     pub agent: bool,
     /// Present only where the existing review controls apply; whether it is enabled.
     pub review: Option<bool>,
+    /// Present in the Agent menu beside the usual tools: whether the conversation's Auto
+    /// decisions are on (its agent's questions take their recommended choice at once).
+    pub auto: Option<bool>,
     pub python_only: bool,
     /// The modes the conversation's agent works in, from the most supervised to the freest;
     /// then, once the conversation picked one, None: back to what the settings say.
@@ -333,6 +336,7 @@ impl Modes {
         Modes {
             agent: false,
             review: None,
+            auto: None,
             list,
             sel,
             python_only: false,
@@ -351,7 +355,7 @@ impl Modes {
             if self.python_only {
                 1
             } else {
-                2 + usize::from(self.review.is_some())
+                2 + usize::from(self.review.is_some()) + usize::from(self.auto.is_some())
             }
         } else {
             self.list.len()

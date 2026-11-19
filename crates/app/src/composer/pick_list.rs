@@ -1,8 +1,10 @@
-//! What the model list shows: the conversation's connector first, then every other connector,
-//! each with its models one per line (starred first, hidden ones left out); found by the words
-//! typed in its filter, and at most `PICK_ROWS` models at once: a server of one's own can offer
-//! hundreds, and the filter finds the others. The filter has the keys while the list is open;
-//! they go back to the panel under it, or to the field, when it closes.
+//! What the model list shows, in two steps (`pick_accounts`): first the accounts, one per line
+//! with its usage, then the models of the one chosen, one per line (starred first, hidden ones
+//! left out). Words typed in the first step find models in every account at once, the
+//! conversation's first; in the second, in that account. At most `PICK_ROWS` models at once: a
+//! server of one's own can offer hundreds, and the filter finds the others. With one connector,
+//! its models show at once. The filter has the keys while the list is open; they go back to the
+//! panel under it, or to the field, when it closes.
 
 use alpaa_core::Pick;
 use alpaa_engine::ConnectorView;
@@ -17,11 +19,13 @@ use crate::strings as s;
 /// The most models the picker lays out at once.
 pub(super) const PICK_ROWS: usize = 100;
 
-/// A line of the list: the presets' heading or one of them, a connector's head (its name, its
-/// usage), or one of its models.
+/// A line of the list: the presets' heading or one of them, an account of the first step, a
+/// connector's head (its name, its usage) over its models, or one of its models.
 pub(super) enum PickEntry {
     Presets,
     Preset(alpaa_engine::presets::Preset),
+    /// An account to choose, by its place among the connectors.
+    Account(usize),
     /// The connector, by its place among the connectors.
     Connector(usize),
     Model(usize, Pick),
@@ -81,17 +85,33 @@ impl Composer {
         let model = self.model.read(cx);
         let cfg = self.order_config(cx);
         let words = filter_words(self.picker_filter.read(cx).text());
-        let first = self.current_connector(cx).filter(|_| words.is_empty());
+        let chosen = self.chosen_account(cx);
+        // The conversation's account first, its models found first by the words typed.
+        let first = self.current_connector(cx).filter(|_| chosen.is_none());
         let (mut rows, mut shown, mut more) = (Vec::new(), 0, 0);
-        // The presets first, under their heading: a set of choices picked in one line.
-        let presets = self.shown_presets(&words, &cfg);
+        // The presets first, under their heading: a set of choices picked in one line. They
+        // belong to no account: never among one's models.
+        let presets = match chosen {
+            Some(_) => Vec::new(),
+            None => self.shown_presets(&words, &cfg),
+        };
         if !presets.is_empty() {
             rows.push(PickEntry::Presets);
             rows.extend(presets.into_iter().map(PickEntry::Preset));
         }
-        let order = first
-            .into_iter()
-            .chain((0..model.connectors.len()).filter(|k| Some(*k) != first));
+        // The first step: every account, in the settings' order (each keeps its place from one
+        // opening to the next), the conversation's highlighted.
+        if chosen.is_none() && words.is_empty() && model.connectors.len() > 1 {
+            rows.extend((0..model.connectors.len()).map(PickEntry::Account));
+            return (rows, 0);
+        }
+        // The account chosen alone, else the conversation's, then every other.
+        let everyone = chosen.is_none().then(|| {
+            first
+                .into_iter()
+                .chain((0..model.connectors.len()).filter(move |k| Some(*k) != first))
+        });
+        let order = chosen.into_iter().chain(everyone.into_iter().flatten());
         for k in order {
             let c = &model.connectors[k];
             let account = &c.config.name;
@@ -115,7 +135,7 @@ impl Composer {
             more += found.count();
             shown += picks.len();
             let named = c.listing.is_some() && matches(&words, "", "", account);
-            if words.is_empty() || !picks.is_empty() || named || Some(k) == first {
+            if words.is_empty() || !picks.is_empty() || named {
                 rows.push(PickEntry::Connector(k));
             }
             rows.extend(picks.into_iter().map(|p| PickEntry::Model(k, p)));
@@ -140,7 +160,10 @@ impl Composer {
     pub(super) fn reveal_pick(&self, cx: &App) {
         let mut lines = 0;
         let row = self.pick_entries(cx).0.iter().position(|e| {
-            let line = matches!(e, PickEntry::Model(..) | PickEntry::Preset(_));
+            let line = matches!(
+                e,
+                PickEntry::Model(..) | PickEntry::Preset(_) | PickEntry::Account(_)
+            );
             let hit = line && lines == self.picker_sel;
             if line {
                 lines += 1;
@@ -161,6 +184,10 @@ impl Composer {
     /// Escape in the list: back to the panel under it, else everything closes and the field gets
     /// the keys back if the filter had them.
     pub(super) fn leave_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // From an account's models: back to the accounts first.
+        if self.back_to_accounts(window, cx) {
+            return;
+        }
         if self.panel.is_some() {
             let keys = self.filter_has_keys(window, cx);
             self.close_picker(cx);

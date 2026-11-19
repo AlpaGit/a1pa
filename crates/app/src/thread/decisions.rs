@@ -5,6 +5,7 @@
 //! the block's keys, reach the cards, and Enter on one takes its recommended choice.
 
 mod card;
+mod menu;
 
 use std::collections::HashMap;
 
@@ -13,8 +14,9 @@ use alpaa_ui::{
     ActiveTheme, Button, ButtonVariant, IconName, StyledExt, TextArea, TextSize, space,
 };
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, FontWeight, IntoElement, ParentElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
 };
 
 use super::ThreadView;
@@ -32,6 +34,22 @@ pub(super) struct Cards {
     /// The card whose answer is being written in the user's own words, and its field.
     own: Option<(Key, Entity<TextArea>)>,
     _own: Option<Subscription>,
+    /// Each card's words, as text the pointer selects and copies, by its question.
+    texts: HashMap<Key, card::Texts>,
+    /// The menu of words selected in a card, while it is open (`menu`).
+    menu: Option<alpaa_ui::PointerMenu>,
+}
+
+impl Cards {
+    /// Whether `md` is the words of one of the cards.
+    pub(super) fn holds(&self, md: &Entity<alpaa_ui::Markdown>) -> bool {
+        self.texts.values().any(|t| t.holds(md))
+    }
+
+    /// The menu of words selected in a card, drawn over the thread while it is open.
+    pub(super) fn menu(&self) -> Option<AnyElement> {
+        self.menu.as_ref().map(alpaa_ui::PointerMenu::render)
+    }
 }
 
 impl ThreadView {
@@ -56,10 +74,7 @@ impl ThreadView {
             // Cloned: the block's few questions, read once per frame it is drawn, past the
             // model's borrow (its buttons call back into it).
             let sets = m.questions.clone();
-            let auto = m
-                .auto_answers
-                .unwrap_or_else(|| model.engine.auto_answers_setting());
-            (sets, auto)
+            (sets, model.auto_answers(&id))
         };
         let theme = cx.theme().clone();
         let open = alpaa_engine::questions::open(&sets);
@@ -104,6 +119,13 @@ impl ThreadView {
             .flex()
             .flex_col()
             .gap(space::S3)
+            // A right press on words selected in a card: their menu (`menu`).
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                    this.card_right_press(e.position, window, cx)
+                }),
+            )
             .child(
                 div()
                     .flex()
@@ -219,6 +241,38 @@ impl ThreadView {
     /// Another conversation shown: what the block kept goes.
     pub(super) fn forget_cards(&mut self) {
         self.cards = Cards::default();
+    }
+
+    /// The questions changed (answered here, on their own, from another interface): the words of
+    /// the cards answered go, whether the block is drawn or not, and words selected in them too
+    /// (nothing shows them any more; the copy and the quote would take them).
+    pub(super) fn prune_cards(&mut self, cx: &mut Context<Self>) {
+        if self.cards.texts.is_empty() {
+            return;
+        }
+        let held = alpaa_ui::markdown::held_selection(cx);
+        let mut let_go = false;
+        {
+            let model = self.model.read(cx);
+            let sets = self
+                .id
+                .as_deref()
+                .and_then(|id| model.meta(id))
+                .map(|m| m.questions.as_slice())
+                .unwrap_or_default();
+            self.cards.texts.retain(|k, texts| {
+                let open = sets
+                    .iter()
+                    .find(|s| s.n == k.0)
+                    .and_then(|s| s.questions.get(k.1))
+                    .is_some_and(|q| q.answer.is_none());
+                let_go |= !open && held.as_ref().is_some_and(|h| texts.holds(h));
+                open
+            });
+        }
+        if let_go {
+            alpaa_ui::markdown::clear_selection(cx);
+        }
     }
 }
 

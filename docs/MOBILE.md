@@ -262,8 +262,9 @@ elle coûte un geste.
   Recommandation au §2.1 (l'hôte du relais) ; sur le réseau local, une page simple sans hors-ligne. Reste à mesurer
   ce que font iOS et Android avec `tailscale serve`.
 - **Serveur HTTP et WebSocket** dans le moteur : fait sans nouvelle dépendance (§3).
-- **Notifications** (fin d'un tour, demande d'approbation) : la notification web passe par les services d'Apple et
-  de Google ; elle sera optionnelle, désactivée par défaut, et dite comme telle.
+- **Notifications** (seulement ce qui attend l'utilisateur, comme dans la fenêtre : une question ou une demande
+  d'accord, jamais la fin d'un tour) : la notification web passe par les services d'Apple et de Google ; elle sera
+  optionnelle, désactivée par défaut, et dite comme telle.
 - **Coût** : rien ne tourne pour le téléphone tant qu'aucun téléphone ne peut se connecter (aucun appairé, page
   d'appairage fermée) ; ensuite, une socket qui écoute sur le réseau local, et la connexion au relais s'il est
   activé.

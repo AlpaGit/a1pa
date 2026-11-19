@@ -48,6 +48,12 @@ words! {
     /// What a window has left, and how much is used.
     left { fr: "{left} % restants", en: "{left}% left" }
     resets_in { fr: "réinitialisé dans {in}", en: "resets in {in}" }
+    /// What a window has used, and when it is reset, as the model list's accounts say it
+    /// (`reset_when`).
+    used_reset { fr: "{used} % utilisés, réinitialisé {when}", en: "{used}% used, resets {when}" }
+    reset_today { fr: "à {t}", en: "at {t}" }
+    reset_tomorrow { fr: "demain à {t}", en: "tomorrow at {t}" }
+    reset_day { fr: "{day} {n} à {t}", en: "{day} {n} at {t}" }
     /// The week's pace (`pace`): where the use is headed, and a week used faster than it goes.
     pace_left { fr: "À ce rythme : {left} % restants au reset", en: "At this pace: {left}% left at the reset" }
     pace_out { fr: "À ce rythme : épuisé dans {in}", en: "At this pace: used up in {in}" }
@@ -178,8 +184,58 @@ pub fn window(name: &str) -> String {
     }
 }
 
+/// When a window is reset (`at`, ms since the epoch), on the machine's clock: "at 14:30" today,
+/// "tomorrow at 09:00", else "Thursday 26 at 14:00". Allocated: drawn where it is made.
+pub fn reset_when(at: i64, now: i64) -> String {
+    let local = |ms: i64| {
+        chrono::DateTime::from_timestamp_millis(ms)
+            .map(|t| t.with_timezone(&chrono::Local).naive_local())
+    };
+    match (local(at), local(now)) {
+        (Some(at), Some(now)) => when(at, now.date()),
+        // Past what a clock can say: never a window's reset.
+        _ => String::new(),
+    }
+}
+
+fn when(at: chrono::NaiveDateTime, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    // Allocated: the time said, put in the words below.
+    let t = at.format("%H:%M").to_string();
+    let days = (at.date() - today).num_days();
+    match days {
+        ..=0 => reset_today().replace("{t}", &t),
+        1 => reset_tomorrow().replace("{t}", &t),
+        _ => reset_day()
+            .replace(
+                "{day}",
+                crate::schedules::said::day_name(at.weekday().num_days_from_sunday() as usize),
+            )
+            .replace("{n}", &at.day().to_string())
+            .replace("{t}", &t),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// A reset today says its time; tomorrow, the word and its time; further, its day of the
+    /// week and of the month.
+    #[test]
+    fn a_reset_is_said_by_its_day_and_time() {
+        use chrono::Datelike;
+        // This thread's language only: the tests beside it keep theirs.
+        let before = crate::lang::tests_here(Some(crate::lang::Lang::Fr));
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 19).unwrap();
+        let at = |d: u32, h: u32, m: u32| today.with_day(d).unwrap().and_hms_opt(h, m, 0).unwrap();
+        let said = [
+            super::when(at(19, 14, 30), today),
+            super::when(at(20, 9, 5), today),
+            super::when(at(26, 14, 0), today),
+        ];
+        crate::lang::tests_here(before);
+        assert_eq!(said, ["à 14:30", "demain à 09:05", "jeudi 26 à 14:00"]);
+    }
+
     /// Each text and name exists in both languages, with the same placeholders.
     #[test]
     fn both_languages_carry_the_same_placeholders() {

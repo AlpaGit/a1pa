@@ -46,6 +46,7 @@ impl<P: Port> App<P> {
                     menu.python_only = self.python_only();
                     if !menu.python_only {
                         menu.review = self.review().map(|(on, _)| on);
+                        menu.auto = Some(self.auto_answers_shown());
                     }
                     self.overlay = Some(Overlay::Modes(menu));
                 }

@@ -32,21 +32,45 @@ pub(crate) fn read_tried(path: &Path) -> std::io::Result<Vec<u8>> {
     }
 }
 
+/// Where the copy beside a file is before it moves in place. A tag, holding nothing: copied as
+/// one, read again by the second try after the folder is made.
+#[derive(Clone, Copy)]
+enum CopyOn {
+    /// In the system's cache: a machine that stops may leave the moved file full of zeros.
+    Cache,
+    /// On the disk itself: after a stop, the file is the old one or the new one, whole.
+    Disk,
+}
+
 /// `bytes` as `path`'s content: written beside it, then moved in place; the copy beside goes when
 /// either fails. The name beside it is this process's own: another process writing the same file
 /// never moves a half-written copy. Nothing is flushed to the disk itself here: the few writes a
-/// machine that stops must find do it after (`sync`). The folder is made only when the copy finds
-/// none: asked at each write, it cost a fifth of a small file's write on Windows.
+/// machine that stops must find use `write_flushed`, or `sync` after. The folder is made only when
+/// the copy finds none: asked at each write, it cost a fifth of a small file's write on Windows.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    place(path, bytes, CopyOn::Cache)
+}
+
+/// As `write_atomic`, the copy flushed to the disk itself before it moves in place: for the files
+/// a stop must never empty (a conversation's meta, the settings, the usage). A machine stopped
+/// right after a move in place left two metas full of zeros, their title and folders lost; the
+/// move alone reaches the disk before the copy's bytes.
+pub(crate) fn write_flushed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    place(path, bytes, CopyOn::Disk)
+}
+
+fn place(path: &Path, bytes: &[u8], copy: CopyOn) -> std::io::Result<()> {
     // Allocated: the copy's name beside the file, once per write.
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.new", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    let copied = match std::fs::write(&tmp, bytes) {
+    let mut made = false;
+    let copied = match write_copy(&tmp, bytes, copy) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => match path.parent() {
             Some(dir) => {
                 std::fs::create_dir_all(dir)?;
-                std::fs::write(&tmp, bytes)
+                made = true;
+                write_copy(&tmp, bytes, copy)
             }
             None => Err(e),
         },
@@ -55,8 +79,41 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let written = copied.and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
+        return written;
     }
-    written
+    // The move in place on the disk too, where a folder holds it (and the folder just made, in
+    // its own).
+    if matches!(copy, CopyOn::Disk) && flushes() {
+        sync_folder_of(path)?;
+        if made && let Some(dir) = path.parent() {
+            sync_folder_of(dir)?;
+        }
+    }
+    Ok(())
+}
+
+/// The folder that holds `path`, flushed to the disk itself where the folder holds the moves in
+/// place made in it (Unix). Windows has no such flush: its file system journals the move, and
+/// after a stop the file is the old one or the new one, whole once its copy was flushed.
+fn sync_folder_of(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+fn write_copy(tmp: &Path, bytes: &[u8], copy: CopyOn) -> std::io::Result<()> {
+    match copy {
+        CopyOn::Disk if flushes() => {
+            let mut file = std::fs::File::create(tmp)?;
+            std::io::Write::write_all(&mut file, bytes)?;
+            file.sync_all()
+        }
+        _ => std::fs::write(tmp, bytes),
+    }
 }
 
 /// Set by tests: `sync` returns at once. What it guards against (a machine that stops) can't
@@ -82,11 +139,7 @@ pub(crate) fn sync(path: &Path) -> std::io::Result<()> {
         .write(true)
         .open(path)?
         .sync_all()?;
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        std::fs::File::open(dir)?.sync_all()?;
-    }
-    Ok(())
+    sync_folder_of(path)
 }
 
 /// Whether this process's writes are flushed to the disk itself: never in a test.

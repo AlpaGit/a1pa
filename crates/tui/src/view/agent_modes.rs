@@ -66,9 +66,22 @@ pub fn render<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, menu: &Modes) ->
             on,
         );
     }
+    let after_review = usize::from(menu.review.is_some());
+    if menu.agent
+        && let Some(on) = menu.auto
+    {
+        use alpaa_engine::questions::said as decisions;
+        add(
+            after_review,
+            decisions::decisions_auto(),
+            decisions::decisions_auto_tip(),
+            on,
+        );
+    }
+    let after_auto = after_review + usize::from(menu.auto.is_some());
     if menu.agent && !menu.python_only {
         add(
-            usize::from(menu.review.is_some()),
+            after_auto,
             alpaa_engine::subchats::limits::said::settings(),
             "",
             false,
@@ -76,7 +89,7 @@ pub fn render<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, menu: &Modes) ->
     }
     if menu.agent {
         add(
-            usize::from(menu.review.is_some()) + usize::from(!menu.python_only),
+            after_auto + usize::from(!menu.python_only),
             said::action(!menu.python_only),
             said::about(!menu.python_only),
             false,

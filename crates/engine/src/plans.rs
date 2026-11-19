@@ -68,10 +68,11 @@ impl Engine {
     }
 
     /// What an account offers (who it is signed in as, its models and their efforts, its CLI's
-    /// commands), as last read at rest since the start, or an API key's models as its provider
-    /// last listed them (`key_models`); None before a read, or for a connector that tells none.
+    /// commands), as last read at rest since the start, else its models as an earlier run read
+    /// them (`restore_account_models`), or an API key's models as its provider last listed them
+    /// (`key_models`); None before any read, or for a connector that tells none.
     pub fn offer(&self, connector: &str) -> Option<Arc<Offer>> {
-        self.inner.usage.lock().offered(connector)
+        self.inner.usage.lock().shown(connector)
     }
 }
 
@@ -82,7 +83,7 @@ impl Inner {
     pub(crate) fn account_models_touched(self: &Arc<Self>, id: &str) {
         if self.plans.get().is_none()
             || self.pretend.get().is_some()
-            || self.usage.lock().offered(id).is_some()
+            || self.usage.lock().models_told(id)
         {
             return;
         }
@@ -175,7 +176,11 @@ impl Inner {
                     let u = usage.get(&c.id);
                     cadence::Account {
                         kept: self.cadence.kept(&c.id),
-                        told: u.and_then(|u| u.oldest_seen(now)),
+                        // Windows its calls tell carry no catalogue: until a read tells its
+                        // models, they never put its next read back.
+                        told: u
+                            .and_then(|u| u.oldest_seen(now))
+                            .filter(|_| usage.models_told(&c.id)),
                         rotation: rotation.contains(&c.id),
                         spent_until: held.or_else(|| u.and_then(|u| u.spent_reset(None, now))),
                         near,
@@ -209,15 +214,16 @@ impl Inner {
         crate::login_env::ready().await;
         let every_ms = i64::try_from(every.as_millis()).unwrap_or(i64::MAX);
         let now = now_ms();
-        let (told, offered) = {
+        let (told, offered, era) = {
             let usage = self.usage.lock();
             // The oldest of the windows a read tells: one a call told lately says nothing of
             // the others.
             let told = usage.get(&c.id).and_then(|u| u.oldest_seen(now));
-            (told, usage.offered(&c.id).is_some())
+            (told, usage.models_told(&c.id), usage.era(&c.id))
         };
-        // What the account offers (its models) is kept in memory only: read once a run even
-        // when its windows were told lately.
+        // What the account offers (its models) is read once a run even when its windows were
+        // told lately, and again until a read tells them: the models an earlier run kept only
+        // show meanwhile.
         if offered && told.is_some_and(|at| now - at < every_ms) {
             return;
         }
@@ -230,7 +236,7 @@ impl Inner {
         let _turn = self.cadence.reading.acquire().await.ok();
         // Another queued gesture may have read the catalogue, or failed, while this one
         // waited. Recheck both before starting any CLI after that wait.
-        if (!offered && self.usage.lock().offered(&c.id).is_some())
+        if (!offered && self.usage.lock().models_told(&c.id))
             || !self.cadence.may_read(&c.id, now_ms(), every_ms)
         {
             return;
@@ -245,7 +251,7 @@ impl Inner {
                 let prev = self.cadence.kept(&c.id).interval;
                 let planned = cadence::plan(prev, &seen, now, cadence::jitter());
                 self.cadence.tried(&c.id, now, Some(planned));
-                self.record_plan(&c.id, limits);
+                self.record_plan(&c.id, limits, era);
                 // An account the switch may move to, read with room: a turn that waits on a
                 // limit looks again (it may go there now).
                 let weighed = {
@@ -330,10 +336,16 @@ impl Inner {
 
     /// What a read says, to the usage book: who the account is and what it offers, the windows
     /// (they say more than what a limit's message said), the plan, and when a connector at its
-    /// limit is back: their reset, or now if those that held it show room.
-    pub(crate) fn record_plan(self: &Arc<Self>, connector: &str, limits: PlanLimits) {
+    /// limit is back: their reset, or now if those that held it show room. Nothing if the
+    /// connector was removed since the read was asked (`era`, taken then): its id may name
+    /// another account now.
+    pub(crate) fn record_plan(self: &Arc<Self>, connector: &str, limits: PlanLimits, era: u64) {
         {
             let mut usage = self.usage.lock();
+            if usage.era(connector) != era {
+                tracing::debug!("connector {connector}: removed while read, its read dropped");
+                return;
+            }
             // The offer first: another account behind the connector starts from nothing,
             // then gets what was just read of it.
             let another = match limits.offer {
@@ -363,10 +375,43 @@ impl Inner {
             if let Some(count) = limits.resets {
                 usage.resets(connector, count);
             }
+            // Under the book's lock: a removal (which forgets the book's offer first, then the
+            // kept list) comes wholly before or wholly after.
+            self.keep_account_models(&usage, connector, another);
         }
         self.save_usage();
         self.relimit(connector);
         self.emit_connectors();
+    }
+
+    /// Keeps for the next start the models a read of this run told of account `connector`
+    /// (`restore_account_models`), or forgets the earlier ones when `another` account signed in
+    /// behind it told none.
+    fn keep_account_models(&self, usage: &crate::usage::UsageBook, connector: &str, another: bool) {
+        // Shared out of the book: a dozen models, written only when they changed (`Lists::keep`).
+        match usage.offered(connector) {
+            Some(o) if usage.models_told(connector) => {
+                self.account_lists.keep(connector, &o.models)
+            }
+            _ if another => self.account_lists.set(connector, None),
+            _ => {}
+        }
+    }
+
+    /// At the start, before the window shows: each account's models as an earlier run's read
+    /// told them, so its picker shows them at once, while this run's reads still ask for its
+    /// catalogue (`UsageBook::models_told`). The lists of connectors gone are forgotten.
+    pub(crate) fn restore_account_models(&self) {
+        let cfg = self.config.read();
+        let is_account = |id: &str| cfg.connector(id).is_some_and(|c| c.kind.is_account());
+        self.account_lists.keep_only(is_account);
+        let mut usage = self.usage.lock();
+        for c in cfg.connectors.iter().filter(|c| c.kind.is_account()) {
+            if let Some(list) = self.account_lists.get(&c.id) {
+                // Copied: the offer owns its models; a dozen per account, once at the start.
+                usage.restore_models(&c.id, list.to_vec());
+            }
+        }
     }
 }
 

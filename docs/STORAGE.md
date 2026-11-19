@@ -173,6 +173,8 @@ moins ; le reste vient de ce que chaque message s'indexe dans sa propre transact
 - Un seul group commit pour tous les fichiers modifiés depuis le flush précédent (sous Windows, un
   `FlushFileBuffers` par fichier modifié, par lot).
 - Écritures en ajout uniquement, en tampon ; jamais de petite écriture synchrone par champ.
+- Un petit fichier partagé (méta, réglages, usage) est écrit à côté, flushé, puis mis en place par un renommage :
+  un arrêt de la machine ne le laisse jamais rempli de zéros.
 - Candidat : préallouer les segments pour limiter la fragmentation (la fin est alors détectée grâce au cadrage
   longueur + crc).
 
@@ -718,6 +720,16 @@ une conversation tient ses capacités de cette liste. Écrit par le lot des peti
 change la liste, jamais sinon ; l'entrée d'une clé retirée ou changée part, et le fichier avec la dernière. Relu au
 démarrage, avant qu'un tour reprenne, sans les connecteurs partis. Il peut se perdre sans dommage : la liste est
 relue dans les minutes qui suivent, et la liste écrite dans a1pa tient en attendant.
+
+**Les modèles des comptes** (`crates/engine/src/plans.rs`, `docs/CONNECTORS.md` §1.2) : `account-models.json` dans
+le dossier de données, absent tant qu'aucun compte n'a donné sa liste : `{"connecteur": [{"id", "model", "name",
+"about", "efforts", "default_effort", "speeds"}]}`, la dernière liste que le CLI de chaque compte a donnée, chaque
+champ vide omis. Estimé : environ 200 octets par modèle, une dizaine par compte (2 Ko par compte). Écrit par le lot
+des petits fichiers après une lecture qui change la liste, jamais sinon ; l'entrée d'un compte retiré part, comme
+celle d'un compte où quelqu'un d'autre s'est connecté sans donner de liste, et le fichier avec la dernière. Relu
+au démarrage, avant la fenêtre, sans les connecteurs partis : le sélecteur montre ces modèles en attendant la
+lecture du lancement, qui se fait quand même. Il peut se perdre sans dommage : la liste écrite dans a1pa tient
+jusqu'à la première lecture.
 
 **Git Bash d'a1pa** (`docs/CONNECTORS.md` §6.10), sous Windows seulement, et seulement si l'utilisateur n'a pas son
 propre Git for Windows : `git` dans le dossier de données de la machine (`LocalAppData`, jamais itinérant ni redirigé ; le dossier de données lui-même pour un `A1PA_DATA` jetable), le paquet portable officiel tel qu'il s'extrait (environ 407 Mo, 60 Mo

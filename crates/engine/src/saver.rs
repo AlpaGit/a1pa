@@ -11,6 +11,8 @@
 //! the write, what is on disk is read again, and if another process changed it since this one
 //! last knew it, the two are merged (`Merge`), never overwritten. The processes take turns on a
 //! lock file for that read and write, and each writes beside the file under a name of its own.
+//! Its copy reaches the disk itself before it moves in place (`write_flushed`): a machine that
+//! stops never leaves one of these files full of zeros.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,7 +24,7 @@ use tokio::runtime::Handle;
 
 mod disk;
 pub use disk::tests_without_disk_flush;
-pub(crate) use disk::{flushes, keep_aside, read_tried, sync, tested, write_atomic};
+pub(crate) use disk::{flushes, keep_aside, read_tried, sync, tested, write_atomic, write_flushed};
 
 /// How long a write that failed waits before it is tried again.
 const AGAIN: Duration = Duration::from_secs(2);
@@ -335,9 +337,14 @@ impl Saver {
                                 "not readable as this version reads it, and never read before",
                             ));
                         }
-                        // On a file read before: kept aside, then written over.
+                        // On a file read before: kept aside, then written over. Zeros (a
+                        // machine that stopped right after a write) hold nothing to keep.
                         None => {
-                            keep_aside(path);
+                            if d.iter().any(|&b| b != 0) {
+                                keep_aside(path);
+                            } else {
+                                tracing::warn!("{} held only zeros: written over", path.display());
+                            }
                             None
                         }
                     },
@@ -349,7 +356,7 @@ impl Saver {
         let now = match disk {
             Some(d) if d == out => d,
             _ => {
-                write_atomic(path, out)?;
+                write_flushed(path, out)?;
                 // A copy as this process now knows the file; `out` goes on to `written`.
                 out.to_vec()
             }

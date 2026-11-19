@@ -1,10 +1,10 @@
 //! The model list, opened from the panel's model name (`panel`) or from a card that offers
-//! another model: one model per line, the conversation's connector first, then every other
-//! connector's models, grouped, each connector with its usage gauge and its pace (AGENTS.md §3,
-//! "Modèle et compte"), driven from its filter. The first nine lines are picked by Cmd/Ctrl+1 to
-//! 9. In each connector, the models starred come first; a model hidden leaves the list, the
-//! notice can bring it back, and so can the settings (`alpaa_engine::picks`). Picking a model
-//! keeps the effort and the speed where it takes them, and closes the list and the panel.
+//! another model, in two steps (AGENTS.md §3, "Modèle et compte"): the accounts, each with its
+//! usage gauge, its share used and when it is reset, then the models of the one chosen, under
+//! its head (`pick_accounts`); driven from its filter. The first nine lines are picked by
+//! Cmd/Ctrl+1 to 9. In each connector, the models starred come first; a model hidden leaves the
+//! list, the notice can bring it back, and so can the settings (`alpaa_engine::picks`). Picking
+//! a model keeps the effort and the speed where it takes them, and closes the list and the panel.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -16,7 +16,7 @@ use alpaa_engine::picks::is_favorite;
 use alpaa_ui::{ActiveTheme, Button, IconName, Popover, StyledExt, TextSize, size, space};
 use gpui::{
     App, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, canvas, div,
+    StatefulInteractiveElement, Styled, canvas, div, prelude::FluentBuilder,
 };
 
 /// Where the composer's card was last drawn in the window: what floats above it grows up to its
@@ -72,6 +72,8 @@ impl Composer {
             // One menu at a time above the field.
             self.close_mode_menu(window, cx);
         }
+        // The accounts first, the conversation's highlighted.
+        self.picker_account = None;
         self.enter_picker(window, cx);
         // The list keeps its order while it is open: a star moves its model next time.
         self.picker_favorites = Some(self.model.read(cx).engine.config().favorite_models);
@@ -80,8 +82,8 @@ impl Composer {
         cx.notify();
     }
 
-    /// Where the model in use sits among the list's models.
-    fn current_place(&self, cx: &App) -> Option<usize> {
+    /// Where the model in use sits among the list's lines, or its account among the accounts.
+    pub(super) fn current_place(&self, cx: &App) -> Option<usize> {
         let current = self.current_pick(cx)?;
         let model = self.model.read(cx);
         let c = model
@@ -89,15 +91,19 @@ impl Composer {
             .iter()
             .find(|c| c.config.id == current.connector)?;
         let o = Offering::of(c);
-        self.choices(cx).iter().position(|ch| {
-            matches!(ch, Choice::Model(p)
-                if p.connector == current.connector && o.same(&p.model, &current.model))
+        self.choices(cx).iter().position(|ch| match ch {
+            Choice::Model(p) => {
+                p.connector == current.connector && o.same(&p.model, &current.model)
+            }
+            Choice::Account(id) => *id == current.connector,
+            Choice::Preset(_) => false,
         })
     }
 
     pub(super) fn close_picker(&mut self, cx: &mut Context<Self>) {
         if self.picker_open {
             self.picker_open = false;
+            self.picker_account = None;
             self.picker_closed_at = Some(Instant::now());
             cx.notify();
         }
@@ -167,8 +173,17 @@ impl Composer {
                 this.hide(&p, window, cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &NextConnector, _, cx| this.picker_jump(true, cx)))
-        .on_action(cx.listener(|this, _: &PreviousConnector, _, cx| this.picker_jump(false, cx)))
+        // Among an account's models, the next account's; elsewhere, the next connector's models.
+        .on_action(cx.listener(|this, _: &NextConnector, w, cx| {
+            if !this.step_account(true, w, cx) {
+                this.picker_jump(true, cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PreviousConnector, w, cx| {
+            if !this.step_account(false, w, cx) {
+                this.picker_jump(false, cx)
+            }
+        }))
         .on_action(cx.listener(|this, _: &OpenConversation1, w, cx| this.pick_nth(1, w, cx)))
         .on_action(cx.listener(|this, _: &OpenConversation2, w, cx| this.pick_nth(2, w, cx)))
         .on_action(cx.listener(|this, _: &OpenConversation3, w, cx| this.pick_nth(3, w, cx)))
@@ -341,9 +356,14 @@ impl Composer {
         let live = self.model.read(cx).engine.config();
         let now = chrono::Utc::now().timestamp_millis();
         let (entries, more) = self.pick_entries(cx);
-        let found = entries
-            .iter()
-            .any(|e| matches!(e, PickEntry::Model(..) | PickEntry::Preset(_)));
+        let found = entries.iter().any(|e| {
+            matches!(
+                e,
+                PickEntry::Model(..) | PickEntry::Preset(_) | PickEntry::Account(_)
+            )
+        });
+        // In an account's models, the way back to the accounts, before the filter.
+        let back = self.chosen_account(cx).is_some() && connectors.len() > 1;
         let digits = alpaa_ui::shortcut_hints(cx);
         // Its children are the entries, one each: the highlight is scrolled to by its place. At
         // most half the window, and the only part that gives up room: the filter, the lines
@@ -378,6 +398,16 @@ impl Composer {
                         sel_about = Some(note.to_string());
                     }
                     list = list.child(self.render_preset_row(p, k == self.picker_sel, digit, cx));
+                    k += 1;
+                }
+                PickEntry::Account(ci) => {
+                    let c = &connectors[*ci];
+                    let state = super::pick_accounts::AccountState {
+                        highlighted: k == self.picker_sel,
+                        selected: current.as_ref().is_some_and(|p| p.connector == c.config.id),
+                        digit: (digits && k < 9).then_some(k + 1),
+                    };
+                    list = list.child(self.render_account_row(c, state, now, &live, cx));
                     k += 1;
                 }
                 PickEntry::Connector(ci) => {
@@ -419,9 +449,24 @@ impl Composer {
                     .flex()
                     .items_center()
                     .gap(space::S1)
-                    .pl(space::S3)
+                    .pl(if back { space::S1 } else { space::S3 })
                     .pr(space::S1)
                     .py(space::S1)
+                    .when(back, |d| {
+                        d.child(
+                            alpaa_ui::IconButton::new(
+                                "picker-back",
+                                IconName::ChevronLeft,
+                                s::picker_accounts(),
+                            )
+                            .tab_stop(false)
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.back_to_accounts(window, cx);
+                                },
+                            )),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()

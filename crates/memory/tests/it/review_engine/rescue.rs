@@ -26,7 +26,7 @@ async fn a_merge_gains_priority_when_the_waited_leaf_before_it_finishes() {
             blocks: Vec<Block>,
             _: Attempt,
             _: CancellationToken,
-            priority: CancellationToken,
+            admission: alpaa_core::Admission,
         ) -> BoxFuture<'static, End> {
             let task = task(&blocks);
             if task.starts_with("Compaction: compress message 8 ") {
@@ -42,7 +42,7 @@ async fn a_merge_gains_priority_when_the_waited_leaf_before_it_finishes() {
                 self.merges.fetch_add(1, Ordering::SeqCst);
                 self.changed.notify_one();
                 return Box::pin(async move {
-                    priority.cancelled().await;
+                    admission.promotion().await;
                     End::ok(line300(&blocks))
                 });
             }
@@ -120,14 +120,14 @@ async fn a_queued_summary_is_promoted_when_a_turn_starts_waiting() {
             blocks: Vec<Block>,
             attempt: Attempt,
             _: CancellationToken,
-            priority: CancellationToken,
+            admission: alpaa_core::Admission,
         ) -> BoxFuture<'static, End> {
             assert!(!attempt.urgent);
-            assert!(!priority.is_cancelled());
+            assert!(!admission.promoted());
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.started.notify_one();
             Box::pin(async move {
-                priority.cancelled().await;
+                admission.promotion().await;
                 End::ok(line300(&blocks))
             })
         }
@@ -350,5 +350,348 @@ async fn a_hanging_merge_cannot_starve_a_leaf_a_turn_waits_on() {
         .expect("the queued leaf was held behind a hanging merge")
         .unwrap();
     assert!(built(&mem, Part::leaf(2)));
+    mem.stop();
+}
+
+/// Merges queued behind other calls on their account hold no place for the leaves a turn waits
+/// on: those start together at once, while the background stays within its places.
+#[tokio::test(start_paused = true)]
+async fn the_leaves_a_turn_waits_on_start_beside_merges_queued_for_room() {
+    struct Full {
+        merges: AtomicUsize,
+        late: AtomicUsize,
+        changed: tokio::sync::Notify,
+        gate: Arc<tokio::sync::Semaphore>,
+    }
+    impl CompactorHost for Full {
+        fn compact(
+            &self,
+            _: Vec<Block>,
+            _: Attempt,
+            _: CancellationToken,
+        ) -> BoxFuture<'static, End> {
+            panic!("no rescue: the leaves find their places");
+        }
+        fn compact_promotable(
+            &self,
+            blocks: Vec<Block>,
+            attempt: Attempt,
+            stop: CancellationToken,
+            admission: alpaa_core::Admission,
+        ) -> BoxFuture<'static, End> {
+            let task = task(&blocks);
+            if task.starts_with("Compaction: merge lines ") {
+                assert!(!attempt.urgent, "no merge stands in a leaf's way");
+                admission.set_queued(true);
+                self.merges.fetch_add(1, Ordering::SeqCst);
+                self.changed.notify_one();
+                return Box::pin(async move {
+                    stop.cancelled().await;
+                    End::failed(Stop::Lost, "stopped")
+                });
+            }
+            if task.starts_with("Compaction: compress message 4 ")
+                || task.starts_with("Compaction: compress message 5 ")
+            {
+                assert!(attempt.urgent);
+                self.late.fetch_add(1, Ordering::SeqCst);
+                self.changed.notify_one();
+                let gate = Arc::clone(&self.gate);
+                return Box::pin(async move {
+                    let _permit = gate.acquire().await.unwrap();
+                    End::ok(line300(&blocks))
+                });
+            }
+            ready(End::ok(line300(&blocks)))
+        }
+        fn jobs(&self) -> usize {
+            2
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(Full {
+        merges: AtomicUsize::new(0),
+        late: AtomicUsize::new(0),
+        changed: tokio::sync::Notify::new(),
+        gate: Arc::new(tokio::sync::Semaphore::new(0)),
+    });
+    let mem = Memory::open(dir.path(), host.clone()).unwrap();
+    mem.push((0..4).map(long).collect()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while host.merges.load(Ordering::SeqCst) < 2 {
+            host.changed.notified().await;
+        }
+    })
+    .await
+    .expect("both merges queue");
+    mem.push(vec![long(4), long(5)]).unwrap();
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        host.late.load(Ordering::SeqCst),
+        0,
+        "with nobody waiting, the queued merges keep the places"
+    );
+    let settling = mem.settle(6);
+    tokio::pin!(settling);
+    let both = tokio::time::timeout(Duration::from_secs(1), async {
+        while host.late.load(Ordering::SeqCst) < 2 {
+            tokio::select! {
+                _ = host.changed.notified() => {}
+                _ = &mut settling => panic!("the turn's leaves are not built yet"),
+            }
+        }
+    })
+    .await;
+    host.gate.add_permits(2);
+    both.expect("the turn's two leaves start together, not one after the other");
+    tokio::time::timeout(Duration::from_secs(1), &mut settling)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(built(&mem, Part::leaf(4)) && built(&mem, Part::leaf(5)));
+    assert_eq!(
+        host.merges.load(Ordering::SeqCst),
+        2,
+        "the merges stay queued"
+    );
+    mem.stop();
+}
+
+/// Each leaf built readies a merge that comes before the next leaf: while a turn waits, the
+/// leaves it waits on take the places first, and those merges come after them.
+#[tokio::test(start_paused = true)]
+async fn the_leaves_a_turn_waits_on_go_before_the_merges_their_building_readies() {
+    struct OnePlace {
+        /// Each call in the order it came: true for a merge.
+        calls: std::sync::Mutex<Vec<bool>>,
+    }
+    impl CompactorHost for OnePlace {
+        fn compact(
+            &self,
+            _: Vec<Block>,
+            _: Attempt,
+            _: CancellationToken,
+        ) -> BoxFuture<'static, End> {
+            panic!("no rescue: each call answers at once");
+        }
+        fn compact_promotable(
+            &self,
+            blocks: Vec<Block>,
+            _: Attempt,
+            _: CancellationToken,
+            _: alpaa_core::Admission,
+        ) -> BoxFuture<'static, End> {
+            let merge = task(&blocks).starts_with("Compaction: merge lines ");
+            self.calls.lock().unwrap().push(merge);
+            ready(End::ok(line300(&blocks)))
+        }
+        fn jobs(&self) -> usize {
+            1
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(OnePlace {
+        calls: Default::default(),
+    });
+    let mem = Memory::open(dir.path(), host.clone()).unwrap();
+    mem.push((0..6).map(long).collect()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), mem.settle(6))
+        .await
+        .expect("the turn's leaves are built")
+        .unwrap();
+    let calls = host.calls.lock().unwrap().clone();
+    mem.stop();
+    assert!(
+        calls.len() >= 6 && calls[..6].iter().all(|&merge| !merge),
+        "the six leaves come first: {calls:?}"
+    );
+}
+
+/// A turn waits on a backlog longer than the view's budget: its leaves go first while the view
+/// holds, then the merges it needs go in their order again, before the last leaves, so that the
+/// view is not left over its budget by the whole backlog.
+#[tokio::test(start_paused = true)]
+async fn past_its_budget_the_view_gets_its_merges_before_the_rest_of_the_backlog() {
+    struct OnePlace {
+        /// Each call in the order it came: true for a merge.
+        calls: std::sync::Mutex<Vec<bool>>,
+    }
+    impl CompactorHost for OnePlace {
+        fn compact(
+            &self,
+            _: Vec<Block>,
+            _: Attempt,
+            _: CancellationToken,
+        ) -> BoxFuture<'static, End> {
+            panic!("no rescue: each call answers at once");
+        }
+        fn compact_promotable(
+            &self,
+            blocks: Vec<Block>,
+            _: Attempt,
+            _: CancellationToken,
+            _: alpaa_core::Admission,
+        ) -> BoxFuture<'static, End> {
+            let merge = task(&blocks).starts_with("Compaction: merge lines ");
+            self.calls.lock().unwrap().push(merge);
+            ready(End::ok(line300(&blocks)))
+        }
+        fn jobs(&self) -> usize {
+            1
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(OnePlace {
+        calls: Default::default(),
+    });
+    // Ten lines of 300 bytes fill the budget; the turn waits on forty.
+    let limits = Limits {
+        high: 3_000,
+        seen: 3_000,
+    };
+    let mem = Memory::open_with(dir.path(), host.clone(), limits).unwrap();
+    mem.push((0..40).map(long).collect()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), mem.settle(40))
+        .await
+        .expect("the turn's leaves are built")
+        .unwrap();
+    let calls = host.calls.lock().unwrap().clone();
+    mem.stop();
+    let first_merge = calls.iter().position(|&merge| merge);
+    assert!(
+        first_merge.is_some_and(|k| (6..40).contains(&k)),
+        "leaves first while the view holds, then its merges: {calls:?}"
+    );
+}
+
+/// A rescue still waiting for room on its account, once the primary it raced has failed, holds
+/// no place either: the next leaf the turn waits on starts beside it.
+#[tokio::test(start_paused = true)]
+async fn a_queued_rescue_left_as_the_only_call_holds_no_place() {
+    struct Rescued {
+        merge: AtomicBool,
+        rescue: AtomicBool,
+        second: AtomicBool,
+        changed: tokio::sync::Notify,
+        fail: Arc<tokio::sync::Notify>,
+        gate: Arc<tokio::sync::Semaphore>,
+    }
+    impl CompactorHost for Rescued {
+        fn compact(
+            &self,
+            blocks: Vec<Block>,
+            attempt: Attempt,
+            stop: CancellationToken,
+        ) -> BoxFuture<'static, End> {
+            // As a host does: an urgent try starts promoted, with an admission of its own.
+            self.compact_promotable(blocks, attempt, stop, alpaa_core::Admission::waited())
+        }
+        fn compact_promotable(
+            &self,
+            blocks: Vec<Block>,
+            attempt: Attempt,
+            stop: CancellationToken,
+            admission: alpaa_core::Admission,
+        ) -> BoxFuture<'static, End> {
+            let task = task(&blocks);
+            if task.starts_with("Compaction: merge lines ") {
+                // A merge that runs holds its place to the end.
+                self.merge.store(true, Ordering::SeqCst);
+                self.changed.notify_one();
+                return Box::pin(async move {
+                    stop.cancelled().await;
+                    End::failed(Stop::Lost, "stopped")
+                });
+            }
+            if task.starts_with("Compaction: compress message 2 ") {
+                if attempt.failures == 0 {
+                    // The primary holds its place until the test makes it fail.
+                    let fail = Arc::clone(&self.fail);
+                    return Box::pin(async move {
+                        fail.notified().await;
+                        End::failed(Stop::Down, "down")
+                    });
+                }
+                assert!(attempt.urgent);
+                admission.set_queued(true);
+                self.rescue.store(true, Ordering::SeqCst);
+                self.changed.notify_one();
+                let gate = Arc::clone(&self.gate);
+                return Box::pin(async move {
+                    let _permit = gate.acquire().await.unwrap();
+                    admission.set_queued(false);
+                    End::ok(line300(&blocks))
+                });
+            }
+            if task.starts_with("Compaction: compress message 3 ") {
+                self.second.store(true, Ordering::SeqCst);
+                self.changed.notify_one();
+                let gate = Arc::clone(&self.gate);
+                return Box::pin(async move {
+                    let _permit = gate.acquire().await.unwrap();
+                    End::ok(line300(&blocks))
+                });
+            }
+            ready(End::ok(line300(&blocks)))
+        }
+        fn jobs(&self) -> usize {
+            2
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(Rescued {
+        merge: AtomicBool::new(false),
+        rescue: AtomicBool::new(false),
+        second: AtomicBool::new(false),
+        changed: tokio::sync::Notify::new(),
+        fail: Arc::new(tokio::sync::Notify::new()),
+        gate: Arc::new(tokio::sync::Semaphore::new(0)),
+    });
+    let mem = Memory::open(dir.path(), host.clone()).unwrap();
+    mem.push(vec![long(0), long(1)]).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !host.merge.load(Ordering::SeqCst) {
+            host.changed.notified().await;
+        }
+    })
+    .await
+    .expect("the first merge runs");
+    mem.push(vec![long(2), long(3)]).unwrap();
+    let settling = mem.settle(4);
+    tokio::pin!(settling);
+    // Paused time: the rescue comes after the primary's stall, however long that is.
+    tokio::time::timeout(Duration::from_secs(120), async {
+        while !host.rescue.load(Ordering::SeqCst) {
+            tokio::select! {
+                _ = host.changed.notified() => {}
+                _ = &mut settling => panic!("the turn's leaves are not built yet"),
+            }
+        }
+    })
+    .await
+    .expect("a rescue races the stalled primary");
+    assert!(
+        !host.second.load(Ordering::SeqCst),
+        "the running merge and the primary hold both places"
+    );
+    host.fail.notify_one();
+    let second = tokio::time::timeout(Duration::from_secs(1), async {
+        while !host.second.load(Ordering::SeqCst) {
+            tokio::select! {
+                _ = host.changed.notified() => {}
+                _ = &mut settling => panic!("the turn's leaves are not built yet"),
+            }
+        }
+    })
+    .await;
+    host.gate.add_permits(2);
+    second.expect("the rescue left alone waits for room, and the next leaf takes its place");
+    tokio::time::timeout(Duration::from_secs(1), &mut settling)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(built(&mem, Part::leaf(2)) && built(&mem, Part::leaf(3)));
     mem.stop();
 }

@@ -15,15 +15,27 @@ mod message;
 
 use build::{Builder, Container};
 
-use super::model::Block;
+use super::model::{Block, Inline, SpanStyle};
 
 /// A parsed document, with the source offset of each top-level block for incremental updates.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Document {
     pub blocks: Vec<Block>,
     starts: Vec<usize>,
-    /// A line break inside a paragraph is kept as one (`lines`), not read as a space.
-    lines: bool,
+    reading: Reading,
+}
+
+/// How a document's source is read. A tag: copied as one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Reading {
+    /// A reply's Markdown.
+    #[default]
+    Reply,
+    /// A user's message (`lines`): a line break inside a paragraph is kept as one, not read as a
+    /// space.
+    Lines,
+    /// Words as written, no Markdown read in them (`plain`).
+    Plain,
 }
 
 impl Document {
@@ -32,7 +44,7 @@ impl Document {
         Self {
             blocks,
             starts,
-            lines: false,
+            reading: Reading::Reply,
         }
     }
 
@@ -44,28 +56,48 @@ impl Document {
         Self {
             blocks: message::or_as_written(blocks, source),
             starts,
-            lines: true,
+            reading: Reading::Lines,
+        }
+    }
+
+    /// Words shown as they are written, in one paragraph, its line breaks kept: no Markdown read
+    /// in them (a decision the agent asks, as its card always showed it).
+    pub fn plain(source: &str) -> Self {
+        let text = source.trim_end();
+        let mut inline = Inline::default();
+        inline.push(text, SpanStyle::default());
+        Self {
+            // One paragraph, made once per text read; none for no words.
+            blocks: match text.is_empty() {
+                true => Vec::new(),
+                false => vec![Block::Paragraph(inline)],
+            },
+            starts: vec![0],
+            reading: Reading::Plain,
         }
     }
 
     /// Whether this is a user's message (`lines`).
     pub fn is_message(&self) -> bool {
-        self.lines
+        self.reading == Reading::Lines
     }
 
-    /// Reads another text in place of this one, the same way (a reply's, or a message's).
+    /// Reads another text in place of this one, the same way (a reply's, a message's, or as
+    /// written).
     pub fn reparse(&mut self, source: &str) {
-        *self = match self.lines {
-            true => Self::lines(source),
-            false => Self::parse(source),
+        *self = match self.reading {
+            Reading::Reply => Self::parse(source),
+            Reading::Lines => Self::lines(source),
+            Reading::Plain => Self::plain(source),
         };
     }
 
     /// Updates the document after `source` grew at its end: settled blocks are kept, the rest is
     /// parsed again. `source` must start with the text parsed before.
     pub fn reparse_tail(&mut self, source: &str) {
-        // A message is never streamed: read whole, which keeps its rules whole.
-        if self.lines {
+        // A message, or words as written, is never streamed: read whole, which keeps its rules
+        // whole.
+        if self.reading != Reading::Reply {
             return self.reparse(source);
         }
         let first = self.first_unsettled(source);
@@ -75,7 +107,7 @@ impl Document {
             .map_or(0, |&start| line_start(source, start.min(source.len())));
         self.blocks.truncate(first);
         self.starts.truncate(first);
-        let (blocks, starts) = parse_from(&source[from..], from, self.lines);
+        let (blocks, starts) = parse_from(&source[from..], from, false);
         self.blocks.extend(blocks);
         self.starts.extend(starts);
     }

@@ -17,9 +17,12 @@ pub mod tint;
 
 use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
-use gpui::{App, Bounds, ClipboardItem, Context, IntoElement, Pixels, Point, Render, Task, Window};
+use gpui::{
+    App, Bounds, ClipboardItem, Context, FontWeight, IntoElement, Pixels, Point, Render, Task,
+    Window,
+};
 
-use crate::theme::ActiveTheme;
+use crate::theme::{ActiveTheme, TextSize};
 pub use model::COMMAND_LINK;
 use parse::Document;
 pub use render::Commands;
@@ -30,6 +33,33 @@ pub use select::{
 
 /// How long the copy button of a code block shows its check.
 const COPIED_FEEDBACK: Duration = Duration::from_millis(1600);
+
+/// How a text's paragraphs are drawn: a reply's ([`Body::REPLY`]), or smaller and quieter for a
+/// few words set in a card (a question the agent asks). Three tokens: copied as one.
+#[derive(Clone, Copy)]
+pub struct Body {
+    pub size: TextSize,
+    pub weight: FontWeight,
+    pub tone: Tone,
+}
+
+impl Body {
+    /// A reply's: the message size, in the theme's text color.
+    pub const REPLY: Body = Body {
+        size: TextSize::Lg,
+        weight: FontWeight::NORMAL,
+        tone: Tone::Text,
+    };
+}
+
+/// Which of the theme's text colors a text takes, read from the theme each time it is drawn so
+/// that a change of theme follows. A tag: copied as one.
+#[derive(Clone, Copy)]
+pub enum Tone {
+    Text,
+    Muted,
+    Faint,
+}
 
 type CopyHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
@@ -72,6 +102,8 @@ pub struct Markdown {
     /// reply, kept with it so that none is asked again while it shows.
     tinting: Option<Task<()>>,
     tints: Rc<HashMap<u64, tint::Tints>>,
+    /// How its paragraphs are drawn (`body`).
+    body: Body,
 }
 
 impl Markdown {
@@ -88,6 +120,14 @@ impl Markdown {
     pub fn message(source: impl Into<String>) -> Self {
         let source = source.into();
         let document = Document::lines(&source);
+        Self::with(source, document)
+    }
+
+    /// Words shown as they are written, no Markdown read in them, selected, copied and quoted as
+    /// a reply's are (a decision the agent asks, in its card): `Document::plain`.
+    pub fn plain(source: impl Into<String>) -> Self {
+        let source = source.into();
+        let document = Document::plain(&source);
         Self::with(source, document)
     }
 
@@ -110,7 +150,14 @@ impl Markdown {
             end: None,
             tinting: None,
             tints: Rc::default(),
+            body: Body::REPLY,
         }
+    }
+
+    /// Draws its paragraphs as `body` says, in place of a reply's.
+    pub fn body(mut self, body: Body) -> Self {
+        self.body = body;
+        self
     }
 
     /// Where the first word shown found was last painted (window coordinates), and how far into
@@ -264,7 +311,7 @@ impl Render for Markdown {
         }
         // A share of the colors this reply has read.
         renderer.tints = Rc::clone(&self.tints);
-        let document = renderer.document(&self.document.blocks);
+        let document = renderer.document(&self.document.blocks, self.body);
         // Made once per render, the vectors moved in, not copied: the words the reply keeps,
         // the layouts only this frame's listeners keep.
         let pieces = select::Pieces {

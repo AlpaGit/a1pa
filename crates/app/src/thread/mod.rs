@@ -357,6 +357,9 @@ impl ThreadView {
                     self.forks_rev = model.list_rev;
                     self.versions.clear();
                 }
+                // A question answered: its card's words go, drawn or not.
+                self.prune_cards(cx);
+                let model = self.model.read(cx);
                 if model.pane_conv(self.pane) != self.id.as_ref() {
                     self.sync(true, cx);
                 } else if self.decisions_now(cx) != self.shows_decisions {
@@ -460,6 +463,7 @@ impl Render for ThreadView {
                     .filter(|m| m.menu.at_pointer())
                     .map(|m| m.menu.render()),
             )
+            .children(self.cards.menu())
             .child(
                 list(
                     self.list.clone(),

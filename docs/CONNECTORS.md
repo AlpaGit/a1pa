@@ -108,10 +108,20 @@ On pilote **le CLI officiel, non modifié**, installé sur la
 machine. C'est lui qui gère la connexion : a1pa ne lit ni ne copie jamais ses identifiants.
 
 Le sélecteur montre les modèles et leurs noms résolus annoncés par le CLI du compte, y compris les nouvelles
-familles. Tant que ce catalogue n'est pas arrivé, ouvrir le panneau ou la liste des modèles en demande la lecture
+familles. La dernière liste qu'une lecture a donnée est gardée d'un lancement à l'autre (`account-models.json`,
+`docs/STORAGE.md`) : dès que la fenêtre s'ouvre, le sélecteur, le terminal et le téléphone montrent les modèles
+du lancement précédent, puis ceux que la lecture de ce lancement donne. Cette liste ne compte pas comme un
+catalogue reçu : la lecture du lancement se fait quand même, et elle ne sert qu'à l'affichage : un modèle choisi
+(dernier choix, préréglage, bascule) qui n'y figure pas reste tel quel, puisqu'il peut être plus récent qu'elle.
+Une lecture commencée avant la suppression du connecteur n'écrit rien à sa fin, même si un nouveau connecteur a
+reçu son identifiant entre-temps. Tant que ce catalogue n'est pas arrivé, ouvrir le panneau ou la liste des modèles en demande la lecture
 immédiate, même si des fenêtres d'usage récentes retardent le prochain passage périodique. Cette lecture ne génère
 rien, partage le vol unique existant et respecte l'attente après une panne. Un catalogue déjà reçu n'est pas relu
-à chaque ouverture. Si le CLI n'a pas encore donné de version, a1pa conserve l'alias de secours sans en inventer une.
+à chaque ouverture. Une lecture dont la liste des modèles n'a pas répondu (un CLI lent au lancement de l'app) ne
+compte pas comme un catalogue reçu : la lecture suivante la redemande, au rythme habituel (au plus une fois par
+3 min), même pour un compte au travail dont les appels donnent déjà les fenêtres ; et elle n'efface jamais les
+modèles qu'une lecture précédente du même compte avait donnés. Si le CLI n'a pas encore donné de version, a1pa
+conserve l'alias de secours sans en inventer une.
 
 - **Une session neuve à chaque appel**, sans persistance de session (`--no-session-persistence` pour Claude
   Code) : la mémoire durable reste celle d'a1pa, conformément à `MEMORY.md` §7. Sauf avec Smart-Compact coupé, où
@@ -245,9 +255,10 @@ Ces diagnostics sont aussi écrits dans `a1pa-latency.log` du dossier de donnée
 `a1pa-latency.old.log` (16 Mio au plus en tout). Chaque ligne porte le PID ; `summary_call`
 relie le résumé à son lancement Claude, et `claude_call` relie l'admission à ce lancement.
 L'admission distingue les places de fond, les places du compte et l'authentification, avec
-leur durée, les places occupées, la promotion de priorité et la sortie de file. Une attente
-laisse un point toutes les cinq secondes, même sans réponse. Les résumés annoncent aussi leur
-promotion et leur attente. Les identifiants de comptes sont des numéros locaux sans chemin.
+leur durée, les places occupées, la promotion de priorité et la sortie de file ; un appel ne
+dit une étape que s'il y a attendu. Tant que des appels attendent, le compte donne une seule
+ligne toutes les cinq secondes (combien attendent à chaque étape, places occupées), quel que
+soit leur nombre. Les résumés annoncent aussi leur promotion. Les identifiants de comptes sont des numéros locaux sans chemin.
 Une saturation du tampon est comptée dans le fichier. Le flush rend les écritures visibles
 rapidement ; les dernières 250 ms peuvent se perdre à la sortie, et aucune synchronisation
 physique n'est promise après coupure machine. Aucun appel réseau supplémentaire.
@@ -258,9 +269,15 @@ les places de la conversation. Ces compteurs se lisent dans les files existantes
 de l'arbre. Ils distinguent une longue file de résumés d'une feuille retenue par des fusions.
 
 Un résumé déjà en file reçoit la priorité dès qu'un tour l'attend, sans annulation ni nouveau
-lancement. Cette promotion libère aussi l'attente du fil de cache Codex quand un fil éphémère peut
+lancement, sauf si son compte n'a plus de place et qu'un autre compacteur en a une : il y est alors
+relancé (passation, `docs/MEMORY.md` §4.4). Cette promotion libère aussi l'attente du fil de cache Codex quand un fil éphémère peut
 servir la même vue. Le compte dispose de douze places, dont dix au plus pour le fond ;
 deux restent réservées aux appels attendus. Ce plafond est partagé par toutes ses conversations.
+Un résumé marque, le temps qu'il attend sa place, qu'il est en file (`alpaa_core::Admission`) : il
+n'en occupe aucune parmi celles de sa conversation pour les feuilles qu'un tour attend
+(`docs/MEMORY.md` §4.1). Un connecteur dit aussi s'il a de la place pour un appel attendu
+(`Provider::room`) : un résumé qu'un tour attend part chez le premier compacteur qui en a une
+(`docs/MEMORY.md` §4.4).
 
 ### 1.3 Serveurs de l'utilisateur (`ConnectorKind::Server`)
 
@@ -745,10 +762,10 @@ sous le pointeur.
       son CLI (`commands`) ; pour Codex, l'identité (ci-dessus) et, sur la même connexion, sa liste de modèles
       (`model/list`, pages suivies, ceux que son sélecteur cache laissés de côté) : le modèle, son nom, ses efforts
       (`supportedReasoningEfforts`) et ses vitesses (`serviceTiers`, sinon `additionalSpeedTiers`). Lu une fois par
-      lancement même quand les fenêtres viennent d'être dites (l'offre n'est qu'en mémoire), puis comme les
-      fenêtres. Gardé en
-      mémoire ; seule l'identité est écrite avec
-      l'usage, et montrée dans les réglages à côté du nom du connecteur. Une autre identité derrière le même
+      lancement même quand les fenêtres viennent d'être dites, puis comme les fenêtres. Les modèles sont aussi
+      écrits pour le lancement suivant, qui les montre en attendant sa propre lecture (§1.2,
+      `account-models.json`) ; les commandes restent en mémoire seulement ; l'identité est écrite avec l'usage, et
+      montrée dans les réglages à côté du nom du connecteur. Une autre identité derrière le même
       connecteur (un autre compte connecté dans son dossier) efface les fenêtres et le plan du précédent.
     - Au repos, chaque compte à son rythme (`crates/engine/src/plans/cadence.rs`), compté depuis sa dernière
       lecture ou la dernière fenêtre qu'un appel a dite (un compte actif les donne avec ses appels). Chaque lecture

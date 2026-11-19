@@ -7,6 +7,14 @@ use gpui::Context;
 use super::{Change, Model};
 
 impl Model {
+    /// Whether conversation `id`'s agent's questions take their recommended choice at once (Auto
+    /// decisions): the conversation's choice, else the settings'.
+    pub fn auto_answers(&self, id: &str) -> bool {
+        self.meta(id)
+            .and_then(|m| m.auto_answers)
+            .unwrap_or_else(|| self.engine.auto_answers_setting())
+    }
+
     /// Writes the answer to question `k` of set `n` of conversation `id` as a rule in its folder's
     /// instructions file.
     pub fn always(&mut self, id: &str, n: u32, k: usize, cx: &mut Context<Model>) {

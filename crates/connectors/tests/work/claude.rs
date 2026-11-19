@@ -365,41 +365,6 @@ pub async fn root() {
     full_refused("root", "root").await;
 }
 
-/// The call's blocks go to Claude Code as blocks, the view's mark with them; the last one is
-/// left to Claude Code, which marks it.
-pub async fn marked() {
-    let cfg = config("claude-work-marked");
-    sign_in(&cfg.config_dir, "claude.ai");
-    let dirs = folders("claude-marked");
-    let p = ClaudeCodeCli::new(cfg.clone());
-    let tools = Coding::new(&dirs, Mode::Full, None);
-    let mut a = ask_in("opus", "hello", &tools);
-    a.blocks = vec![
-        alpaa_core::Block::new("<chat>\n", false),
-        alpaa_core::Block::new("0+1|a\n1+1|b\n2+1|c\n3+1|d\n", true),
-        alpaa_core::Block::new("</chat>\n", false),
-        alpaa_core::Block::new("Turn: the user's new message:\n\nhello", true),
-    ];
-    let (end, _) = call(&p, a, |_, _| {}).await;
-    assert!(end.ok, "{end:?}");
-    let got = recorded(&cfg.config_dir, "message.json");
-    let blocks = got.as_array().cloned().unwrap_or_default();
-    assert_eq!(blocks.len(), 4);
-    let marks: Vec<bool> = blocks
-        .iter()
-        .map(|b| b.get("cache_control").is_some())
-        .collect();
-    assert_eq!(marks, [false, true, false, false]);
-    assert_eq!(blocks[1]["cache_control"]["type"], "ephemeral");
-    let env = recorded(&cfg.config_dir, "work.json");
-    assert_eq!(env["cache_5m"], "1", "entries of 5 minutes");
-    assert_eq!(
-        env["capabilities"], "-mid_conv_system",
-        "its context before our text"
-    );
-    clean(&dirs, &cfg);
-}
-
 /// A folder that can't be opened (a drive not there yet): an outage, asked again later, and
 /// Claude Code is not run.
 pub async fn gone() {

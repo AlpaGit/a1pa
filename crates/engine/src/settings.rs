@@ -161,6 +161,7 @@ impl Engine {
         // (what it spent stays counted).
         self.inner.usage.lock().forget_account(id);
         self.inner.key_lists.set(id, None);
+        self.inner.account_lists.set(id, None);
     }
 
     /// Marks a connector connected again (after its login) and answers what waits on it.
@@ -277,13 +278,14 @@ impl Inner {
                 listing: self.servers.lock().get(&c.id).map(|(_, l)| l.clone()),
                 cli: self.clis.view(&c.id),
                 // Copied into each view: the interfaces own what they are sent (a dozen models).
+                // What the user sees: an earlier run's models until this run's read tells them.
                 offered: usage
-                    .offered(&c.id)
+                    .shown(&c.id)
                     .map(|o| o.models.clone())
                     .unwrap_or_default(),
                 // Copied alike: a few dozen commands, sent to the interfaces with the models.
                 commands: usage
-                    .offered(&c.id)
+                    .shown(&c.id)
                     .map(|o| o.commands.clone())
                     .unwrap_or_default(),
                 in_folders: folders.of(&c.id),

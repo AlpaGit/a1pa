@@ -18,7 +18,7 @@ use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::draw::{self, Inks};
-use super::{Badge, Tally, Tone};
+use super::{Badge, Tally};
 use crate::notify::platform::{
     DefSubclassProc, Hwnd, RemoveWindowSubclass, SM_CXSMICON, SetWindowSubclass, WM_NCDESTROY,
 };
@@ -317,7 +317,7 @@ fn run() {
         told: false,
         put: None,
         side: 0,
-        icons: [[std::ptr::null_mut(); Badge::MOST as usize]; 2],
+        icons: [std::ptr::null_mut(); Badge::MOST as usize],
     };
     worn.put_on(false);
     // SAFETY: the loop of this thread's messages, with a whole `MSG` it owns.
@@ -371,9 +371,9 @@ struct Worn {
     put: Option<(Option<Badge>, String)>,
     /// The size the icons are made at (0: none made yet).
     side: u32,
-    /// Each badge's icon, by its tone and its figure, made the first time it shows at `side` and
-    /// kept until the window's scale changes (twenty small icons at most).
-    icons: [[*mut c_void; Badge::MOST as usize]; 2],
+    /// Each badge's icon, by its figure, made the first time it shows at `side` and kept until
+    /// the window's scale changes (ten small icons at most).
+    icons: [*mut c_void; Badge::MOST as usize],
 }
 
 impl Worn {
@@ -441,14 +441,10 @@ impl Worn {
     /// `badge`'s icon, made the first time (null: the system made none, the button stays bare).
     fn icon(&mut self, badge: Badge) -> *mut c_void {
         let side = self.side;
-        let tone = match badge.tone {
-            Tone::Waiting => 0,
-            Tone::Finished => 1,
-        };
         // A figure is from 1 to `Badge::MOST` (`Tally::badge`): its place, from 0.
         let Some(slot) = usize::from(badge.figure)
             .checked_sub(1)
-            .and_then(|k| self.icons[tone].get_mut(k))
+            .and_then(|k| self.icons.get_mut(k))
         else {
             return std::ptr::null_mut();
         };
@@ -467,7 +463,7 @@ impl Worn {
         if side == self.side {
             return false;
         }
-        for icon in self.icons.iter_mut().flatten() {
+        for icon in self.icons.iter_mut() {
             if !icon.is_null() {
                 // SAFETY: an icon this thread made; the taskbar holds its own copy of the one
                 // it wears.
@@ -512,7 +508,6 @@ fn inks() -> &'static Inks {
         };
         Inks {
             dark: rgb(theme.bg_app),
-            light: rgb(theme.text),
             warning: rgb(theme.warning),
         }
     })

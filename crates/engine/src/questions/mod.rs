@@ -134,6 +134,13 @@ pub fn waits_for_user(m: &Meta) -> bool {
         .any(|q| q.answer.is_none() && q.question.blocks)
 }
 
+/// Whether conversation `m` has a question waiting for the user's answer, whether its agent
+/// waits on it or went on meanwhile: a decision only the user makes, worth a notification
+/// (`notify`). Its line in the list says it waits only for a question that blocks.
+pub fn asks_user(m: &Meta) -> bool {
+    open(&m.questions) > 0
+}
+
 /// Whether "Always" is offered on question `q` of conversation `m`: answered, in a conversation
 /// tied to a folder (where the rule goes), and not a secret.
 pub fn always_offered(m: &Meta, q: &Asked) -> bool {

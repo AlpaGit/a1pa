@@ -170,17 +170,36 @@ impl Conversations {
                         // A memory without its meta (a crash at creation): listed again.
                         let id = e.file_name().to_string_lossy().to_string();
                         let m = fresh(id.clone(), None, None, String::new(), Vec::new());
-                        // A meta there that did not read (or not as this version reads it): this
-                        // fresh one is all this process knows of it, so its first write or reading
-                        // keeps the disk's fields but those changed here since, never the fresh
-                        // ones over the user's (`merge_meta`); none goes while it can't be read.
-                        if !read.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-                            tracing::warn!(
-                                "{}: not read; listed afresh until it reads",
-                                path.display()
-                            );
-                            base.insert(id.clone(), m.clone());
-                            unread.insert(id.clone());
+                        match &read {
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            // No JSON at all, which no version writes (the zeros a machine that
+                            // stopped right after a write leaves): it will never read, so it is
+                            // written again from here on, the title and folders the user gives
+                            // it back kept. The saver keeps it aside first unless it holds only
+                            // zeros; with a base, its write is not refused.
+                            Ok(bytes)
+                                if serde_json::from_slice::<serde::de::IgnoredAny>(bytes)
+                                    .is_err() =>
+                            {
+                                tracing::warn!(
+                                    "{}: damaged; listed afresh and written again",
+                                    path.display()
+                                );
+                                base.insert(id.clone(), m.clone());
+                            }
+                            // A meta there that did not read (a newer version's, a drive not
+                            // there yet): this fresh one is all this process knows of it, so its
+                            // first write or reading keeps the disk's fields but those changed
+                            // here since, never the fresh ones over the user's (`merge_meta`);
+                            // none goes while it can't be read.
+                            _ => {
+                                tracing::warn!(
+                                    "{}: not read; listed afresh until it reads",
+                                    path.display()
+                                );
+                                base.insert(id.clone(), m.clone());
+                                unread.insert(id.clone());
+                            }
                         }
                         metas.insert(id, m);
                     }

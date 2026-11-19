@@ -4,13 +4,15 @@
 
 use alpaa_core::Answer;
 use alpaa_engine::questions::{Set, said};
+use alpaa_ui::markdown::{Body, Tone};
 use alpaa_ui::{
-    ActiveTheme, Button, ButtonVariant, IconName, StyledExt, TextArea, TextAreaEvent, TextSize,
-    focus_visible, radius, space,
+    ActiveTheme, Button, ButtonVariant, IconName, Markdown, StyledExt, TextArea, TextAreaEvent,
+    TextSize, focus_visible, radius, space,
 };
 use gpui::{
-    AnyElement, AppContext, Context, Focusable, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, Styled, Window, div, prelude::FluentBuilder,
+    AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, SharedString, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 
 use super::{Key, waiting_after};
@@ -68,8 +70,18 @@ impl ThreadView {
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
         .join(", ");
-        // What the agent does meanwhile, as the tool told it.
+        // Its words, selected and copied as a reply's are: the question, why, and what the
+        // agent does meanwhile, as the tool told it.
+        let texts = self.cards.texts.entry(key).or_default();
+        let text = selectable(&mut texts.text, &q.text, ASKED, cx);
+        let context = selectable(&mut texts.context, &q.context, WHY, cx);
         let meanwhile = said::meanwhile(s, q);
+        let meanwhile = selectable(
+            &mut texts.meanwhile,
+            meanwhile.as_deref().unwrap_or_default(),
+            MEANWHILE,
+            cx,
+        );
         let multi = q.multi;
         // Allocated: one button per choice, with its stable id, drawn once per frame.
         let choices: Vec<AnyElement> = q
@@ -172,30 +184,9 @@ impl ThreadView {
                         .child(head),
                 )
             })
-            // Copied: the elements own their words (a line or two).
-            .child(
-                div()
-                    .text_scale(TextSize::Md)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text)
-                    .child(q.text.clone()),
-            )
-            .when(!q.context.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_scale(TextSize::Sm)
-                        .text_color(theme.text_muted)
-                        .child(q.context.clone()),
-                )
-            })
-            .when_some(meanwhile, |d, meanwhile| {
-                d.child(
-                    div()
-                        .text_scale(TextSize::Sm)
-                        .text_color(theme.text_faint)
-                        .child(meanwhile),
-                )
-            })
+            .children(text)
+            .children(context)
+            .children(meanwhile)
             .child(
                 div()
                     .flex()
@@ -375,4 +366,67 @@ impl ThreadView {
         }
         cx.notify();
     }
+}
+
+/// A card's words, kept between frames so that a selection in them stays while the card is
+/// drawn again: its question, why, what the agent does meanwhile (each when it has words).
+#[derive(Default)]
+pub(super) struct Texts {
+    text: Option<Entity<Markdown>>,
+    context: Option<Entity<Markdown>>,
+    meanwhile: Option<Entity<Markdown>>,
+}
+
+impl Texts {
+    /// Whether `md` is one of the card's words.
+    pub(super) fn holds(&self, md: &Entity<Markdown>) -> bool {
+        [&self.text, &self.context, &self.meanwhile]
+            .into_iter()
+            .any(|t| t.as_ref() == Some(md))
+    }
+}
+
+/// What a card asks: the card's first words, a step above the rest.
+const ASKED: Body = Body {
+    size: TextSize::Md,
+    weight: FontWeight::MEDIUM,
+    tone: Tone::Text,
+};
+/// Why it asks, quieter.
+const WHY: Body = Body {
+    size: TextSize::Sm,
+    weight: FontWeight::NORMAL,
+    tone: Tone::Muted,
+};
+/// What the agent does meanwhile, quieter still.
+const MEANWHILE: Body = Body {
+    size: TextSize::Sm,
+    weight: FontWeight::NORMAL,
+    tone: Tone::Faint,
+};
+
+/// `words` as text the pointer selects, kept in `slot`: made the first time, read again only
+/// when the words change; nothing when there are none.
+fn selectable(
+    slot: &mut Option<Entity<Markdown>>,
+    words: &str,
+    body: Body,
+    cx: &mut Context<ThreadView>,
+) -> Option<Entity<Markdown>> {
+    if words.is_empty() {
+        *slot = None;
+        return None;
+    }
+    match slot {
+        Some(md) if md.read(cx).source() != words => {
+            // Owned: the text keeps its words; made only when they change.
+            md.update(cx, |md, cx| md.set_source(words.to_string(), cx));
+        }
+        Some(_) => {}
+        // Owned: the text keeps its words, made once per card, shown as written, as they
+        // always were (no Markdown read in what the agent asks).
+        None => *slot = Some(cx.new(|_| Markdown::plain(words.to_string()).body(body))),
+    }
+    // Shared: the card draws the text its slot keeps.
+    slot.clone()
 }

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use alpaa_core::{Block, BoxFuture, End, Part, Stop};
+use alpaa_core::{Admission, Block, BoxFuture, End, Part, Stop};
 // The runtime's clock, not the system's: a paused clock (tests) moves the retries with it.
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -173,7 +173,9 @@ async fn pending_or(f: &mut Option<BoxFuture<'static, End>>) -> End {
 
 /// One try. While it runs, if a turn waits on the node and the call has run `HEDGE`, a fallback
 /// try (`urgent`) races it: the first line wins and the other call is cut (docs/MEMORY.md §4.4: a
-/// turn never waits on an outage, nor on a call that hangs).
+/// turn never waits on an outage, nor on a call that hangs). While its call waits for room in its
+/// connector's queue, it holds no place for a node a turn waits on: the memory looks again for
+/// one to start.
 async fn try_once(
     shared: &Arc<Shared>,
     part: Part,
@@ -184,35 +186,59 @@ async fn try_once(
     if token.is_cancelled() {
         return Answer::Stopped;
     }
-    let urgent = shared.state.lock().urgent(part);
-    let mut priority = CancellationToken::new();
-    if urgent {
-        priority.cancel();
-    }
+    let (urgent, mut admission) = {
+        let mut st = shared.state.lock();
+        let urgent = st.urgent(part);
+        let admission = if urgent {
+            Admission::waited()
+        } else {
+            Admission::new()
+        };
+        st.track(part, &admission);
+        (urgent, admission)
+    };
     let mut main_token = token.child_token();
     // The provider owns its request and stop handle; keep the originals for rescue and cancellation.
     let mut main = Some(shared.host.compact_promotable(
         blocks.clone(),
         Attempt { urgent, failures },
         main_token.clone(),
-        // Shared signal: this running try follows a later turn's wait without another call.
-        priority.clone(),
+        // Shared: this running try follows a later turn's wait without another call, and its
+        // connector marks it while it waits for room.
+        admission.clone(),
     ));
     let mut hedge_at = Instant::now() + HEDGE;
     let mut hedge_token = token.child_token();
     let mut hedge: Option<BoxFuture<'static, End>> = None;
+    // The rescue's own admission, the one its connector marks: it becomes the try's when the
+    // rescue becomes the primary. Replaced at each rescue; one small `Arc` per try, next to the
+    // request's own bytes, rather than an `Option` whose emptiness a swap would have to assume.
+    let mut hedge_admission = Admission::new();
     let mut hedged = false;
     let mut rescue_at = None;
     let mut rescue_grace = RESCUE_GRACE;
     let mut next_failure = failures.saturating_add(1);
     let mut failed: Option<End> = None;
+    let mut was_queued = false;
     loop {
         let wake = shared.urgent.notified();
         tokio::pin!(wake);
         wake.as_mut().enable();
+        // Shared: this turn of the loop's handle, so that the try's admission can be replaced
+        // below while its change is awaited.
+        let watched = admission.clone();
+        let moved = watched.changed();
+        tokio::pin!(moved);
+        moved.as_mut().enable();
+        // Queued, the call gives its place to a node a turn waits on: look for one to start.
+        let queued = admission.queued();
+        if queued && !was_queued {
+            shared.pump();
+        }
+        was_queued = queued;
         let waited = main.is_some() && shared.state.lock().urgent(part);
-        if waited && !priority.is_cancelled() {
-            priority.cancel();
+        if waited && !admission.promoted() {
+            admission.promote();
             tracing::debug!("compactor: node {part}: its queued call now has waiting priority");
         }
         let now = Instant::now();
@@ -232,14 +258,18 @@ async fn try_once(
             tracing::debug!(
                 "compactor: node {part}: a turn waits on it; a fallback try races the call in flight"
             );
+            hedge_admission = Admission::waited();
             // The rescue owns the same request bytes and a cancellable handle, beside the primary.
-            hedge = Some(shared.host.compact(
+            hedge = Some(shared.host.compact_promotable(
                 blocks.clone(),
                 Attempt {
                     urgent: true,
                     failures: next_failure,
                 },
                 hedge_token.clone(),
+                // Shared: the connector marks this rescue while it waits for room, and the memory
+                // reads that mark once the rescue is the primary.
+                hedge_admission.clone(),
             ));
             next_failure = next_failure.saturating_add(1);
         }
@@ -253,6 +283,7 @@ async fn try_once(
                 end
             }
             _ = &mut wake => continue,
+            _ = &mut moved => continue,
             _ = tokio::time::sleep_until(hedge_at), if waited && !hedged => continue,
             _ = tokio::time::sleep_until(rescue_at.unwrap_or(hedge_at)), if waited && hedged && rescue_at.is_some() => continue,
             _ = token.cancelled() => return Answer::Stopped,
@@ -269,9 +300,12 @@ async fn try_once(
         if main.is_none() && hedge.is_some() {
             // Preserve the pending rescue as the patient primary instead of restarting its work.
             main = hedge.take();
-            // The rescue was already urgent; a later promotion must refer to this primary.
-            priority = CancellationToken::new();
-            priority.cancel();
+            // The rescue was already urgent: the count of places now reads the admission its
+            // connector marks, so a rescue still waiting for room holds no place.
+            // Taken: the next rescue makes its own.
+            admission = std::mem::take(&mut hedge_admission);
+            was_queued = false;
+            shared.state.lock().track(part, &admission);
             main_token.cancel();
             main_token = hedge_token;
             hedge_token = token.child_token();

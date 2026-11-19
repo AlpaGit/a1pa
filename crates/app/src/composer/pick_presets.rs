@@ -17,9 +17,11 @@ use super::Composer;
 use super::pick_list::PickEntry;
 use crate::strings as s;
 
-/// What a line of the list picks: a preset by its name, or a model.
+/// What a line of the list picks: a preset by its name, an account (its models show), or a
+/// model.
 pub(super) enum Choice {
     Preset(String),
+    Account(String),
     Model(Pick),
 }
 
@@ -44,11 +46,14 @@ impl Composer {
 
     /// Every line the highlight goes through, presets first, in the list's order.
     pub(super) fn choices(&self, cx: &App) -> Vec<Choice> {
+        let connectors = &self.model.read(cx).connectors;
         self.pick_entries(cx)
             .0
             .into_iter()
             .filter_map(|e| match e {
                 PickEntry::Preset(p) => Some(Choice::Preset(p.name)),
+                // Owned: the choice names the account it opens (a short id).
+                PickEntry::Account(k) => Some(Choice::Account(connectors[k].config.id.clone())),
                 PickEntry::Model(_, p) => Some(Choice::Model(p)),
                 PickEntry::Connector(_) | PickEntry::Presets => None,
             })
@@ -59,7 +64,7 @@ impl Composer {
     pub(super) fn highlighted_model(&self, cx: &App) -> Option<Pick> {
         match self.choices(cx).into_iter().nth(self.picker_sel)? {
             Choice::Model(p) => Some(p),
-            Choice::Preset(_) => None,
+            Choice::Preset(_) | Choice::Account(_) => None,
         }
     }
 
@@ -72,6 +77,7 @@ impl Composer {
     ) {
         match choice {
             Choice::Model(p) => self.pick(p, window, cx),
+            Choice::Account(id) => self.open_account(id, window, cx),
             Choice::Preset(name) => self.apply_preset(&name, window, cx),
         }
     }
@@ -96,6 +102,8 @@ impl Composer {
         let Some(name) = engine.save_preset(self.draft_of.as_deref()) else {
             return;
         };
+        // The presets show above the accounts, never among one's models.
+        self.picker_account = None;
         self.picker_filter.update(cx, |f, cx| f.clear(cx));
         if let Some(k) = self
             .choices(cx)

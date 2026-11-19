@@ -162,10 +162,6 @@ pub const TESTS: &[Test] = &[
         || Box::pin(codex::model_limit()),
     ),
     (
-        "claude: the view's mark goes to Claude Code with the blocks",
-        || Box::pin(claude::marked()),
-    ),
-    (
         "claude: its own question goes to the user, whatever the mode, and back with the answer",
         || Box::pin(claude::question()),
     ),

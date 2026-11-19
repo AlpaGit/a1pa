@@ -328,6 +328,25 @@ export function openAgent(id) {
         el("span.picker-detail", { text: t(on ? "skills.review_here_on" : "skills.review_here_off") })),
       on ? icon("check", "picker-check") : el("span.picker-check-space")));
     }
+    // Auto decisions, the same switch as the decisions' block: the conversation's choice, else
+    // the settings'.
+    if (m) {
+      const global = !!(S.config && S.config.auto_answers);
+      const auto = typeof m.auto_answers === "boolean" ? m.auto_answers : global;
+      body.append(el("button.picker-row.tall" + (auto ? ".on" : ""), {
+        type: "button", role: "menuitemcheckbox", "aria-checked": String(auto),
+        onclick: () => {
+          ensureCreated(id);
+          m.auto_answers = !auto;
+          call("set_auto_answers", { id, on: !auto });
+          changed("composer");
+          closeSheet();
+        },
+      }, el("span.picker-two", null,
+        el("span.picker-model", { text: t("decisions_auto") }),
+        el("span.picker-detail", { text: t("decisions_auto_tip") })),
+      auto ? icon("check", "picker-check") : el("span.picker-check-space")));
+    }
     body.append(el("button.picker-row.tall", { type: "button", onclick: () => openSubagentLimits(id) }, el("span.picker-model", { text: t("subagents.settings") })));
   }
   body.append(pythonChoice(id));

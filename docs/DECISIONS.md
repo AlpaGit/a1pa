@@ -112,6 +112,10 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-09, « Les blocs de c
 
   Validation : 2 173 tests passent, durée cumulée de 30,57 secondes (30,89 avant, budget existant de 30 secondes encore dépassé). Cache des tours 98,23 %, des compactions 96,24 %, inchangés ; sur 30 000 messages, 1,6 ligne réécrite par message contre 51,4 sans lots, 334 lignes finales. `disk-report`, corpus CRC-32C `94138832` : 34 621 882 octets avant et après, soit 1 154,1 par message ; zoom p99 de 144 à 226 microsecondes sous charge, sans changement du stockage. Installation et redémarrage autorisés par l'utilisateur : le fichier se remplit et les promotions sont corrélées aux appels réels.
 
+- 2026-11-18 : Le journal de latence ne donne plus une ligne toutes les cinq secondes par appel en attente,
+  mais une par compte (combien attendent à chaque étape, places occupées), et un appel ne dit une étape que
+  s'il y a attendu. Raison : avec environ 300 résumés en file, ses 16 Mio ne couvraient que quatre minutes.
+
 ## Mémoire et Smart-Compact
 
 - 2026-11-17 : Les rafales de reconnexions et de secours sont traitées comme un problème partagé, pas comme des échecs indépendants de chaque nœud. Une panne ou une reconnexion d'un compacteur met ses nouvelles compactions en attente pendant 30 secondes, par connecteur et modèle, pour toutes les conversations ; les autres candidats restent disponibles, les tours aussi, et les appels déjà en vol restent patients. Un succès du même modèle efface cette attente, sinon elle expire seule. Pour débloquer une feuille derrière plusieurs fusions, seule la fusion au plus petit emplacement reçoit un secours : une place suffit, les autres ne sont pas doublées. Raison : les logs montraient un même transport Codex redemandé chaque seconde et plusieurs secours de fusion simultanés. Tests simulés : 20 appels d'une autre conversation ne redemandent pas le compacteur en panne, reprise après expiration avec ou sans autre connecteur, autre modèle du même compte indépendant ; quatre fusions bloquées ne reçoivent qu'un secours et la feuille attendue aboutit. Aucun changement du journal, des prompts, de la vue ou du format ; aucune source coupée à cause d'une panne.
@@ -194,6 +198,31 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   les feuilles en cours et les fusions qui occupent ses places, au départ puis toutes les cinq secondes.
   Lecture seule des files existantes, sans copie des textes ni parcours de l'arbre. Raison : plusieurs
   agents restaient affichés en attente de mémoire et les seuls temps d'appel ne disaient pas le travail restant.
+- 2026-11-18 : Les longues attentes « Memory… » corrigées par deux écarts au §4, choisis par l'utilisateur
+  (« Feuilles d'un tour envoyées à un compacteur libre » et « Une fusion en file ne tient pas de place »).
+  Mesure : un résumé gpt-6-luna prend 12 s, mais attendait de 5 à 10 minutes dans la file de son compte
+  ChatGPT (dix places de fond, environ 300 résumés de 66 conversations), et un tour attendait ses feuilles
+  une à une, ses fusions en file tenant 11 de ses 12 places (27 feuilles en plus de quatre minutes). Un
+  résumé en file ne compte plus parmi ceux qui tournent pour un nœud qu'un tour attend ; les autres nœuds
+  comptent encore ceux en file, pour que la file et la RAM d'une conversation restent bornées. Un résumé
+  qu'un tour attend part chez le premier compacteur de l'ordre qui a une place, et un résumé en file qui
+  devient attendu sur un compte plein y passe aussi, sans marquer de panne. Non retenu : répartir aussi le
+  fond sur les comptes libres, qui aurait dépensé l'usage des autres comptes, Claude compris. Cache (§12,
+  point 2) identique avant et après, son faux fournisseur n'ayant pas de file : tours 98,23 %, compactions
+  96,24 % ; la dent de scie ne dépend que des vues, inchangées.
+- 2026-11-19 : Tant qu'un tour attend une feuille qui n'a pas encore de place, les places qui se libèrent vont
+  aux feuilles qu'il attend, et aucune fusion qui demande un appel ne démarre avant elles, quel que soit son
+  `ctx` (§4.1). Mesure : une conversation au compacteur gpt-6-luna attendait depuis plus de onze minutes
+  150 feuilles avant son tour, avec 10 à 12 fusions et 0 à 2 feuilles sur ses 12 places : chaque feuille
+  construite rendait prête une fusion de plus petit `ctx` que la feuille suivante, qui passait devant elle.
+  Les fusions en cours finissent, aucune n'est coupée ; un tour n'attend que ses feuilles (`settle`) et une vue
+  ne fusionne que les paires dont le parent est construit, donc rien n'attend les fusions retardées. Cache
+  (§12, point 2) identique : tours 98,23 %, compactions 96,24 %, 5 en vol au plus ; dent de scie dans sa bande.
+  Validé par l'utilisateur le 2026-11-19 (« Oui, les messages du tour d'abord »). Borné le même jour, sur ce
+  qu'une revue a trouvé : la priorité ne vaut que tant que la vue tient dans son budget (au plus `HIGH`, aucun
+  lot en cours) ; au-delà, les fusions reprennent l'ordre de `ctx`. Sans cette borne, un retard de mille
+  feuilles d'environ 300 octets aurait laissé la vue à environ 300 Ko au-dessus de son budget à la sortie
+  du tour (un test le donne, et échoue sans elle). Cache identique : 98,23 %, 96,24 %, 5 en vol au plus.
 
 ## Stockage et disque
 
@@ -206,6 +235,14 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
 - 2026-11-12 : Une branche s'ouvre sous le verrou de son dossier où elle a été écrite, jamais lâché entre l'écriture et l'ouverture (`Store::into_lock`, `Store::open_holding`) : sous Linux, `File::try_lock` est un `flock`, et un processus enfant lancé entre-temps par un autre fil (git, un CLI) garde une copie du descripteur jusqu'à son `exec` ; le verrou relâché puis repris était refusé au processus lui-même (« another a1pa process has this conversation open »), et la branche ne s'ouvrait pas. Trouvé sous WSL, six binaires de tests côte à côte : plus aucun échec de ce genre sur 48 passes. Aucun octet de plus sur le disque.
 - 2026-11-14 : Le lot des petits fichiers (`saver` du moteur) ne réécrit jamais un fichier partagé (méta, réglages, usage) que le disque tient déjà tel que l'écriture le donnerait : la lecture qui fusionne avec ce qu'un autre processus y a écrit, déjà faite sous le verrou que les processus se passent, le dit ; ce qu'un autre processus y a mis est pris en RAM tout de même (`Merge::written`), et la base d'une fusion n'est plus copiée qu'au moment d'en faire une. Les réglages et l'usage n'ont plus de base à eux (`config_base`, `usage_base`, copiés à chaque écriture et lus seulement avant la première) : le `saver` les connaît tels que le disque les tient au démarrage (`share_files`, sous `hold`), puis tels qu'il les écrit ; et leur `written` ne relit rien quand rien n'est venu d'un autre processus. Durabilité inchangée : une écriture du lot n'allait déjà pas jusqu'au disque lui-même, et `sync` d'un reçu met sur disque ce que tient le fichier, écrit ou laissé. Mesuré sur le rejeu du §12.2 de `docs/MEMORY.md` : 386 des 387 écritures de `usage.json` ne partent plus (le faux fournisseur dit un usage nul) ; les métas (trois par tour) et `waits.json` changent à chaque écriture. Mesures du §12 et `disk-report` identiques. Règle dans `docs/STORAGE.md` §8 (Écritures). Demande du coordinateur.
 - 2026-11-16 : Ce qu'un autre processus a écrit dans un fichier partagé (réglages, usage, méta) n'est plus perdu, ni le fichier de l'utilisateur remplacé par des défauts (demande du coordinateur, sur ce que les revues du vingt-neuvième agent ont trouvé, d'avant son travail). Le `saver` connaît les réglages et l'usage par les octets mêmes que `Config::load_known` et `UsageBook::load_known` ont lus au démarrage, au lieu d'une seconde lecture plus tard (`share_files`) : un autre processus qui écrivait entre les deux voyait son changement écrasé, son usage perdu. Une lecture qui échoue autrement que par l'absence du fichier est refaite (trois lectures au plus, 20 ms entre deux, `saver::read_tried`), au démarrage comme avant une écriture. Au démarrage, le moteur part alors des défauts sans rien connaître du fichier : pour les réglages et l'usage, une écriture fusionnée de sa RAM part aussitôt (`share_files`), attend que le fichier se lise, et ce qu'il tient revient en RAM ; une méta qui ne se lit pas est listée neuve, jamais écrite tant qu'elle ne s'est pas lue (`Conversations::unread`), puis fusionnée depuis cette méta neuve, qui lui sert de base (avant, sa première écriture passait la méta neuve par-dessus le titre, la file, le brouillon). `merge_meta` fusionne aussi le profil, l'objectif, le relecteur et la conversation continuée, que la copie de ce processus gardait toujours ; les reçus `sending` restent ceux du processus qui tient la conversation (deux côtés qui les changent à la fois ramèneraient un message déjà journalisé), et sont ceux du disque pour une méta enfin lue qui n'en a pas. Un fichier partagé qui ne se lit pas n'est jamais réécrit à l'aveugle : l'écriture échoue, journalisée une fois puis en `debug`, et repart deux secondes après, jusqu'à ce qu'il se lise. Un disque qui se lit sans s'analyser (une erreur de syntaxe tapée à la main, une version plus récente) est copié de côté avant d'être réécrit s'il avait été lu, et n'est pas réécrit s'il ne l'a jamais été. Ce qui vient d'un autre processus, une fois pris en RAM (`Merge::written`, et `adopt` à la relecture d'une méta), est réécrit de là, les réglages fusionnés sous leur verrou (`take_config_from`), et `save_usage` et `set_config` mettent en file sous le verrou de leur RAM : une modification mise en file avant son arrivée l'écrivait par-dessus. Ce qui reste : un fichier partagé illisible pour toujours n'est plus jamais écrit (journalisé une fois dans `a1pa.log`), et chacun de ses essais fait attendre les autres écritures deux secondes ; un reçu de message refusé ainsi pourrait, sur un arrêt de la machine juste après, laisser journaliser ce message deux fois ; une méta non lue au démarrage n'est relue qu'à l'ouverture de sa conversation (ce qui s'y fait avant reste en RAM, perdu à la fermeture s'il ne se lit jamais) et remonte en tête de la liste une fois lue ; des réglages jamais lus qui ne s'analysent pas ne s'enregistrent plus de la session. Aucun octet de plus sur le disque, `disk-report` et mesures du §12 identiques. Tests : un changement d'ailleurs après la lecture du démarrage (réglages, usage), un usage non lu au démarrage, une méta non lue au démarrage, un fichier qui ne se lit pas, une modification en file avant l'arrivée d'un changement d'ailleurs (usage, méta). `config.rs` découpé (`config/file.rs`), `usage.rs` (`usage/file.rs`) et `saver.rs` (`saver/disk.rs`) aussi. Règle dans `docs/STORAGE.md` §8 (Écritures).
+- 2026-11-19 : Un arrêt brutal de la machine (le 2026-11-18 à 10:38) avait laissé deux `meta.json` remplis de
+  zéros : à chaque lancement, la conversation revenait sans titre ni dossiers, et rien ne la réécrivait. Une méta
+  illisible faite de zéros est maintenant reprise à neuf puis réécrite (un test la donne, et échoue sans la
+  correction), et la copie d'un fichier partagé (méta, réglages, usage) est écrite sur le disque lui-même avant
+  d'être mise en place (`write_flushed`), choix de l'utilisateur (« Oui, flusher les métas ») : après un arrêt,
+  le fichier est l'ancien ou le nouveau, entier. Mesure sur le disque des données (copie de 2,7 Ko puis
+  renommage, 100 écritures) : médiane de 0,5 ms à 3,9 ms, p99 de 0,8 ms à 8,8 ms (un pic à 99 ms), sur le fil
+  d'écriture du lot, jamais celui de l'interface ; aucun octet de plus sur disque.
 
 Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-09, « Plusieurs conversations côte à côte, jusqu'à quatre (point 70 de la… »
 
@@ -313,6 +350,15 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-12, « Autres répons
   son adresse courriel. Même présentation dans la fenêtre, le terminal et le téléphone ; rien à cette place
   avant que le CLI ait annoncé l'identité. Le nom du compte reste celui choisi par l'utilisateur. Raison :
   distinguer les comptes sans devoir les renommer ni ouvrir les réglages, à la demande de l'utilisateur.
+- 2026-11-19 : La liste des modèles d'un compte (Claude, ChatGPT) est gardée d'un lancement à l'autre, dans
+  `account-models.json`, comme celle d'une clé API : au démarrage, le sélecteur montre celle du dernier
+  lancement, puis celle que la lecture du lancement donne, qui se fait quand même (une liste gardée ne compte
+  pas comme reçue). Raison : l'utilisateur demande que ces listes soient chargées « bien avant » ; gardées en
+  mémoire seulement, elles n'arrivaient qu'après la lecture de chaque compte, deux à la fois, et le sélecteur
+  montrait en attendant le catalogue écrit dans a1pa, sans les modèles récents. La liste gardée ne sert qu'à
+  l'affichage : un choix qui nomme un modèle absent de cette liste n'est pas remplacé avant la lecture du lancement
+  (le modèle peut être plus récent qu'elle), et une lecture commencée avant la suppression de son connecteur
+  n'écrit rien (son identifiant peut aller à un autre compte).
 
 ## Agents de code
 
@@ -724,6 +770,12 @@ Voir aussi, dans « Agents de code » : 2026-11-11, « Réponses de l'utilisateu
   l'écran ; la place lue marquée plus longue et claire, celle que pointe la souris plus discrète ; l'extrait au
   survol s'ouvre à côté du trait, vers le bas dans la moitié haute et vers le haut dans la moitié basse. Elle passe
   devant la poignée de la liste (la molette défile toujours le fil).
+- 2026-11-19 : Le sélecteur de modèles en deux temps, à la demande de l'utilisateur (« c'est tous les comptes à
+  la suite [...] d'abord sélecteur de compte (avec affichage de la barre et du % d'usage et date de reset) puis
+  après avoir choisi le compte, choisir le modèle ») : d'abord les comptes, chacun avec sa jauge, sa part utilisée
+  et le jour et l'heure de sa remise à zéro, puis les modèles du compte choisi. Le sélecteur dit partout la remise
+  à zéro par son jour et son heure, plus « dans 2 h ». Des mots tapés cherchent toujours dans tous les comptes :
+  le chemin le plus court vers un modèle connu reste un mot et Entrée. Fenêtre seulement pour l'instant.
 
 ## Liste, palette, volets et pages
 
@@ -909,6 +961,14 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   page »). Raison : l'utilisateur, « ça marche jamais bien et c'est juste moche ». Une page ouverte par un agent et
   les serveurs de projet trouvés attendent dans le panneau, ouvert à la demande ; la clé `floating` d'une ancienne
   config reste dans le fichier, plus lue.
+- 2026-11-19 : Les notifications du système ne viennent plus que pour ce qui attend l'utilisateur : une question ou
+  une demande d'accord (une question ouverte compte même quand l'agent a continué sans attendre sa réponse, alors
+  que la marque de la liste ne compte que celles qui le bloquent), un échec que seul lui répare, une réponse coupée à sa longueur maximale, un objectif bloqué
+  sur sa réponse. Plus rien pour un tour fini, même long, ni pour un objectif atteint (`alpaa_engine::notify::told`,
+  la même règle pour la fenêtre et le terminal). Raison : l'utilisateur, « on garde uniquement quand ça demande
+  notre attention » ; un travail fini se voit aux marques de la liste. Le badge de la barre des tâches suit la même
+  règle : il ne compte plus que les conversations qui attendent l'utilisateur, plus celles finies ou en échec sans
+  être vues (l'utilisateur : « j'ai toujours le badge de notif quand un truc est fini »).
 
 ## Apparence et composants
 

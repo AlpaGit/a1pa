@@ -476,20 +476,29 @@ pub trait Provider: Send + Sync {
         self.call(ask, events, inbox, stop)
     }
 
-    /// A background summary may become waited on while queued. Cancelling `priority` only
-    /// promotes admission; it never cancels the request or changes its rejection semantics.
+    /// A summary: a background call that a turn may come to wait on while it is queued. Its
+    /// promotion only moves its admission; it never cancels the request or changes its
+    /// rejection semantics. A connector with an admission queue marks the call queued while it
+    /// waits for room.
     fn call_promotable(
         &self,
         ask: Ask,
         events: UnboundedSender<Event>,
         inbox: UnboundedReceiver<crate::Input>,
         stop: CancellationToken,
-        priority: CancellationToken,
+        admission: crate::Admission,
     ) -> BoxFuture<'static, End> {
-        if priority.is_cancelled() {
+        if admission.promoted() {
             self.call_waited(ask, events, inbox, stop)
         } else {
             self.call(ask, events, inbox, stop)
         }
+    }
+
+    /// Whether a call someone waits on would start now, without waiting for room in a queue
+    /// of ours (an account's CLIs all running). A connector without such a queue always has
+    /// room.
+    fn room(&self) -> bool {
+        true
     }
 }

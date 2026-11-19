@@ -18,6 +18,53 @@ use super::Composer;
 use super::pick_list::label_on;
 use crate::strings as s;
 
+/// What a connector's head or an account's line says after its name: when it is back from its
+/// limit, its state, its share used and when it is reset (its day and time), else its spending
+/// of the day; a server's models being read, or why they could not be. Allocated: drawn where it
+/// is made.
+pub(super) fn usage_detail(c: &alpaa_engine::ConnectorView, now: i64) -> String {
+    let usage = &c.usage;
+    let window = usage.top_window(now);
+    let limited = c.limited.filter(|&at| at > now);
+    let detail = match (&window, c.link) {
+        _ if let Some(at) = limited => s::limited_until().replace("{in}", &s::duration(at - now)),
+        (_, Link::Disconnected) => s::disconnected().to_string(),
+        (_, Link::Missing) => s::not_installed().to_string(),
+        (Some((_, w)), _) => {
+            // Allocated: the share said, put in the words below.
+            let used = format!("{:.0}", w.used * 100.0);
+            match w.resets_at {
+                Some(at) => alpaa_engine::usage::said::used_reset()
+                    .replace("{used}", &used)
+                    .replace("{when}", &alpaa_engine::usage::said::reset_when(at, now)),
+                None => s::usage_used().replace("{used}", &used),
+            }
+        }
+        (None, _) if usage.today_micros > 0 => {
+            s::usage_today().replace("{cost}", &s::dollars(usage.today_micros))
+        }
+        // No price known (a server of one's own): its tokens.
+        (None, _) if usage.today.prefix() + usage.today.output > 0 => {
+            let tokens = usage.today.prefix() + usage.today.output;
+            s::usage_tokens_today().replace("{tokens}", &s::tokens(tokens))
+        }
+        _ => String::new(),
+    };
+    // A server's models being read, or why they could not be (cut to the width there is: the
+    // card in the settings says the rest). Once it has models (added by name on a server with no
+    // list), a failed read is the card's alone.
+    let unlisted = c.config.server.as_ref().is_none_or(|s| s.models.is_empty());
+    match &c.listing {
+        Some(alpaa_engine::servers::Listing::Reading) => s::server_reading().to_string(),
+        Some(alpaa_engine::servers::Listing::Failed(why)) if unlisted => {
+            s::server_failed().replace("{why}", why)
+        }
+        // An agent that could not be read, in a1pa's own words.
+        Some(other) => other.said().unwrap_or(detail),
+        _ => detail,
+    }
+}
+
 /// What a model shows of its state in the picker.
 pub(super) struct RowState {
     pub highlighted: bool,
@@ -43,42 +90,7 @@ impl Composer {
         let theme = cx.theme().clone();
         let usage = &c.usage;
         let window = usage.top_window(now);
-        let limited = c.limited.filter(|&at| at > now);
-        let detail = match (&window, c.link) {
-            _ if let Some(at) = limited => {
-                s::limited_until().replace("{in}", &s::duration(at - now))
-            }
-            (_, Link::Disconnected) => s::disconnected().to_string(),
-            (_, Link::Missing) => s::not_installed().to_string(),
-            (Some((_, w)), _) => match w.resets_at {
-                Some(at) => s::usage_resets()
-                    .replace("{used}", &format!("{:.0}", w.used * 100.0))
-                    .replace("{in}", &s::duration(at - now)),
-                None => s::usage_used().replace("{used}", &format!("{:.0}", w.used * 100.0)),
-            },
-            (None, _) if usage.today_micros > 0 => {
-                s::usage_today().replace("{cost}", &s::dollars(usage.today_micros))
-            }
-            // No price known (a server of one's own): its tokens.
-            (None, _) if usage.today.prefix() + usage.today.output > 0 => {
-                let tokens = usage.today.prefix() + usage.today.output;
-                s::usage_tokens_today().replace("{tokens}", &s::tokens(tokens))
-            }
-            _ => String::new(),
-        };
-        // A server's models being read, or why they could not be (cut to the width there
-        // is: the card in the settings says the rest). Once it has models (added by name on
-        // a server with no list), a failed read is the card's alone.
-        let unlisted = c.config.server.as_ref().is_none_or(|s| s.models.is_empty());
-        let detail = match &c.listing {
-            Some(alpaa_engine::servers::Listing::Reading) => s::server_reading().to_string(),
-            Some(alpaa_engine::servers::Listing::Failed(why)) if unlisted => {
-                s::server_failed().replace("{why}", why)
-            }
-            // An agent that could not be read, in a1pa's own words.
-            Some(other) => other.said().unwrap_or(detail),
-            _ => detail,
-        };
+        let detail = usage_detail(c, now);
         let reconnect =
             (c.link == Link::Disconnected && c.config.kind.signs_in()).then(|| c.config.clone());
         // An account the automatic switch weighs: taken out of its rotation or put back by its

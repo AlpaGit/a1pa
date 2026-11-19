@@ -265,10 +265,15 @@ impl Provider for CodexCli {
         events: UnboundedSender<Event>,
         inbox: UnboundedReceiver<alpaa_core::Input>,
         stop: CancellationToken,
-        priority: CancellationToken,
+        admission: alpaa_core::Admission,
     ) -> BoxFuture<'static, End> {
-        // Shared connector outlives this borrow; admission follows this summary's live priority.
-        Box::pin(Arc::clone(&self.inner).run((ask, Lane::Summary(priority)), events, inbox, stop))
+        // Shared connector outlives this borrow; admission follows this summary's live priority
+        // and tells the memory while it waits for room.
+        Box::pin(Arc::clone(&self.inner).run((ask, Lane::Summary(admission)), events, inbox, stop))
+    }
+
+    fn room(&self) -> bool {
+        self.inner.account.has_room()
     }
 }
 

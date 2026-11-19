@@ -18,6 +18,8 @@ alpaa_engine::texts! {
     picker_filter { fr: "Filtrer les modèles", en: "Filter models" }
     picker_no_match { fr: "Aucun modèle ne correspond.", en: "No model matches." }
     picker_more { fr: "{n} de plus : tape pour filtrer", en: "{n} more: type to filter" }
+    /// The button back from an account's models to the accounts (Escape does it too).
+    picker_accounts { fr: "Revenir aux comptes", en: "Back to the accounts" }
     /// A connector's use today with no price known (a server of one's own), its tokens in
     /// place of `{tokens}`.
     usage_tokens_today { fr: "{tokens} tokens aujourd'hui", en: "{tokens} tokens today" }

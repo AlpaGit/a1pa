@@ -259,14 +259,23 @@ impl<P: Port> App<P> {
                     let review = m.agent && m.review.is_some() && m.sel == 0;
                     let review_on = m.review;
                     let after_review = usize::from(m.review.is_some());
-                    let limits = m.agent && !m.python_only && m.sel == after_review;
-                    let python = m.agent && m.sel == after_review + usize::from(!m.python_only);
+                    let auto = m.agent && m.auto.is_some() && m.sel == after_review;
+                    let auto_on = m.auto;
+                    let after_auto = after_review + usize::from(m.auto.is_some());
+                    let limits = m.agent && !m.python_only && m.sel == after_auto;
+                    let python = m.agent && m.sel == after_auto + usize::from(!m.python_only);
                     self.overlay = None;
                     if review {
                         self.run(if review_on == Some(true) {
                             super::Action::ReviewOffHere
                         } else {
                             super::Action::ReviewOnHere
+                        });
+                    } else if auto {
+                        self.run(if auto_on == Some(true) {
+                            super::Action::AutoAnswersOff
+                        } else {
+                            super::Action::AutoAnswersOn
                         });
                     } else if limits {
                         self.open_subagent_limits(false);

@@ -17,7 +17,7 @@ use gpui::{
 
 use super::model::{Block, COMMAND_LINK, Inline};
 use super::select::{Joint, PieceText, Spot, range_in};
-use super::{Found, Highlighter, Markdown};
+use super::{Body, Found, Highlighter, Markdown, Tone};
 use crate::components::icon_button::IconButton;
 use crate::components::pointer_menu::{Pointed, point_at};
 use crate::icon::IconName;
@@ -150,19 +150,29 @@ impl Renderer {
         self
     }
 
-    pub fn document(&mut self, blocks: &[Block]) -> Div {
+    pub fn document(&mut self, blocks: &[Block], body: Body) -> Div {
+        let color = match body.tone {
+            Tone::Text => self.theme.text,
+            Tone::Muted => self.theme.text_muted,
+            Tone::Faint => self.theme.text_faint,
+        };
+        // Paragraphs smaller than a reply's sit closer together.
+        let gap = match body.size {
+            TextSize::Lg | TextSize::Xl => space::S4,
+            TextSize::Xs | TextSize::Sm | TextSize::Md => space::S2,
+        };
         let body = TextCtx {
-            size: TextSize::Lg,
-            color: self.theme.text,
-            weight: FontWeight::NORMAL,
+            size: body.size,
+            color,
+            weight: body.weight,
         };
         self.top = true;
         div()
             .flex()
             .flex_col()
             .w_full()
-            .gap(space::S4)
-            .text_color(self.theme.text)
+            .gap(gap)
+            .text_color(color)
             .font_family(self.theme.font_ui.clone())
             .children(self.blocks(blocks, body))
     }

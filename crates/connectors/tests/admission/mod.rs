@@ -55,9 +55,9 @@ async fn waited(codex: bool) {
         // foreground stays false: a rejected summary request is still an outage, never a refusal.
         let mut urgent = ask(model, "hello", false);
         urgent.pick.connector = "shared-0".into();
-        let priority = CancellationToken::new();
+        let admission = alpaa_core::Admission::new();
         let call =
-            provider.call_promotable(urgent, events, input, stop.child_token(), priority.clone());
+            provider.call_promotable(urgent, events, input, stop.child_token(), admission.clone());
         tokio::pin!(call);
         std::future::poll_fn(|cx| {
             assert!(
@@ -67,7 +67,13 @@ async fn waited(codex: bool) {
             std::task::Poll::Ready(())
         })
         .await;
-        priority.cancel();
+        // Codex first waits for its conversation's cache thread, which takes no place.
+        assert_eq!(admission.queued(), !codex, "waiting for room, it says so");
+        assert!(
+            provider.room(),
+            "two places stay for calls someone waits on"
+        );
+        admission.promote();
         call.await
     })
     .await;

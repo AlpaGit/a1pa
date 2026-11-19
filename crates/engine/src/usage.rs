@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use alpaa_connectors::Offer;
+use alpaa_connectors::{Offer, OfferedModel};
 use alpaa_core::Usage;
 use serde::{Deserialize, Serialize};
 
@@ -273,9 +273,16 @@ impl ConnectorUsage {
 pub struct UsageBook {
     path: PathBuf,
     pub by: BTreeMap<String, ConnectorUsage>,
-    /// What each account offers (its models, its CLI's commands), as last read: in memory
-    /// only, read again at rest.
+    /// What each account offers (its models, its CLI's commands), as this run's reads told it:
+    /// in memory, read again at rest; an account's models alone are also kept for the next start
+    /// (`plans::restore_account_models`).
     offers: BTreeMap<String, Arc<Offer>>,
+    /// What an account shows while no read of this run told its models: an earlier run's models,
+    /// with what this run's reads told besides (`shown`). Never what a choice is weighed
+    /// against: a model missing there may be a newer one.
+    restored: BTreeMap<String, Arc<Offer>>,
+    /// How many times each connector id was removed in this run (`era`).
+    removed: BTreeMap<String, u64>,
 }
 
 /// The local day, as `ConnectorUsage::day` names it.
@@ -398,7 +405,7 @@ impl UsageBook {
     /// What an account offers, as its CLI tells it. Signed in as someone else than before, its
     /// windows and plan were another account's: they start again from nothing (what it spent
     /// through the app stays, it was spent). Answers whether the identity changed.
-    pub fn offer(&mut self, connector: &str, offer: Offer) -> bool {
+    pub fn offer(&mut self, connector: &str, mut offer: Offer) -> bool {
         let mut changed = false;
         if let Some(who) = offer.identity.as_deref() {
             let u = self.entry(connector);
@@ -413,15 +420,76 @@ impl UsageBook {
                 u.identity = Some(who.to_string());
             }
         }
+        // Models this read told, or another account behind the connector: an earlier run's
+        // list no longer stands for this run's.
+        if !offer.models.is_empty() || changed {
+            self.restored.remove(connector);
+        } else if let Some(shown) = self.restored.get_mut(connector) {
+            // What this read told shows with the earlier run's models. Copied: the dozen models
+            // and the few commands, once per such read (minutes apart, until one tells the
+            // models); the shared offers may still be lent to a reader.
+            *shown = Arc::new(Offer {
+                identity: offer.identity.clone(),
+                models: shown.models.clone(),
+                commands: offer.commands.clone(),
+            });
+        }
+        // A read whose model list did not answer (its CLI slow to start, at the app's start)
+        // says nothing of the models: the same account's last ones stand.
+        if offer.models.is_empty()
+            && !changed
+            && let Some(before) = self.offers.get(connector)
+        {
+            // Copied: the dozen models of the offer kept, once per such read (minutes apart);
+            // the shared offer may still be lent to a reader, so it is not taken apart.
+            offer.models = before.models.clone();
+        }
         // Shared: a reader takes it without copying its lists of models and commands, and the
         // next read replaces it whole. The key is owned by the map.
         self.offers.insert(connector.to_string(), Arc::new(offer));
         changed
     }
 
-    /// A connector removed: who its account was, its windows, its plan and its offer go.
+    /// An account's models as an earlier run's read told them, at the start: its picker shows
+    /// them at once, and this run's reads still ask for its catalogue (`models_told`) until one
+    /// tells it. Nothing if this run has already read the account.
+    pub fn restore_models(&mut self, connector: &str, models: Vec<OfferedModel>) {
+        if models.is_empty() || self.offers.contains_key(connector) {
+            return;
+        }
+        // Owned: the map keeps the id, once per account at the start.
+        self.restored.insert(
+            connector.to_string(),
+            Arc::new(Offer {
+                identity: None,
+                models,
+                commands: Vec::new(),
+            }),
+        );
+    }
+
+    /// Whether a read of this run told the account's models: until one does, every read asks
+    /// again (its picker shows the last run's models meanwhile, else the kind's catalog).
+    pub fn models_told(&self, connector: &str) -> bool {
+        self.offers
+            .get(connector)
+            .is_some_and(|o| !o.models.is_empty())
+    }
+
+    /// Which connector `connector` names now: the same answer before and after a read that
+    /// awaits says it was not removed meanwhile (its id may be given to a new one since).
+    pub fn era(&self, connector: &str) -> u64 {
+        // Never removed in this run: its first era, not a value made up.
+        self.removed.get(connector).copied().unwrap_or(0)
+    }
+
+    /// A connector removed: who its account was, its windows, its plan and its offer go, and a
+    /// read asked of it before records nothing (`era`).
     pub fn forget_account(&mut self, connector: &str) {
         self.offers.remove(connector);
+        self.restored.remove(connector);
+        // Owned: the map keeps the id, once per removal.
+        *self.removed.entry(connector.to_string()).or_insert(0) += 1;
         if let Some(u) = self.by.get_mut(connector) {
             u.identity = None;
             u.plan = None;
@@ -430,10 +498,21 @@ impl UsageBook {
         }
     }
 
-    /// What an account offers, as last read since the start (an API key: its provider's list).
+    /// What an account offers, as last read since the start; an API key: its provider's list.
+    /// What a choice is weighed against (None: any model stands).
     pub fn offered(&self, connector: &str) -> Option<Arc<Offer>> {
         // A share of the offer, not a copy.
         self.offers.get(connector).map(Arc::clone)
+    }
+
+    /// What an account shows to the user: `offered`, else, until a read of this run tells its
+    /// models, the models an earlier run read (`restore_models`).
+    pub fn shown(&self, connector: &str) -> Option<Arc<Offer>> {
+        // A share of the offer, not a copy.
+        self.restored
+            .get(connector)
+            .or_else(|| self.offers.get(connector))
+            .map(Arc::clone)
     }
 
     /// As recorded (`today` may count an earlier day: see `ConnectorUsage::as_of`).

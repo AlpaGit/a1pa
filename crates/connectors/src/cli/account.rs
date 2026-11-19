@@ -31,19 +31,20 @@ const DOUBTED: Duration = Duration::from_secs(10);
 const BACKGROUND: usize = CLI_JOBS - 2;
 
 /// Admission only, separate from a summary's rejection and output semantics. Copied into
-/// async starters. A summary's token shares its later priority with the memory task.
+/// async starters. A summary's admission is shared with the memory task: its later priority,
+/// and while it waits for room.
 #[derive(Clone)]
 pub(super) enum Lane {
     Background,
     Waiting,
-    Summary(tokio_util::sync::CancellationToken),
+    Summary(alpaa_core::Admission),
 }
 
 impl Lane {
     pub(super) fn waiting(&self) -> bool {
         match self {
             Self::Waiting => true,
-            Self::Summary(priority) => priority.is_cancelled(),
+            Self::Summary(admission) => admission.promoted(),
             Self::Background => false,
         }
     }
@@ -51,8 +52,16 @@ impl Lane {
     pub(super) async fn promoted(&self) {
         match self {
             Self::Waiting => {}
-            Self::Summary(priority) => priority.cancelled().await,
+            Self::Summary(admission) => admission.promotion().await,
             Self::Background => std::future::pending().await,
+        }
+    }
+
+    /// A summary's admission, marked queued while its call waits for room.
+    fn admission(&self) -> Option<&alpaa_core::Admission> {
+        match self {
+            Self::Summary(admission) => Some(admission),
+            Self::Waiting | Self::Background => None,
         }
     }
 
@@ -89,6 +98,8 @@ pub(crate) struct Account {
     pub(crate) windows: Arc<Windows>,
     /// Codex permits one app-server writer per thread. Weak entries retain no finished call.
     writers: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    /// Its calls waiting, for its latency line.
+    queue: timing::Queue,
 }
 
 /// Room for one CLI on its account, held while it runs.
@@ -114,6 +125,7 @@ impl Account {
                     windows: Arc::default(),
                     // Empty until a Codex thread is used; no session copies or persistent files.
                     writers: Mutex::new(HashMap::new()),
+                    queue: timing::Queue::default(),
                 })
             })
             .clone()
@@ -165,11 +177,25 @@ impl Account {
         self.enter_traced(lane, None).await
     }
 
+    /// Whether a call someone waits on would find room now, beside the account's other CLIs.
+    pub(crate) fn has_room(&self) -> bool {
+        self.all.available_permits() > 0
+    }
+
     pub(super) async fn enter_traced(&self, lane: Lane, claude_call: Option<u64>) -> (Room, Pass) {
         let mut timing = timing::Admission::new(self, claude_call, lane.waiting());
+        // A summary waiting for room holds no place among those a turn waits on (docs/MEMORY.md
+        // §4.1): marked from the first place it lacks to its room, or to its drop. A semaphore
+        // hands a freed permit to its oldest waiter, so taking a free one never jumps the queue.
+        let mut queued = None;
         // Shared semaphores: owned permits survive these borrows until the CLI exits. The
         // semaphores are never closed, so a permit always comes while admission remains alive.
-        let background = if !lane.waiting() {
+        let background = if lane.waiting() {
+            None
+        } else if let Ok(permit) = Arc::clone(&self.background).try_acquire_owned() {
+            Some(permit)
+        } else {
+            queued = lane.admission().map(alpaa_core::Queued::new);
             let admission = timing.id();
             // Shared semaphore: its owned permit survives admission until the process ends.
             let waiting = async {
@@ -182,16 +208,29 @@ impl Account {
                   permit = Arc::clone(&self.background).acquire_owned() => permit.ok(),
                 }
             };
-            timing.wait(self, "background_slots", waiting).await
-        } else {
-            None
+            timing.wait(self, timing::Stage::Background, waiting).await
         };
         // Owned permit survives the admission future and is held until the CLI exits.
-        let all = timing
-            .wait(self, "account_slots", Arc::clone(&self.all).acquire_owned())
-            .await
-            .ok();
-        let pass = timing.wait(self, "authentication", self.gate.pass()).await;
+        let all = match Arc::clone(&self.all).try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                if queued.is_none() {
+                    queued = lane.admission().map(alpaa_core::Queued::new);
+                }
+                timing
+                    .wait(
+                        self,
+                        timing::Stage::Slots,
+                        Arc::clone(&self.all).acquire_owned(),
+                    )
+                    .await
+                    .ok()
+            }
+        };
+        drop(queued);
+        let pass = timing
+            .wait(self, timing::Stage::Authentication, self.gate.pass())
+            .await;
         timing.running(self, lane.waiting());
         let room = Room {
             _all: all,
@@ -325,27 +364,31 @@ mod tests {
         };
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!more.is_finished(), "compactions have their share");
-        let priority = tokio_util::sync::CancellationToken::new();
-        let promoted = account.enter(Lane::Summary(priority.clone()));
+        let admission = alpaa_core::Admission::new();
+        let promoted = account.enter(Lane::Summary(admission.clone()));
         tokio::pin!(promoted);
         std::future::poll_fn(|cx| {
             assert!(promoted.as_mut().poll(cx).is_pending());
             std::task::Poll::Ready(())
         })
         .await;
-        priority.cancel();
+        assert!(admission.queued(), "a summary waiting for room says so");
+        admission.promote();
         held.push(
             tokio::time::timeout(Duration::from_secs(1), promoted)
                 .await
                 .unwrap(),
         );
+        assert!(!admission.queued(), "given its room, it holds a place");
         assert!(
             !more.is_finished(),
             "the older background call stays queued"
         );
         for _ in BACKGROUND + 1..CLI_JOBS {
+            assert!(account.has_room());
             held.push(account.enter(Lane::Waiting).await);
         }
+        assert!(!account.has_room(), "every CLI of the account runs");
         let turn = {
             let account = account.clone();
             tokio::spawn(async move { account.enter(Lane::Waiting).await.0 })

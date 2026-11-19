@@ -10,11 +10,13 @@
 //! (docs/MEMORY.md §4.4). A try a turn waits on does not sit through its provider's patient
 //! retries either: at the first one, it ends as an outage, so the memory hands the node to the
 //! next compactor at once (§11.16), and the call in flight stops loading a provider that is down.
+//! Nor does it wait for room on a full account: it goes to the first compactor of the order with
+//! room, and a queued call a turn comes to wait on is handed to one the same way.
 
 use std::sync::Weak;
 use std::time::Duration;
 
-use alpaa_core::{Ask, Block, BoxFuture, End, Event, Pick, Stop};
+use alpaa_core::{Admission, Ask, Block, BoxFuture, End, Event, Pick, Stop};
 use alpaa_memory::{Attempt, CompactorHost, JOBS};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio_util::sync::CancellationToken;
@@ -67,6 +69,12 @@ impl Inner {
                 );
             }
         }
+    }
+
+    /// Whether `pick`'s connector would start a call a turn waits on now, without waiting for
+    /// room on its account.
+    fn has_room(&self, pick: &Pick) -> bool {
+        self.provider(&pick.connector).is_some_and(|p| p.room())
     }
 
     /// The model of `tier` that `connector` offers now (never one its provider no longer
@@ -224,11 +232,12 @@ impl CompactorHost for Compactor {
         attempt: Attempt,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
-        let priority = CancellationToken::new();
-        if attempt.urgent {
-            priority.cancel();
-        }
-        self.compact_promotable(blocks, attempt, stop, priority)
+        let admission = if attempt.urgent {
+            Admission::waited()
+        } else {
+            Admission::new()
+        };
+        self.compact_promotable(blocks, attempt, stop, admission)
     }
 
     fn compact_promotable(
@@ -236,7 +245,7 @@ impl CompactorHost for Compactor {
         blocks: Vec<Block>,
         attempt: Attempt,
         stop: CancellationToken,
-        priority: CancellationToken,
+        admission: Admission,
     ) -> BoxFuture<'static, End> {
         let Some(inner) = self.inner.upgrade() else {
             return Box::pin(async { End::failed(Stop::Lost, "The engine stopped.") });
@@ -268,8 +277,15 @@ impl CompactorHost for Compactor {
         }
         // A fallback waits behind this try: it must not hold the turn through retries.
         let has_fallback = picks.len() > 1;
+        // A try a turn waits on goes to the first compactor with room, rather than into a full
+        // account's queue; with none, to the first.
+        let first = if attempt.urgent {
+            picks.iter().position(|p| inner.has_room(p)).unwrap_or(0)
+        } else {
+            0
+        };
         // Owned by the async call below, beyond this temporary candidate list.
-        let pick = picks[0].clone();
+        let pick = picks.swap_remove(first);
         // A model at its limit is asked only for the turn's one try: the others wait.
         if inner.limited_for(&pick).is_some() && !inner.compact_once(&self.id, true) {
             return Box::pin(async {
@@ -309,8 +325,9 @@ impl CompactorHost for Compactor {
                 tx,
                 in_rx,
                 cut.clone(),
-                // Shared: memory can promote this queued call after this future starts.
-                priority.clone(),
+                // Shared: memory can promote this queued call after this future starts, and the
+                // connector tells both while it waits for room.
+                admission.clone(),
             );
             let call = alpaa_connectors::latency::summary(timing.id(), call);
             tokio::pin!(call);
@@ -320,14 +337,18 @@ impl CompactorHost for Compactor {
             let mut pending_retry: Option<String> = None;
             let mut drop_at = tokio::time::Instant::now();
             let mut counts = Counts::default();
-            let mut priority_seen = priority.is_cancelled();
+            let mut priority_seen = admission.promoted();
+            // Looks again for a compactor with room while a call a turn waits on is queued.
             let mut pulse = tokio::time::interval_at(
                 tokio::time::Instant::now() + timing::PULSE,
                 timing::PULSE,
             );
             pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let end = loop {
-                if priority.is_cancelled()
+                let changed = admission.changed();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if admission.promoted()
                     && has_fallback
                     && retried.is_none()
                     && let Some(why) = pending_retry.take()
@@ -337,6 +358,21 @@ impl CompactorHost for Compactor {
                     );
                     cut.cancel();
                     retried = Some(why);
+                    drop_at = tokio::time::Instant::now() + CUT;
+                }
+                if admission.promoted()
+                    && admission.queued()
+                    && retried.is_none()
+                    && !provider.room()
+                    && picks.iter().any(|p| inner.has_room(p))
+                {
+                    tracing::debug!(
+                        "compactor: a turn waits and this account is full; the next compactor with room takes over"
+                    );
+                    cut.cancel();
+                    // Owned: the reason travels with the failure that hands the node over.
+                    retried =
+                        Some("its account has no room for a call a turn waits on".to_string());
                     drop_at = tokio::time::Instant::now() + CUT;
                 }
                 tokio::select! {
@@ -349,11 +385,12 @@ impl CompactorHost for Compactor {
                             spent |= account_seen(&inner, &pick, ev, &mut told, about, &mut counts);
                     },
                     end = &mut call => break end,
-                    () = priority.cancelled(), if !priority_seen => {
+                    () = admission.promotion(), if !priority_seen => {
                         priority_seen = true;
-                        timing.waiting(true, "priority_promoted");
+                        timing.promoted();
                     },
-                    _ = pulse.tick() => timing.waiting(priority.is_cancelled(), "still_waiting"),
+                    () = &mut changed => {},
+                    _ = pulse.tick(), if admission.promoted() && admission.queued() => {},
                     _ = tokio::time::sleep_until(drop_at), if retried.is_some() => break End::default(),
                 }
             };

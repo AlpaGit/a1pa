@@ -329,7 +329,6 @@ alpaa_engine::texts! {
     pick_model { fr: "Choisir un modèle", en: "Pick a model" }
     pick_label { fr: "{model} sur {account}", en: "{model} on {account}" }
     usage_used { fr: "{used} %", en: "{used}%" }
-    usage_resets { fr: "{used} % utilisés, rendus dans {in}", en: "{used}% used, back in {in}" }
     usage_today { fr: "{cost} aujourd'hui", en: "{cost} today" }
     deleted { fr: "Conversation supprimée", en: "Conversation deleted" }
     deleted_many { fr: "{n} conversations supprimées", en: "{n} conversations deleted" }
@@ -657,12 +656,8 @@ alpaa_engine::texts! {
         fr: "Importer aussi les appels d'outils et leurs résultats : bien plus de place et de résumés.",
         en: "Also import tool calls and their results: far more space and summaries.",
     }
-    /// The words of the badge on a1pa's button in the taskbar (`badge`), the parts joined by a
-    /// comma: conversations of the list, never their sub-agents.
+    /// The words of the badge on a1pa's button in the taskbar (`badge`): conversations of the
+    /// list, never their sub-agents.
     badge_waiting_one { fr: "1 conversation attend ta réponse", en: "1 conversation waits for your answer" }
     badge_waiting_many { fr: "{n} conversations attendent ta réponse", en: "{n} conversations wait for your answer" }
-    badge_failed_one { fr: "1 échec pas encore vu", en: "1 failure not seen yet" }
-    badge_failed_many { fr: "{n} échecs pas encore vus", en: "{n} failures not seen yet" }
-    badge_finished_one { fr: "1 conversation terminée, pas encore vue", en: "1 conversation finished, not seen yet" }
-    badge_finished_many { fr: "{n} conversations terminées, pas encore vues", en: "{n} conversations finished, not seen yet" }
 }

@@ -86,6 +86,8 @@ impl Engine {
 impl Inner {
     async fn spend_reset(self: Arc<Self>, config: ConnectorConfig) {
         let id = config.id.as_str();
+        // The account spent on: the windows its answer tells are its own (`record_plan`).
+        let era = self.usage.lock().era(id);
         let said: ResetSaid = if self.pretend.get().is_some() {
             Ok(self.pretend_reset(id))
         } else {
@@ -105,7 +107,7 @@ impl Inner {
                 Ok(spent) => {
                     self.resets.keys.lock().remove(id);
                     match spent.limits {
-                        Some(limits) => self.record_plan(id, limits),
+                        Some(limits) => self.record_plan(id, limits, era),
                         // The windows did not come with the answer: read now.
                         None => {
                             // Shared with the read, which outlives this call; the config owned
@@ -143,15 +145,17 @@ impl Inner {
 
     /// A scenario's account spends a reset of the ones it seeded: its windows back to zero.
     fn pretend_reset(self: &Arc<Self>, id: &str) -> ResetOutcome {
-        let outcome = {
+        let (outcome, era) = {
             let mut usage = self.usage.lock();
+            let era = usage.era(id);
             let left = usage.get(id).and_then(|u| u.resets).unwrap_or(0);
-            if left == 0 {
+            let outcome = if left == 0 {
                 ResetOutcome::NoCredit
             } else {
                 usage.resets(id, left - 1);
                 ResetOutcome::Reset
-            }
+            };
+            (outcome, era)
         };
         if outcome == ResetOutcome::Reset {
             let names: Vec<(String, Option<i64>)> = self
@@ -182,6 +186,7 @@ impl Inner {
                     windows,
                     ..PlanLimits::default()
                 },
+                era,
             );
         } else {
             self.save_usage();

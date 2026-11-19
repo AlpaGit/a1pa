@@ -330,6 +330,15 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
 - **Compte dans le sélecteur de modèles** : le nom du compte reste en tête du groupe, avec l'identité
   connue (généralement l'adresse courriel) juste dessous, atténuée et coupée à la largeur disponible.
   Une identité encore inconnue ne réserve aucune ligne vide. Même règle dans les trois interfaces.
+- **Sélecteur de modèles en deux temps** (fenêtre, `composer/pick_accounts.rs`) : il s'ouvre sur les comptes,
+  un par ligne, dans l'ordre des réglages : la marque et le nom, l'identité, la jauge, puis la part utilisée et
+  le jour et l'heure de la remise à zéro (« 42 % utilisés, réinitialisé jeudi 26 à 14:00 ») ou l'état du compte
+  avec « Se reconnecter » ; celui de la conversation est coché et en surbrillance. Un clic, Entrée ou
+  Cmd/Ctrl+chiffre ouvre ses modèles sous son en-tête (sa jauge et son rythme), et lit son catalogue s'il n'est
+  pas encore arrivé ; Échap ou le chevron avant le filtre revient aux comptes, Cmd/Ctrl+Maj+haut et bas passent
+  au compte d'avant ou d'après. Des mots tapés sur les comptes cherchent un modèle dans tous à la fois, celui de
+  la conversation d'abord ; dans un compte, dans ses seuls modèles. Les préréglages restent en tête des comptes.
+  Avec un seul connecteur, ses modèles s'affichent tout de suite.
 - **Agent et permissions** : deux menus distincts dans le composer. Permissions garde uniquement Plan,
   Supervisé, Accepter les modifications, Auto, Accès complet et le retour au réglage global, selon les modes
   réellement disponibles, avec ou sans projet lié. Sans dossier choisi, l'agent utilise le dossier personnel
@@ -355,14 +364,19 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   Analytics…), une bande à son pied, sans ombre (validé par l'utilisateur).
 - **Notifications du système** : coupées par défaut. Seulement quand la fenêtre n'est pas au premier plan, pour les
   conversations où cette fenêtre a envoyé un message pendant ce lancement, par une règle pure du moteur
-  (`alpaa_engine::notify::told`) : une question ouverte, un tour fini de 10 s au moins, un échec que seul
-  l'utilisateur répare, un objectif atteint ou bloqué ; jamais pour une limite ou une panne. Une capture ou un script
-  n'atteint jamais le système.
+  (`alpaa_engine::notify::told`), et seulement pour ce qui attend l'utilisateur : une question ou une demande
+  d'accord ouverte, un échec que seul l'utilisateur répare, une réponse coupée à sa longueur maximale, un objectif
+  bloqué sur sa réponse. Jamais pour un travail fini (une réponse, un objectif atteint), que disent les marques de la
+  liste, ni pour une limite ou une panne. Une capture ou un script n'atteint
+  jamais le système.
 - **Badge de la barre des tâches** (`crates/app/src/badge`) : le bouton d'a1pa porte un nombre, compté parmi les
   conversations de la liste, jamais les sous-agents d'une piste (ce qui attend dans un enfant remonte à son parent),
-  chacune une fois : combien attendent l'utilisateur, sur un disque de la couleur d'avertissement, sinon combien ont
-  fini sans être vues (un échec compte avec elles), sur un disque clair ; « 9+ » au-delà de 9 ; rien pour une
-  conversation au travail. Le détail est dans sa description, pour un lecteur d'écran. Le bouton ne clignote pas.
+  chacune une fois : combien attendent l'utilisateur, selon la règle des notifications (une question, que l'agent
+  l'attende ou continue en attendant ; une demande d'accord ; un échec que seul l'utilisateur répare ou une réponse
+  coupée ; un objectif bloqué), sur un disque de la couleur d'avertissement ; « 9+ » au-delà de 9 ; rien pour une
+  conversation au travail, finie, en échec sans être vue, ni pour un échec qui se répare seul (une limite, une
+  panne), que la marque de la liste dit (choix de l'utilisateur du 2026-11-19). Le détail est dans sa description,
+  pour un lecteur d'écran. Le bouton ne clignote pas.
   Le badge est dessiné à l'échelle de l'écran de la fenêtre, et refait quand elle change d'écran ou d'échelle.
   Windows seulement pour l'instant ; une capture ou un script l'écrit dans son journal au lieu du système.
 - **Palette** : chaque réglage y est trouvé par ses mots en français et en anglais (`alpaa_engine::setting_list`, un

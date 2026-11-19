@@ -218,6 +218,23 @@ Une compaction construit un nœud.
   jamais un placeholder ni la moitié d'un message.**
 - *Adaptation a1pa* : `JOBS` est plafonné par la concurrence que déclare le fournisseur du
   compacteur (un modèle local tient 1 à 4 appels, pas 64). La valeur 64 reste celle des API cloud.
+- *Écart validé* (décision de l'utilisateur, 2026-11-18) : un résumé qui attend sa place dans la file de
+  son compte (tous les CLI du compte occupés) ne tourne pas. Pour un nœud qu'un tour attend, seuls comptent
+  ceux qui tournent : ses feuilles démarrent ensemble, à côté des fusions en file, au lieu de passer une à une
+  derrière elles. Les autres nœuds comptent aussi ceux en file, ce qui borne ce qu'une conversation met en
+  file, et garde en RAM (§12, point 7). Une feuille qu'un tour attend peut donc démarrer avant une fusion de
+  plus petit `ctx` retenue par cette borne. Le connecteur dit quand un appel attend sa place et quand il l'a.
+  Un secours (§4.4) garde sa propre marque : resté seul après l'échec de l'appel qu'il doublait, il ne
+  compte pas non plus tant qu'il attend sa place.
+- *Écart validé* (décision de l'utilisateur, 2026-11-19) : tant qu'un tour attend une
+  feuille qui n'a pas encore de place, les places qui se libèrent vont aux feuilles qu'il attend, et aucune
+  fusion qui demande un appel ne démarre avant elles, quel que soit son `ctx` (une source qui tient en `NODE`
+  est toujours stockée). Chaque feuille construite rend prête une fusion de plus petit `ctx` que la feuille
+  suivante : dans l'ordre de `ctx`, ces fusions prenaient presque toutes les places. Les fusions en cours
+  finissent ; un tour n'attend que ses feuilles, et une vue ne fusionne que les paires dont le parent est
+  construit : rien n'attend une fusion retardée. Cette priorité ne vaut que tant que la vue tient dans son
+  budget (au plus `HIGH`, aucun lot en cours) : au-delà, les fusions reprennent l'ordre de `ctx`, et un long
+  retard ne laisse jamais la vue au-dessus de son budget de toutes ses feuilles.
 
 ### 4.2 Entrée d'une compaction
 
@@ -306,15 +323,23 @@ enough of the least valuable items to fit before this cut:
   Un secours en échec est redemandé après cinq secondes ; les candidats sont parcourus cycliquement pour
   retrouver un modèle revenu. Si le principal échoue, son secours encore en vol devient le principal patient.
   Si des fusions en cours empêchent une feuille attendue de démarrer, une seule reçoit ce secours :
-  celle du plus petit emplacement dans l'index. Libérer sa place suffit à démarrer la feuille,
+  celle du plus petit emplacement dans l'index, parmi celles qui tournent (une fusion en file n'occupe
+  aucune place, §4.1). Libérer sa place suffit à démarrer la feuille,
   sans doubler toutes les fusions de la conversation.
   La première réponse réussie annule l'autre appel ; un arrêt annule les deux. Aucun de ces délais ne coupe
   une source ni ne remplace son résumé par un texte inventé.
   Un résumé qui bloque un tour utilise les places réservées aux appels attendus sur un compte,
-  plutôt que de rester derrière les compactions de fond. Cette priorité est distincte du traitement
+  plutôt que de rester derrière les compactions de fond. Si ce compte n'a plus aucune place libre, il
+  part tout de suite chez le premier compacteur de l'ordre qui en a une, sans attendre le secours des
+  30 secondes ; si aucun n'en a, chez le premier de l'ordre (décision de l'utilisateur, 2026-11-18). Un
+  résumé déjà en file sur un compte plein, qu'un tour vient attendre, passe de même au suivant qui a de la
+  place : c'est une passation, pas une panne, et le compte reste à la disposition des autres conversations.
+  Les compactions de fond restent sur le premier de l'ordre. Cette priorité est distincte du traitement
   d'un tour et suit aussi un appel déjà en file : dès qu'un tour attend son nœud, le même appel
-  gagne cette priorité, sans redémarrage ni requête supplémentaire. Une panne déjà annoncée pendant
-  son attente de fond passe alors immédiatement au candidat suivant, sans attendre un nouveau réessai.
+  gagne cette priorité, sans redémarrage ni requête supplémentaire, sauf la passation ci-dessus, qui
+  l'annule sur son compte plein pour le relancer chez un compacteur qui a de la place. Une panne déjà
+  annoncée pendant son attente de fond passe alors immédiatement au candidat suivant, sans attendre un
+  nouveau réessai.
   Cette promotion reste acquise jusqu'à la fin de l'appel. La priorité est distincte du traitement
   d'un tour : le résumé garde ses règles de refus et de sortie. Avec Codex, il reprend le fil de cache
   s'il est libre, sinon démarre tout de suite sur un fil éphémère avec sa vue entière ; un historique
@@ -1607,7 +1632,7 @@ on utilise des faux fournisseurs déterministes.
 6. **Crash** : une dernière ligne coupée est ignorée et réparée ; `view.json` est atomique ; recharger donne une
    vue **identique à l'octet près** au rendu d'avant l'arrêt.
 7. **Mémoire constante** : après N messages, la RAM du moteur est bornée par la taille des vues, pas par N.
-8. **Ordre** : aucune compaction ne voit de placeholder ni de demi-message ; les nœuds démarrent dans l'ordre de `ctx`, la fusion d'abord à égalité.
+8. **Ordre** : aucune compaction ne voit de placeholder ni de demi-message ; les nœuds démarrent dans l'ordre de `ctx`, la fusion d'abord à égalité (hors les écarts du §4.1 : une feuille qu'un tour attend ne reste ni derrière les fusions en file d'un compte, ni derrière les fusions qui demandent un appel).
 9. **Pages et images** : coupe à `CAP` (après un saut de ligne, ou à une frontière de caractère) ; tête et queue
    des sorties d'outils ; `PICS` images au plus par requête ; `zoom` paginé.
 10. **Branches** : les lignes de la vue tronquée avant `k` sont identiques à l'octet près à celles du parent ; l'original n'est jamais modifié.

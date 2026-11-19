@@ -270,7 +270,9 @@ pub(crate) struct Inner {
     /// (`Engine::read_models`): none in tests, which never ask a real provider.
     pub models: std::sync::OnceLock<key_models::ModelReader>,
     /// The lists the keys' providers last gave, kept across restarts (`key_models`).
-    pub(crate) key_lists: key_models::Lists,
+    pub(crate) key_lists: key_models::Lists<alpaa_connectors::ListedModel>,
+    /// The models the accounts' CLIs last told, kept across restarts (`plans`).
+    pub(crate) account_lists: key_models::Lists<alpaa_connectors::OfferedModel>,
     /// How often each account's windows are read at rest (`plans::cadence`), in memory.
     pub cadence: plans::cadence::Cadence,
     /// What each linked folder holds, for the skills' conditions (`skills`), in memory.
@@ -457,8 +459,14 @@ impl Engine {
         let phones = phone::Phones::new(&options.paths.data);
         let importer = import::Importer::new(&options.paths.data);
         let reading = reading::Reading::load(&options.paths.data, saver.clone());
-        // Shared: the lists' file is written by the one saver.
-        let key_lists = key_models::Lists::load(&options.paths.data, Arc::clone(&saver));
+        // Shared: the lists' files are written by the one saver.
+        let key_lists =
+            key_models::Lists::load(&options.paths.data, "models.json", Arc::clone(&saver));
+        let account_lists = key_models::Lists::load(
+            &options.paths.data,
+            "account-models.json",
+            Arc::clone(&saver),
+        );
         // Shared: the layout's file is written by the one saver.
         let panes = panes::PaneBook::load(&options.paths.data, Arc::clone(&saver));
         let projects = projects::ProjectBook::load(&options.paths.data, saver.clone());
@@ -509,6 +517,7 @@ impl Engine {
             plans: std::sync::OnceLock::new(),
             models: std::sync::OnceLock::new(),
             key_lists,
+            account_lists,
             cadence: plans::cadence::Cadence::default(),
             skill_facts: Default::default(),
             unfinished: Default::default(),
@@ -590,6 +599,8 @@ impl Engine {
         inner.rebuild_providers();
         // What the keys' providers last listed, before any turn resumes on one of their models.
         inner.restore_key_models();
+        // And what the accounts' CLIs last told: their pickers show it from the first frame.
+        inner.restore_account_models();
         search::Search::start(&inner);
         // The sets of skills an earlier run's agents loaded, away before any turn resumes (no
         // agent of a1pa's runs yet): each is written again on its first use. A few folders.

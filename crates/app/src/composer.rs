@@ -42,6 +42,7 @@ mod mention;
 mod mode;
 mod pane;
 mod panel;
+mod pick_accounts;
 mod pick_list;
 mod pick_presets;
 mod pick_rows;
@@ -107,8 +108,11 @@ pub struct Composer {
     goal_open: Option<String>,
     /// The goal's line, a stop of Tab: Enter or Space opens it in place.
     goal_focus: FocusHandle,
-    /// The model highlighted in the list, by its place among all its models.
+    /// The line highlighted in the list, by its place among those it goes through.
     picker_sel: usize,
+    /// The account whose models the list shows, chosen in its first step (None: the accounts,
+    /// or every model while words are typed).
+    picker_account: Option<String>,
     /// The stars as the list opened: its order holds while it is open.
     picker_favorites: Option<Vec<String>>,
     /// When a click outside closed the panel or the list: the click on its own button that
@@ -245,6 +249,9 @@ impl Composer {
                     if matches!(change, Change::List | Change::Thread(_) | Change::Panes) {
                         this.follow_conversation(cx);
                     }
+                    if matches!(change, Change::Connectors) {
+                        this.account_gone(cx);
+                    }
                     if let Change::Files(id) = change {
                         this.files_changed(id, window, cx);
                     }
@@ -287,6 +294,7 @@ impl Composer {
             goal_open: None,
             goal_focus: cx.focus_handle().tab_stop(true),
             picker_sel: 0,
+            picker_account: None,
             picker_favorites: None,
             picker_closed_at: None,
             picker_filter,

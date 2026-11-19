@@ -89,7 +89,7 @@ crate::texts! {
 }
 
 /// The days of the week, Sunday first, in the interface's language.
-fn day_name(n: usize) -> &'static str {
+pub(crate) fn day_name(n: usize) -> &'static str {
     const FR: [&str; 7] = [
         "dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi",
     ];

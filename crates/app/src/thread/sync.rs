@@ -60,6 +60,7 @@ impl ThreadView {
             held == self.live
                 || self.markdowns.shown().any(|(_, m)| *m == held)
                 || self.tool_details.borrow().values().any(|(_, m)| *m == held)
+                || self.cards.holds(&held)
         })
     }
 

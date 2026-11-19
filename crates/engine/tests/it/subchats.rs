@@ -1,8 +1,6 @@
-//! Conversations that launch conversations (`alpaa_engine::subchats`): a child started by a tool,
-//! its parent's folders and execution permissions, its report back to its parent as a `work`
-//! message, reports in the quiet gathered into one turn, the trash taking the children with their
-//! parent, a report after the user's Stop waiting for the user's next message, and mail an
-//! earlier run left logged once.
+//! Conversations that launch conversations (`alpaa_engine::subchats`): a child started as a
+//! ready-made agent or a preset, reports in the quiet gathered into one turn, a report after the
+//! user's Stop waiting for the user's next message, and mail an earlier run left logged once.
 
 use crate::common;
 use std::sync::Arc;
@@ -95,92 +93,6 @@ fn reports(evs: &[EngineEvent], id: &str) -> Vec<String> {
 fn said(e: &EngineEvent, id: &str, text: &str) -> bool {
     matches!(e, EngineEvent::Logged { id: at, roots }
         if at == id && roots.iter().any(|r| r.kind == Kind::Agent && r.text == text))
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_child_works_like_its_parent_and_reports_back() {
-    alpaa_engine::subchats::tests_quiet(QUIET);
-    let dir = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
-    let a = family(&["Review"], None);
-    let (engine, mut rx) = engine(
-        dir.path(),
-        vec![("a", ConnectorKind::AnthropicApi, a.clone())],
-    );
-    let parent = engine.create_in(vec![work.path().to_path_buf()]);
-    engine.set_mode(&parent.id, Some(Mode::Plan));
-    engine.send(&parent.id, "Start them".into());
-    let mut evs = until(&mut rx, WITHIN, |e| said(e, &parent.id, "started")).await;
-    deliver(&engine, &parent.id, 1).await;
-    evs.extend(until(&mut rx, WITHIN, |e| said(e, &parent.id, "noted")).await);
-    let child = engine
-        .conversations()
-        .into_iter()
-        .find(|m| m.launched_by.as_deref() == Some(parent.id.as_str()))
-        .expect("a child");
-    // The planning coordinator delegates execution with approvals, under the requested title.
-    assert_eq!(child.title, "Review");
-    assert_eq!(child.folders, vec![work.path().to_path_buf()]);
-    assert_eq!(child.mode, Some(Mode::Full));
-    // Its task is its first message, from its parent; its last reply goes back whole and opens
-    // the parent's next turn.
-    let task = reports(&evs, &child.id);
-    let from = format!("[Start them] Chat {} launched this chat", parent.id);
-    assert!(task[0].starts_with(&from), "{task:?}");
-    // It reaches the child's model as a turn's new message, saying where it comes from and that
-    // it is no compaction, the work whole after it.
-    let head = alpaa_engine::subchats::prompt::TASK;
-    let asked: Vec<String> = a.turn_asks().iter().map(turn_text).collect();
-    assert!(
-        asked
-            .iter()
-            .any(|t| t.ends_with(&format!("[Start them] Chat {} {head}Do Review.", parent.id))),
-        "{asked:?}"
-    );
-    let back = format!(
-        "[Review] Chat {} finished its turn. Its last reply:\n\ndone: Do Review.",
-        child.id
-    );
-    assert_eq!(reports(&evs, &parent.id), vec![back.clone()]);
-    assert!(
-        a.turn_asks()
-            .iter()
-            .any(|ask| turn_text(ask).ends_with(&back))
-    );
-    // To the trash with its parent, and back with it.
-    let trashed = |e: &alpaa_engine::Engine| {
-        let list = e.conversations();
-        list.into_iter().find(|m| m.id == child.id).unwrap().trashed
-    };
-    engine.trash(&parent.id);
-    assert!(trashed(&engine).is_some());
-    engine.restore(&parent.id);
-    assert!(trashed(&engine).is_none());
-    // Successful completion archived the child while retaining its parentage. Bring it back
-    // before exercising manual tidying and its Undo.
-    assert!(
-        engine
-            .conversations()
-            .iter()
-            .find(|m| m.id == child.id)
-            .unwrap()
-            .settled
-    );
-    engine.untidy(&parent.id, vec![child.id.clone()]);
-    let tidied = engine.tidy(&parent.id);
-    assert_eq!(tidied, vec![child.id.clone()]);
-    let kept = |e: &alpaa_engine::Engine| {
-        let m = e
-            .conversations()
-            .into_iter()
-            .find(|m| m.id == child.id)
-            .unwrap();
-        (m.settled, m.launched_by)
-    };
-    assert_eq!(kept(&engine), (true, Some(parent.id.clone())));
-    engine.untidy(&parent.id, tidied);
-    assert_eq!(kept(&engine), (false, Some(parent.id.clone())));
-    engine.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

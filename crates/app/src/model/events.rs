@@ -10,16 +10,17 @@ impl Model {
     pub(super) fn apply(&mut self, ev: EngineEvent, cx: &mut Context<Model>) {
         match ev {
             EngineEvent::Conversations(list) => {
-                // A question the agent waits on, new: it may call the user back, as an approval.
+                // A question waiting for the user's answer, new (its agent waits on it or went
+                // on): it may call the user back, as an approval.
                 for m in list
                     .iter()
-                    .filter(|m| alpaa_engine::questions::waits_for_user(m))
+                    .filter(|m| alpaa_engine::questions::asks_user(m))
                 {
                     let had = self
                         .list
                         .iter()
                         .find(|o| o.id == m.id)
-                        .is_some_and(alpaa_engine::questions::waits_for_user);
+                        .is_some_and(alpaa_engine::questions::asks_user);
                     if !had {
                         cx.emit(Change::CallBack {
                             // Owned: the event outlives the list's borrow.
@@ -174,17 +175,13 @@ impl Model {
                 // A turn at work that ends: marked in the list if the user looked elsewhere.
                 let ended = t.running() && state == TurnState::Idle;
                 let failed = t.failure.is_some();
-                // How long it ran, from when the engine began it (none known: not long).
-                let ran_ms = t
-                    .began
-                    .map_or(0, |b| chrono::Utc::now().timestamp_millis() - b.at);
                 t.turn = Some(state);
                 if ended {
                     self.ended_unseen(&id, failed);
                     // Copied: the event names it, the thread's change too.
                     cx.emit(Change::CallBack {
                         id: id.clone(),
-                        moment: alpaa_engine::notify::Moment::Ended { ran_ms },
+                        moment: alpaa_engine::notify::Moment::Ended,
                     });
                 }
                 cx.emit(Change::Thread(id));

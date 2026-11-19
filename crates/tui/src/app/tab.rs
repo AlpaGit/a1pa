@@ -62,6 +62,15 @@ impl<P: Port> App<P> {
             })
     }
 
+    /// `asking`, or a decision its agent went on without that still waits for the user's answer:
+    /// what a notification says (`alpaa_engine::notify`).
+    fn asks(&self, id: &str) -> bool {
+        self.asking(id)
+            || self
+                .meta(id)
+                .is_some_and(alpaa_engine::questions::asks_user)
+    }
+
     /// The user sent a message from here to conversation `id`: its moments may call them back.
     pub(super) fn sent_from_here(&mut self, id: &str) {
         if !self.sent_here.contains(id) {
@@ -138,7 +147,7 @@ impl<P: Port> App<P> {
             let now = Now {
                 running: t.is_some_and(|t| t.running()),
                 failure: t.and_then(|t| t.failure.as_ref()).map(|f| f.kind),
-                asking: self.asking(&id),
+                asking: self.asks(&id),
                 goal_on: self
                     .meta(&id)
                     .and_then(|m| m.goal.as_ref())
@@ -155,10 +164,10 @@ impl<P: Port> App<P> {
         due
     }
 
-    /// The conversations' list changed: a question that now waits for the user, a goal met or
-    /// blocked, may call the user back.
+    /// The conversations' list changed: a question that now waits for the user's answer (its
+    /// agent waits on it or not), a goal met or blocked, may call the user back.
     pub(super) fn listed_moments(&mut self, new: &[alpaa_engine::conversations::Meta]) {
-        use alpaa_engine::questions::waits_for_user;
+        use alpaa_engine::questions::asks_user;
         // Where nothing can call the user back, nothing is looked for.
         if !self.term_calls || (self.sent_here.is_empty()) {
             return;
@@ -167,14 +176,14 @@ impl<P: Port> App<P> {
         // Owned: the moments outlive the lists' borrows (a few at most).
         let mut moments: Vec<(String, Moment)> = Vec::new();
         let worth = |m: &alpaa_engine::conversations::Meta| {
-            waits_for_user(m)
+            asks_user(m)
                 || m.goal
                     .as_ref()
                     .is_some_and(|g| matches!(g.state, GoalState::Done | GoalState::Blocked))
         };
         for m in new.iter().filter(|m| worth(m)) {
             let old = self.list.iter().find(|o| o.id == m.id);
-            if waits_for_user(m) && !old.is_some_and(waits_for_user) {
+            if asks_user(m) && !old.is_some_and(asks_user) {
                 moments.push((m.id.clone(), Moment::Asks));
             }
             if let Some(goal) = &m.goal

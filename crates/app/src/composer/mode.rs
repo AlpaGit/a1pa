@@ -68,6 +68,9 @@ enum Choice {
     /// The adversarial review flipped for the conversation (`adversarial-review`), where its
     /// agent gets a1pa's skills.
     Review,
+    /// The conversation's Auto decisions flipped: its agent's questions take their recommended
+    /// choice at once (the same switch as the decisions' block).
+    AutoDecisions,
     Subagents,
     Python(bool),
 }
@@ -96,11 +99,12 @@ fn choices(
         // Owned by the open menu: only the real continuation applies to this tool set.
         return vec![Choice::Python(false)];
     }
-    // Owned agent rows, independent of the available permission modes.
-    let mut out = Vec::with_capacity(3);
+    // Owned agent rows, independent of the available permission modes: the switches first.
+    let mut out = Vec::with_capacity(4);
     if review {
         out.push(Choice::Review);
     }
+    out.push(Choice::AutoDecisions);
     out.push(Choice::Subagents);
     out.push(Choice::Python(true));
     out
@@ -296,6 +300,16 @@ impl Composer {
                 self.act(cx, |m, cx| m.flip_review(cx));
                 return;
             }
+            Choice::AutoDecisions => {
+                self.close_mode_menu(window, cx);
+                if let Some(id) = self.draft_of.as_deref() {
+                    let model = self.model.read(cx);
+                    model
+                        .engine
+                        .set_auto_answers(id, Some(!model.auto_answers(id)));
+                }
+                return;
+            }
             Choice::Subagents => {
                 self.close_mode_menu(window, cx);
                 self.show_subagents(window, cx);
@@ -393,6 +407,10 @@ impl Composer {
             .as_deref()
             .and_then(|id| self.model.read(cx).review_of(id))
             .is_some_and(|(on, _)| on);
+        let auto = self
+            .draft_of
+            .as_deref()
+            .is_some_and(|id| self.model.read(cx).auto_answers(id));
         let mut pop = Popover::new().width(size::PICKER_WIDTH).child(
             div()
                 .px(space::S3)
@@ -452,6 +470,11 @@ impl Composer {
                         false => alpaa_engine::skills::said::review_here_off(),
                     }),
                     review,
+                ),
+                Choice::AutoDecisions => (
+                    alpaa_engine::questions::said::decisions_auto().to_string(),
+                    Some(alpaa_engine::questions::said::decisions_auto_tip()),
+                    auto,
                 ),
                 Choice::Subagents => (
                     alpaa_engine::subchats::limits::said::settings().to_string(),

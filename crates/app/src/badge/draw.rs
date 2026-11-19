@@ -1,17 +1,15 @@
 //! The badge's pictures, drawn for the system at the size it asks: shapes measured on a grid of 32
 //! units, each pixel filled by how much of it a shape covers (from its signed distance to the
 //! shape's edge), so the edges stay smooth at every size and no picture is kept in the program.
-//! A disc in the badge's tone holds its count, written in strokes (the digits' own, below); a dark
+//! A disc in the warning's color holds its count, written in strokes (the digits' own, below); a dark
 //! rim, the logo's tile, keeps it apart from the logo under it and from a light taskbar alike.
 
-use super::{Badge, Tone};
+use super::Badge;
 
-/// The three inks of the badge, as red, green and blue from 0 to 1.
+/// The two inks of the badge, as red, green and blue from 0 to 1.
 pub(super) struct Inks {
     /// The rim and the count: the logo's tile.
     pub dark: [f32; 3],
-    /// The disc of what ended unseen: the logo's strokes.
-    pub light: [f32; 3],
     /// The disc of what waits for the user: the warning's color, as on the list's rows.
     pub warning: [f32; 3],
 }
@@ -29,10 +27,7 @@ const PLUS: u8 = 10;
 pub(super) fn badge(badge: Badge, side: u32, inks: &Inks) -> Vec<u32> {
     // Pixels per unit of the grid.
     let scale = side as f32 / 32.0;
-    let fill = match badge.tone {
-        Tone::Waiting => inks.warning,
-        Tone::Finished => inks.light,
-    };
+    let fill = inks.warning;
     let (strokes, half) = figure(badge.figure);
     // Allocated: the picture handed to the system, made once per badge for the process.
     let mut out = Vec::with_capacity((side * side) as usize);
@@ -186,7 +181,6 @@ mod tests {
 
     const INKS: Inks = Inks {
         dark: [0.0, 0.0, 0.0],
-        light: [1.0, 1.0, 1.0],
         warning: [1.0, 0.5, 0.0],
     };
 
@@ -198,27 +192,20 @@ mod tests {
     }
 
     #[test]
-    fn the_count_reads_dark_on_a_disc_of_its_tone_inside_a_dark_rim() {
-        let waiting = Badge {
-            tone: Tone::Waiting,
-            figure: 1,
-        };
-        let finished = Badge {
-            tone: Tone::Finished,
-            figure: 4,
-        };
+    fn the_count_reads_dark_on_a_warning_disc_inside_a_dark_rim() {
+        let one = Badge { figure: 1 };
+        let four = Badge { figure: 4 };
         for side in [16, 24, 48] {
-            // The disc above the count, in its tone.
-            assert_eq!(at(waiting, side, (16.0, 5.0)), 0xffff_8000);
-            assert_eq!(at(finished, side, (16.0, 5.0)), 0xffff_ffff);
+            // The disc above the count, in the warning's color.
+            assert_eq!(at(one, side, (16.0, 5.0)), 0xffff_8000);
             // The stems of the 1 and the 4, dark.
-            assert_eq!(at(waiting, side, (16.5, 16.0)), 0xff00_0000);
-            assert_eq!(at(finished, side, (18.5, 12.0)), 0xff00_0000);
+            assert_eq!(at(one, side, (16.5, 16.0)), 0xff00_0000);
+            assert_eq!(at(four, side, (18.5, 12.0)), 0xff00_0000);
             // The rim under the disc, dark; a corner of the square, clear.
-            let rim = at(waiting, side, (16.0, 31.0));
+            let rim = at(one, side, (16.0, 31.0));
             assert_eq!(rim & 0xff_ffff, 0);
             assert!(rim >> 24 > 0xf0, "{rim:#x}");
-            assert_eq!(at(finished, side, (0.5, 0.5)) >> 24, 0);
+            assert_eq!(at(four, side, (0.5, 0.5)) >> 24, 0);
         }
     }
 }

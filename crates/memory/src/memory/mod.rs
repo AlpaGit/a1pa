@@ -63,14 +63,16 @@ pub trait CompactorHost: Send + Sync + 'static {
         stop: CancellationToken,
     ) -> BoxFuture<'static, End>;
 
-    /// The same try can acquire urgency after starting, without restarting its provider.
-    /// Hosts with no admission queue need only the initial priority in `attempt`.
+    /// The same try can acquire urgency after starting, without restarting its provider
+    /// (`admission`, promoted by the memory), and says while it waits for room in a queue of its
+    /// connector (marked queued by the host). Hosts with no admission queue need only the
+    /// initial priority in `attempt`.
     fn compact_promotable(
         &self,
         blocks: Vec<Block>,
         attempt: Attempt,
         stop: CancellationToken,
-        _priority: CancellationToken,
+        _admission: alpaa_core::Admission,
     ) -> BoxFuture<'static, End> {
         self.compact(blocks, attempt, stop)
     }
