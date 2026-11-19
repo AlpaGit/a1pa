@@ -3,6 +3,7 @@
 //! connected again, taken out of its own; in a room, merged into another.
 
 use alpaa_engine::conversations::Meta;
+use alpaa_engine::rooms::gesture::Gesture;
 use alpaa_ui::IconName;
 
 use super::entries::{Does, Entry, entry};
@@ -16,6 +17,12 @@ pub(super) fn add(entries: &mut Vec<Entry>, model: &Model) {
     // Borrowed: the list's metas, read once per opening of the palette.
     let list: Vec<&Meta> = model.list.iter().collect();
     for (g, words) in alpaa_engine::rooms::gesture::offered(&list, &model.projects, m) {
-        entries.push(entry(IconName::Users, words, None, Does::Room(g)));
+        // One entry per other room (put in it, merged into it): found by their words, or the
+        // palette opened empty would grow with the rooms.
+        let found_only = matches!(g, Gesture::Add { .. } | Gesture::Merge { .. });
+        entries.push(Entry {
+            found_only,
+            ..entry(IconName::Users, words, None, Does::Room(g))
+        });
     }
 }

@@ -283,6 +283,9 @@ impl Palette {
             items::families(list)
                 .into_iter()
                 .map(|f| f.latest)
+                // A room is no row of the list: the palette opened empty leaves it out too, and
+                // finds it by its name.
+                .filter(|m| m.room.is_none() || !words.is_empty())
                 .filter(|m| holds(&items::title(m)))
                 .take(CONVERSATIONS)
                 .map(|m| Entry::Conversation(Box::new(m))),

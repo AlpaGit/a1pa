@@ -1231,12 +1231,17 @@ pub(super) fn entries(
         } else {
             f.latest.title.clone()
         };
-        entries.push(entry(
-            IconName::ChevronRight,
-            title,
-            None,
-            Does::Open(f.latest.id.clone()),
-        ));
+        // A room is no row of the list: the palette opened empty leaves it out too, and finds
+        // it by its name.
+        let room = f.latest.room.is_some();
+        let icon = match room {
+            true => IconName::Users,
+            false => IconName::ChevronRight,
+        };
+        entries.push(Entry {
+            found_only: room,
+            ..entry(icon, title, None, Does::Open(f.latest.id.clone()))
+        });
     }
     // Each conversation beside those shown, found by its words: the palette opened empty stays
     // short.

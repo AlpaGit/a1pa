@@ -378,7 +378,9 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   le bouton la lui rend au lieu de fermer le volet. Précédent et suivant ne s'arrêtent jamais sur un salon. Un
   salon fusionné dans un autre ferme le volet qui le montrait encore, et Annuler le rouvre. Un salon où personne
   n'a écrit dit à quoi il sert (« Rien n'a encore été dit ici »), sans la question ni les dossiers d'une
-  conversation neuve.
+  conversation neuve. La palette ouverte vide ne liste pas les salons, ni les gestes qui en comptent un par salon
+  (« Mettre dans le salon », « Fusionner ce salon dans ») : on les trouve par leurs mots, dans la fenêtre comme
+  dans le terminal.
 - **Notice « Annuler »** : 5 s comptées fenêtre active, Cmd/Ctrl+Z annule même depuis un champ (`AGENTS.md` §3). Sur
   une conversation, elle flotte en bas à droite de la zone du fil, à l'écart de ce qui est mesuré sur son chemin,
   jamais déplacée sous le pointeur, sans prendre le focus ni Entrée ; sur une page sans composer (Réglages, Usage,
