@@ -1707,11 +1707,14 @@ Codex), son corps en anglais (`crates/engine/src/skills`). a1pa en livre treize,
 (`crates/engine/skills/*.md`, textes des points 38 et 39 de la liste de reprises, et du point 5 de la liste tirée de
 Paseo) : `natural-writing`, `unfinished-work`, `frontend-design`, `testing`, `rust`, `agents-md`, `quiet-windows`,
 `windows-shell`, `parallel-agents`, `adversarial-review`, `hardcutover` et `hardcutover-feature` (point 54 de la
-liste de reprises), et trois d'orchestration par les outils des conversations
+liste de reprises), et quatre d'orchestration par les outils des conversations
 (`docs/MEMORY.md` §7.2) : `handoff` (passer la tâche à une conversation neuve, avec un briefing à sections fixes),
 `second-opinion` (un seul avis, d'un autre fournisseur de préférence, briefé sans la conclusion, sans rien modifier),
 `committee` (deux conversations aux positions contrastées, leurs désaccords renvoyés de l'une à l'autre jusqu'au
-consensus). Ceux de
+consensus), `orchestrator` (mener un travail par d'autres conversations, jugé à ce qui est posé dans l'arbre et
+vérifié : un seul exécutant par tâche du début à la fin, une relecture au plus et là où un défaut coûterait plus
+qu'elle, deux tours au plus sur la même chose, aucune cérémonie, des poses par lots, le produit lancé pour de
+vrai, et des tours du coordinateur courts). Ceux de
 l'utilisateur vivent dans `skills/<nom>/SKILL.md` à côté du fichier de config, relus chaque fois qu'on les demande ;
 un skill de l'utilisateur du même nom remplace celui d'a1pa, un fichier sans en-tête ni nom est laissé de côté (dit au
 journal). L'en-tête peut dire `always: true` (toujours présent) et `paths` (motifs comme `**/*.rs` ou
@@ -1735,7 +1738,9 @@ des dossiers sans aucun code : un dossier neuf et vide, où l'on demande souvent
 dossiers tiennent du code d'une autre sorte (essai réel du 2026-11-09 : dans un dossier vide, `frontend-design` était
 absent, et une demande de page web ne l'aurait jamais reçu) ; `testing`
 présent avec du code, proposé sinon ; `quiet-windows` présent avec un dossier ; `windows-shell` présent sous Windows
-pour un agent de code ; `parallel-agents`, `handoff`, `second-opinion` et `committee` toujours proposés ; `natural-writing` et `unfinished-work` toujours présents
+pour un agent de code ; `parallel-agents`, `handoff`, `second-opinion` et `committee` toujours proposés ; `orchestrator` présent tant
+que la conversation tient une conversation qu'elle a lancée elle-même (même mise à la corbeille ; le relecteur
+qu'a1pa lance pour un tour n'en est pas une, une conversation détachée par l'utilisateur non plus), proposé sinon ; `natural-writing` et `unfinished-work` toujours présents
 (tant que `unfinished-work` l'est, les marques TEMP ouvertes des dossiers suivent la vue en liste courte, et
 `list_unfinished` du serveur MCP local les donne toutes : `docs/MEMORY.md` §7.12) ;
 `hardcutover` présent quand le projet de chaque dossier de la conversation

@@ -133,7 +133,7 @@ impl Inner {
             .default_pick
             .as_ref()
             .map(|p| p.connector.clone());
-        let (folders, connector, review, child, unreleased) = id
+        let (folders, connector, review, child, unreleased, leads) = id
             .and_then(|id| {
                 let convs = self.convs.lock();
                 let m = convs.get(id)?;
@@ -149,6 +149,12 @@ impl Inner {
                     // A conversation it launched works on the same feature (a sub-conversation,
                     // its reviewer, a work list's item).
                     crate::cutover::launched_unreleased(&convs, m),
+                    // It has started a chat itself: one in the trash still counts, so the skills
+                    // sent do not change when a child is put away; a1pa's own reviewer of a turn
+                    // is not one it started.
+                    convs
+                        .iter()
+                        .any(|c| !c.reviewer && c.launched_by.as_deref() == Some(id)),
                 ))
             })
             .unwrap_or_default();
@@ -182,6 +188,7 @@ impl Inner {
             windows: cfg!(windows),
             review,
             asks,
+            leads,
             cutover,
             facts: &facts,
         };

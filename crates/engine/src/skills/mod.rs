@@ -69,6 +69,9 @@ pub const BUILT_IN: &[(&str, &str)] = &[
         include_str!("../../skills/second-opinion.md"),
     ),
     ("committee", include_str!("../../skills/committee.md")),
+    // Leading work through other chats: present while the conversation holds one it started
+    // (`leads`).
+    ("orchestrator", include_str!("../../skills/orchestrator.md")),
     // Where nothing is in production yet (`Cutover`): the project's, or the feature's.
     ("hardcutover", include_str!("../../skills/hardcutover.md")),
     (
@@ -274,6 +277,10 @@ pub struct Situation<'a> {
     pub review: bool,
     /// Its turns take the `ask` tool (`questions`): the condition of `decisions`.
     pub asks: bool,
+    /// It holds a chat it started itself (a1pa's own reviewers of its turns aside; one the user
+    /// detached is no longer its own): the condition of `orchestrator`. Read from the launch
+    /// links, nothing kept for it.
+    pub leads: bool,
     /// What is in production, as the user said it: the condition of the hard cutover's skills.
     pub cutover: Cutover,
     /// What each of its folders holds, as known (`facts`).
@@ -356,6 +363,7 @@ pub fn state(skill: &Skill, mode: Mode, s: &Situation) -> (State, Option<Reason>
         "natural-writing" | "unfinished-work" => (State::Present, None),
         "decisions" if s.asks => (State::Present, None),
         "decisions" => (State::Absent, None),
+        "orchestrator" if s.leads => (State::Present, None),
         "rust" => by_folders(s.first(|f| f.rust.as_deref())),
         "frontend-design" => by_folders(s.first(|f| f.web.as_deref())),
         "testing" => present_or(s.first(|f| f.code.as_deref()), State::Offered),

@@ -77,6 +77,7 @@ fn each_skill_has_its_state() {
         windows: true,
         review: true,
         asks: true,
+        leads: false,
         cutover: Cutover::None,
         facts: &python_facts,
     };
@@ -86,6 +87,7 @@ fn each_skill_has_its_state() {
         windows: true,
         review: false,
         asks: false,
+        leads: false,
         cutover: Cutover::None,
         facts: &[],
     };
@@ -95,6 +97,7 @@ fn each_skill_has_its_state() {
         windows: true,
         review: true,
         asks: true,
+        leads: false,
         cutover: Cutover::None,
         facts: &rust_facts,
     };
@@ -104,6 +107,7 @@ fn each_skill_has_its_state() {
         windows: true,
         review: true,
         asks: true,
+        leads: false,
         cutover: Cutover::None,
         facts: &other_facts,
     };
@@ -163,6 +167,17 @@ fn each_skill_has_its_state() {
     // Decisions go through the `ask` tool: present where the turns take it.
     assert_eq!(st("decisions", &rust_repo), State::Present);
     assert_eq!(st("decisions", &chat), State::Absent);
+    // Leading work through other chats: present once the conversation has started one.
+    assert_eq!(st("orchestrator", &rust_repo), State::Offered);
+    let leading = Situation {
+        leads: true,
+        ..chat
+    };
+    assert_eq!(st("orchestrator", &leading), State::Present);
+    assert_eq!(
+        state(&skill("orchestrator"), Mode::Off, &leading).0,
+        State::Absent
+    );
     assert_eq!(
         state(&skill("rust"), Mode::Off, &rust_repo),
         (State::Absent, None)

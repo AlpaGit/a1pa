@@ -258,3 +258,39 @@ async fn a_child_starts_as_a_ready_made_agent_or_a_preset() {
     assert_eq!(mine.pick.unwrap().effort, None);
     engine.shutdown();
 }
+
+/// A conversation that started a chat leads work through others: it gets the orchestrator's
+/// skill in every task while it holds that chat, and the chat it started does not. Detached by
+/// the user, the chat is no longer its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conversation_that_started_a_chat_gets_the_orchestrators_skill() {
+    use alpaa_engine::skills::State;
+    alpaa_engine::subchats::tests_quiet(QUIET);
+    let dir = tempfile::tempdir().unwrap();
+    let a = family(&["One"], None);
+    let (engine, mut rx) = engine(dir.path(), vec![("a", ConnectorKind::AnthropicApi, a)]);
+    let parent = engine.create();
+    let orchestrator = |id: &str| {
+        engine
+            .skills(Some(id))
+            .list
+            .iter()
+            .find(|s| s.name == "orchestrator")
+            .map(|s| s.state)
+    };
+    assert_eq!(orchestrator(&parent.id), Some(State::Offered));
+    engine.send(&parent.id, "Start them".into());
+    until(&mut rx, WITHIN, |e| said(e, &parent.id, "started")).await;
+    assert_eq!(orchestrator(&parent.id), Some(State::Present));
+    let child = engine
+        .conversations()
+        .into_iter()
+        .find(|m| m.launched_by.as_deref() == Some(parent.id.as_str()))
+        .expect("the chat it started");
+    assert_eq!(orchestrator(&child.id), Some(State::Offered));
+    engine.detach(&child.id);
+    assert_eq!(orchestrator(&parent.id), Some(State::Offered));
+    engine.reattach(&child.id, &parent.id);
+    assert_eq!(orchestrator(&parent.id), Some(State::Present));
+    engine.shutdown();
+}
