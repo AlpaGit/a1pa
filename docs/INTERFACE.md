@@ -168,11 +168,14 @@ modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (
   langue, jamais traduits l'un de l'autre ; le même tirage partout, par l'id de la conversation et le message qui a
   ouvert le tour) et un minuteur compté depuis le début du tour que dit le moteur (`Turn`, `Began`), redessiné
   seulement quand son texte change. Un tour commence chaque fois que le moteur se met à demander (un message, la file,
-  un message redemandé après une limite, un refus ou un redémarrage) ; « Envoyer maintenant » et un nouvel essai après
-  une panne le laissent tel quel. Le verbe et sa marque qui tourne sont dans la couleur de signature, le minuteur
+  un message redemandé après une limite ou le retour d'un dossier, un refus ou un redémarrage) ; « Envoyer
+  maintenant » et un nouvel essai après une panne le laissent tel quel. Le verbe et sa marque qui tourne sont dans la
+  couleur de signature, le minuteur
   atténué (`AGENTS.md` §4), avec une bande plus claire qui va et vient (`waiting::shimmer_at`), immobile sous «
   réduire les animations » et sans couleurs 24 bits. Un tour de plus de 10 s garde sa durée, lue dans le journal, au
-  bout des actions de la réponse qui le finit ; jamais pour un tour importé.
+  bout des actions de la réponse qui le finit ; jamais pour un tour importé. Un tour qui attend un dossier introuvable
+  le dit en une phrase qui nomme ce dossier, là où chaque interface dit ses attentes : à la place du verbe dans la
+  fenêtre, sur la ligne d'état du terminal et du téléphone (`CONNECTORS.md` §6.4).
 - **Étapes d'un tour** : une ligne (« 4 fichiers lus, 2 fichiers modifiés, 1 commande ») lue dans les appels
   journalisés (`alpaa_engine::activity`, la même règle pour chaque interface) ; dépliées, une ligne par appel, puis
   chaque fichier modifié (`alpaa_engine::changes`, lu dans les appels qui écrivent, sans lire un fichier ni lancer git

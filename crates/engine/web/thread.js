@@ -713,7 +713,11 @@ export function makeThread({ onBack, onMore, onOpen }) {
     const offline = !S.welcomed;
     const m = S.list.get(id);
     const auto = !!(S.config && S.config.auto_answers);
-    const sig = JSON.stringify([pending.map((w) => [w.n, w.sent]), offline, th.failure, th.asks.map((a) => a.id), th.asks.length, S.connectors.length, m && m.questions, m && m.auto_answers, auto]);
+    // A passing failure with nothing to act on, while the turn waits to ask again on its own: the
+    // line under the thread says what it waits for (a folder, the service), as in the window and
+    // the terminal. A limit's card keeps its action.
+    const retried = !!(th.failure && th.turn && th.turn.Waiting && (th.failure.kind === "Down" || th.failure.kind === "Unknown"));
+    const sig = JSON.stringify([pending.map((w) => [w.n, w.sent]), offline, th.failure, retried, th.asks.map((a) => a.id), th.asks.length, S.connectors.length, m && m.questions, m && m.auto_answers, auto]);
     if (sig === tailSig) return;
     tailSig = sig;
     const kids = [];
@@ -727,7 +731,7 @@ export function makeThread({ onBack, onMore, onOpen }) {
         ),
       );
     }
-    if (th.failure) kids.push(failureCard(th.failure));
+    if (th.failure && !retried) kids.push(failureCard(th.failure));
     // A message declines the card shown while its call runs (one kept for background work, or
     // posed again after a restart, has none).
     const answers = th.turn === "Running" || th.turn === "Settling";

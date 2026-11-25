@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use alpaa_core::Work;
+use alpaa_core::{End, Stop, Work};
 use serde_json::Value;
 
 use crate::platform;
@@ -72,14 +72,15 @@ pub(crate) fn refusal(decision: alpaa_core::Decision) -> &'static str {
     }
 }
 
-/// Why a work cannot start, naming the first of its folders that is not one (gone, renamed, a
-/// drive not there); None: they all are. The call is an outage, asked again: a drive comes back,
-/// and the user sees why it waits meanwhile.
-pub(crate) async fn missing_folder(work: &Work) -> Option<String> {
+/// The end of a work that cannot start, naming the first of its folders that is not one (gone,
+/// renamed, a drive not there); None: they all are. Checked before anything is started: the
+/// turn waits for the folder (`Stop::Folder`), and the user sees which one meanwhile.
+pub(crate) async fn missing_folder(work: &Work) -> Option<End> {
     for folder in work.folders() {
         let there = tokio::fs::metadata(folder).await.is_ok_and(|m| m.is_dir());
         if !there {
-            return Some(format!("The folder {} cannot be opened.", folder.display()));
+            // Allocated: the end carries the folder as it is shown, once per call that stops.
+            return Some(End::failed(Stop::Folder, folder.display().to_string()));
         }
     }
     None

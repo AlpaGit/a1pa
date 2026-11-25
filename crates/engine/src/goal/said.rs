@@ -35,6 +35,8 @@ said! {
         en: "Waiting: account limit, resumes around {time}",
     }
     goal_waiting { fr: "En attente : nouvel essai bientôt", en: "Waiting: trying again soon" }
+    /// The turn waits for a folder that cannot be opened (`TurnState::Waiting::folder`).
+    goal_waiting_folder { fr: "En attente : dossier introuvable", en: "Waiting: folder not found" }
     goal_approval { fr: "Attend ton accord", en: "Waiting for your approval" }
     goal_paused { fr: "En pause", en: "Paused" }
     goal_limited { fr: "En pause : limite que tu as fixée", en: "Paused: the limit you set" }
@@ -97,6 +99,8 @@ pub enum Shown {
         until: Option<i64>,
         limit: bool,
     },
+    /// The turn waits for a folder that cannot be opened, until it is back.
+    Folder,
     Approval,
     Paused {
         limited: bool,
@@ -126,6 +130,9 @@ pub fn shown(goal: &Goal, turn: Option<&TurnState>, asking: bool) -> Shown {
         GoalState::On if asking => Shown::Approval,
         GoalState::On if goal.checking => Shown::Checking,
         GoalState::On => match turn {
+            Some(TurnState::Waiting {
+                folder: Some(_), ..
+            }) => Shown::Folder,
             Some(TurnState::Waiting { until, limit, .. }) => Shown::Waiting {
                 until: *until,
                 limit: *limit,
@@ -138,7 +145,7 @@ pub fn shown(goal: &Goal, turn: Option<&TurnState>, asking: bool) -> Shown {
 /// The line's action in state `s`.
 pub fn action(s: Shown) -> Action {
     match s {
-        Shown::On { .. } | Shown::Checking | Shown::Waiting { .. } => Action::Pause,
+        Shown::On { .. } | Shown::Checking | Shown::Waiting { .. } | Shown::Folder => Action::Pause,
         Shown::Paused { .. } => Action::Resume,
         Shown::Blocked => Action::Reply,
         Shown::Approval | Shown::Met => Action::None,
@@ -158,6 +165,7 @@ pub fn line_state(goal: &Goal, s: Shown, time: impl Fn(i64) -> String) -> String
             limit: true,
         } => goal_waiting_limit().replace("{time}", &time(at)),
         Shown::Waiting { .. } => goal_waiting().to_string(),
+        Shown::Folder => goal_waiting_folder().to_string(),
         Shown::Approval => goal_approval().to_string(),
         Shown::Paused { limited: true } => goal_limited().to_string(),
         Shown::Paused { limited: false } => goal_paused().to_string(),

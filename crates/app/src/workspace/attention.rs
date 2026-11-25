@@ -93,6 +93,7 @@ mod tests {
             until: None,
             limit: true,
             in_call: false,
+            folder: None,
         });
         assert_eq!(of_thread(Some(&held)), 1, "out of usage");
         assert_eq!(of_thread(Some(&failed(FailureKind::Down))), 0);

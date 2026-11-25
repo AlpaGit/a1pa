@@ -151,10 +151,10 @@ pub const TESTS: &[Test] = &[
         "codex: its own sub-agents' threads are taken off once the call is over",
         || Box::pin(codex::sub_agents_tidied()),
     ),
-    ("codex: a folder that can't be opened is an outage", || {
+    ("codex: a folder that can't be opened stops on it", || {
         Box::pin(codex::gone())
     }),
-    ("claude: a folder that can't be opened is an outage", || {
+    ("claude: a folder that can't be opened stops on it", || {
         Box::pin(claude::gone())
     }),
     (

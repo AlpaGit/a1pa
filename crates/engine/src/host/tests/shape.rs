@@ -22,7 +22,7 @@ use crate::usage::{ConnectorUsage, Window};
 use crate::{ConnectorView, Failure, FailureKind, Link, Root};
 
 /// The print of the protocol's shape as `protocol!()` stands for it.
-const SHAPE: u64 = 0xf3ea_42df_4b46_9d4a;
+const SHAPE: u64 = 0x4fcb_138e_75dc_b967;
 
 fn traffic() -> alpaa_core::Traffic {
     alpaa_core::Traffic {
@@ -1883,6 +1883,7 @@ fn events() -> Vec<EngineEvent> {
             until: Some(1),
             limit: true,
             in_call: true,
+            folder: Some(s()),
         },
     ];
     for state in states {

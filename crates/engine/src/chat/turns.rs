@@ -1,6 +1,7 @@
 //! A conversation's turns: calls while messages wait, one at a time; the stop; the wake-ups
 //! that ask again on their own; the log of what calls write.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,13 +10,17 @@ use tokio_util::sync::CancellationToken;
 
 use super::call::{Next, call};
 use super::send::to_draft;
-use super::{Chat, ChatState, Recheck, TurnState};
+use super::{Chat, ChatState, Recheck, TurnState, WakeFor};
 use crate::limits::sleep_until;
 use crate::rest::rest;
 use crate::{EngineEvent, Failure, FailureKind, Inner};
 
 /// How long entries a disk error kept back wait before they are logged again.
 const RELOG: Duration = Duration::from_secs(5);
+
+/// How often a turn waiting for a folder looks whether it is back: one look at the file system,
+/// nothing started, so the turn goes on within this time of a drive plugged back in.
+const FOLDER_LOOK: Duration = Duration::from_secs(2);
 
 /// Starts the turns if messages wait and none runs. A wake-up armed meanwhile is void: the
 /// turns ask now.
@@ -63,7 +68,7 @@ pub(crate) fn kick(inner: &Arc<Inner>, chat: &Arc<Chat>) {
                 if let Some(wake) = st.wake.take() {
                     wake.cancel();
                 }
-                st.limit_wait = false;
+                st.wake_for = WakeFor::Retry;
                 inner.waits.waiting(&chat.id, &[], &inner.saver);
                 tracing::trace!("automatic child continuation held: {why}");
                 drop(st);
@@ -97,14 +102,16 @@ pub(crate) fn kick(inner: &Arc<Inner>, chat: &Arc<Chat>) {
         let judged = st.judge.take().map(|(_, t)| t.cancel()).is_some();
         st.turn_from = st.wait.first().map(|r| r.0);
         st.declared = None;
-        // A wake-up still armed and not for a limit: an outage's, asked again as the same turn.
-        let after_outage = st.wake.is_some() && !st.limit_wait;
+        // A wake-up still armed for an outage: asked again as the same turn. After a limit or a
+        // folder back, which may have taken hours, a new turn begins.
+        let after_outage = st.wake.is_some() && st.wake_for == WakeFor::Retry;
         inner.begin_turn(&chat.id, st.wait.first().map(|r| r.0), after_outage);
         if let Some(wake) = st.wake.take() {
             wake.cancel();
         }
-        st.limit_wait = false;
+        st.wake_for = WakeFor::Retry;
         st.recheck = Recheck::None;
+        st.refolded = false;
         // What it asks is kept for a crash to leave (`waits`).
         inner.waits.waiting(&chat.id, &st.wait, &inner.saver);
         let halt = CancellationToken::new();
@@ -142,10 +149,14 @@ async fn turns(inner: &Arc<Inner>, chat: &Arc<Chat>, mut halt: CancellationToken
         // A change told while the turn was ending: a limit lifted brings back what waits on a
         // limit; a connector repaired or the user's "Retry", whatever it waits on.
         let again = match std::mem::take(&mut st.recheck) {
-            Recheck::All => matches!(next, Next::Park | Next::Wait { .. }),
+            Recheck::All => matches!(next, Next::Park | Next::Wait { .. } | Next::Folder { .. }),
+            Recheck::Repaired => matches!(next, Next::Park | Next::Wait { .. }),
             Recheck::Limits => matches!(next, Next::Wait { limit: true, .. }),
             Recheck::None => false,
         };
+        // The folders changed meanwhile: a folder wait looks again in the new ones.
+        let again =
+            again || (std::mem::take(&mut st.refolded) && matches!(next, Next::Folder { .. }));
         if !halted && !inner.leaving() && (matches!(next, Next::Go) || again) && !st.wait.is_empty()
         {
             halt = CancellationToken::new();
@@ -167,7 +178,8 @@ async fn turns(inner: &Arc<Inner>, chat: &Arc<Chat>, mut halt: CancellationToken
         let leaving = inner.leaving();
         // A turn that ended on its own reports even while the engine leaves; a cut one, or one
         // that would have asked again, is the next engine's to finish.
-        let reports = !leaving || (!halted && !matches!(next, Next::Wait { .. }));
+        let reports =
+            !leaving || (!halted && !matches!(next, Next::Wait { .. } | Next::Folder { .. }));
         let drafted = if halted && !leaving {
             std::mem::take(&mut st.wait)
         } else {
@@ -176,12 +188,29 @@ async fn turns(inner: &Arc<Inner>, chat: &Arc<Chat>, mut halt: CancellationToken
         let state = match next {
             Next::Wait { why, until, limit } if !halted && !leaving => {
                 wake_at(inner, chat, &mut st, until);
-                st.limit_wait = limit;
+                st.wake_for = if limit {
+                    WakeFor::Limit
+                } else {
+                    WakeFor::Retry
+                };
                 TurnState::Waiting {
                     why,
                     until: Some(until),
                     limit,
                     in_call: false,
+                    folder: None,
+                }
+            }
+            Next::Folder { why, folder } if !halted && !leaving => {
+                // Allocated: the path its watch owns; the state keeps the words for the screens.
+                wake_when_back(inner, chat, &mut st, PathBuf::from(&folder));
+                st.wake_for = WakeFor::Folder;
+                TurnState::Waiting {
+                    why,
+                    until: None,
+                    limit: false,
+                    in_call: false,
+                    folder: Some(folder),
                 }
             }
             _ => TurnState::Idle,
@@ -267,6 +296,39 @@ fn wake_at(inner: &Arc<Inner>, chat: &Arc<Chat>, st: &mut ChatState, until: i64)
     });
 }
 
+/// Asks again once `folder` is back (a drive plugged in again, a network drive reconnected),
+/// unless a stop or a turn comes first. Until then only the folder is looked at, every
+/// `FOLDER_LOOK`, one look after the other (a network drive slow to answer never piles them up):
+/// no call is prepared and no program started for a wait that may last days.
+fn wake_when_back(inner: &Arc<Inner>, chat: &Arc<Chat>, st: &mut ChatState, folder: PathBuf) {
+    if let Some(old) = st.wake.take() {
+        old.cancel();
+    }
+    let token = CancellationToken::new();
+    // Cloned: the state keeps the token a stop or a turn cancels, the task the one it watches.
+    st.wake = Some(token.clone());
+    // Shared with the task: the engine and the conversation, handles only.
+    let (engine, chat) = (Arc::clone(inner), Arc::clone(chat));
+    inner.rt.spawn(async move {
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(FOLDER_LOOK) => {}
+                _ = token.cancelled() => return,
+            }
+            // A stop or a turn that comes during the look wins over it, and lets the engine and
+            // the conversation go at once (a network drive may take its time to answer).
+            let back = tokio::select! {
+                m = tokio::fs::metadata(&folder) => m.is_ok_and(|m| m.is_dir()),
+                _ = token.cancelled() => return,
+            };
+            if back {
+                break;
+            }
+        }
+        kick(&engine, &chat);
+    });
+}
+
 /// Stops everything at once: the call running, the wake-up armed, the replay of a refusal, the
 /// approvals of a cut turn asked again. What waits and no model got goes back to the draft (the
 /// turn's own end does it if one runs).
@@ -283,7 +345,7 @@ pub(crate) fn stop(inner: &Arc<Inner>, chat: &Arc<Chat>) {
         if let Some(wake) = st.wake.take() {
             wake.cancel();
         }
-        st.limit_wait = false;
+        st.wake_for = WakeFor::Retry;
         st.anyway = false;
         st.refused.clear();
         // A command's output no model got stays in the journal: the next turn reads it in its

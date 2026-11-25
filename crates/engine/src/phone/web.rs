@@ -357,6 +357,7 @@ fn boot_js() -> String {
         .chain(crate::approval::WORDS)
         .chain(crate::rooms::said::WORDS)
         .chain(crate::fresh::said::WORDS)
+        .chain(crate::waiting::WORDS)
         .chain(&crate::waiting::VERBS);
     for (name, f, e) in super::texts::ALL.iter().chain(shared) {
         fr.insert((*name).into(), (*f).into());

@@ -58,9 +58,9 @@ impl Claude {
             tracing::warn!("claude code: the tools have no MCP server; the call runs without them");
         }
         if let Some(work) = work
-            && let Some(why) = missing_folder(work).await
+            && let Some(end) = missing_folder(work).await
         {
-            return Err(End::failed(Stop::Down, why));
+            return Err(end);
         }
         // Linked to folders, it works with the user's setup (a chat loads none of it).
         if work.is_some() {

@@ -128,6 +128,7 @@ pub(super) fn sidebar(engine: &Engine) {
             until: Some(crate::conversations::now_ms() + 2 * 3_600_000),
             limit: true,
             in_call: false,
+            folder: None,
         },
     );
     // A breakdown a1pa retries on its own: nothing calls the user.

@@ -201,6 +201,8 @@ alpaa_engine::texts! {
         fr: "Le service ne répond pas, nouvel essai automatique…",
         en: "The service is not answering, trying again on its own…",
     }
+    /// Under the line of a turn that waits for a folder: the folder menu (another, or none).
+    wait_change_folder { fr: "Changer de dossier", en: "Change folder" }
     switched { fr: "Passé de {from} à {to} : {why}", en: "Moved from {from} to {to}: {why}" }
     pick_changed { fr: "Passé de {from} à {to}", en: "Moved from {from} to {to}" }
     stashed_title { fr: "Brouillons mis de côté", en: "Drafts put aside" }

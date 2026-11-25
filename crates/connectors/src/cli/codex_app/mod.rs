@@ -76,9 +76,9 @@ pub(super) async fn turn(
         return End::failed(Stop::Missing, codex.config.program("codex"));
     };
     if let Some(work) = work
-        && let Some(why) = missing_folder(work).await
+        && let Some(end) = missing_folder(work).await
     {
-        return End::failed(Stop::Down, why);
+        return end;
     }
     let mcp = ask.tools.as_ref().and_then(|t| t.mcp_url());
     if ask.tools.is_some() && mcp.is_none() {

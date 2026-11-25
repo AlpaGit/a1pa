@@ -535,6 +535,21 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-12, « Autres répons
   écrit dans la base d'agy comme une connexion de plus (WAL, attente du verrou 2 s au plus, une ligne à la fois),
   jamais pour une session qui a encore sa base. Raison : 39 fiches sur 52 n'avaient plus de session (mesuré le
   2026-11-25), et la liste grandissait d'une fiche par appel.
+- 2026-11-25 : Un dossier introuvable n'est plus une panne (`Stop::Down`) mais une raison typée, du connecteur jusqu'à
+  l'état du tour : `Stop::Folder` (le texte de la fin est le dossier), puis `TurnState::Waiting::folder` (lu par défaut
+  à `None` dans un état écrit avant). Les trois interfaces le disent en une phrase qui nomme le dossier et dit que le
+  tour reprend tout seul (`alpaa_engine::waiting::folder_wait`), au lieu de « Le service ne répond pas » ; la fenêtre
+  met le menu du dossier sous la ligne. L'attente ne suit plus les délais croissants d'une panne
+  (de 20 s à 5 min, chacun avec un appel préparé) : seul le dossier est regardé, toutes les 2 s, et le tour repart dès
+  qu'il revient ou que les dossiers de la conversation changent (un connecteur réparé ne la relance pas : aucun ne
+  ramène un dossier) ; le tour qui repart alors est un nouveau tour, comme après une limite, sa durée sans l'attente.
+  La ligne de l'objectif le dit aussi (« En attente : dossier introuvable »).
+  L'échec reste dit comme une panne (marque calme de la
+  liste, rien qui appelle l'utilisateur), dans les mêmes mots qu'avant. Le téléphone, qui montrait toute carte d'échec,
+  suit la règle de la fenêtre et du terminal pour celles qui n'ont pas d'action (panne, inconnu) : cachées tant que le
+  tour attend de redemander, la ligne sous le fil disant ce qu'il attend ; la carte d'une limite garde son action.
+  Protocole relevé. Raison : l'utilisateur a cru le modèle bloqué devant un disque débranché ; une attente de dossier
+  ne demande rien à un fournisseur.
 
 ## Agents de code
 

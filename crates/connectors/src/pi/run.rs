@@ -64,9 +64,9 @@ pub(super) async fn turn(
     let tools = ask.tools.as_ref().map(Arc::clone);
     let work = tools.as_ref().and_then(|t| t.work());
     if let Some(work) = &work
-        && let Some(why) = missing_folder(work).await
+        && let Some(end) = missing_folder(work).await
     {
-        return End::failed(Stop::Down, why);
+        return end;
     }
     // A chat works in a folder of its own that never changes, as the other agents' chats.
     let cwd = match &work {

@@ -18,13 +18,14 @@ export function shownOf(goal, th, asking) {
   if (asking) return { k: "approval" };
   if (goal.checking) return { k: "checking" };
   const w = th && th.turn && th.turn.Waiting;
+  if (w && w.folder) return { k: "folder" };
   if (w) return { k: "waiting", until: w.until || null, limit: !!w.limit };
   return { k: "on", round: goal.round || 0 };
 }
 
 /** The line's one action in a state (`said::action`): "pause", "resume", "reply" or none. */
 export function actionOf(s) {
-  if (s.k === "on" || s.k === "checking" || s.k === "waiting") return "pause";
+  if (s.k === "on" || s.k === "checking" || s.k === "waiting" || s.k === "folder") return "pause";
   if (s.k === "paused") return "resume";
   if (s.k === "blocked") return "reply";
   return null;
@@ -41,6 +42,8 @@ export function lineState(goal, s) {
       return t("goal_checking");
     case "waiting":
       return s.limit && s.until ? t("goal_waiting_limit").replace("{time}", clock(s.until)) : t("goal_waiting");
+    case "folder":
+      return t("goal_waiting_folder");
     case "approval":
       return t("goal_approval");
     case "paused":

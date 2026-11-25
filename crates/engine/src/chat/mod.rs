@@ -56,12 +56,17 @@ pub enum TurnState {
     /// known. `why`: the provider's words, for the log. `in_call`: the call itself waits (its
     /// provider's own retries), and a message sent meanwhile waits in the queue as during any
     /// call; else the turn waits between calls, and a message sent then goes at once.
+    /// `folder`: it waits for this folder of the conversation, which cannot be opened (a drive
+    /// unplugged, a folder renamed), as it is shown: it goes again as soon as the folder is back
+    /// or the conversation's folders change (`until` is then None).
     Waiting {
         why: String,
         until: Option<i64>,
         limit: bool,
         #[serde(default)]
         in_call: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
     },
 }
 
@@ -92,6 +97,20 @@ pub struct Began {
 /// Pages `[id, end)` logged as one message.
 pub(crate) type Range = (u64, u64);
 
+/// What the wake-up armed waits for (`ChatState::wake`); none armed: `Retry`, unused.
+// Copy: a flag of three values, set and read under the chat's lock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WakeFor {
+    /// A time: an outage's retry.
+    #[default]
+    Retry,
+    /// A usage limit's end.
+    Limit,
+    /// A folder that cannot be opened, until it is back (`turns::wake_when_back`), or the
+    /// conversation's folders change (`Inner::folders_changed`).
+    Folder,
+}
+
 /// What a turn that is ending looks at again before it waits (`ChatState::recheck`), the
 /// wider last.
 // Copy: a flag of three values, set and taken under the chat's lock.
@@ -101,7 +120,10 @@ pub(crate) enum Recheck {
     None,
     /// A usage limit lifted: what waits on a limit goes.
     Limits,
-    /// A connector repaired, or the user's "Retry": whatever it waits on goes.
+    /// A connector repaired or added: what waits on a provider goes (a folder wait keeps
+    /// looking at its folder: no provider can bring it back).
+    Repaired,
+    /// The user's "Retry": whatever it waits on goes.
     All,
 }
 
@@ -150,11 +172,14 @@ pub(crate) struct ChatState {
     /// While that call waits on a summary: one compaction may ask the conversation's own model
     /// at its limit (`compactor_picks`).
     pub compact_once: bool,
-    /// The wake-up armed waits for a usage limit's end.
-    pub limit_wait: bool,
+    /// What the wake-up armed waits for.
+    pub wake_for: WakeFor,
     /// Something the turn waits on changed while it was ending (a limit lifted, a connector
     /// back or repaired, the user's "Retry"): it looks again before it waits.
     pub recheck: Recheck,
+    /// The conversation's folders changed during the turn: one that ends waiting for a folder
+    /// looks again, in its new folders, before it waits (`folders_changed`).
+    pub refolded: bool,
     /// The last call answered to its end (not stopped, cut or refused): a turn in Plan that ends
     /// so has a plan (`plus::plan`).
     pub answered: bool,
@@ -237,8 +262,9 @@ impl ChatState {
             rests: 0,
             anyway: false,
             compact_once: false,
-            limit_wait: false,
+            wake_for: WakeFor::Retry,
             recheck: Recheck::None,
+            refolded: false,
             answered: false,
             summary: None,
             shrink: false,
@@ -388,7 +414,7 @@ impl Inner {
     fn resume_where(self: &Arc<Self>, all: bool) {
         let chats: Vec<Arc<Chat>> = self.chats.lock().values().cloned().collect();
         let what = match all {
-            true => Recheck::All,
+            true => Recheck::Repaired,
             false => Recheck::Limits,
         };
         for chat in chats {
@@ -398,7 +424,8 @@ impl Inner {
                     st.recheck = st.recheck.max(what);
                     false
                 } else {
-                    all || st.limit_wait
+                    // A folder wait keeps looking at its folder: no connector brings it back.
+                    (all && st.wake_for != WakeFor::Folder) || st.wake_for == WakeFor::Limit
                 }
             };
             if go {
@@ -418,6 +445,28 @@ impl Inner {
             }
         }
         kick(self, chat);
+    }
+
+    /// Conversation `id`'s folders changed (the user linked another, or none): a turn waiting
+    /// for a folder that cannot be opened goes now, in its new folders; one that is ending looks
+    /// again before it waits.
+    pub(crate) fn folders_changed(self: &Arc<Self>, id: &str) {
+        // Shared: the conversation's handle, past the map's lock.
+        let Some(chat) = self.chats.lock().get(id).map(Arc::clone) else {
+            return;
+        };
+        let go = {
+            let mut st = chat.st.lock();
+            if st.busy {
+                st.refolded = true;
+                false
+            } else {
+                st.wake.is_some() && st.wake_for == WakeFor::Folder
+            }
+        };
+        if go {
+            kick(self, &chat);
+        }
     }
 
     /// A pick changed: what a model refused is asked again on the new one, what waited goes,

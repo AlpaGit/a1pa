@@ -30,6 +30,9 @@ pub(super) enum Next {
         until: i64,
         limit: bool,
     },
+    /// Ask again as soon as `folder` (which cannot be opened, as it is shown) is back, or the
+    /// conversation's folders change. `why`: for the log.
+    Folder { why: String, folder: String },
 }
 
 fn failure(inner: &Inner, id: &str, kind: FailureKind, text: String, connector: Option<String>) {

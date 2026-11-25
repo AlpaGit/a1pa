@@ -33,7 +33,8 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
     let mut left: Vec<Span<'static>> = Vec::new();
     // The machine's memory said on the left (its Ctrl+K with it).
     let mut pressed = false;
-    match t.and_then(|t| t.turn.clone()) {
+    // Borrowed: the state is only read, at each draw.
+    match t.and_then(|t| t.turn.as_ref()) {
         // Dictation, while the user speaks here, the words are written or a model is offered:
         // while it listens, a few bars of how loud the sound comes, before its words.
         _ if let Some((metered, line)) = app.dictation_line() => {
@@ -92,7 +93,7 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
         Some(TurnState::Waiting {
             limit: true, until, ..
         }) => {
-            let text = match until {
+            let text = match *until {
                 Some(at) if at > app.now_ms => {
                     texts::limit_wait().replace("{in}", &texts::duration(at - app.now_ms))
                 }
@@ -114,6 +115,17 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
                 left.push(Span::raw("   "));
                 left.extend(hint("Ctrl+K", alpaa_engine::usage::said::use_reset()));
             }
+        }
+        // A folder that cannot be opened: named first, the line cut at its end where narrow.
+        Some(TurnState::Waiting {
+            folder: Some(folder),
+            ..
+        }) => {
+            left.push(Span::styled(" △  ", theme::warning()));
+            left.push(Span::styled(
+                alpaa_engine::waiting::folder_line(folder),
+                theme::faint(),
+            ));
         }
         Some(TurnState::Waiting { .. }) => {
             left.push(Span::styled(" △  ", theme::warning()));

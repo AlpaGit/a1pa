@@ -10,7 +10,9 @@
 #   powershell -File tools/screenshot.ps1 -Scenario chat -Script "keys:ctrl-shift-g|wait:1500|click:935,103|wait:500"
 #   powershell -File tools/screenshot.ps1 -Scenario chat -Folder "C:\work\app;C:\work\site" -Script "keys:ctrl-shift-g|wait:1500"
 #
-# -Folder: the folders the shown conversation works in (git panel), separated by ";".
+# -Folder: the folders the shown conversation works in (git panel), separated by ";". With
+# A1PA_DEMO_FOLDERS=1 in the environment, the demo agent stops on one that is not there, as a
+# coding agent does, and the turn waits for it (its waiting line).
 #
 # -Script steps, separated by "|":
 #   "keys:ctrl-k enter"   GPUI keystrokes, separated by spaces (ctrl-, shift-, alt-; enter, escape, up…)
@@ -349,9 +351,13 @@ $env:A1PA_WINDOW = "${Width}x${Height}"
 # The app builds its window hidden, then shows it off-screen, unactivated, with no taskbar button
 # and no Alt+Tab entry, from the start (`Away` below stays for a build without it).
 $env:A1PA_CAPTURE = "1"
-# The folders the shown conversation works in (git panel), separated by ";"; empty: none.
+# The folders the shown conversation works in (git panel), separated by ";"; empty: none. One
+# that is not there (a drive unplugged) is kept as given, made absolute: its state is captured too.
 if ($Folder) {
-    $env:A1PA_FOLDER = (($Folder -split ';' | Where-Object { $_.Trim() }) | ForEach-Object { (Resolve-Path $_.Trim()).Path }) -join ';'
+    $env:A1PA_FOLDER = (($Folder -split ';' | Where-Object { $_.Trim() }) | ForEach-Object {
+        $f = $_.Trim()
+        if (Test-Path -LiteralPath $f) { (Resolve-Path -LiteralPath $f).Path } else { [IO.Path]::GetFullPath($f) }
+    }) -join ';'
 } else { Remove-Item Env:A1PA_FOLDER -ErrorAction SilentlyContinue }
 # The app waits, plays the steps, then writes the done file.
 $env:A1PA_SCRIPT = "wait:$WaitMs" + $(if ($Script) { "|$Script" } else { "" })

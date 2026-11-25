@@ -165,6 +165,7 @@ pub(super) fn on_event(
                     until: Some(now_ms() + i64::try_from(wait_ms).unwrap_or(i64::MAX / 2)),
                     limit: false,
                     in_call: true,
+                    folder: None,
                 },
             );
         }

@@ -96,7 +96,7 @@ function bootJs() {
   }
   // The list's words, the "+" menu's and the goal's, the window's and the terminal's own
   // (`sections::said`, `plus::said`, `goal::said`).
-  for (const file of ["sections/said.rs", "plus/said.rs", "goal/said.rs", "subchats/said.rs", "subchats/track/mod.rs", "subchats/track/agents.rs", "presets.rs", "wake/said.rs", "questions/said.rs", "approval.rs", "rooms/said.rs", "fresh/said.rs"]) {
+  for (const file of ["sections/said.rs", "plus/said.rs", "goal/said.rs", "subchats/said.rs", "subchats/track/mod.rs", "subchats/track/agents.rs", "presets.rs", "wake/said.rs", "questions/said.rs", "approval.rs", "rooms/said.rs", "fresh/said.rs", "waiting.rs"]) {
     const words = fs.readFileSync(path.join(engineSrc, file), "utf8");
     for (const [, name, f, e] of words.matchAll(re)) {
       fr[name] = unescape(f);
@@ -743,6 +743,13 @@ conv("c-events", "Architecture du flux d'événements", now - 3 * DAY, {
 // On a Kiro agent, in its Spec profile: the profile beside the model on the panel.
 conv("c-bench", "Benchmark du parseur Markdown", now - 5 * DAY, {
   meta: { pick: { connector: "kiro", model: "auto" }, profile: ["kiro", "kiro_spec"] },
+});
+// A turn waiting for its folder, on a drive unplugged: the line names it.
+conv("c-gone", "Serveur de bulles", now - 13 * DAY, {
+  meta: { folders: ["H:\\bubble-v3-server-233"] },
+  roots: [root(0, "user", "Lance le serveur et vérifie la route /health.", now - 9000)],
+  turn: { Waiting: { why: "The folder H:\\bubble-v3-server-233 cannot be opened.", until: null, limit: false, in_call: false, folder: "H:\\bubble-v3-server-233" } },
+  failure: { kind: "Down", text: "The folder H:\\bubble-v3-server-233 cannot be opened.", connector: "claude" },
 });
 // A turn at work between two steps, before its first word: the waiting line.
 conv("c-tests", "Tests de la file hors ligne", now - 12 * DAY, {

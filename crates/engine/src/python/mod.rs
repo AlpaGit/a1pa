@@ -141,6 +141,7 @@ impl Inner {
                             until: None,
                             limit: false,
                             in_call: true,
+                            folder: None,
                         },
                     );
                 })
@@ -159,6 +160,7 @@ impl Inner {
                                 until: Some(until),
                                 limit: false,
                                 in_call: true,
+                                folder: None,
                             },
                         );
                         tokio::time::sleep(std::time::Duration::from_secs(wait as u64)).await;

@@ -621,6 +621,15 @@ async function run(theme, [w, h]) {
     await sleep(300);
   }
 
+  // A turn waiting for its folder, a drive unplugged: the line under the thread names it.
+  if (want("folder-wait")) {
+    await b.click(row("Serveur de bulles"));
+    await b.until(`!!document.querySelector('.composer .status:not([hidden])')`);
+    await b.shot(`folder-wait-${tag}`);
+    await b.eval(back);
+    await sleep(300);
+  }
+
   // A turn cut when a1pa closed: resumed after its note, then one left cut.
   if (want("resumed")) {
     await b.click(row("Mise à jour des dépendances"));

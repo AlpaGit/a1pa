@@ -365,8 +365,8 @@ pub async fn root() {
     full_refused("root", "root").await;
 }
 
-/// A folder that can't be opened (a drive not there yet): an outage, asked again later, and
-/// Claude Code is not run.
+/// A folder that can't be opened (a drive not there yet): the call stops on it, named, for the
+/// turn to wait until it is back, and Claude Code is not run.
 pub async fn gone() {
     let cfg = config("claude-work-gone");
     sign_in(&cfg.config_dir, "claude.ai");
@@ -377,8 +377,8 @@ pub async fn gone() {
     let p = ClaudeCodeCli::new(cfg.clone());
     let tools = Coding::new(&dirs, Mode::Full, None);
     let (end, _) = call(&p, ask_in("opus", "hello", &tools), |_, _| {}).await;
-    assert_eq!(end.stop, Some(Stop::Down), "{end:?}");
-    assert!(end.text.contains("cannot be opened"), "{}", end.text);
+    assert_eq!(end.stop, Some(Stop::Folder), "{end:?}");
+    assert_eq!(end.text, dirs[0].display().to_string());
     assert!(!cfg.config_dir.join("work.json").exists(), "not run");
     clean(&dirs, &cfg);
 }

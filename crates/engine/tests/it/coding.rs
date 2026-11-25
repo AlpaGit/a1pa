@@ -4,11 +4,12 @@
 
 use crate::common;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use alpaa_core::{Approval, Mode, Need, Work};
-use alpaa_engine::EngineEvent;
+use alpaa_core::{Approval, End, Mode, Need, Stop, Work};
 use alpaa_engine::config::ConnectorKind;
+use alpaa_engine::{EngineEvent, TurnState};
 use common::*;
 use futures::FutureExt;
 
@@ -286,4 +287,120 @@ async fn a_legacy_default_cannot_restrict_execution() {
     until(&mut rx, Duration::from_secs(20), replied).await;
     let tools = fake.turn_asks()[0].tools.clone().unwrap();
     assert_eq!(tools.work().map(|w| w.mode), Some(Mode::Full));
+}
+
+/// As a coding agent's connector does before it starts anything: the first of its folders that
+/// is not one stops the call (`Stop::Folder`), else it answers.
+fn checking_its_folders() -> Arc<Fake> {
+    Fake::new(|c: Call| {
+        async move {
+            let work = c.ask.tools.as_ref().and_then(|t| t.work()).expect("work");
+            match work.folders().iter().find(|f| !f.is_dir()) {
+                Some(f) => End::failed(Stop::Folder, f.display().to_string()),
+                None => reply(&c.events, "done"),
+            }
+        }
+        .boxed()
+    })
+}
+
+fn waiting(e: &EngineEvent) -> bool {
+    matches!(
+        e,
+        EngineEvent::Turn {
+            state: TurnState::Waiting { .. },
+            ..
+        }
+    )
+}
+
+/// A folder of the conversation that cannot be opened (a drive unplugged): the turn waits naming
+/// it, nothing is asked while it stays gone, and the turn goes on its own once it is back.
+// On the paused clock: the looks at the folder come as the test's time goes.
+#[tokio::test(start_paused = true)]
+async fn a_turn_waits_for_its_folder_and_goes_once_it_is_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("drive");
+    let fake = checking_its_folders();
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
+    );
+    let meta = engine.create_in(vec![gone.clone()]);
+    engine.send(&meta.id, "hi".into());
+    let seen = until(&mut rx, Duration::from_secs(20), waiting).await;
+    let Some(EngineEvent::Turn { state, .. }) = seen.last() else {
+        unreachable!("the event waited for");
+    };
+    assert_eq!(
+        state,
+        &TurnState::Waiting {
+            why: format!("The folder {} cannot be opened.", gone.display()),
+            until: None,
+            limit: false,
+            in_call: false,
+            folder: Some(gone.display().to_string()),
+        }
+    );
+    during(&mut rx, Duration::from_secs(60)).await;
+    assert_eq!(
+        fake.calls.load(Ordering::SeqCst),
+        1,
+        "asked while it is gone"
+    );
+    std::fs::create_dir(&gone).unwrap();
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+    shut_down(engine).await;
+}
+
+/// A stop during the wait: the message goes back to the draft, and the folder coming back
+/// later asks nothing.
+// On the paused clock, as above.
+#[tokio::test(start_paused = true)]
+async fn a_stop_ends_the_wait_for_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("drive");
+    let fake = checking_its_folders();
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
+    );
+    let meta = engine.create_in(vec![gone.clone()]);
+    engine.send(&meta.id, "hi".into());
+    until(&mut rx, Duration::from_secs(20), waiting).await;
+    engine.stop(&meta.id);
+    until(
+        &mut rx,
+        Duration::from_secs(20),
+        |e| matches!(e, EngineEvent::Draft { text, .. } if text == "hi"),
+    )
+    .await;
+    std::fs::create_dir(&gone).unwrap();
+    during(&mut rx, Duration::from_secs(10)).await;
+    assert_eq!(fake.calls.load(Ordering::SeqCst), 1, "asked after a stop");
+    shut_down(engine).await;
+}
+
+/// The user links another folder in place of the one gone: the waiting turn goes at once, there.
+// On the paused clock, as above: the folder gone never comes back.
+#[tokio::test(start_paused = true)]
+async fn another_folder_linked_sends_the_turn_that_waits_for_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (gone, here) = (dir.path().join("drive"), dir.path().join("here"));
+    std::fs::create_dir(&here).unwrap();
+    let fake = checking_its_folders();
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
+    );
+    let meta = engine.create_in(vec![gone]);
+    engine.send(&meta.id, "hi".into());
+    until(&mut rx, Duration::from_secs(20), waiting).await;
+    engine.set_folders(&meta.id, vec![here.clone()]);
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    let asks = fake.turn_asks();
+    let work = asks[1].tools.as_ref().and_then(|t| t.work()).unwrap();
+    assert_eq!(work.folders(), [here]);
+    shut_down(engine).await;
 }

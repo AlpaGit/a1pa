@@ -157,9 +157,9 @@ pub(super) async fn turn(
     };
     let work = ask.tools.as_ref().and_then(|t| t.work());
     if let Some(work) = &work
-        && let Some(why) = missing_folder(work).await
+        && let Some(end) = missing_folder(work).await
     {
-        return End::failed(Stop::Down, why);
+        return end;
     }
     // A chat works in a folder of its own that never changes: the agent may name its folder in
     // what it puts before our text, and a folder per call would change every prefix.

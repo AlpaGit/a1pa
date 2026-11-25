@@ -353,6 +353,7 @@ fn the_waits_say_when_they_end_and_the_mode_fallen_back_to() {
                     until: Some(at(12) + 10 * 60_000),
                     limit: true,
                     in_call: false,
+                    folder: None,
                 },
                 began: None,
             });
@@ -377,12 +378,39 @@ fn the_waits_say_when_they_end_and_the_mode_fallen_back_to() {
                     until: None,
                     limit: false,
                     in_call: true,
+                    folder: None,
                 },
                 began: None,
             });
             let (lines, _) = draw(&mut a, 120, 40);
             show(&format!("{l:?} 120x40 retry wait"), &lines);
             assert!(lines[39].contains(retry));
+            // A folder that cannot be opened: named, the line cut at its end where it is long.
+            let folder = r"Z:\drive";
+            a.apply(EngineEvent::Turn {
+                id: "a".into(),
+                state: TurnState::Waiting {
+                    why: String::new(),
+                    until: None,
+                    limit: false,
+                    in_call: false,
+                    folder: Some(folder.into()),
+                },
+                began: None,
+            });
+            for (w, h) in [(80, 24), (120, 40)] {
+                let (lines, _) = draw(&mut a, w, h);
+                show(&format!("{l:?} {w}x{h} folder wait"), &lines);
+                assert!(
+                    lines[h as usize - 1].contains(folder),
+                    "{}",
+                    lines[h as usize - 1]
+                );
+            }
+            // Whole where the line has room.
+            let (lines, _) = draw(&mut a, 200, 40);
+            let said = alpaa_engine::waiting::folder_line(folder);
+            assert!(lines[39].contains(&said), "{}", lines[39]);
         });
     }
 }

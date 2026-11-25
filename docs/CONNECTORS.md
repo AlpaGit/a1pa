@@ -1631,9 +1631,13 @@ ni le prompt système, ni les règles du fournisseur.
   démarrerait sur une clé (`ANTHROPIC_API_KEY`, `apiKeyHelper`, une clé Console) s'arrête avant toute requête, avec
   une phrase qui dit où la retirer. Toute autre source laisse l'appel partir : une valeur inconnue d'un CLI plus
   récent ne doit jamais bloquer son propriétaire.
-- Un dossier introuvable (n'importe lequel d'entre eux) met le tour en attente comme une panne, avec une phrase
-  qui le nomme, et le CLI n'est pas lancé : le tour repart tout seul quand le dossier revient (un disque rebranché,
-  un lecteur réseau reconnecté). La conversation reste utilisable (lier un autre dossier, ou aucun).
+- Un dossier introuvable (n'importe lequel d'entre eux) arrête l'appel avant tout lancement (`Stop::Folder`, qui
+  le nomme) et met le tour en attente de ce dossier (`TurnState::Waiting::folder`) : les trois interfaces le disent en
+  une phrase qui le nomme (`alpaa_engine::waiting::folder_wait`). Pendant l'attente, seul le dossier est regardé,
+  toutes les 2 s, une fois après l'autre, sans appel préparé ni programme lancé : le tour repart tout seul dès qu'il
+  revient (un disque rebranché, un lecteur réseau reconnecté), et tout de suite quand les dossiers de la conversation
+  changent. La conversation reste utilisable (lier un autre dossier, ou aucun) : la fenêtre met le menu du dossier sous
+  la ligne d'attente (« Changer de dossier ») ; le terminal garde son dialogue des dossiers (Ctrl+D, la palette).
 - **Les dossiers d'un appel** (`a1pa-<claude|codex|codex-image|probe>-<pid>-<n>` dans le dossier temporaire : le
   system prompt de Claude Code, le dossier d'une sonde) partent avec leur appel, ou un moment après s'ils sont encore
   tenus (avec le travail en arrière-plan d'un tour qui les garde) ; un départ d'a1pa attend une seconde au plus que

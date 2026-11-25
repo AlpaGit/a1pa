@@ -439,8 +439,8 @@ pub async fn resume_with_turns() {
     clean(&dirs, &cfg);
 }
 
-/// A folder that can't be opened (a drive not there yet): an outage, asked again later, and
-/// Codex is not run.
+/// A folder that can't be opened (a drive not there yet): the call stops on it, named, for the
+/// turn to wait until it is back, and Codex is not run.
 pub async fn gone() {
     let cfg = config("codex-work-gone");
     sign_in(&cfg.config_dir, "chatgpt");
@@ -451,8 +451,8 @@ pub async fn gone() {
     let p = CodexCli::new(cfg.clone());
     let tools = Coding::new(&dirs, Mode::Full, None);
     let (end, _) = call(&p, ask_in("gpt-6.1-sol", "hello", &tools), |_, _| {}).await;
-    assert_eq!(end.stop, Some(Stop::Down), "{end:?}");
-    assert!(end.text.contains("cannot be opened"), "{}", end.text);
+    assert_eq!(end.stop, Some(Stop::Folder), "{end:?}");
+    assert_eq!(end.text, dirs[0].display().to_string());
     assert!(!cfg.config_dir.join("thread.json").exists(), "not run");
     clean(&dirs, &cfg);
 }
