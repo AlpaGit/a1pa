@@ -210,6 +210,10 @@ pub(super) fn needs_user(kind: FailureKind) -> bool {
 /// A failure in a line: what it is, in the terminal's words, then the provider's or the system's
 /// own when it has some.
 pub(super) fn said_failure(f: &Failure) -> String {
+    // A folder that cannot be opened: named, in a1pa's own sentence.
+    if let Some(folder) = &f.folder {
+        return alpaa_engine::waiting::folder_gone_line(folder);
+    }
     let what = match f.kind {
         FailureKind::Auth => texts::failure_auth(),
         FailureKind::Limit => texts::failure_limit(),
@@ -241,6 +245,7 @@ mod tests {
             kind,
             text: text.into(),
             connector: None,
+            folder: None,
         };
         // In English, whatever another test draws in.
         crate::view::tests::in_english(|| {
@@ -250,6 +255,15 @@ mod tests {
             );
             let said = said_failure(&f(FailureKind::Credit, "Your balance is too low."));
             assert!(said.starts_with(texts::failure_credit()) && said.ends_with("too low."));
+            // A folder that cannot be opened: named, in a1pa's words alone.
+            let gone = Failure {
+                folder: Some(r"Z:\drive".into()),
+                ..f(FailureKind::Down, "The folder cannot be opened.")
+            };
+            assert_eq!(
+                said_failure(&gone),
+                alpaa_engine::waiting::folder_gone_line(r"Z:\drive")
+            );
         });
     }
 }

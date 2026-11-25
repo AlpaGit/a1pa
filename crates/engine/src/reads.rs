@@ -124,6 +124,7 @@ impl Engine {
                         kind: FailureKind::Disk,
                         text: e.to_string(),
                         connector: None,
+                        folder: None,
                     };
                     inner.emit(EngineEvent::Failure { id, failure });
                 }

@@ -80,6 +80,7 @@ pub(super) fn cli_failed(engine: &Engine) {
             kind: crate::FailureKind::Down,
             text: "the CLI ended without an answer".into(),
             connector: Some("claude-perso".into()),
+            folder: None,
         },
     });
 }
@@ -122,6 +123,7 @@ pub(super) fn failed(engine: &Engine, kind: crate::FailureKind) {
             kind,
             text: text.into(),
             connector: Some("claude-perso".into()),
+            folder: None,
         },
     });
 }

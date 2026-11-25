@@ -408,6 +408,7 @@ pub(super) fn log_entries(inner: &Arc<Inner>, chat: &Arc<Chat>, new: Vec<NewMsg>
                         kind: FailureKind::Disk,
                         text: e.to_string(),
                         connector: None,
+                        folder: None,
                     },
                 });
             }

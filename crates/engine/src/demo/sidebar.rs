@@ -108,6 +108,7 @@ pub(super) fn sidebar(engine: &Engine) {
             kind: crate::FailureKind::Auth,
             text: "Please run /login.".into(),
             connector: None,
+            folder: None,
         },
     });
     // Out of usage: the limit said, its turn waiting two hours for the reset.
@@ -118,6 +119,7 @@ pub(super) fn sidebar(engine: &Engine) {
             kind: crate::FailureKind::Limit,
             text: String::new(),
             connector: None,
+            folder: None,
         },
     });
     turn(
@@ -139,6 +141,7 @@ pub(super) fn sidebar(engine: &Engine) {
             kind: crate::FailureKind::Down,
             text: "Overloaded.".into(),
             connector: None,
+            folder: None,
         },
     });
     // Two approvals asked at once: the row counts them.

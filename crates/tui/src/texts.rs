@@ -221,6 +221,7 @@ alpaa_engine::texts! {
     /// The hints' words, each after its key ("Ctrl+P  pick a model").
     hint_pick { fr: "choisir un modèle", en: "pick a model" }
     hint_reconnect { fr: "se reconnecter", en: "sign in again" }
+    hint_folder { fr: "changer de dossier", en: "change folder" }
     hint_add_connector {
         fr: "Ajoute un connecteur dans les réglages d'a1pa.",
         en: "Add a connector in a1pa's settings.",

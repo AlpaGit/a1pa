@@ -71,6 +71,7 @@ impl Inner {
                         },
                         text: e.to_string(),
                         connector: None,
+                        folder: None,
                     },
                 });
                 return None;

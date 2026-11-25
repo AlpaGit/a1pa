@@ -98,12 +98,21 @@ said! {
         fr: "Le dossier {folder} est introuvable : le tour reprend tout seul quand il revient.",
         en: "The folder {folder} cannot be found: the turn resumes on its own once it is back.",
     }
+    /// What a stop leaves of that wait, as its failure (`Failure::folder`): the folder, and no
+    /// promise, since nothing waits for it any more.
+    folder_gone { fr: "Le dossier {folder} est introuvable.", en: "The folder {folder} cannot be found." }
 }
 
 /// The line of a turn that waits for `folder`, in the interface's language.
 pub fn folder_line(folder: &str) -> String {
     // Allocated: one short line, made when the state changes or the line is drawn.
     folder_wait().replace("{folder}", folder)
+}
+
+/// The failure's sentence for `folder` (`Failure::folder`), in the interface's language.
+pub fn folder_gone_line(folder: &str) -> String {
+    // Allocated: one short line, made when the failure is drawn.
+    folder_gone().replace("{folder}", folder)
 }
 
 /// How long a turn has run, the way the line says it: "4 s", "1 min 12", "1 h 03".

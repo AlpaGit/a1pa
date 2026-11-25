@@ -630,6 +630,15 @@ async function run(theme, [w, h]) {
     await sleep(300);
   }
 
+  // That wait stopped: the failure card names the folder.
+  if (want("folder-stopped")) {
+    await b.click(row("Serveur de bulles, arrêté"));
+    await b.until(`!!document.querySelector('.card.failure')`);
+    await b.shot(`folder-stopped-${tag}`);
+    await b.eval(back);
+    await sleep(300);
+  }
+
   // A turn cut when a1pa closed: resumed after its note, then one left cut.
   if (want("resumed")) {
     await b.click(row("Mise à jour des dépendances"));

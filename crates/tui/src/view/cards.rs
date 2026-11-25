@@ -139,6 +139,17 @@ pub fn failure(
         FailureKind::Unreadable => (texts::failure_unreadable(), None),
         FailureKind::Missing => (texts::failure_missing(), several.then_some(pick)),
     };
+    // A folder of the conversation that cannot be opened, its wait stopped: named, its dialog
+    // the action (another folder, or none). a1pa's own sentence: no words under it.
+    // Allocated: the sentence with its folder, once per drawing.
+    let gone = f
+        .folder
+        .as_deref()
+        .map(alpaa_engine::waiting::folder_gone_line);
+    let (text, action) = match &gone {
+        Some(line) => (line.as_str(), Some(("Ctrl+D", texts::hint_folder()))),
+        None => (text, action),
+    };
     let w = room(width);
     // Allocated: the card's lines, and for a copy where they were cut and which only decorate.
     let mut body = Vec::new();
@@ -146,7 +157,10 @@ pub fn failure(
     let mut decor = Vec::new();
     let strong = theme::text().patch(theme::strong());
     wrapped_into(&mut body, &mut cuts, text, strong, w);
-    let words = texts::clean(f.text.trim());
+    let words = match gone.is_some() {
+        true => String::new(),
+        false => texts::clean(f.text.trim()),
+    };
     if !words.is_empty() {
         wrapped_into(&mut body, &mut cuts, &words, theme::faint(), w);
     }

@@ -342,6 +342,12 @@ async fn a_turn_waits_for_its_folder_and_goes_once_it_is_back() {
             folder: Some(gone.display().to_string()),
         }
     );
+    // Its failure names the folder too, for what a stop leaves of the wait.
+    assert!(seen.iter().any(|e| matches!(
+        e,
+        EngineEvent::Failure { failure, .. }
+            if failure.folder.as_deref() == Some(gone.display().to_string().as_str())
+    )));
     during(&mut rx, Duration::from_secs(60)).await;
     assert_eq!(
         fake.calls.load(Ordering::SeqCst),

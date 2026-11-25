@@ -550,6 +550,7 @@ impl Inner {
                 kind: crate::FailureKind::Unknown,
                 text: said::schedule_capacity_refused().replace("{name}", &s.name),
                 connector: None,
+                folder: None,
             },
         });
     }

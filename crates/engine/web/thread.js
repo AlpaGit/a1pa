@@ -637,11 +637,14 @@ export function makeThread({ onBack, onMore, onOpen }) {
       Missing: ["failure_missing", several ? pick : null],
     };
     const [text, action] = table[f.kind] || ["failure_down", null];
-    const words = clean((f.text || "").trim());
+    // A folder of the conversation that cannot be opened, its wait stopped: named, in a1pa's own
+    // sentence, with no words under it.
+    const said = f.folder ? t("folder_gone", { folder: f.folder }) : t(text);
+    const words = f.folder ? "" : clean((f.text || "").trim());
     return el(
       "div.card.failure",
       { role: "alert" },
-      el("div.card-head", null, icon("alert-circle", "danger"), el("span.strong", { text: t(text) })),
+      el("div.card-head", null, icon("alert-circle", "danger"), el("span.strong", { text: said })),
       words ? el("p.card-words", { text: words }) : null,
       f.kind === "NoConnector" && !S.connectors.length ? el("p.card-words", { text: t("hint_add_connector") }) : null,
       action ? el("div.card-actions", null, el("button.secondary-btn", { type: "button", onclick: action[1] }, icon("sparkles"), action[0])) : null,

@@ -81,6 +81,7 @@ mod tests {
                 kind,
                 text: String::new(),
                 connector: None,
+                folder: None,
             });
             t
         };

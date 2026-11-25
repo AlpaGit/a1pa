@@ -303,6 +303,7 @@ pub(super) fn usage(engine: &Engine) {
             kind: FailureKind::Limit,
             text: "You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 3:25 PM.".into(),
             connector: Some("chatgpt-travail".into()),
+            folder: None,
         },
     });
     engine.inner.save_usage();

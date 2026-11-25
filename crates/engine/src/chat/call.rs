@@ -42,6 +42,7 @@ fn failure(inner: &Inner, id: &str, kind: FailureKind, text: String, connector: 
             kind,
             text,
             connector,
+            folder: None,
         },
     });
 }

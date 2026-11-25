@@ -530,10 +530,11 @@ async fn the_draft_typed_last_is_on_disk_after_shutdown() {
     let text = std::fs::read_to_string(path).unwrap();
     assert!(text.contains("half typed 49"), "{text}");
 }
-/// A turn that waits for `gate`, saying whether anything reached it meanwhile.
+/// A turn that waits for `gate`, then says whether a message reached it within `within`.
 fn gated(
     gate: Arc<tokio::sync::Notify>,
     handed: Arc<AtomicBool>,
+    within: Duration,
 ) -> impl Fn(Call) -> futures::future::BoxFuture<'static, End> + Send + Sync {
     move |mut c: Call| {
         let (gate, handed) = (gate.clone(), handed.clone());
@@ -541,8 +542,8 @@ fn gated(
             if c.n == 1 {
                 gate.notified().await;
                 // A message is logged (and told) a moment before it is handed over: what is on
-                // its way gets that moment.
-                let got = tokio::time::timeout(Duration::from_millis(300), c.inbox.recv()).await;
+                // its way gets `within` to come, taken as soon as it does.
+                let got = tokio::time::timeout(within, c.inbox.recv()).await;
                 if matches!(got, Ok(Some(_))) {
                     handed.store(true, Ordering::SeqCst);
                 }
@@ -558,7 +559,12 @@ async fn a_message_sent_during_a_turn_waits_in_the_queue_and_goes_when_it_ends()
     let dir = tempfile::tempdir().unwrap();
     let gate = Arc::new(tokio::sync::Notify::new());
     let handed = Arc::new(AtomicBool::new(false));
-    let a = Fake::new(gated(gate.clone(), handed.clone()));
+    // A queued message must not reach the call: one that did would come in this moment.
+    let a = Fake::new(gated(
+        gate.clone(),
+        handed.clone(),
+        Duration::from_millis(300),
+    ));
     let (engine, mut rx) = engine(
         dir.path(),
         vec![("a", ConnectorKind::AnthropicApi, a.clone())],
@@ -625,7 +631,9 @@ async fn a_queued_message_can_be_taken_back_or_sent_now() {
     let dir = tempfile::tempdir().unwrap();
     let gate = Arc::new(tokio::sync::Notify::new());
     let handed = Arc::new(AtomicBool::new(false));
-    let a = Fake::new(gated(gate.clone(), handed.clone()));
+    // The message sent now must reach the call: looked for up to 20 s on a loaded machine,
+    // taken as soon as it comes.
+    let a = Fake::new(gated(gate.clone(), handed.clone(), Duration::from_secs(20)));
     let (engine, mut rx) = engine(
         dir.path(),
         vec![("a", ConnectorKind::AnthropicApi, a.clone())],
@@ -661,7 +669,7 @@ async fn a_queued_message_can_be_taken_back_or_sent_now() {
     until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(
         handed.load(Ordering::SeqCst),
-        "sent now, it did not reach the running call"
+        "sent now, it did not reach the running call within 20 s"
     );
     // Time for a second copy to be logged, were there one.
     during(&mut rx, Duration::from_millis(300)).await;

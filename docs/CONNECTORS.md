@@ -1638,6 +1638,9 @@ ni le prompt système, ni les règles du fournisseur.
   revient (un disque rebranché, un lecteur réseau reconnecté), et tout de suite quand les dossiers de la conversation
   changent. La conversation reste utilisable (lier un autre dossier, ou aucun) : la fenêtre met le menu du dossier sous
   la ligne d'attente (« Changer de dossier ») ; le terminal garde son dialogue des dossiers (Ctrl+D, la palette).
+  L'échec de cet appel porte le dossier (`Failure::folder`, son genre restant celui d'une panne) : arrêtée, l'attente
+  laisse dans les trois interfaces « Le dossier … est introuvable » (`waiting::folder_gone`), avec dans la fenêtre son
+  menu et dans le terminal son Ctrl+D, jamais « Le service ne répond pas ».
 - **Les dossiers d'un appel** (`a1pa-<claude|codex|codex-image|probe>-<pid>-<n>` dans le dossier temporaire : le
   system prompt de Claude Code, le dossier d'une sonde) partent avec leur appel, ou un moment après s'ils sont encore
   tenus (avec le travail en arrière-plan d'un tour qui les garde) ; un départ d'a1pa attend une seconde au plus que

@@ -212,6 +212,7 @@ fn more_states(engine: &Engine, p: &str, waits: &str) {
             kind: crate::FailureKind::Auth,
             text: "Please run /login.".into(),
             connector: None,
+            folder: None,
         },
     });
     engine.inner.emit(crate::EngineEvent::Turn {

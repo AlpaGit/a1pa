@@ -550,6 +550,12 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-12, « Autres répons
   tour attend de redemander, la ligne sous le fil disant ce qu'il attend ; la carte d'une limite garde son action.
   Protocole relevé. Raison : l'utilisateur a cru le modèle bloqué devant un disque débranché ; une attente de dossier
   ne demande rien à un fournisseur.
+- 2026-11-25 : Arrêtée, une attente de dossier laisse un échec qui nomme le dossier, non une panne : `Failure` gagne
+  `folder` (lu par défaut à `None`, rien d'écrit sans lui), son genre restant `Down`, si bien que la liste, les
+  notifications, le badge et les comptes rendus le traitent comme avant ; la fenêtre, le terminal (sa carte et la ligne
+  de commande) et le téléphone disent « Le dossier … est introuvable », sans les mots anglais dessous, avec le menu du
+  dossier dans la fenêtre et Ctrl+D dans le terminal. Protocole relevé. Raison : le plus petit chemin typé ; un genre
+  d'échec de plus aurait demandé de reclasser chaque règle qui lit les genres, pour le même comportement.
 
 ## Agents de code
 

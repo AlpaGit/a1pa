@@ -45,6 +45,7 @@ fn a_turn_ended_elsewhere_is_marked_until_shown() {
                 kind: FailureKind::Unknown,
                 text: "x".into(),
                 connector: None,
+                folder: None,
             },
         });
         a.apply(turn("c", TurnState::Idle));
@@ -99,6 +100,7 @@ fn a_closed_project_says_the_worst_of_what_it_holds() {
                 kind: FailureKind::Unknown,
                 text: "x".into(),
                 connector: None,
+                folder: None,
             },
         });
         a.apply(turn("c", TurnState::Idle));

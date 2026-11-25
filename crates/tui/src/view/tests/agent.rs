@@ -4,7 +4,7 @@
 
 use alpaa_core::{Approval, Mode, Need};
 use alpaa_engine::lang::Lang;
-use alpaa_engine::{EngineEvent, TurnState};
+use alpaa_engine::{EngineEvent, Failure, FailureKind, TurnState};
 use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -411,6 +411,28 @@ fn the_waits_say_when_they_end_and_the_mode_fallen_back_to() {
             let (lines, _) = draw(&mut a, 200, 40);
             let said = alpaa_engine::waiting::folder_line(folder);
             assert!(lines[39].contains(&said), "{}", lines[39]);
+            // Stopped, its failure names the folder, not an outage.
+            a.apply(EngineEvent::Failure {
+                id: "a".into(),
+                failure: Failure {
+                    kind: FailureKind::Down,
+                    text: "The folder cannot be opened.".into(),
+                    connector: None,
+                    folder: Some(folder.into()),
+                },
+            });
+            a.apply(EngineEvent::Turn {
+                id: "a".into(),
+                state: TurnState::Idle,
+                began: None,
+            });
+            let (lines, _) = draw(&mut a, 120, 40);
+            show(&format!("{l:?} 120x40 folder stopped"), &lines);
+            assert!(has(
+                &lines,
+                &alpaa_engine::waiting::folder_gone_line(folder)
+            ));
+            assert!(!has(&lines, crate::texts::failure_down()));
         });
     }
 }

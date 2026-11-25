@@ -352,6 +352,7 @@ fn a_failure_in_place_with_what_to_do() {
                     kind: FailureKind::Auth,
                     text: format!("Invalid API key {} Please run /login", char::from(0xB7_u8)),
                     connector: Some("claude".into()),
+                    folder: None,
                 },
             });
             let (lines, _) = draw(&mut a, 80, 24);
@@ -377,6 +378,7 @@ fn a_reply_stopped_by_the_output_limit_says_it_stands() {
                 kind: FailureKind::Cut,
                 text: "stopped: max_tokens".into(),
                 connector: Some("claude".into()),
+                folder: None,
             },
         });
         let (lines, _) = draw(&mut a, 80, 24);
@@ -472,6 +474,7 @@ fn a_conversation_open_in_the_window() {
                     kind: FailureKind::Disk,
                     text: LOCKED.into(),
                     connector: None,
+                    folder: None,
                 },
             });
             // Sent meanwhile: the engine queued it, on disk.
