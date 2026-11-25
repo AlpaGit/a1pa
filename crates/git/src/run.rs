@@ -22,6 +22,15 @@ pub(crate) const QUIET_ENV: &[(&str, &str)] = &[
     ("GIT_SEQUENCE_EDITOR", ":"),
 ];
 
+/// Given with `-c` to a `git diff` that reads the working tree: the index stays as it is. Such a
+/// diff writes the index back to refresh the stat data of a file touched but not changed,
+/// whatever `GIT_OPTIONAL_LOCKS` says (git 2.45), and under Windows a git that opens the index
+/// while another replaces it fails ("index file open failed: Permission denied"): a look would
+/// break a sync's step running beside it, or the user's own git. Patches and line counts read
+/// the same; `--name-only` would list such a file as changed, so a diff that lists names runs
+/// alone instead.
+pub(crate) const KEEP_INDEX: &str = "diff.autoRefreshIndex=false";
+
 /// What keeps a run nobody asked for (a background fetch) from showing anything at all: no
 /// credential window, no password or passphrase prompt. It fails quietly instead, and the user's
 /// own pull or push asks them later, as their credential helper does.

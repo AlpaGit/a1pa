@@ -20,10 +20,13 @@ pub(crate) const DIFF_BYTES: usize = 256 * 1024;
 const FOLDER_FILES: usize = 16;
 const FOLDER_LISTING: usize = 64 * 1024;
 
-/// How every read starts: paths are paths, never patterns (a route file `app/[id]/page.tsx` is
-/// not `app/i/page.tsx`), and the output is plain whatever the user's config says (no colors, no
+/// How every read starts: the index kept as it is (`run::KEEP_INDEX`: the panel reads while a
+/// sync works), paths are paths, never patterns (a route file `app/[id]/page.tsx` is not
+/// `app/i/page.tsx`), and the output is plain whatever the user's config says (no colors, no
 /// external diff tool, a submodule as its commits).
-const DIFF: [&str; 5] = [
+const DIFF: [&str; 7] = [
+    "-c",
+    crate::run::KEEP_INDEX,
     "--literal-pathspecs",
     "diff",
     "--no-color",

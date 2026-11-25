@@ -40,6 +40,34 @@ async fn run(path: &Path, args: &[&str]) {
     git(path, args, LOCAL).await.expect("git");
 }
 
+/// The panel's look, a file's diff and a commit's input leave the index as it is, even with a
+/// file touched but not changed: none of them ever replaces it under a git that reads it (a
+/// sync's step, the user's own).
+#[test]
+fn reads_leave_the_index_as_it_is() {
+    let rt = rt();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path();
+    rt.block_on(async {
+        if !repo(path).await {
+            return;
+        }
+        // The same bytes, a later time: what a save that changes nothing leaves.
+        std::fs::File::options()
+            .write(true)
+            .open(path.join("a.txt"))
+            .and_then(|f| f.set_modified(std::time::SystemTime::now() + Duration::from_secs(2)))
+            .expect("touched");
+        let index = path.join(".git").join("index");
+        let before = std::fs::read(&index).expect("the index");
+        assert!(matches!(crate::probe(path).await, Probe::Repo(_)));
+        let touched = change("a.txt", ChangeKind::Modified, false, None);
+        file_diff(path, &touched).await.expect("a diff");
+        crate::commit_input(path, 4096).await.expect("an input");
+        assert!(std::fs::read(&index).expect("the index") == before);
+    });
+}
+
 /// A file changed in place: its lines added and removed among the ones kept, numbered on each
 /// side; staged and not, each part said, staged first (what the row counts). A rename with
 /// changes is paired with its old name; a path with brackets is that path, not a pattern.

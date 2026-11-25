@@ -42,8 +42,15 @@ pub async fn commit_input(folder: &Path, keep: usize) -> Result<CommitInput, Git
     // What the user staged is what a commit takes; with nothing staged (or a merge to end),
     // everything goes, files git does not follow yet too.
     let everything = s.staged() == 0 || s.operation.is_some();
+    // The index kept as it is (`run::KEEP_INDEX`): a message is written while a sync may work.
     let diff_args: &[&str] = match (everything, born) {
-        (true, true) => &["diff", "--no-ext-diff", "HEAD"],
+        (true, true) => &[
+            "-c",
+            crate::run::KEEP_INDEX,
+            "diff",
+            "--no-ext-diff",
+            "HEAD",
+        ],
         _ => &["diff", "--no-ext-diff", "--cached"],
     };
     // Head and tail, joined: the reader cuts between them, where the dropped bytes were.

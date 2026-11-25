@@ -189,6 +189,12 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   jamais dans une copie de travail d'a1pa (son travail passe par Intégrer), jamais dans un dépôt qui est le dossier
   personnel (comparé partie par partie). Un à la fois par dépôt, sous le verrou du dépôt, que les actions du panneau
   prennent aussi depuis n'importe lequel de ses dossiers.
+- Les lectures d'a1pa ne réécrivent jamais l'index : sous Windows, un git qui l'ouvre pendant qu'un autre le remplace
+  échoue (« index file open failed »). Un `git diff` de l'arbre de travail le réécrit pour rafraîchir un fichier
+  touché sans changement, `GIT_OPTIONAL_LOCKS` ou non : ceux qui lisent des correctifs ou des comptes de lignes (le
+  regard du panneau, le diff d'un fichier, l'entrée d'un message de commit) passent `-c diff.autoRefreshIndex=false`
+  (`run::KEEP_INDEX`), même sortie ; un diff qui liste des noms, qui compterait ce fichier, s'exécute seul, jamais à
+  côté d'un autre git d'a1pa dans le dépôt.
 - Un fetch par tour (et un pour le distant de push s'il est autre ; aucun au tour qui suit la résolution des
   conflits du tour d'avant, dont le fetch vaut encore : un push refusé parce que le distant a bougé en refait un), sans fenêtre (`Mode::Background`, SSH en mode batch) ; l'intégration suit le dépôt :
   `branch.<nom>.rebase`, sinon `pull.rebase` (rebase, `--rebase-merges` pour `merges`), sinon un merge, avec

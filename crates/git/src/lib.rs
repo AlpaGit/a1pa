@@ -454,12 +454,26 @@ pub(crate) async fn status(repo: &Repo) -> Result<Status, GitError> {
     let root = repo.root.as_path();
     // Four reads that need nothing of each other, all at once: a look costs the slowest of
     // them, not their sum (a git process costs tens of milliseconds, more on Windows). None
-    // writes (no optional locks, `QUIET_ENV`), so they never step on each other.
+    // writes (no optional locks, `QUIET_ENV`; the diffs keep the index, `run::KEEP_INDEX`), so
+    // they never step on each other.
     let (porcelain, counted, remotes, refs) = tokio::join!(
         git(root, &["status", "--porcelain=v2", "--branch", "-z"], LOCAL),
         // What a commit of everything would carry: the tree against HEAD, staged and unstaged
-        // changes in one read.
-        git(root, &["diff", "--numstat", "-z", "HEAD", "--"], LOCAL),
+        // changes in one read. A binary touched but not changed counts here: only the paths
+        // the status lists take counts.
+        git(
+            root,
+            &[
+                "-c",
+                run::KEEP_INDEX,
+                "diff",
+                "--numstat",
+                "-z",
+                "HEAD",
+                "--"
+            ],
+            LOCAL
+        ),
         git(root, &["remote"], LOCAL),
         git(
             root,
@@ -479,7 +493,11 @@ pub(crate) async fn status(repo: &Repo) -> Result<Status, GitError> {
         // against the index, summed.
         Err(_) => {
             let (unstaged, staged) = tokio::join!(
-                git(root, &["diff", "--numstat", "-z"], LOCAL),
+                git(
+                    root,
+                    &["-c", run::KEEP_INDEX, "diff", "--numstat", "-z"],
+                    LOCAL
+                ),
                 git(root, &["diff", "--numstat", "-z", "--cached"], LOCAL),
             );
             let mut counts = parse::numstat(&unstaged.unwrap_or_default());

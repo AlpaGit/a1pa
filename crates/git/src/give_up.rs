@@ -112,11 +112,12 @@ pub async fn take_back(
         kept,
         "--",
     ];
-    let (now, tree, gone) = tokio::join!(
-        entries(root),
-        git(root, &differ, LOCAL),
-        git(root, &away, LOCAL),
-    );
+    // The paths whose bytes differ from the index are read alone, first: listing them refreshes
+    // the index's stat data of a file touched but not changed (a touch is no change here), which
+    // writes the index, and under Windows a git that opens the index while it is replaced fails.
+    // The other reads only read it, side by side.
+    let tree = git(root, &differ, LOCAL).await;
+    let (now, gone) = tokio::join!(entries(root), git(root, &away, LOCAL));
     let (now, tree, gone) = (now?, tree?, gone?);
     // A path git wrote in bytes that are not UTF-8 (a Linux name) reads otherwise here: nothing
     // of it could be held as it is, and the operation stays.
