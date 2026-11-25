@@ -6,7 +6,11 @@
 //! lines (`$$`, `\[`) shows once it is closed. Short lines of text may be a
 //! title underlined on the next line ("Title" then "---"): they show once a line shows they are
 //! not, and an underlined title waits for its content like any other. Inside a code block, the
-//! line being written shows its whole words too.
+//! line being written shows its whole words too. A reply that comes in bursts shows at its pace
+//! (`Pace`).
+
+mod pace;
+pub use pace::{FRAME, Pace};
 
 /// Lines of text this short may be a title underlined on the next line: they show whole, once a
 /// line shows they are not underlined, never as text restyled into a title a moment later. A
@@ -15,6 +19,16 @@ const TITLE_LEN: usize = 64;
 
 /// The length of the part of `text` that can be shown now. It only grows as `text` grows.
 pub fn ready_len(text: &str) -> usize {
+    ready_upto(text, text.len())
+}
+
+/// What of `known[..upto]` can be shown, `known` being what arrived of the reply (`Pace` reveals
+/// a burst a step at a time): as `ready_len` would say had the stream stopped at `upto`, except
+/// that the line being cut is judged on all of it that is known. A line known to run past
+/// `TITLE_LEN` is prose, whose words show from its start; one known to be no title's underline
+/// lets the short lines before it show. It only grows as `upto` grows.
+fn ready_upto(known: &str, upto: usize) -> usize {
+    let text = &known[..upto];
     let mut ready = 0;
     // A title or a table's first row, waiting for what follows it.
     let mut held = false;
@@ -102,13 +116,16 @@ pub fn ready_len(text: &str) -> usize {
         start = end;
     }
     let rest = &text[start..];
+    // The line being written, as far as it is known.
+    let line = &known[start..];
+    let line = line.find('\n').map_or(line, |nl| &line[..nl]);
     if let Some(at) = pending
-        && !may_underline(rest)
-        && !(fence.is_none() && may_go_on(rest, in_block))
+        && !may_underline(line)
+        && !(fence.is_none() && may_go_on(line, in_block))
     {
         ready = at;
     }
-    let short_text = fence.is_none() && !in_block && is_short_text(rest);
+    let short_text = fence.is_none() && !in_block && is_short_text(line);
     let ready = match words(rest, fence) {
         Some(n) if !short_text => ready.max(start + n),
         _ => ready,

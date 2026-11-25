@@ -62,6 +62,10 @@ impl Claude {
         {
             return Err(End::failed(Stop::Down, why));
         }
+        // Linked to folders, it works with the user's setup (a chat loads none of it).
+        if work.is_some() {
+            self.share_setup().await;
+        }
         let status = tokio::select! {
             s = self.account.status(self.check()) => s,
             _ = stop.cancelled() => return Err(lost()),
@@ -88,6 +92,11 @@ impl Claude {
         // Smart-Compact off: the conversation's own session, Claude Code's own prompt with the
         // user's instructions after it (docs/MEMORY.md §9 bis); else ours, a fresh session.
         let native = ask.tools.as_ref().and_then(|t| t.native());
+        // Its session where every account finds it: the user's store, linked in the account's
+        // folder.
+        if native.is_some() {
+            self.share_sessions().await;
+        }
         let prompt = scratch.path().join("system.txt");
         let written = match &native {
             Some(_) if ask.system.trim().is_empty() => Ok(()),

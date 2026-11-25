@@ -1,12 +1,14 @@
 //! The trash: conversations deleted, ready to come back (AGENTS.md §3: nothing is irreversible,
 //! a deleted conversation goes to a trash it can be restored from).
 
+use alpaa_ui::scrollbar::Scrollbars;
 use alpaa_ui::{
-    ActiveTheme, Button, ButtonVariant, OneLine, StyledExt, TextSize, radius, size, space,
+    ActiveTheme, Autoscroll, Button, ButtonVariant, OneLine, StyledExt, TextSize, radius, size,
+    space,
 };
 use gpui::{
     Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder,
 };
 
@@ -21,6 +23,10 @@ pub enum TrashEvent {
 
 pub struct TrashView {
     model: Entity<Model>,
+    /// The page's scroll, for the middle button's autoscroll.
+    /// Allocated once with the view (an `Rc` the area and autoscroll share): one made at each
+    /// drawing would be another each frame.
+    scroll: ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -33,7 +39,16 @@ impl TrashView {
                 cx.notify();
             }
         })];
-        TrashView { model, _subs: subs }
+        TrashView {
+            model,
+            scroll: ScrollHandle::new(),
+            _subs: subs,
+        }
+    }
+
+    /// The page opens: at its top.
+    pub fn opened(&self) {
+        self.scroll.set_offset(gpui::Point::default());
     }
 
     /// The trashed conversations by family, most recently deleted first.
@@ -93,72 +108,79 @@ impl Render for TrashView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let families = self.trashed(cx);
-        div().id("trash").size_full().overflow_y_scroll().child(
-            div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .px(space::S6)
-                .py(space::S8)
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(size::PAGE_NARROW)
-                        .flex()
-                        .flex_col()
-                        .gap(space::S2)
-                        .child(
-                            div()
-                                .pb(space::S4)
-                                .text_scale(TextSize::Xl)
-                                .text_color(theme.text)
-                                .child(s::trash()),
-                        )
-                        .when(families.is_empty(), |d| {
-                            d.child(
+        div()
+            .id("trash")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .autoscroll(&self.scroll)
+            .scrollbar("trash-bar", &self.scroll)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px(space::S6)
+                    .py(space::S8)
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(size::PAGE_NARROW)
+                            .flex()
+                            .flex_col()
+                            .gap(space::S2)
+                            .child(
                                 div()
-                                    .text_scale(TextSize::Md)
-                                    .text_color(theme.text_muted)
-                                    .child(s::trash_empty()),
+                                    .pb(space::S4)
+                                    .text_scale(TextSize::Xl)
+                                    .text_color(theme.text)
+                                    .child(s::trash()),
                             )
-                        })
-                        .children(families.into_iter().map(|f| {
-                            let title = if f.latest.title.is_empty() {
-                                s::untitled().to_string()
-                            } else {
-                                f.latest.title.clone()
-                            };
-                            let root = f.root.clone();
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::S3)
-                                .px(space::S4)
-                                .py(space::S2)
-                                .rounded(radius::MD)
-                                .bg(theme.bg_surface)
-                                .child(
+                            .when(families.is_empty(), |d| {
+                                d.child(
                                     div()
-                                        .flex()
-                                        .flex_1()
-                                        .min_w_0()
                                         .text_scale(TextSize::Md)
-                                        .text_color(theme.text)
-                                        .child(OneLine::new(title)),
+                                        .text_color(theme.text_muted)
+                                        .child(s::trash_empty()),
                                 )
-                                .child(
-                                    Button::new(
-                                        SharedString::from(format!("restore-{root}")),
-                                        s::restore(),
+                            })
+                            .children(families.into_iter().map(|f| {
+                                let title = if f.latest.title.is_empty() {
+                                    s::untitled().to_string()
+                                } else {
+                                    f.latest.title.clone()
+                                };
+                                let root = f.root.clone();
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::S3)
+                                    .px(space::S4)
+                                    .py(space::S2)
+                                    .rounded(radius::MD)
+                                    .bg(theme.bg_surface)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_scale(TextSize::Md)
+                                            .text_color(theme.text)
+                                            .child(OneLine::new(title)),
                                     )
-                                    .variant(ButtonVariant::Secondary)
-                                    .small()
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.restore(&f, cx)),
-                                    ),
-                                )
-                        })),
-                ),
-        )
+                                    .child(
+                                        Button::new(
+                                            SharedString::from(format!("restore-{root}")),
+                                            s::restore(),
+                                        )
+                                        .variant(ButtonVariant::Secondary)
+                                        .small()
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| this.restore(&f, cx)),
+                                        ),
+                                    )
+                            })),
+                    ),
+            )
     }
 }

@@ -185,6 +185,7 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 /// Undo clears what is left and makes the copy again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_forks_setup_waits_for_the_user_and_a_cut_removal_is_made_whole() {
+    let _heavy = tempfile::heavy();
     let dir = tempfile::tempdir().unwrap();
     let (repo, remote) = (dir.path().join("shop"), dir.path().join("remote.git"));
     std::fs::create_dir_all(repo.join(".a1pa")).unwrap();

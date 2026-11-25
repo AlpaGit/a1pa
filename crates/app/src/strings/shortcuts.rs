@@ -105,6 +105,21 @@ alpaa_engine::texts! {
     does_dismiss { fr: "Fermer la palette, le menu ou le dialogue", en: "Close the palette, menu or dialog" }
     does_flip_panes { fr: "Changer de rangée le volet seul", en: "Move the lone pane to the other row" }
     does_next_theme { fr: "Thème suivant", en: "Next theme" }
+    does_redo { fr: "Rétablir ce qui a été annulé", en: "Redo what was undone" }
+    does_reopen_pane { fr: "Rouvrir le dernier volet fermé", en: "Reopen the last closed pane" }
+    does_full_screen { fr: "Plein écran", en: "Full screen" }
+    does_text_larger { fr: "Agrandir le texte", en: "Larger text" }
+    does_text_smaller { fr: "Réduire le texte", en: "Smaller text" }
+    does_text_reset { fr: "Texte à sa taille par défaut", en: "Text at its default size" }
+    /// The palette's entry while a redo waits: what it does again, said by its notice's line.
+    redo_line { fr: "Rétablir : {line}", en: "Redo: {line}" }
+    /// The palette's way to the first message of the conversation shown (Home in the thread).
+    thread_start { fr: "Aller au début de la conversation", en: "Go to the start of the conversation" }
+    /// The palette's entry of full screen, as it is now.
+    full_screen_leave { fr: "Quitter le plein écran", en: "Leave full screen" }
+    /// The keyboard's own Back and Forward keys, as the hints name them.
+    key_back { fr: "Précédent", en: "Back" }
+    key_forward { fr: "Suivant", en: "Forward" }
     does_quit { fr: "Quitter a1pa", en: "Quit a1pa" }
 
     does_next_item { fr: "Élément suivant", en: "Next item" }

@@ -109,6 +109,11 @@ web_texts! {
     images_many { fr: "{n} images", en: "{n} images" }
     thinking { fr: "Réflexion…", en: "Thinking…" }
     image { fr: "Image", en: "Image" }
+    /// An image an agent showed (`show_image`), opened large on a tap, and its buttons there.
+    image_open { fr: "Voir l'image", en: "View the image" }
+    image_previous { fr: "Image précédente", en: "Previous image" }
+    image_next { fr: "Image suivante", en: "Next image" }
+    image_close { fr: "Fermer", en: "Close" }
     note_kind { fr: "Note", en: "Note" }
     ai_kind { fr: "Autre IA", en: "Other AI" }
     work_kind { fr: "Rapport", en: "Report" }
@@ -314,7 +319,7 @@ web_texts! {
     }
 
     // Numbers and durations, as each language writes them.
-    cost { fr: "{amount} $", en: "${amount}" }
+    cost { fr: "{amount}\u{a0}$", en: "${amount}" }
     dur_min { fr: "{m} min", en: "{m} min" }
     dur_h { fr: "{h} h", en: "{h} h" }
     dur_hm { fr: "{h} h {m}", en: "{h} h {m} min" }

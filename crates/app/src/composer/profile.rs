@@ -6,6 +6,7 @@
 
 use alpaa_engine::config::AgentProfileSettings;
 use alpaa_engine::profile::{about, in_force, offered, profile_title};
+use alpaa_ui::Autoscroll;
 use alpaa_ui::components::menu::{
     Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious,
 };
@@ -152,7 +153,8 @@ impl Composer {
             .flex_shrink()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&scroll);
+            .track_scroll(&scroll)
+            .autoscroll(&scroll);
         for (k, p) in list.iter().enumerate() {
             let body = about(p);
             rows = rows.child(

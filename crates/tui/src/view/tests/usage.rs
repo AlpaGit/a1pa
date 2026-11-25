@@ -79,6 +79,35 @@ fn usage_lists_what_is_left_and_a_reset_waits_its_countdown() {
     }
 }
 
+/// A Google account's groups, their long names a space at least from their bars, and the
+/// Antigravity agent shown while at its limit, with when it is back.
+#[test]
+fn usage_shows_a_google_accounts_groups_and_an_agent_at_its_limit() {
+    in_lang(Lang::Fr, || {
+        let mut a = app();
+        let mut google = connector("g", ConnectorKind::GoogleAccount, "Google", None);
+        for (name, used) in [("five_hour_gemini", 0.03), ("five_hour_3p", 0.0)] {
+            let w = alpaa_engine::usage::Window {
+                used,
+                resets_at: None,
+                seen_at: a.now_ms,
+            };
+            google.usage.windows.insert(name.into(), w);
+        }
+        let mut agent = connector("ag", ConnectorKind::Agent, "Antigravity", None);
+        agent.limited = Some(a.now_ms + (5 * 24 + 6) * 3_600_000);
+        a.connectors.extend([google, agent]);
+        a.overlay = Some(Overlay::Usage(crate::app::UsageDialog::default()));
+        let (lines, _) = draw(&mut a, 120, 40);
+        show("Fr 120x40 usage google", &lines);
+        assert!(has(&lines, "Claude et GPT, 5 heures "), "{lines:?}");
+        assert!(
+            has(&lines, "Limite atteinte, de retour dans 5 j 6 h"),
+            "{lines:?}"
+        );
+    });
+}
+
 fn share(input: u64, read: u64, output: u64, micros: u64) -> Share {
     Share {
         tokens: Tokens {
@@ -122,12 +151,26 @@ fn analytics_show_the_year_the_period_and_the_ranking() {
                 from: today - 29,
                 to: today,
                 total: s,
-                by_model: vec![ModelShare {
-                    connector: "openai".into(),
-                    model: "gpt-6.1-sol".into(),
-                    share: s,
-                    saved_micros: 2_850_000,
-                }],
+                paid_micros: 400_000,
+                unpriced: true,
+                by_model: vec![
+                    ModelShare {
+                        connector: "openai".into(),
+                        model: "gpt-6.1-sol".into(),
+                        share: s,
+                        paid_micros: 400_000,
+                        unpriced: false,
+                        saved_micros: 2_850_000,
+                    },
+                    ModelShare {
+                        connector: "ollama".into(),
+                        model: "qwen3-30b-a3b".into(),
+                        share: share(50_000, 0, 5_000, 0),
+                        paid_micros: 0,
+                        unpriced: true,
+                        saved_micros: 0,
+                    },
+                ],
                 top: vec![
                     ConversationShare {
                         id: "b".into(),
@@ -154,11 +197,14 @@ fn analytics_show_the_year_the_period_and_the_ranking() {
                 },
                 ..Analytics::default()
             };
-            // What the cache saved, under the period's total and on the model's row.
+            // The API-equivalent headline, what was paid by key, the cache savings and unpriced row.
+            let headline = alpaa_engine::tally::said::period_cost(&data).unwrap();
+            let detail = alpaa_engine::tally::said::period_cost_detail(&data).unwrap();
+            let unpriced_word = alpaa_engine::tally::said::unpriced();
             let saved = alpaa_engine::tally::said::saved_by_cache()
-                .replace("{cost}", &crate::texts::dollars(2_850_000));
+                .replace("{cost}", &alpaa_engine::tally::said::cost(2_850_000));
             let on_row = alpaa_engine::tally::said::saved()
-                .replace("{cost}", &crate::texts::dollars(2_850_000));
+                .replace("{cost}", &alpaa_engine::tally::said::cost(2_850_000));
             a.handle(crate::port::Msg::Analytics(Box::new(data)));
             for (w, h) in [(120, 40), (80, 24)] {
                 let (lines, _) = draw(&mut a, w, h);
@@ -167,6 +213,9 @@ fn analytics_show_the_year_the_period_and_the_ranking() {
                 assert!(has(&lines, "1,5 M") || has(&lines, "1.5 M"), "{lines:?}");
                 // Small, the dialog keeps the ranking's row in view, its top scrolled away.
                 if w == 120 {
+                    assert!(has(&lines, &headline), "{lines:?}");
+                    assert!(has(&lines, &detail), "{lines:?}");
+                    assert!(has(&lines, unpriced_word), "{lines:?}");
                     assert!(has(&lines, &saved), "{lines:?}");
                     assert!(has(&lines, &on_row), "{lines:?}");
                     // a1pa's reviews of the period, after the agents' time.
@@ -201,6 +250,53 @@ fn analytics_show_the_year_the_period_and_the_ranking() {
             a.input(key(KeyCode::Enter));
             assert!(a.overlay.is_none());
             assert_eq!(a.current.as_deref(), Some("b"), "{open}");
+        });
+    }
+}
+
+#[test]
+fn analytics_wraps_and_fits_on_narrow_terminals() {
+    for l in [Lang::En, Lang::Fr] {
+        in_lang(l, || {
+            let mut a = app();
+            let today = alpaa_engine::tally::today();
+            a.overlay = Some(Overlay::Analytics(crate::app::AnalyticsDialog::default()));
+            let s = share(200_000, 15_000_000, 90_000, 123_456_789);
+            let data = Analytics {
+                today,
+                first: alpaa_engine::tally::first_shown(today),
+                days: vec![DayTotal {
+                    day: today,
+                    share: s,
+                }],
+                from: today - 29,
+                to: today,
+                total: s,
+                paid_micros: 12_340_000,
+                unpriced: true,
+                year_cost_detail: true,
+                by_model: vec![ModelShare {
+                    connector: "openai".into(),
+                    model: "gpt-6.1-sol".into(),
+                    share: s,
+                    paid_micros: 12_340_000,
+                    unpriced: false,
+                    saved_micros: 28_500_000,
+                }],
+                turns: s,
+                saved_micros: 28_500_000,
+                ..Analytics::default()
+            };
+            let on_row = alpaa_engine::tally::said::saved()
+                .replace("{cost}", &alpaa_engine::tally::said::cost(28_500_000));
+            let cost = alpaa_engine::tally::said::cost(123_456_789);
+            a.handle(crate::port::Msg::Analytics(Box::new(data)));
+            // Narrow terminal: headline, detail, model row and cache savings stay intact without
+            // overflowing the dialog width.
+            let (lines, _) = draw(&mut a, 56, 30);
+            show(&format!("{l:?} 56x30 narrow analytics"), &lines);
+            assert!(has(&lines, &cost), "{lines:?}");
+            assert!(has(&lines, &on_row), "{lines:?}");
         });
     }
 }

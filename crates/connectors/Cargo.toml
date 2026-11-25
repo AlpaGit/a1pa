@@ -27,6 +27,10 @@ iana-time-zone = "0.1"
 # cmake and NASM on Windows), streamed bodies for SSE, HTTP/2 so dozens of concurrent calls
 # share a connection, the system proxy so a proxied machine works with no setting.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "http2", "system-proxy"] }
+# agy's own list of its sessions (conversation_summaries.db): the summary of a session a1pa
+# forgets goes with its files. Already in the workspace (engine), same version and features, so
+# nothing new is built.
+rusqlite = { version = "0.39", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: model output (tool inputs, thinking blocks) goes back byte-for-byte in the
 # order it came, which keeps a tool loop's prefix stable. Already on in the workspace build.

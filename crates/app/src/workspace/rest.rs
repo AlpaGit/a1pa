@@ -23,7 +23,7 @@ impl Workspace {
         self.rest(id, None, Some(settled), cx);
     }
 
-    fn rest(
+    pub(super) fn rest(
         &mut self,
         id: String,
         snoozed: Option<Option<i64>>,

@@ -27,7 +27,9 @@ code une seule fois. Comparaison avec l'app Claude, le contrôle à distance de 
   sombre par défaut, clair au choix, mêmes textes en français et en anglais (`texts!`).
 - Ce qu'on y trouve : la liste des conversations, le fil (streaming par mots entiers, comme partout), le composer
   avec la file, le choix du modèle et du compte avec la jauge d'usage, les demandes d'approbation des agents de code,
-  la recherche, et dans la feuille Usage (en tête de la liste), les agents tout faits, en lecture et en changement
+  les images qu'un agent montre (`show_image`, `MEMORY.md` §7.16 : des miniatures, dont la place vient de leur taille
+  avant qu'elles chargent, et qu'un toucher ouvre en grand, en 1 024 px au plus que le PC réduit, leurs voisines à
+  deux boutons et aux flèches ; `INTERFACE.md` §3), la recherche, et dans la feuille Usage (en tête de la liste), les agents tout faits, en lecture et en changement
   (`INTERFACE.md` §4). Le panneau Git et les autres réglages avancés restent sur le PC.
 - Hors ligne : la dernière vue chargée reste lisible ; ce qu'on écrit est gardé sur le téléphone et part tout seul
   au retour du lien (« ne jamais perdre ce que l'utilisateur a tapé »).

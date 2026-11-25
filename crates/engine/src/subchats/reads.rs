@@ -152,6 +152,17 @@ impl Inner {
         for v in &views {
             out.push_str(&connector_words(v, mine.as_ref()));
         }
+        // Several accounts of one provider: which of them runs a chat started here is a1pa's
+        // choice (`chat::switch::started`). Said where the agent reads them, so it weighs models
+        // and not accounts; in this answer rather than in the tools, which stay as they are for
+        // the cache and would carry the words in every turn.
+        let several = views.iter().any(|v| {
+            let kind = v.config.kind;
+            kind.is_account() && views.iter().filter(|o| o.config.kind == kind).count() > 1
+        });
+        if several {
+            out.push_str(prompt::ACCOUNTS);
+        }
         out.push_str(&crate::presets::for_agents(&cfg, by_name));
         out
     }

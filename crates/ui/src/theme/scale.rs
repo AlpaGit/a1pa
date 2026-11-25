@@ -30,6 +30,17 @@ pub fn nearest_text_scale(percent: u32) -> u32 {
         .unwrap_or(DEFAULT_TEXT_SCALE)
 }
 
+/// The scale offered one step above `percent` (or below), staying at the largest (or the
+/// smallest): the keys and the wheel step through the scales the settings offer, never between.
+pub fn step_text_scale(percent: u32, up: bool) -> u32 {
+    let now = nearest_text_scale(percent);
+    let next = match up {
+        true => TEXT_SCALES.into_iter().find(|&s| s > now),
+        false => TEXT_SCALES.into_iter().rev().find(|&s| s < now),
+    };
+    next.unwrap_or(now)
+}
+
 /// Sets the text scale (in percent, brought to the nearest one offered); the windows draw again
 /// and what observes `TextScale` measures again.
 pub fn set_text_scale(percent: u32, cx: &mut App) {
@@ -98,5 +109,17 @@ mod tests {
         assert_eq!(nearest_text_scale(120), 125);
         assert_eq!(nearest_text_scale(10), 90);
         assert_eq!(nearest_text_scale(400), 125);
+    }
+
+    /// One scale offered at a time, up or down, and no further than the ends.
+    #[test]
+    fn steps_go_from_scale_to_scale_and_stop_at_the_ends() {
+        assert_eq!(step_text_scale(100, true), 110);
+        assert_eq!(step_text_scale(110, true), 125);
+        assert_eq!(step_text_scale(125, true), 125);
+        assert_eq!(step_text_scale(100, false), 90);
+        assert_eq!(step_text_scale(90, false), 90);
+        // From a value between two, the step starts from the nearest one offered.
+        assert_eq!(step_text_scale(118, false), 110);
     }
 }

@@ -13,6 +13,27 @@ impl BrowserPanel {
             .map(gpui::SharedString::from);
         let installation_changed = installation != self.installation;
         self.installation = installation;
+        let serving = model.engine.browser_serving();
+        // Its words follow the interface's language too.
+        let lang = alpaa_engine::lang::current();
+        let serving_changed = (serving, lang) != (self.serving, self.serving_lang);
+        if serving_changed {
+            use alpaa_engine::browser::{Serving, said};
+            self.serving = serving;
+            self.serving_lang = lang;
+            let offered = match serving {
+                Serving::Asking(browser) | Serving::User(browser) | Serving::Own(Some(browser)) => {
+                    Some(browser)
+                }
+                Serving::Idle | Serving::Own(None) => None,
+            };
+            // Owned words, once a change of what serves: shared by each draw after it.
+            self.yours = offered.map(|browser| said::yours(browser).into());
+            self.asking = match serving {
+                Serving::Asking(browser) => Some(said::asking(browser).into()),
+                _ => None,
+            };
+        }
         if self.owner != model.current {
             self.proposals.clear();
             if let (Some(owner), Some(page)) = (&self.owner, self.shown.take()) {
@@ -172,7 +193,7 @@ impl BrowserPanel {
                 }
             }
         }
-        if changed || proposals_changed || installation_changed {
+        if changed || proposals_changed || installation_changed || serving_changed {
             cx.notify();
         }
     }

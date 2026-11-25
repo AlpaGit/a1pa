@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use alpaa_memory::store::ImageId;
+use alpaa_ui::markdown::LinkWay;
 use alpaa_ui::{IconName, MenuEntry, MenuItem, Pointed, PointerMenu};
 use gpui::{
     App, ClipboardItem, Context, Image, ImageFormat, Pixels, Point, SharedString, WeakEntity,
@@ -284,7 +285,7 @@ fn entry(action: MessageAction, target: &Arc<Target>) -> MenuEntry {
             // Weak handle: opening a link must not keep a closed thread alive.
             let view = target.view.clone();
             return element_menu::entry(action, text, false, move |url, window, cx| {
-                super::commands::open_address(&view, url, window, cx)
+                super::commands::open_address(&view, url, LinkWay::Usual, window, cx)
             });
         }
         return MenuEntry::Separator;

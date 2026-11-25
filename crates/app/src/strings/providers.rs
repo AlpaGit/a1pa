@@ -9,5 +9,10 @@ alpaa_engine::texts! {
     provider_models { fr: "Modèles : {models}", en: "Models: {models}" }
     provider_add_account { fr: "Ajouter un compte", en: "Add an account" }
     provider_add_key { fr: "Ajouter une clé API", en: "Add an API key" }
+    google_refresh { fr: "Relire le compte", en: "Read the account again" }
+    google_one_account {
+        fr: "Un seul compte Google par utilisateur de cet ordinateur : agy le connecte pour toute la session.",
+        en: "One Google account per user of this computer: agy signs it in for the whole session."
+    }
     provider_others { fr: "Autres fournisseurs", en: "Other providers" }
 }

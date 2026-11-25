@@ -18,7 +18,7 @@ mod work;
 pub use admission::{Admission, Queued};
 pub use call::{
     Ask, Block, BoxFuture, CacheCaps, Caps, End, Event, FAST, ImageCaps, Img, Native, PDF, Past,
-    Pick, Provider, Say, Stop, ToolHost, ToolSpec, ULTRAFAST, Usage,
+    Pick, Provider, Say, Stop, Thread, ToolHost, ToolSpec, ULTRAFAST, Usage,
 };
 pub use input::{Input, PendingInput};
 pub use jobs::{Job, JobControl, JobKind, Subagent};

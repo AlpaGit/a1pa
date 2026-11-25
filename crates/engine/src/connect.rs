@@ -11,18 +11,23 @@ use std::time::Duration;
 
 pub use alpaa_connectors::PlanLimits;
 use alpaa_connectors::{
-    ANTHROPIC, AccountStatus, CLAUDE_CODE, CODEX, ClaudeCodeCli, CliConfig, CodexCli, Model, OPENAI,
+    ANTHROPIC, AccountStatus, CLAUDE_CODE, CODEX, ClaudeCodeCli, CliConfig, CodexCli, Model,
+    OPENAI, antigravity,
 };
 
 use crate::config::{ConnectorConfig, ConnectorKind, Paths};
 use crate::demo::machine::Machine;
 use crate::{Engine, Link, demo};
 
+mod apart;
 mod build;
 mod efforts;
 mod label;
 pub mod offering;
+mod sessions;
 
+pub(crate) use apart::Aparts;
+pub use apart::follows_cli;
 pub use build::{
     CommandReader, ImageMaker, PlanReader, command_reader, factory, image_maker, plan_reader,
     pricer, reset_spender,
@@ -69,10 +74,11 @@ const DEMO: &[Model] = &[
     },
 ];
 
-/// An account's CLI as its settings start it: its folder, and the program, arguments and
-/// variables the user set (`[connector.cli]`).
+/// An account's CLI as its settings start it: its folder, the user's setup it shares from the
+/// CLI's own folder when it has one of its own, and the program, arguments and variables the
+/// user set (`[connector.cli]`).
 pub fn cli_config(c: &ConnectorConfig, paths: &Paths) -> CliConfig {
-    let config = CliConfig::new(account_dir(c, paths));
+    let config = CliConfig::new(account_dir(c, paths)).sharing(default_account_dir(c.kind, paths));
     let Some(cli) = &c.cli else {
         return config;
     };
@@ -92,29 +98,39 @@ pub fn cli_config(c: &ConnectorConfig, paths: &Paths) -> CliConfig {
     config.launched(program, cli.args.clone(), env)
 }
 
-/// An account's folder for its CLI. The first account of a kind uses the CLI's own folder, so a
-/// login the user already has works at once (zero friction); the others get one each.
+/// An account's folder for its CLI: the one its settings name, else its own under a1pa's data.
+/// Every account added gets its own; one added before may still name the CLI's own folder
+/// (`follows_cli`), and keeps it until the user separates it (`Engine::sign_in_apart`).
 pub fn account_dir(c: &ConnectorConfig, paths: &Paths) -> PathBuf {
     c.config_dir
         .clone()
         .unwrap_or_else(|| paths.accounts().join(&c.id))
 }
 
-/// Whether connectors `a` and `b` keep their sessions in one store: the same connector, or two
-/// ChatGPT accounts, whose folders share the user's Codex sessions (`codex_home`). A session one
-/// opened goes on in the other (Smart-Compact off).
+/// Whether connectors `a` and `b` reach each other's sessions: the same connector, two ChatGPT
+/// accounts, whose folders share the user's Codex sessions, or two Claude accounts, whose folders
+/// share the user's Claude Code sessions or bring one from the account that held it
+/// (`alpaa_connectors` `cli::home`). A session one opened goes on in the other (Smart-Compact
+/// off).
 pub(crate) fn share_sessions(config: &crate::config::Config, a: &str, b: &str) -> bool {
     let kind = |id: &str| config.connector(id).map(|c| c.kind);
-    a == b
-        || (kind(a) == Some(ConnectorKind::ChatgptAccount)
-            && kind(b) == Some(ConnectorKind::ChatgptAccount))
+    let shares = matches!(
+        kind(a),
+        Some(ConnectorKind::ChatgptAccount | ConnectorKind::AnthropicAccount)
+    );
+    a == b || (shares && kind(a) == kind(b))
 }
 
-/// The CLI's own folder for a kind of account.
-pub fn default_account_dir(kind: ConnectorKind) -> Option<PathBuf> {
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)?;
+/// The CLI's own folder for a kind of account, in the home folder `paths` reach: the user's for
+/// a1pa's own run, a throwaway one's for a test or a capture (`Paths::in_dir`).
+pub fn default_account_dir(kind: ConnectorKind, paths: &Paths) -> Option<PathBuf> {
+    if !matches!(
+        kind,
+        ConnectorKind::AnthropicAccount | ConnectorKind::ChatgptAccount
+    ) {
+        return None;
+    }
+    let home = paths.home()?;
     match kind {
         ConnectorKind::AnthropicAccount => Some(home.join(".claude")),
         ConnectorKind::ChatgptAccount => Some(home.join(".codex")),
@@ -129,16 +145,32 @@ pub(crate) fn catalog(kind: ConnectorKind) -> &'static [Model] {
         ConnectorKind::AnthropicAccount => CLAUDE_CODE,
         ConnectorKind::ChatgptAccount => CODEX,
         ConnectorKind::Demo => DEMO,
-        // A server's and an agent's models are in their settings (`server_models`,
-        // `agent_models`).
-        ConnectorKind::Server | ConnectorKind::Agent => &[],
+        // A server's, an agent's and a Google account's models are in their settings
+        // (`server_models`, `agent_models`).
+        ConnectorKind::Server | ConnectorKind::Agent | ConnectorKind::GoogleAccount => &[],
+    }
+}
+
+/// The models a connector's documentation ranks (tiers, default efforts): its kind's catalog,
+/// or for a server, its preset's (`Preset::ranked`: Google's for a Gemini key).
+pub(crate) fn documented(c: &ConnectorConfig) -> &'static [Model] {
+    match c.kind {
+        ConnectorKind::Server => c
+            .server
+            .as_ref()
+            .and_then(|s| s.preset.as_deref())
+            .and_then(crate::servers::preset)
+            .map_or(&[], |p| p.ranked),
+        // Google's documentation, for the Gemini models its sessions list (tiers, efforts).
+        ConnectorKind::GoogleAccount => alpaa_connectors::google::GOOGLE,
+        kind => catalog(kind),
     }
 }
 
 /// An agent's models as its settings list them, else the agent's own default: what it runs
 /// when it lets none be chosen. None: not an agent.
 fn agent_models(c: &ConnectorConfig) -> Option<Vec<&str>> {
-    if c.kind != ConnectorKind::Agent {
+    if !c.kind.speaks_acp() {
         return None;
     }
     let listed: Vec<&str> = c
@@ -168,7 +200,20 @@ fn server_models(c: &ConnectorConfig) -> Option<&[crate::config::ServerModelSett
 pub fn models(c: &ConnectorConfig) -> Vec<&str> {
     let mut list = match (agent_models(c), server_models(c)) {
         (Some(list), _) => list,
-        (None, Some(list)) => list.iter().map(|m| m.id.as_str()).collect(),
+        (None, Some(list)) => {
+            let preset = crate::servers::preset_of(c);
+            let mut ids: Vec<&str> = list
+                .iter()
+                .map(|m| m.id.as_str())
+                .filter(|id| !preset.is_some_and(|p| p.retires(id)))
+                .collect();
+            // The models its preset's documentation ranks first, in its order, even before
+            // its list is read again; the others keep the server's order (stable).
+            if let Some(p) = preset.filter(|p| !p.ranked.is_empty()) {
+                ids.sort_by_key(|id| p.rank(id).unwrap_or(usize::MAX));
+            }
+            ids
+        }
         // Nothing read yet: a model only some keys have waits for the key's list.
         (None, None) => catalog(c.kind)
             .iter()
@@ -213,6 +258,7 @@ fn family(kind: ConnectorKind) -> u8 {
         ConnectorKind::Demo => 2,
         ConnectorKind::Server => 3,
         ConnectorKind::Agent => 4,
+        ConnectorKind::GoogleAccount => 5,
     }
 }
 
@@ -239,12 +285,17 @@ pub(crate) fn is_range(word: &str) -> bool {
     ]
     .into_iter()
     .any(|kind| catalog(kind).iter().any(|m| range(m.id) == Some(word)))
+        || antigravity::QUOTA_GROUPS.contains(&word)
 }
 
-/// Whether what binds `key` (a model, or a range of models: a usage limit) binds `model`: the
-/// limit of `opus` binds `claude-opus-5-5`, that of `gpt-6.1-sol` only that model.
+/// Whether what binds `key` (a model, a range of models, or a group a plan meters apart: a usage
+/// limit) binds `model`: the limit of `opus` binds `claude-opus-5-5`, that of `gpt-6.1-sol` only
+/// that model, a Google account's `3p` its Claude and GPT models.
 pub(crate) fn binds(key: &str, model: &str) -> bool {
-    model == key || range(model) == Some(key)
+    model == key
+        || range(model) == Some(key)
+        || (antigravity::QUOTA_GROUPS.contains(&key)
+            && antigravity::quota_group(model) == Some(key))
 }
 
 /// The model of `to` that stands for `model` of `from` (docs/CONNECTORS.md §4), among those `to`
@@ -328,6 +379,23 @@ impl Engine {
             .cloned()
             .collect();
         for c in accounts {
+            // A Google account: its state, plan and models are one read of agy (no prompt).
+            if c.kind == ConnectorKind::GoogleAccount {
+                match self.inner.pretend.get() {
+                    // Read again at most every few minutes: each read starts agy.
+                    None if crate::google::due(&c.id) => self.inner.read_google(c, 0),
+                    // Read lately: its windows still, if their pace says so.
+                    None => self.inner.read_plan_if_due(&c),
+                    // A scenario's machine: as it pretends, no agy started.
+                    // Its models stay as the scenario set them.
+                    Some(machine) => match machine.status(c.kind) {
+                        AccountStatus::SignedIn { .. } => self.inner.reconnected(&c.id),
+                        AccountStatus::Missing => self.inner.link(&c.id, Link::Missing),
+                        _ => self.inner.link(&c.id, Link::Disconnected),
+                    },
+                }
+                continue;
+            }
             let inner = self.inner.clone();
             self.inner.rt.spawn(async move {
                 // Its CLI is looked for on the PATH of the user's login shell.
@@ -377,6 +445,10 @@ impl Engine {
         }
         if c.kind == ConnectorKind::Agent {
             self.inner.login_agent(c);
+            return;
+        }
+        if c.kind == ConnectorKind::GoogleAccount {
+            self.inner.login_google(c);
             return;
         }
         let inner = self.inner.clone();

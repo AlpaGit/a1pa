@@ -149,3 +149,12 @@ export function madeIn(text) {
   for (const m of text.matchAll(/kept at [^\n]*?[\\/]([0-9a-f]{32})\.(?:png|jpg|webp)(?![0-9A-Za-z])/g)) out.push(m[1]);
   return out;
 }
+
+/** The images a `show_image` result names, each `{ id, w, h }` (`kept at <path>/<id>.png (WxH)`,
+ * the extension of its type; its size 0 when unsaid: the engine's `image_gen::kept_in`). */
+export function shownIn(text) {
+  const out = [];
+  const kept = /kept at [^\n]*?[\\/]([0-9a-f]{32})\.(?:png|jpg|webp|gif|bmp|tiff)(?![0-9A-Za-z])(?: \((\d+)x(\d+)\))?/g;
+  for (const m of text.matchAll(kept)) out.push({ id: m[1], w: Number(m[2] || 0), h: Number(m[3] || 0) });
+  return out;
+}

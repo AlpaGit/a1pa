@@ -108,6 +108,11 @@ impl Workspace {
             return;
         }
         self.undo_armed = undo.is_some();
+        // A new action: what Undo took back before it is no longer done again by Redo (one done
+        // again, or said as one is taken back, is no new action).
+        if undo.is_some() && !self.gestures.quiet {
+            self.gestures.redos.clear();
+        }
         // An undoable action joins those still offered; each new one gives the notice its whole
         // time again. A notice that only tells, with none offered, takes the place.
         let mut undos = match (&undo, self.notice.take()) {
@@ -266,9 +271,17 @@ impl Workspace {
             .flatten();
         notice.info = None;
         notice._info_end = None;
+        // The group's line as the notice shows it, for Redo's entry in the palette.
+        let line = notice.shown().text;
         let group = notice
             .undos
             .split_off(notice.undos.len() - group_len(&notice.undos));
+        // What does each again, read before it is taken back (the state it left), in the order
+        // the actions were done. Allocated: a few per group.
+        let redos: Option<Vec<_>> = group
+            .iter()
+            .map(|(text, u)| self.redo_of(u, text, cx))
+            .collect();
         if let Some((text, _)) = notice.undos.last() {
             notice.text = text.clone();
             self.notice = Some(notice);
@@ -294,6 +307,9 @@ impl Workspace {
         let mut rules: Vec<alpaa_engine::tool_rules::add::Added> = Vec::new();
         // Keys changed in a row: the file as it was before the first, written once.
         let mut keys_before = None;
+        // What taking back says in the notice (an import's conversations to the trash) is no
+        // new action: it leaves what Redo offers.
+        self.gestures.quiet = true;
         for (_, undo) in group.into_iter().rev() {
             match undo {
                 Undoable::Rules(added) => {
@@ -303,6 +319,8 @@ impl Workspace {
                 undo => self.undo_one(undo, cx),
             }
         }
+        self.gestures.quiet = false;
+        self.gestures.redos.undone(line, redos);
         if !rules.is_empty() {
             self.model.update(cx, |m, cx| m.tool_rules_undo(rules, cx));
         }

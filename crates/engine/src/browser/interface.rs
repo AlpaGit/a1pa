@@ -110,6 +110,10 @@ pub enum Command {
         page: u32,
         active: bool,
     },
+    /// The user's choice of browser: their own (`user`), else a1pa's (`Browser::choose`).
+    Use {
+        user: bool,
+    },
 }
 
 /// Owned wire snapshot for remote interfaces. A JPEG is included only for the selected page
@@ -199,11 +203,17 @@ impl Browser {
                     "Annotations are joined by the engine.".into(),
                 ));
             }
+            Command::Use { user } => return self.choose(tabs, *user).await,
         };
-        let tab = tabs.of(owner, n).ok_or_else(|| {
+        let Some(tab) = tabs.of(owner, n) else {
+            // An interface that stops showing a page already gone (a browser let go of, a tab
+            // the user closed) has nothing left to stop.
+            if matches!(command, Command::Show { visible: false, .. }) {
+                return Ok(());
+            }
             // Owned: an error crosses the runtime boundary.
-            CdpError::Said(format!("No page {n} in this chat."))
-        })?;
+            return Err(CdpError::Said(format!("No page {n} in this chat.")));
+        };
         // Taking control waits for the current action; once returned no agent action is running.
         let mut elements = tab.elements.lock().await;
         match command {
@@ -277,8 +287,9 @@ impl Browser {
                 let appearance = (tab.presentation.lock().appearance + 1) % 3;
                 self.set_tab_appearance(&tab, appearance).await?;
             }
-            Command::Open { .. } => unreachable!(),
-            Command::Annotate { .. } => unreachable!(),
+            Command::Open { .. } | Command::Annotate { .. } | Command::Use { .. } => {
+                unreachable!()
+            }
         }
         elements.clear();
         Ok(())
@@ -393,6 +404,10 @@ impl crate::Engine {
     pub fn browser_viewport(&self) -> Option<(u32, u32)> {
         self.inner.config.read().browser.viewport()
     }
+    /// Which browser serves the shared tabs: cached, never CDP or disk on the calling thread.
+    pub fn browser_serving(&self) -> super::Serving {
+        self.inner.browser.serving()
+    }
     pub fn browser_state(&self, owner: &str, page: Option<u32>, serial: u64) -> Vec<WireTab> {
         use base64::Engine as _;
         // Allocated once per wire request: only open tabs, with at most one new frame encoded.
@@ -449,11 +464,16 @@ impl crate::Engine {
                 let _ = send.send(Err(CdpError::Gone("the engine stopped".into())));
                 return;
             }
+            if let Command::Use { user } = command {
+                // Kept for the next runs: set aside, the user's browser is not asked again.
+                inner.set_config(|c| c.browser.set_bool("user_browser", user, true));
+            }
             if matches!(
                 command,
                 Command::Open { .. }
                     | Command::Navigate { .. }
                     | Command::Record { active: true, .. }
+                    | Command::Use { .. }
             ) {
                 // Navigation uses the current search choice too; keystrokes copy no TOML.
                 *inner.browser.preferences.write() = inner.config.read().browser.clone();

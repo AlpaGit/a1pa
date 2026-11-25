@@ -94,6 +94,8 @@ async fn compact(inner: &Arc<Inner>, id: &str, pick: &Pick, session: &crate::sma
     if !still(inner, id, session) {
         return;
     }
+    // As a turn's: the accounts' own sessions in their shared store first.
+    inner.sessions_joined().await;
     let Some(chat) = inner.chat(id).await else {
         return;
     };
@@ -140,6 +142,7 @@ async fn compact(inner: &Arc<Inner>, id: &str, pick: &Pick, session: &crate::sma
         goal: None,
         ours: None,
         web: false,
+        thread: None,
     });
     let ask = Ask {
         // Cloned: the call owns its pick.

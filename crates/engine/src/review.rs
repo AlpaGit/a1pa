@@ -264,6 +264,16 @@ impl Inner {
         item: Option<&str>,
     ) -> Option<String> {
         let named = turn.named();
+        // A reviewer is a child like any: which of the user's accounts of its provider runs it
+        // is a1pa's choice (`chat::switch::started`). Read before the list's lock below: the
+        // choice locks the usage and the limits. Cloned: the folder outlives that lock.
+        let first = self
+            .convs
+            .lock()
+            .get(&chat.id)
+            .and_then(|m| m.folders.first().cloned());
+        let pick =
+            crate::chat::switch::started::account(self, &pick, first.as_deref()).unwrap_or(pick);
         let child = {
             let _launch = self.subchats.launching.lock();
             self.admit_subagent(&chat.id).ok()?;

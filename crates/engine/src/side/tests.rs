@@ -99,6 +99,9 @@ fn start(
             features: Default::default(),
         },
     );
+    // A side question reads the view a1pa's summaries make, off by default
+    // (docs/MEMORY.md §9 bis).
+    e.set_smart_compact(true);
     (rt, e, rx)
 }
 
@@ -269,11 +272,18 @@ fn a_side_question_reads_the_conversation_and_changes_nothing_until_brought_back
     e.set_compact(&id, Some(false));
     e.side_ask(&id, "Which day, off?".into());
     until(&rt, &mut rx, &id, answered);
+    // That question's own call: the turn the brought message started reads as one too, and may
+    // be asked after it (it waits for its summaries first).
     let state = asks
         .lock()
         .iter()
         .rev()
-        .find(|(a, _)| side(a))
+        .find(|(a, _)| {
+            side(a)
+                && a.blocks
+                    .last()
+                    .is_some_and(|b| b.text.ends_with("Which day, off?"))
+        })
         .map(|(a, _)| a.blocks[a.blocks.len() - 2].text.clone())
         .unwrap_or_default();
     assert!(

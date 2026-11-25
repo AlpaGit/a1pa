@@ -82,10 +82,11 @@ impl<P: Port> App<P> {
     /// Something happened in conversation `id` that may call the user back: kept for `SETTLE`,
     /// with what else comes meanwhile.
     pub(super) fn call_back(&mut self, id: &str, moment: Moment, now: Instant) {
-        // One started by a conversation sent to from here calls back too when it asks; its turn's
-        // end goes to the one that started it, which tells it in its own.
-        let here =
-            self.sent_here.contains(id) || (moment == Moment::Asks && self.started_from_here(id));
+        // One started by a conversation sent to from here calls back too when it asks or runs out
+        // of usage (the one that started it is told nothing of either); its turn's end goes to
+        // the one that started it, which tells it in its own.
+        let here = self.sent_here.contains(id)
+            || (matches!(moment, Moment::Asks | Moment::OutOfUsage) && self.started_from_here(id));
         if !self.term_calls || !here || !self.port.notifications() {
             return;
         }
@@ -146,6 +147,7 @@ impl<P: Port> App<P> {
             let t = self.threads.get(&id);
             let now = Now {
                 running: t.is_some_and(|t| t.running()),
+                out_of_usage: notify::turn_calls_user(t.and_then(|t| t.turn.as_ref())),
                 failure: t.and_then(|t| t.failure.as_ref()).map(|f| f.kind),
                 asking: self.asks(&id),
                 goal_on: self

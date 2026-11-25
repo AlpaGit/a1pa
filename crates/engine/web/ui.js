@@ -200,9 +200,9 @@ export function tokens(n) {
   return decimal(n / 1e9, 1) + (language() === "fr" ? " Md" : " B");
 }
 
-/** A count, its thousands apart: `1 043` in French, `1,043` in English (`tally::said::count`). */
+/** A count, its thousands apart: `1\u00a0043` in French, `1,043` in English (`tally::said::count`). */
 export function count(n) {
-  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, language() === "fr" ? " " : ",");
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, language() === "fr" ? "\u00a0" : ",");
 }
 
 /** A size in bytes: `512 o`, `1,5 Ko` in French, `1.5 KB` in English (`tally::said::bytes`). */
@@ -219,9 +219,18 @@ export function hundredths(centi) {
   return decimal(centi / 100, 1);
 }
 
-/** A cost in micro-dollars. */
+/** A cost in micro-dollars, rounded to the nearest cent with thousands grouped (`tally::said::dollars_in`). */
 export function dollars(micros) {
-  return t("cost", { amount: decimal(micros / 1e6, 2) });
+  const cents = Math.floor((Math.max(0, micros) + 5000) / 10000);
+  const whole = Math.floor(cents / 100);
+  const frac = String(cents % 100).padStart(2, "0");
+  const sep = lang === "fr" ? "," : ".";
+  return t("cost", { amount: `${count(whole)}${sep}${frac}` });
+}
+
+/** A spend amount: positive sub-cent spend reads `<\u00a00,01\u00a0$` or `<\u00a0$0.01`, zero stays `0,00\u00a0$` or `$0.00` (`tally::said::cost_in`). */
+export function cost(micros) {
+  return micros > 0 && micros < 10000 ? "<\u00a0" + dollars(10000) : dollars(micros);
 }
 
 /** What a separator banned from the interface (AGENTS.md §4) stands for, by code point. */

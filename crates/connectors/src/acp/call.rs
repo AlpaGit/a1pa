@@ -28,6 +28,7 @@ use crate::classify::{self, Class};
 use crate::cli::asking::Asking;
 
 mod error;
+mod now;
 mod permissions;
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,10 @@ const AUTH_REQUIRED: i64 = -32000;
 
 /// The JSON-RPC code of a resource that is not there (a session gone).
 const NOT_FOUND: i64 = -32002;
+
+/// The JSON-RPC code of a request cancelled (the language-server convention some agents answer a
+/// cancelled prompt with, rather than its `cancelled` stop reason).
+const CANCELLED: i64 = -32800;
 
 /// The model id that sets none: the agent's own default.
 pub const DEFAULT: &str = "default";
@@ -99,9 +104,13 @@ pub(super) struct Call<'a> {
     queued: Vec<alpaa_core::Input>,
     /// Admission may await the engine's durable logging, outside protocol parsing.
     want_more: bool,
-    /// A request was declined by the user's message: the prompt under way was cancelled, and
-    /// its `cancelled` end goes on with that message rather than ending the call.
+    /// A request was declined by the user's message, or a message was sent now (`now`): the
+    /// prompt under way was cancelled, and its end goes on with that message rather than ending
+    /// the call.
     answering: bool,
+    /// A message was handed while a prompt runs: it is sent now, once the turn is between two
+    /// steps (`now`).
+    steer: bool,
     /// Only a new session's first prompt has the same count if usage is per-turn or cumulative.
     first_usage: bool,
     /// The session's options as last told (its opening, or the answer to setting one): what the
@@ -117,6 +126,12 @@ pub(super) struct Call<'a> {
     /// Each tool call's kind, as its update said: a permission request may leave it out.
     kinds: HashMap<String, String>,
     pub outcome: Option<Outcome>,
+    /// Antigravity's CLI (a Google account): it takes our MCP server over HTTP though its
+    /// `initialize` announces none, and words some failures as its reply (`antigravity`).
+    pub antigravity: bool,
+    /// A Google account's turn: the conversation's session it goes on, and what it adds to it
+    /// (`kept`). None: any other call.
+    pub keeping: Option<super::kept::Keeping>,
 }
 
 impl<'a> Call<'a> {
@@ -152,6 +167,7 @@ impl<'a> Call<'a> {
             queued: Vec::new(),
             want_more: false,
             answering: false,
+            steer: false,
             first_usage,
             options: Value::Null,
             stale: false,
@@ -159,7 +175,34 @@ impl<'a> Call<'a> {
             pending: HashMap::new(),
             kinds: HashMap::new(),
             outcome: None,
+            antigravity: false,
+            keeping: None,
         }
+    }
+
+    /// Whether the reply being written is Antigravity's own failure or its plan's limit, written
+    /// as the reply of a turn it ends well (`antigravity::failure`, `antigravity::limit`): how
+    /// the call then fails, in its words. It was held unshown (`Updates::screen`), and goes
+    /// unlogged: it is no reply of the model's.
+    fn said_failure(&self) -> Option<(Class, String)> {
+        if !self.updates.screen {
+            return None;
+        }
+        let reply = self.updates.writing();
+        // Owned, as below: the words outlive the reply they were read from.
+        if let Some(why) = super::antigravity::limit(reply) {
+            return Some((Class::Limit, why.to_string()));
+        }
+        let why = super::antigravity::failure(reply)?;
+        Some((
+            classify::words(why).unwrap_or(Class::Unknown),
+            why.to_string(),
+        ))
+    }
+
+    /// The session the call opened or went on, once the agent named it.
+    pub(super) fn session(&self) -> Option<&str> {
+        self.session.as_deref()
     }
 
     fn line(&self, v: &Value) {
@@ -223,6 +266,8 @@ impl<'a> Call<'a> {
     /// A message handed to the call: it goes in the next prompt of the session.
     pub(super) fn hand(&mut self, say: impl Into<alpaa_core::Input>) {
         self.queued.push(say.into());
+        self.steer = true;
+        self.send_now();
     }
 
     /// The messages handed to the call that no prompt took.
@@ -260,11 +305,16 @@ impl<'a> Call<'a> {
                 if self.loading {
                     return;
                 }
+                if let Some(keeping) = &mut self.keeping {
+                    keeping.note(u);
+                }
                 if let (Some(id), Some(kind)) = (u["toolCallId"].as_str(), u["kind"].as_str()) {
                     // Owned: kept by call until its permission is asked.
                     self.kinds.insert(id.to_string(), kind.to_string());
                 }
                 self.updates.note(u);
+                // A message handed waits for the turn to be between two steps.
+                self.send_now();
             }
             (Some(_), None) => {}
             (None, Some(id)) => {
@@ -300,9 +350,10 @@ impl<'a> Call<'a> {
             Sent::Init => {
                 let caps = AgentCaps::of(result);
                 self.caps = Some(caps);
+                self.updates.screen = self.antigravity || caps.antigravity;
                 let mut params = json!({
                     "cwd": self.cwd.to_string_lossy(),
-                    "mcpServers": self.servers(caps.http),
+                    "mcpServers": self.servers(caps.http || self.antigravity),
                 });
                 if caps.dirs
                     && let Some(work) = &self.work
@@ -328,8 +379,22 @@ impl<'a> Call<'a> {
                 // (the agent's prompt before ours when it takes no override) validated by the user
                 // (waits on: an agent installed on the machine, the user's validation).
                 match system_prompt(&caps, &self.ask.system, self.native.is_none()) {
-                    Some(system) => params["systemPrompt"] = system,
+                    Some((field, system)) => params[field] = system,
                     None => self.head = true,
+                }
+                let kept = self
+                    .keeping
+                    .as_mut()
+                    .filter(|_| caps.resume)
+                    .and_then(|k| k.resume.clone().map(|id| (k, id)));
+                if let Some((keeping, id)) = kept {
+                    // A Google account's kept session, resumed (no history comes back). Copied:
+                    // the same opening without its id, for a new session if it is gone.
+                    keeping.reopen = Some(params.clone());
+                    self.session = Some(id.clone());
+                    params["sessionId"] = Value::from(id);
+                    self.request("session/resume", params, Sent::Again);
+                    return;
                 }
                 match self.native.as_ref().and_then(|n| n.resume.clone()) {
                     Some(id) if caps.resume || caps.load => {
@@ -351,6 +416,9 @@ impl<'a> Call<'a> {
             }
             Sent::New | Sent::Again => {
                 self.loading = false;
+                if let Some(keeping) = &mut self.keeping {
+                    keeping.resumed = matches!(sent, Sent::Again);
+                }
                 if let Some(id) = result["sessionId"].as_str() {
                     self.session = Some(id.to_string());
                 }
@@ -399,16 +467,23 @@ impl<'a> Call<'a> {
             }
             Sent::Effort => self.prompt_first(),
             Sent::Prompt(_) => {
-                self.updates.end_reply();
+                let failed = self.said_failure();
+                match failed {
+                    Some(_) => self.updates.drop_reply(),
+                    None => self.updates.end_reply(),
+                }
                 if std::mem::take(&mut self.first_usage)
                     && let Some(usage) = usage_of(&result["usage"])
                 {
                     self.updates.send(Event::Usage(usage));
                 }
+                // Whatever the prompt's end, what was handed goes in the next one, if any.
+                self.steer = false;
+                let answering = std::mem::take(&mut self.answering);
                 match result["stopReason"].as_str().unwrap_or("end_turn") {
                     // Cancelled for the user's message: it goes on now, or, none here (it waits
                     // for the next call), the call ends as the user asked.
-                    "cancelled" if std::mem::take(&mut self.answering) => {
+                    "cancelled" if answering => {
                         if self.queued.is_empty() {
                             let last = std::mem::take(&mut self.updates.last);
                             self.end(Outcome::Done(last));
@@ -421,12 +496,17 @@ impl<'a> Call<'a> {
                         let why = "The agent refused to go on.".to_string();
                         self.end(Outcome::Failed(Class::Reject, why));
                     }
-                    // Done, or stopped by its own limits: what it wrote stands.
-                    _ if self.queued.is_empty() => {
-                        let last = std::mem::take(&mut self.updates.last);
-                        self.end(Outcome::Done(last));
-                    }
-                    _ => self.prompt_more(),
+                    _ => match failed {
+                        // Antigravity's own failure or its plan's limit, worded as the reply: it
+                        // fails the call in its words.
+                        Some((class, why)) => self.end(Outcome::Failed(class, why)),
+                        // Done, or stopped by its own limits: what it wrote stands.
+                        None if self.queued.is_empty() => {
+                            let last = std::mem::take(&mut self.updates.last);
+                            self.end(Outcome::Done(last));
+                        }
+                        None => self.prompt_more(),
+                    },
                 }
             }
         }
@@ -439,6 +519,16 @@ impl<'a> Call<'a> {
             .unwrap_or("The agent reported an error.")
             .to_string();
         let data = error.get("data").map(Value::to_string).unwrap_or_default();
+        // A Google account's kept session that does not go on, whatever the reason: a new one,
+        // opened as it would have been.
+        if matches!(sent, Sent::Again)
+            && let Some(params) = self.keeping.as_mut().and_then(|k| k.reopen.take())
+        {
+            tracing::debug!("acp: the kept session did not go on ({why}); a new one opens");
+            self.session = None;
+            self.request("session/new", params, Sent::New);
+            return;
+        }
         match sent {
             // Smart-Compact off, the session to go on is gone: a new one, at once. Any other
             // failure (a sign-in, a limit, the network) keeps it, for the next call.
@@ -463,6 +553,36 @@ impl<'a> Call<'a> {
             Sent::Effort => {
                 tracing::info!("acp: the effort was not set ({why}); the model's own answers");
                 self.prompt_first();
+            }
+            // Cancelled for the user's message, and ended by an error rather than `cancelled`:
+            // one that says so, and nothing only the user can act on (a sign-in, a limit, a
+            // credit), ends as a cancelled prompt does; any other fails the call, its messages
+            // kept for the next.
+            Sent::Prompt(says) if self.answering => {
+                self.answering = false;
+                self.steer = false;
+                let class = class_of(error, &format!("{why}\n{data}"));
+                let cancelled = (error["code"].as_i64() == Some(CANCELLED)
+                    || why.to_ascii_lowercase().contains("cancel"))
+                    && !matches!(class, Class::Auth | Class::Limit | Class::Credit);
+                if !cancelled {
+                    self.queued
+                        .splice(0..0, says.into_iter().map(alpaa_core::Input::Ready));
+                    self.end(Outcome::Failed(class, why));
+                    return;
+                }
+                if let Some((class, why)) = self.said_failure() {
+                    self.updates.drop_reply();
+                    self.end(Outcome::Failed(class, why));
+                } else {
+                    self.updates.end_reply();
+                    if self.queued.is_empty() {
+                        let last = std::mem::take(&mut self.updates.last);
+                        self.end(Outcome::Done(last));
+                    } else {
+                        self.prompt_more();
+                    }
+                }
             }
             Sent::Prompt(says) => {
                 self.queued
@@ -525,7 +645,13 @@ impl<'a> Call<'a> {
         // The session took no system prompt: it opens every call with Smart-Compact on; off, a
         // new session only (one gone on with has it already).
         let fresh = self.native.as_ref().is_none_or(|n| n.resume.is_none());
-        let blocks = prompt::first(self.ask, self.head && fresh, self.images());
+        // A kept session gone on with holds the view: only the turn's state and messages go.
+        let from = self
+            .keeping
+            .as_ref()
+            .filter(|k| k.resumed)
+            .map_or(0, |k| k.tail);
+        let blocks = prompt::first(self.ask, self.head && fresh, self.images(), from);
         self.send_prompt(blocks, Vec::new());
     }
 
@@ -570,6 +696,9 @@ impl<'a> Call<'a> {
         let Some(session) = self.session.clone() else {
             return;
         };
+        if let Some(keeping) = &mut self.keeping {
+            keeping.sent(&blocks);
+        }
         let params = json!({"sessionId": session, "prompt": blocks});
         self.request("session/prompt", params, Sent::Prompt(says));
     }

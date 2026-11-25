@@ -18,7 +18,7 @@ use crate::waiting::START_FAILED;
 use crate::workspace::Workspace;
 use crate::{
     actions, background, composer, edges, instance, made_theme, screen, script, settings, strings,
-    user_keys,
+    typing, user_keys,
 };
 
 /// The terminals on the same data folder are served by this run's engine, and a second launch
@@ -355,6 +355,7 @@ fn open_window(
                 screen::until_first_frame(window, cx);
                 screen::trial_on_first_frame(window);
                 edges::widen(window);
+                typing::hook(window);
                 wire(window, cx);
                 cx.new(|cx| Workspace::new(model.clone(), window, cx))
             }) {
@@ -372,7 +373,7 @@ fn open_window(
     };
     let handle = opened?;
     background::set_window(handle, cx);
-    script::start(handle, cx);
+    script::start(handle, &shell.engine, cx);
     Some(handle)
 }
 

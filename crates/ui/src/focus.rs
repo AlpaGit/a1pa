@@ -67,11 +67,13 @@ pub fn note_pointer(window: &mut Window, cx: &mut App) {
 
 /// Wires Tab and Shift+Tab to focus traversal. Put it on the root element of each window.
 pub trait FocusNavigation: InteractiveElement + Sized {
-    /// Also hides focus rings as soon as the pointer is used anywhere in the window.
+    /// Also hides focus rings as soon as the pointer is used anywhere in the window. Heard on the
+    /// way down, before any element: one that stops a press from bubbling still leaves the
+    /// pointer noted, and the focus a press gives is never taken for the keyboard's.
     fn focus_navigation(self) -> Self {
         self.on_action(|_: &FocusNext, window, _| window.focus_next())
             .on_action(|_: &FocusPrevious, window, _| window.focus_prev())
-            .on_any_mouse_down(|_, window, cx| note_pointer(window, cx))
+            .capture_any_mouse_down(|_, window, cx| note_pointer(window, cx))
     }
 }
 

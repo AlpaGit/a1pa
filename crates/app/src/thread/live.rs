@@ -1,6 +1,6 @@
 //! The reply being written: drawn at most every `STREAM_FRAME`, its whole words only
-//! (`stream::ready_len`), the wait's count-down drawn again now and then, and the "at work"
-//! pulse moved on in steps.
+//! (`stream::ready_len`), at its source's pace (`stream::Pace`), the wait's count-down drawn
+//! again now and then, and the "at work" pulse moved on in steps.
 
 use std::time::Duration;
 
@@ -10,7 +10,6 @@ use gpui::Context;
 use crate::strings as s;
 
 use super::{STREAM_FRAME, ThreadView};
-use alpaa_engine::stream;
 
 impl ThreadView {
     /// The reply being written grew: it is drawn on the next frame, with what came meanwhile.
@@ -43,15 +42,21 @@ impl ThreadView {
         }
     }
 
-    /// The live reply's text, up to what is whole (`stream::ready_len`). Only the new piece is
-    /// copied: a long reply never costs a copy of itself per frame. Says if anything changed.
+    /// The live reply's text, up to what is whole (`stream::ready_len`), at its source's pace
+    /// (`stream::Pace`: a burst is revealed over the gap between bursts, a frame at a time). Only
+    /// the new piece is copied: a long reply never costs a copy of itself per frame. Says if
+    /// anything changed.
     pub(super) fn follow_live(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = std::time::Instant::now();
         let (generation, ready, change, thinking) = {
             let Some(t) = self.model.read(cx).thread_of(self.id.as_deref()) else {
                 return false;
             };
             let text = &t.streaming;
-            let ready = stream::ready_len(text);
+            if t.stream_gen != self.live_gen {
+                self.pace.restart();
+            }
+            let ready = self.pace.show(text, now);
             let change = if t.stream_gen != self.live_gen || ready < self.live_len {
                 Some((true, text[..ready].to_string()))
             } else if ready > self.live_len {
@@ -73,6 +78,11 @@ impl ThreadView {
         self.live_len = ready;
         self.live_gen = generation;
         self.thinking_len = thinking;
+        // What arrived is still being revealed: the next frame comes though nothing new does
+        // (only while the reply is drawn: a window far from the end leaves it for later).
+        if self.shows_live && self.pace.next_frame(now).is_some() {
+            self.stream(cx);
+        }
         changed
     }
 

@@ -221,6 +221,9 @@ impl Workspace {
         if self.page == Page::Phone {
             self.phone.update(cx, |p, cx| p.opened(cx));
         }
+        if self.page == Page::Trash {
+            self.trash.update(cx, |t, _| t.opened());
+        }
         if self.page == Page::Memory {
             self.inspector.update(cx, |i, cx| i.shown(cx));
         }

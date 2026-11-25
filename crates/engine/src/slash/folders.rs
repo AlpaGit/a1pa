@@ -146,12 +146,12 @@ impl Inner {
         if folders.is_empty() {
             return;
         }
-        let global = self.config.read().smart_compact();
+        let d = self.smart_defaults();
         let default = self.default_pick().map(|p| p.connector);
         // Allocated: the few connectors read for, out of the conversations' lock.
         let mut connectors: Vec<String> = Vec::new();
         for m in self.convs.lock().iter() {
-            if m.folders != folders || crate::smart::compacts(m, global) {
+            if m.folders != folders || crate::smart::compacts(m, d) {
                 continue;
             }
             let connector = m.pick.as_ref().map(|p| &p.connector).or(default.as_ref());

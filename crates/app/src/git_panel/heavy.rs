@@ -9,6 +9,8 @@
 
 use alpaa_engine::git::Op;
 use alpaa_engine::heavy::{HeavyKind, Leftover, Unusual};
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use alpaa_ui::{
     ActiveTheme, Button, Icon, IconButton, IconName, IconSize, OneLine, StyledExt, TextSize,
     focus_visible, radius, size, space,
@@ -112,6 +114,8 @@ impl GitPanel {
             let mut rows = div()
                 .id("heavy-rows")
                 .track_scroll(&self.scrolls.heavy)
+                .autoscroll(&self.scrolls.heavy)
+                .scrollbar("git-heavy-bar", &self.scrolls.heavy)
                 .on_scroll_wheel(own_wheel(&self.scrolls.heavy))
                 .max_h(size::UNFOLDED_LIST)
                 .overflow_y_scroll()

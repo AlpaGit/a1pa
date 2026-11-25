@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use alpaa_engine::browser::interface::Command;
 use alpaa_ui::{
-    ActiveTheme, Button, ButtonVariant, IconButton, IconName, OneLine, StyledExt, TextSize, radius,
-    size, space,
+    ActiveTheme, Button, ButtonVariant, Dropdown, IconButton, IconName, MenuEntry, MenuItem,
+    OneLine, StyledExt, TextSize, radius, size, space,
 };
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div,
@@ -20,6 +20,69 @@ impl BrowserPanel {
         if let Some(page) = self.selected {
             self.send(Command::ZoomBy { page, change }, cx);
         }
+    }
+
+    /// The page's own zoom a step in or out, as Cmd/Ctrl and the plus or minus key do (the
+    /// wheel with Cmd/Ctrl held over the page).
+    pub(crate) fn zoom_step(&mut self, up: bool, cx: &mut Context<Self>) {
+        self.zoom_by(if up { 0.25 } else { -0.25 }, cx);
+    }
+
+    /// Which browser serves, once one has: the choice between the user's own and a1pa's when
+    /// the user's listens, else a quiet word for a1pa's.
+    fn render_serving(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use alpaa_engine::browser::Serving;
+        let user = match self.serving {
+            Serving::Idle => return None,
+            Serving::Asking(_) | Serving::User(_) => true,
+            Serving::Own(_) => false,
+        };
+        let Some(yours) = self.yours.clone() else {
+            // a1pa's own, no browser of the user's listening: nothing to choose.
+            return Some(
+                div()
+                    .text_scale(TextSize::Xs)
+                    .text_color(cx.theme().text_muted)
+                    .child(s::browser_own())
+                    .into_any_element(),
+            );
+        };
+        // A weak handle for the menu's choices, which never keep the panel alive.
+        let weak = cx.weak_entity();
+        // Shared words (counts), as the menu's labels too.
+        let value = if user {
+            yours.clone()
+        } else {
+            s::browser_own().into()
+        };
+        let choices = Dropdown::new("browser-serving", value)
+            .max_width(size::SIDE_PANEL / 2.)
+            .entries(move |_, _| {
+                [
+                    (true, yours.clone(), s::browser_yours_detail()),
+                    (false, s::browser_own().into(), s::browser_own_detail()),
+                ]
+                .into_iter()
+                .map(
+                    |(choice, label, detail): (bool, gpui::SharedString, &str)| {
+                        // One weak handle per choice, made when the menu opens.
+                        let weak = weak.clone();
+                        MenuItem::new(label)
+                            .detail(detail)
+                            .checked(choice == user)
+                            .on_select(move |window, cx| {
+                                // The panel is updated once the menu lets go of it.
+                                let weak = weak.clone();
+                                window.defer(cx, move |_, cx| {
+                                    let _ = weak.update(cx, |p, cx| p.choose(choice, cx));
+                                });
+                            })
+                            .into()
+                    },
+                )
+                .collect::<Vec<MenuEntry>>()
+            });
+        Some(choices.into_any_element())
     }
 }
 
@@ -86,6 +149,26 @@ impl Render for BrowserPanel {
             .on_action(
                 cx.listener(|p, _: &crate::actions::BrowserZoomReset, _, cx| p.zoom_by(0., cx)),
             )
+            // Back and forward, from its keys (Alt+Left, Back) while it has the focus and from
+            // the mouse's side buttons over it: through its pages, not the conversations.
+            .on_action(cx.listener(|p, _: &crate::actions::NavigateBack, _, cx| p.act("back", cx)))
+            .on_action(
+                cx.listener(|p, _: &crate::actions::NavigateForward, _, cx| p.act("forward", cx)),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|p, _, _, cx| {
+                    p.act("back", cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                cx.listener(|p, _, _, cx| {
+                    p.act("forward", cx);
+                    cx.stop_propagation();
+                }),
+            )
             .w_full()
             .h_full()
             .flex()
@@ -105,6 +188,7 @@ impl Render for BrowserPanel {
                             .text_scale(TextSize::Sm)
                             .child(s::browser_title()),
                     )
+                    .children(self.render_serving(cx))
                     .child(
                         IconButton::new("browser-new", IconName::Plus, s::browser_new()).on_click(
                             cx.listener(|p, _, window, cx| {
@@ -193,6 +277,7 @@ impl Render for BrowserPanel {
                     .pb(space::S2)
                     .child(
                         IconButton::new("browser-back", IconName::ChevronLeft, s::browser_back())
+                            .shortcut("alt-left")
                             .on_click(cx.listener(|p, _, _, cx| p.act("back", cx))),
                     )
                     .child(
@@ -201,6 +286,7 @@ impl Render for BrowserPanel {
                             IconName::ChevronRight,
                             s::browser_forward(),
                         )
+                        .shortcut("alt-right")
                         .on_click(cx.listener(|p, _, _, cx| p.act("forward", cx))),
                     )
                     .child(

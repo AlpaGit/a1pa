@@ -3,6 +3,8 @@
 //! away here), and those here that do not; the first ones, or all of them. Above the page, the
 //! keys its own: Escape closes it, the focus back where it was.
 
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use std::sync::Arc;
 
 use alpaa_engine::config::Config;
@@ -30,6 +32,8 @@ impl Settings {
     pub(super) fn open_dictation_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dictation.back = window.focused(cx);
         self.dictation.sheet = true;
+        // Opened again, the sheet starts at its top.
+        self.dictation_scroll.set_offset(gpui::Point::default());
         window.focus(&self.dictation.sheet_focus);
         cx.notify();
     }
@@ -194,6 +198,9 @@ impl Settings {
                             div()
                                 .id("dictation-sheet-models")
                                 .overflow_y_scroll()
+                                .track_scroll(&self.dictation_scroll)
+                                .autoscroll(&self.dictation_scroll)
+                                .scrollbar("dictation-bar", &self.dictation_scroll)
                                 .min_h_0()
                                 .px(space::S2)
                                 .pt(space::S2)

@@ -138,3 +138,112 @@ test("it only grows", () => {
   }
   assert.equal(last, text.length);
 });
+
+// The pace of a reply in bursts, against the engine's own cases
+// (`crates/engine/src/stream/pace_tests.rs`), one for one.
+const { Pace, FRAME } = require("../stream.js");
+const { readFileSync } = require("node:fs");
+
+/** A reply of agy 1.5.17 as its chunks came: each line its time in ms, then its text. */
+const AGY = readFileSync(new URL("../../src/stream/bursts_agy.jsonl", import.meta.url), "utf8")
+  .split("\n")
+  .filter((l) => l)
+  .map((l) => JSON.parse(l));
+
+/**
+ * At each frame, its time and how much shows: one a frame after text arrives, then one a frame
+ * while the pace asks for one.
+ */
+function frames(pace, chunks, paced) {
+  let text = "";
+  const seen = [];
+  let next = 0;
+  let frame = null;
+  for (;;) {
+    if (next < chunks.length && (frame === null || chunks[next][0] < frame)) {
+      text += chunks[next][1];
+      if (frame === null) frame = chunks[next][0] + FRAME;
+      next++;
+      continue;
+    }
+    if (frame === null) return seen;
+    const at = frame;
+    const ready = readyLen(text);
+    const shown = paced ? pace.show(text, at) : ready;
+    assert.ok(shown <= ready, "nothing shows before it can");
+    assert.ok(!seen.length || seen[seen.length - 1][1] <= shown);
+    seen.push([at, shown]);
+    const after = paced ? pace.nextFrame(at) : null;
+    frame = after === null ? null : at + after;
+  }
+}
+
+/** The longest wait for more words between `from` and the last chunk. */
+function longestStall(seen, from, lastChunk) {
+  let stall = 0;
+  let lastMore = null;
+  let was = 0;
+  for (const [at, shown] of seen.filter(([at]) => at <= lastChunk)) {
+    if (shown > was && at >= from) {
+      if (lastMore !== null) stall = Math.max(stall, at - lastMore);
+      lastMore = at;
+    }
+    was = shown;
+  }
+  return lastMore === null ? stall : Math.max(stall, lastChunk - lastMore);
+}
+
+test("a reply in bursts shows without stopping mid-sentence", () => {
+  const chunks = AGY;
+  const last = chunks[chunks.length - 1][0];
+  const text = chunks.map((c) => c[1]).join("");
+  assert.ok(longestStall(frames(new Pace(), chunks, false), chunks[1][0], last) >= 250);
+  const pace = new Pace();
+  const seen = frames(pace, chunks, true);
+  assert.ok(longestStall(seen, chunks[2][0], last) <= 3 * FRAME, JSON.stringify(seen));
+  const [end, shown] = seen[seen.length - 1];
+  assert.equal(shown, readyLen(text));
+  assert.ok(end <= last + 400, String(end));
+  const pieces = chunks.flatMap(([t, s]) => {
+    const cut = Math.floor(s.length / 2);
+    return [[t, s.slice(0, cut)], [t + 3, s.slice(cut)]];
+  });
+  const split = frames(new Pace(), pieces, true);
+  assert.ok(longestStall(split, chunks[2][0], last) <= 3 * FRAME, JSON.stringify(split));
+  const next = chunks.slice(1, 4).map(([t, s]) => [t - chunks[1][0], s]);
+  const fresh = frames(new Pace(), next, true);
+  pace.restart();
+  const again = frames(pace, next, true);
+  assert.ok(0 < again[0][1] && again[0][1] < fresh[0][1], JSON.stringify([again, fresh]));
+});
+
+test("a steady stream shows as it comes", () => {
+  const text = "Une phrase écrite au fil de l'eau, mot après mot, sans jamais attendre. ".repeat(6);
+  const words = text.match(/[^ ]* ?/g).filter((w) => w);
+  for (const every of [20, 150]) {
+    const chunks = words.map((w, k) => [every * k, w]);
+    assert.deepEqual(frames(new Pace(), chunks, true), frames(new Pace(), chunks, false), `a word every ${every} ms`);
+  }
+});
+
+test("a burst after a long silence waits no longer than the gap learned", () => {
+  const prose = "Chaque étape du compilateur vérifie un peu plus que la précédente. ";
+  const chunks = [[0, prose], [300, prose], [600, prose], [3600, prose]];
+  const seen = frames(new Pace(), chunks, true);
+  const all = readyLen(prose.repeat(4));
+  const shownAt = seen.find(([, s]) => s === all)[0];
+  assert.ok(shownAt <= 3600 + FRAME + (300 * 3) / 2 + FRAME, JSON.stringify(seen));
+  assert.ok(seen.some(([at, s]) => at > 3600 && s < all), "the burst is revealed");
+});
+
+test("a late small burst never slows what came before", () => {
+  const big =
+    "Le vérificateur compare chaque type à celui qu'attend son contexte, puis il " +
+    "mémorise la réponse pour ne jamais refaire deux fois le même travail ici. ";
+  const chunks = [[0, big], [400, big], [800, big], [1000, "Fin. "]];
+  const alone = frames(new Pace(), chunks.slice(0, 3), true);
+  const withIt = frames(new Pace(), chunks, true);
+  const ends = (seen, len) => seen.find(([, s]) => s >= len)[0];
+  const three = readyLen(big.repeat(3));
+  assert.ok(ends(withIt, three) <= ends(alone, three), JSON.stringify(withIt));
+});

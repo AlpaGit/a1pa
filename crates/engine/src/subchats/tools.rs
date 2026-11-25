@@ -22,6 +22,30 @@ struct Named {
     preset: bool,
 }
 
+/// A child as `Inner::start_child` made it.
+pub(crate) struct Launched {
+    pub(crate) id: String,
+    title: String,
+    /// What it runs on.
+    connector: String,
+    model: String,
+    /// a1pa took another account of the provider than the one asked (`switch::started`).
+    other_account: bool,
+}
+
+impl Launched {
+    /// What its parent is told.
+    pub(crate) fn said(&self) -> String {
+        // Allocated by `prompt::started`: the answer, once per call; the note grows it once.
+        let mut said = prompt::started(&self.id, &self.title, &self.connector, &self.model);
+        if self.other_account {
+            said.push(' ');
+            said.push_str(prompt::ACCOUNT);
+        }
+        said
+    }
+}
+
 impl Inner {
     /// Tool `name`, called by conversation `caller`'s agent with `input`: what it answers.
     pub(crate) async fn subchat_tool(
@@ -56,21 +80,18 @@ impl Inner {
 
     async fn start_chat(self: &Arc<Self>, caller: &str, input: &Value) -> String {
         match self.start_child(caller, input).await {
-            Ok((child, title, connector, model)) => {
-                prompt::started(&child, &title, &connector, &model)
-            }
+            Ok(made) => made.said(),
             Err(said) => said,
         }
     }
 
     /// A child of conversation `caller`, started as `start_chat` asks (the tool, or a command
-    /// line its agent typed, `command_line`): its id, title, connector and model; Err: what to
-    /// answer instead.
+    /// line its agent typed, `command_line`); Err: what to answer instead.
     pub(crate) async fn start_child(
         self: &Arc<Self>,
         caller: &str,
         input: &Value,
-    ) -> Result<(String, String, String, String), String> {
+    ) -> Result<Launched, String> {
         let (Some(title), Some(task)) = (field(input, "title"), field(input, "task")) else {
             return Err(prompt::NEEDS.into());
         };
@@ -103,6 +124,12 @@ impl Inner {
         } else {
             None
         };
+        // Which of the user's accounts of that provider runs it is a1pa's choice, not its agent's.
+        let first = folders.first().map(std::path::PathBuf::as_path);
+        let other = crate::chat::switch::started::account(self, &pick, first);
+        let other_account = other.is_some();
+        let pick = other.unwrap_or(pick);
+        // Cloned: the answer names what the child runs on, its meta keeps the pick.
         let (connector, model) = (pick.connector.clone(), pick.model.clone());
         // Its task, in its meta from its first write: a crash never leaves it made without it.
         let text = prompt::task(&parent.title, caller, task, context.as_deref());
@@ -124,8 +151,14 @@ impl Inner {
         self.emit_conversations();
         // Its task first, at once: nothing to gather before it.
         super::mail::arm(self, &child, Duration::ZERO);
-        // Owned: the answer names the child.
-        Ok((child, title.to_string(), connector, model))
+        Ok(Launched {
+            id: child,
+            // Owned: the answer names the child.
+            title: title.to_string(),
+            connector,
+            model,
+            other_account,
+        })
     }
 
     /// What a child runs on: its parent's pick, with the connector, model and effort the agent

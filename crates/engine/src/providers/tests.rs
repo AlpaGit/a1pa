@@ -28,6 +28,9 @@ fn view(id: &str, kind: ConnectorKind, link: Link) -> ConnectorView {
         commands: Vec::new(),
         in_folders: Vec::new(),
         images: false,
+        apart: false,
+        follows_cli: false,
+        usage_place: 0,
     }
 }
 
@@ -242,12 +245,49 @@ fn the_providers_set_up_come_first_with_all_their_connectors() {
     assert_eq!(rows[0].name, "my-box");
     assert_eq!(row(&rows, &ProviderId::Anthropic).connectors, [2, 3]);
     assert!(rows.iter().skip(5).all(|r| !r.set_up()));
-    // The rest in the catalog's order: Anthropic and OpenAI are set up, so the services lead.
-    assert_eq!(rows[5].id, ProviderId::Server("abliteration"));
+    // The rest in the catalog's order: Anthropic and OpenAI are set up, so Google's account
+    // leads, then the services.
+    assert_eq!(rows[5].id, ProviderId::Google);
+    assert_eq!(rows[6].id, ProviderId::Server("abliteration"));
     assert_eq!(
         rows.len(),
         catalog().len() + 1,
         "one more: the server of its own"
+    );
+}
+
+/// The settings keep the connectors by provider, in the catalog's order, a provider's accounts
+/// before its key, each group in the order its connectors came: every list of the accounts
+/// reads so.
+#[test]
+fn the_connectors_stay_grouped_by_provider() {
+    let mut connectors: Vec<ConnectorConfig> = [
+        server("my-box", None, Link::Connected),
+        view("openai", ConnectorKind::OpenaiApi, Link::Connected),
+        view("perso", ConnectorKind::AnthropicAccount, Link::Connected),
+        agent("gem", Some("gemini"), Link::Connected),
+        view("chatgpt", ConnectorKind::ChatgptAccount, Link::Connected),
+        view("anthropic", ConnectorKind::AnthropicApi, Link::Connected),
+        server("groq", Some("groq"), Link::Connected),
+        view("work", ConnectorKind::AnthropicAccount, Link::Connected),
+    ]
+    .into_iter()
+    .map(|v| v.config)
+    .collect();
+    group(&mut connectors);
+    let ids: Vec<&str> = connectors.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "perso",
+            "work",
+            "anthropic",
+            "chatgpt",
+            "openai",
+            "groq",
+            "gem",
+            "my-box"
+        ]
     );
 }
 
@@ -366,7 +406,7 @@ fn both_languages_carry_the_same_placeholders() {
         v.sort();
         v
     }
-    for (name, fr, en) in said::ALL {
+    for (name, fr, en) in said::ALL.iter().chain(super::signed::ALL) {
         assert_eq!(holes(fr), holes(en), "{name}");
     }
 }

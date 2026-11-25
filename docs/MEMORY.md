@@ -328,7 +328,7 @@ enough of the least valuable items to fit before this cut:
   sans doubler toutes les fusions de la conversation.
   La première réponse réussie annule l'autre appel ; un arrêt annule les deux. Aucun de ces délais ne coupe
   une source ni ne remplace son résumé par un texte inventé.
-  Un résumé qui bloque un tour utilise les places réservées aux appels attendus sur un compte,
+  Un résumé qui bloque un tour utilise les places réservées aux résumés attendus sur un compte,
   plutôt que de rester derrière les compactions de fond. Si ce compte n'a plus aucune place libre, il
   part tout de suite chez le premier compacteur de l'ordre qui en a une, sans attendre le secours des
   30 secondes ; si aucun n'en a, chez le premier de l'ordre (décision de l'utilisateur, 2026-11-18). Un
@@ -688,6 +688,8 @@ du modèle logique : chaque conversation reste celle de ce document.
   conversation, puis les connecteurs, leurs modèles et leurs efforts, puis les préréglages de l'utilisateur avec sa
   note « quand l'utiliser »). Offerts dès le premier tour de chaque conversation, fixes :
   par le serveur MCP local aux CLI et aux agents ACP, par notre boucle aux API dont le modèle prend des outils.
+  Sur un compte, lequel des comptes de ce fournisseur fait tourner l'enfant est le choix d'a1pa, pas de l'agent
+  (`docs/CONNECTORS.md` §4, « Le compte d'une sous-conversation »).
 - **Agents tout faits** (`ready`) : quatre agents livrés, bons sans réglage, qu'une conversation lance par
   `start_chat` (`agent`, son nom ou celui d'un préréglage ; la description fixe du paramètre nomme les quatre et
   dit à quoi chacun sert, `list_models` dit sur quoi chacun tourne ; ce qu'on passe à côté l'emporte, et le mode
@@ -925,11 +927,17 @@ d'un clic. Aucun kind nouveau, aucun changement du prompt du §10.
   l'utilisateur**, journalisé tel quel en anglais : « Answers to your questions: » puis un paragraphe par question (la
   question, puis la réponse ; « In my own words: » devant ses propres mots ; « (my answer changes: it was …) » après une
   réponse qui en remplace une prise toute seule ; ses propres mots sans lignes vides, un paragraphe étant une
-  question). Il ouvre un tour comme tout message de l'utilisateur. Pendant un tour, les réponses attendent et la
-  fin du tour les envoie ; le terminal et le téléphone gardent leurs cartes (« Choisi : … », « Changer » encore
-  possible), la fenêtre les retire dès le choix (`docs/INTERFACE.md`). Un Stop les laisse à
-  l'utilisateur, comme tout ce qu'aucun modèle n'a reçu. Les interfaces relisent le message et le montrent dans leur
-  langue (`questions::said`). La puce « Continuer » envoie « Go on with your next step: » suivi de l'étape. Chaque lot
+  question). Au repos, il ouvre un tour comme tout message de l'utilisateur. Pendant un tour, il oriente ce tour :
+  l'appel en cours le prend à sa prochaine admission (entre deux appels d'outils), comme un message « Envoyer
+  maintenant », et chaque nouvel appel du tour le reprend s'il n'est pas encore pris ; il n'est fait, journalisé là où
+  il entre dans le tour et dit à l'agent qu'à cette admission, sans passer par la file visible. Un appel qui ne prend
+  aucun message en cours de route les laisse à la fin du tour, qui les envoie. Le terminal et le téléphone gardent
+  leurs cartes (« Choisi : … », « Changer » encore possible), la fenêtre les retire dès le choix
+  (`docs/INTERFACE.md`). Un Stop avant l'admission les laisse à l'utilisateur, comme tout ce qu'aucun modèle n'a
+  reçu : gardées, non dites, ni dans le brouillon ni dans la file. Les réponses aux questions d'un point de chantier
+  (posées par une autre conversation, §7.9) vont au tour en cours de celle-ci de la même façon, par sa file, comme
+  un message « Envoyer maintenant ». Les interfaces relisent le message et le montrent dans leur langue
+  (`questions::said`). La puce « Continuer » envoie « Go on with your next step: » suivi de l'étape. Chaque lot
   a un numéro jamais redonné dans la conversation (les secondes de la question, ou un de plus que le dernier) : une
   réponse qui arrive tard ne tombe jamais sur une autre question, et « Tout accepter » nomme les lots qu'il a vus.
 - **Une question native d'un CLI** tient son appel : sa réponse retourne à l'appel, jamais en message, et un message
@@ -938,8 +946,7 @@ d'un clic. Aucun kind nouveau, aucun changement du prompt du §10.
   pas le tour coupé (§7, reprise) : la question attend l'utilisateur. Une question de Codex marquée secrète
   (`isSecret`, `Question::secret`) est gardée comme les autres et sa réponse masquée à l'écran, comme une variable
   sensible ; une question qui ne prend que ses choix (`isOther: false`, `Question::closed`) garde « Autre… », et des
-  mots à soi ne vont pas à son appel (sa réponse y est vide) : ils partent comme le message des réponses, à la fin du
-  tour.
+  mots à soi ne vont pas à son appel (sa réponse y est vide) : ils partent comme le message des réponses.
 - **Un message que l'utilisateur écrit lui-même** remplace les questions auxquelles il n'a pas touché et qu'aucun
   appel n'attend (l'agent lit son message à la place) ; le message des réponses, lui, ne change rien, et celui de
   « Continuer » ne retire que la puce.
@@ -1215,6 +1222,7 @@ quel que soit son modèle : a1pa choisit qui la fait, jamais l'agent.
   d'elle, ou l'ouvre avec ses outils. La note est ajoutée au moment de l'envoi, comme le chemin d'un fichier joint, et
   jamais écrite au journal : le message reste tel que l'utilisateur l'a envoyé, et les interfaces le montrent comme
   avant. Une conversation commencée avant garde le schéma et les mots avec lesquels elle a commencé, octet pour octet.
+- **Montrer une image qui existe** (une capture) : `show_image`, §7.16.
 
 ---
 
@@ -1245,6 +1253,47 @@ n'est ouverte.
   la décision prise, les outils comptés par leurs octets en tête du préfixe) : 98,37 % du préfixe des tours lu depuis le cache sans eux,
   98,38 % avec, le coût du préfixe des tours multiplié par 1,013 ; les compactions n'ont pas d'outils (96,24 % avant
   comme après). Le test du §12.2 (les outils comptés dans la clé seulement) reste à 98,23 % et 96,24 %.
+
+### 7.16 Montrer des images (*écart demandé*)
+
+L'agent montre à l'utilisateur une ou plusieurs images du disque dans le fil par l'outil `show_image`
+(`crates/engine/src/show_image.rs`), par exemple les captures qu'il vient de prendre pour vérifier son travail ;
+l'utilisateur en ouvre une en grand d'un clic (`INTERFACE.md` §3). À côté de `generate_image` (§7.14), qui fait une
+image, celui-ci en montre une qui existe.
+
+- **L'outil** : `images`, la liste des images à montrer, dans l'ordre, chacune un chemin vers un fichier PNG, JPEG,
+  WebP, GIF, BMP ou TIFF, absolu ou relatif au premier dossier de la conversation ; `caption`, facultatif, une courte
+  ligne montrée sous elles. Un nom est cherché comme les images dont part `generate_image` (`image_gen::Places` : le
+  magasin pour `files/<id>.png`, puis chaque dossier de la conversation, le premier d'abord) et lu seulement si ses
+  premiers octets sont ceux d'une image. Aucune limite inventée, ni de nombre ni de taille.
+- **Le magasin** : chaque image est gardée une fois dans le magasin des fichiers (`STORAGE.md` §3.6), à l'octet près,
+  lue par morceaux depuis son chemin, sous son lien `files/<id>.<ext>` : la source est souvent une capture
+  temporaire qui part, et rien n'est perdu du fil. Une image déjà gardée reste telle quelle : la copie de passage qui
+  la reconnaît part avant d'être mise sur le disque. Son type, sa largeur et sa hauteur sont lus sur la copie gardée,
+  qui ne change plus (une capture remplacée en chemin n'est jamais nommée par ce qu'elle était), dans son en-tête,
+  sans la décoder.
+- **La réponse** : une ligne anglaise, sans état ni usage. « Shown to the user in the chat: the image kept at
+  <chemin> (1280x720). », ou « N images, kept at …, kept at … » ; un nom qui ne donne pas d'image est dit après
+  (« Not shown: no image file at x.png. »), et les autres se montrent quand même ; aucune : « error: nothing was
+  shown: … ». Le modèle lit le chemin de la machine ; le journal garde le nom du magasin (`Store::shrink`) et les ids
+  des images dans le champ `images` de l'écho, comme pour une image faite (un `zoom(id, 1)` les rend). La réponse ne
+  porte pas les images : l'agent les a déjà. Comme toute sortie d'outil, elle est coupée à `CAP` caractères, tête et
+  queue (§2.5), ce qui n'arrive qu'au-delà d'environ 500 images en un appel : celles du milieu restent gardées et
+  dans le champ `images` de l'écho, mais le fil ne montre que celles que la réponse garde.
+- **Les interfaces** les montrent sous la ligne des étapes du tour, pliées ou non (`Activity::shown`, lu dans la
+  réponse par le même `image_gen::kept_in` qu'une image faite), la ligne de l'appel sous elles ; leur place vient de
+  la taille que dit la réponse, avant tout décodage. Rien de nouveau dans le prompt du §10, dans l'état du tour ni
+  dans le modèle logique : un appel d'outil et son écho, journalisés comme les autres.
+- **Présence** : dans notre boucle et au serveur MCP local (Claude Code, Codex, les agents) pour les conversations
+  commencées depuis le 2026-11-21 (`Meta::prompt` 17, `SHOW_IMAGE`), le dernier de leurs listes ; une conversation
+  commencée avant garde ses outils, octet pour octet. En Plan aussi : montrer ne change aucun fichier de
+  l'utilisateur.
+- **Écart du §7.1** (demandé par l'utilisateur le 2026-11-21, sa mesure lui est rapportée) : un outil de plus,
+  617 octets de définition fixe, écrits dans le cache une fois par conversation. Mesuré au §12
+  (`cache_with_show_image`, les outils comptés par leurs octets en tête du préfixe, `Meta::prompt` 16 contre 17) :
+  98,38 % du préfixe des tours lu depuis le cache sans lui, 98,39 % avec, le coût du préfixe des tours multiplié par
+  1,005 ; les compactions n'ont pas d'outils (96,24 % avant comme après). Le test du §12.2 (les outils comptés dans la
+  clé seulement) reste à 98,23 % des tours et 96,24 % des compactions.
 
 ## 8. Branches (*amélioration a1pa*)
 
@@ -1342,15 +1391,27 @@ d'images).
 ## 9 bis. Smart-Compact coupé (*option a1pa*)
 
 Le compactage de ce document s'appelle **Smart-Compact** dans l'interface (même nom en français et en anglais). Il est
-**actif par défaut**, partout, pour tous les modèles, sans défaut par palier (décision de l'utilisateur, 2026-11-11 :
-sur LongMemEval-S, les réponses justes restent dans le bruit de celles de l'historique entier, pour environ trois fois
-moins de tokens). L'utilisateur peut le couper : un réglage global « Smart-Compact », et un choix par
-conversation (palette, menu du composer) qui l'emporte sur le réglage. Le nom dit ce qu'il touche : les résumés et la
-vue, pas le journal, qui garde tout dans les deux cas. Phrase d'aide sous le réglage : « a1pa résume la conversation au
-fil de l'eau : elle ne se remplit jamais et n'oublie rien. Coupé, l'agent gère son propre contexte. » /
-« a1pa summarizes the conversation as it goes: it never fills up and forgets nothing. Off, the agent manages its own
-context. » C'est une option demandée par l'utilisateur (`DECISIONS.md`, 2026-11-08), pas un
-changement du moteur : Smart-Compact actif, tout ce qui précède s'applique tel quel.
+**coupé par défaut**, pour tous les modèles (décision de l'utilisateur, 2026-11-21) : l'agent gère alors son propre
+contexte, comme décrit ci-dessous. L'utilisateur l'allume par un réglage global « Smart-Compact » (écrit
+`smart_compact = true` ; absent, ou `false` écrit par une version d'avant, il est coupé), et par un choix par
+conversation (palette, menu du composer) qui l'emporte sur le réglage et sur le défaut du modèle. Le réglage allumé, il
+vaut partout, sans défaut par palier (décision de l'utilisateur, 2026-11-11 : sur LongMemEval-S, les réponses justes
+restent dans le bruit de celles de l'historique entier, pour environ trois fois moins de tokens), sauf sur un **modèle
+GPT**, qui garde alors son propre contexte par défaut (décision de l'utilisateur, 2026-11-19 : Smart-Compact y marche
+mal). Un modèle GPT se reconnaît à son nom, `gpt-…`, aussi derrière le préfixe d'un fournisseur (`openai/gpt-…`), quel
+que soit le connecteur (`smart::suits`). Une conversation qui suit le réglage suit aussi son modèle : le réglage
+allumé, passer sur un modèle GPT coupe Smart-Compact, en repartir le rallume, chaque changement noté où il tombe
+(`smart.turned`, ci-dessous), qu'il vienne de l'utilisateur, de
+la bascule automatique ou d'un nouveau modèle par défaut (pour une conversation sans modèle à elle, celui des réglages,
+sinon celui du premier connecteur). Un appel part toujours dans le mode du modèle qui le reçoit : le mode est revu une
+fois le modèle de l'appel choisi, même si le tour attendait ses résumés. Le menu du composer dit d'où vient
+l'état : « (réglages) », « ici » ou « pour ce modèle ». Le nom dit ce qu'il touche : les résumés et la vue, pas le
+journal, qui garde tout dans les deux cas. Phrase d'aide sous le réglage : « a1pa résume la conversation au fil de
+l'eau : elle ne se remplit jamais et n'oublie rien. Coupé, l'agent gère son propre contexte, comme le font par défaut
+les modèles GPT. » / « a1pa summarizes the conversation as it goes: it never fills up and forgets nothing. Off, the
+agent manages its own context, as GPT models do by default. » C'est une option demandée par l'utilisateur
+(`DECISIONS.md`, 2026-11-08), pas un changement du moteur : Smart-Compact actif, tout ce qui précède s'applique tel
+quel.
 
 Coupé, une conversation **laisse l'agent gérer son propre contexte** :
 
@@ -1389,7 +1450,9 @@ Coupé, une conversation **laisse l'agent gérer son propre contexte** :
   changement, rien tant qu'il n'a jamais changé. C'est de là que vient `behind` (le dernier rallumage) et la ligne
   calme du fil, avant le message envoyé ensuite (une par endroit, aucune avant le premier message, aucune pour un
   changement défait avant un message). Un changement du réglage global est noté dans chaque conversation qui le suit,
-  à l'ouverture pour celles qui étaient fermées.
+  à l'ouverture pour celles qui étaient fermées. Une liste vide veut dire actif depuis le début (le défaut d'avant le
+  2026-11-21) : une conversation coupée dès sa première ouverture note `[0, false]`, sans ligne dans le fil, et le
+  passage au défaut coupé se note comme un changement du réglage, dans chaque conversation qui le suivait.
 - **Session native** (`Provider::sessions`, que les deux CLI déclarent) : `smart.session` dans la méta,
   `[connecteur, id, jusqu'où, dossier]`, environ 80 octets, ce qu'il faut pour la reprendre : le connecteur (une
   session vit dans le dossier de config du compte), son id, le nombre de messages qu'elle contient à la fin de son

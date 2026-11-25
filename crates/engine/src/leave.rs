@@ -36,6 +36,13 @@ impl Engine {
         alpaa_connectors::scratch_settled(SCRATCH_END);
     }
 
+    /// Writes now, on the caller's thread, what waits to be written (the settings, the metas,
+    /// the drafts), the engine running on: a scripted run's end, after which the tool that ran
+    /// it may stop the process at once (`tools/screenshot.ps1`).
+    pub fn write_pending(&self) {
+        self.inner.saver.flush();
+    }
+
     /// Lets the data folder go for another a1pa process: as at a quit, and every memory is
     /// closed. Waits for that: a few seconds at most.
     pub(crate) fn hand_over(&self) {

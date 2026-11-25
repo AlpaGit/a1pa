@@ -61,6 +61,12 @@ pub async fn launch(exe: &Path, profile: &Path) -> Result<Running, CdpError> {
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-background-networking",
+        // Drawn without the GPU: headless, its compositor otherwise sends no screencast frame
+        // on Windows, even for a moving page (Edge 158: none in 1.5 s; one only when a resize or
+        // a capture forces it). Software drawing also costs less here: a moving page streamed
+        // for 5 s took 0.70 s of processor time against 2.56 s with the GPU, for 53 frames
+        // against 22, and less memory.
+        "--disable-gpu",
     ])
     // Allocated: the profile's argument, once a launch.
     .arg(format!("--user-data-dir={}", profile.display()))

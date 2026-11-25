@@ -19,12 +19,12 @@ On ne les change pas sans sa demande. Un réglage resté à son défaut n'est pa
 | Notifications du système | Coupées (`notifications` absent ; `true` écrit quand on les allume). |
 | Fil | « Complet » (`thread_view` absent) ; « Tours repliés » au choix. |
 | Liste des conversations | Par projet (`list_grouping`) ; « Par état » au choix (`"flat"` se lit ainsi). |
-| Taille du texte | 100 % (90, 100, 110 ou 125 %) : les cinq tailles suivent ensemble, les interlignes restent sur la grille de 4 px, espacements et contrôles inchangés. |
+| Taille du texte | 100 % (90, 100, 110 ou 125 %) : les cinq tailles suivent ensemble, les interlignes restent sur la grille de 4 px, espacements et contrôles inchangés. Ctrl et la molette, Ctrl+= (ou Ctrl+plus) et Ctrl+0 passent d'une taille à l'autre et reviennent à 100 %, sans Ctrl+moins (la sixième conversation sur un clavier français) ; la palette aussi. |
 | Gros collage replié | À partir de 32 Kio. |
 | Garder le modèle de dictée chargé | 15 min (non, 2, 5, 15 min, 1 h, toujours). |
 
-Les défauts du moteur vivent dans leur doc : Smart-Compact actif pour tous les modèles (`MEMORY.md` §9 bis), la
-reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et Bash pour les agents de code
+Les défauts du moteur vivent dans leur doc : Smart-Compact coupé pour tous les modèles (allumé, il reste coupé sur un
+modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et Bash pour les agents de code
 (`CONNECTORS.md` §6.2 et §6.10), la revue adversariale active (`CONNECTORS.md` §6.12), les décisions auto coupées
 (`MEMORY.md` §7.7), la bascule automatique désactivée (`CONNECTORS.md` §4), la recherche web proposée
 (`CONNECTORS.md` §6.18), le modèle d'image automatique (`CONNECTORS.md` §6.19), le relais du téléphone désactivé
@@ -106,6 +106,21 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
 - **Images agrandies** : une image ouverte depuis le fil ou le brouillon tient entièrement dans la
   surface disponible de la fenêtre, marges comprises, en gardant ses proportions. Sa taille native
   ne détermine jamais la taille du panneau ; redimensionner la fenêtre ajuste l'image tout de suite.
+  Elle apparaît en fondu (160 ms, aucun sous « réduire les animations ») ; parmi plusieurs (les images d'un
+  message, celles d'un même appel), les flèches et deux boutons discrets passent à la précédente et à la suivante,
+  jamais au-delà de la première ni de la dernière. Échap, un clic ou son bouton la ferme, et le focus revient
+  là où il était (la miniature ouverte).
+
+- **Images montrées par l'agent** (`show_image`, `MEMORY.md` §7.16) : sous la ligne des étapes du tour, pliées ou
+  non, comme une image faite. Une seule image se montre en grand (la largeur du fil, 480 px de large et 360 px de
+  haut au plus, jamais au-delà de ses propres pixels), plusieurs en une rangée calme qui passe à la ligne (120 px de
+  haut, leur largeur suivant leurs proportions, entre la moitié et deux fois et demie leur hauteur, le milieu de
+  l'image au-delà) ; la ligne de l'appel (`caption`) dessous, atténuée. Leur place vient de la taille que dit la
+  réponse de l'outil : rien ne bouge quand elles se décodent, une fois, hors du fil de l'interface, au double de la
+  taille où elles se dessinent ; l'image entière ne se décode qu'ouverte en grand. Un clic, ou Entrée sur une
+  miniature atteinte par Tab, l'ouvre en grand parmi celles du même appel. Le terminal en donne une ligne par image,
+  un lien que le système ouvre (son visionneur), puis la ligne de l'appel ; le téléphone, des miniatures aux mêmes
+  règles qu'un toucher ouvre en grand (`MOBILE.md` §2).
 
 - **Position après envoi dans la fenêtre** : l'envoi ramène au bas du fil et la réponse grandit à sa suite,
   sans espace artificiel sous le tour et sans remonter le message envoyé au haut de la fenêtre.
@@ -130,7 +145,9 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   l'utilisateur répond ; attendre la fin du tour rendrait sa question invisible au moment où il l'annonce.
   Dans la fenêtre, chaque carte disparaît une fois répondue, sans ligne de décision permanente au bas du fil.
   Le bloc entier, son réglage Auto et sa proposition de suite disparaissent quand aucune question n'attend.
-  Les réponses transmises restent dans l'historique ; « Toujours » reste accessible depuis la palette.
+  Les réponses transmises restent dans l'historique ; « Toujours » reste accessible depuis la palette. Données
+  pendant un tour, elles y entrent à la prochaine admission de l'appel en cours et s'affichent à cet endroit du fil,
+  comme un message envoyé maintenant (`MEMORY.md` §7.7).
 
 - **File** : pendant une génération, Entrée met le message en file (pas encore journalisé, donc modifiable ; la
   mémoire n'est pas touchée) ; « Envoyer maintenant » et Ctrl+Entrée le transmettent au tour en cours. Une file restée
@@ -177,6 +194,22 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   contient des mots est collée en mots ; un envoi attend le fichier qui s'ajoute ; les fichiers d'un message envoyé se
   montrent en puces comme ceux du brouillon, jamais en barrières de code (`alpaa_engine::sent_files`) ; un Stop les
   rend au brouillon tels qu'envoyés.
+- **Champs de texte** (`alpaa_ui::TextArea` : le composer et tout champ de plusieurs lignes) : ils répondent
+  comme ceux du système. Leur menu (clic droit, Maj+F10, touche Menu) suit l'ordre des champs du système :
+  Annuler, Rétablir ; Couper, Copier, Coller, Coller comme texte brut (là où un collage prend plus que du
+  texte), Supprimer, Déplier le texte collé (là où il y en a) ; Tout sélectionner. Ce qui ne ferait rien reste
+  à sa place, grisé (Coller aussi, quand le presse-papiers ne nomme rien que le champ prenne : on demande ses
+  formats sans le lire, `clip::has_text`). Page haut et Page bas déplacent le curseur d'une page dans un brouillon plus haut que le
+  champ, la vue avec lui (Maj sélectionne) ; quand le brouillon tient entier, ils font défiler le fil. Le texte
+  sélectionné se glisse (la flèche le dit au survol) : lâché ailleurs dans le champ, il s'y déplace, ou s'y
+  copie avec Ctrl (Option sous macOS), sa place d'arrivée dessinée comme un curseur ; lâché sur lui-même ou
+  hors du champ, rien ne bouge ; un appui relâché sans glisser pose le curseur ; Échap abandonne ; Annuler
+  le défait d'un coup. Une sélection tirée au-delà du haut ou du bas du champ le fait défiler tant que le
+  pointeur y reste, d'autant plus vite qu'il est loin (un texte glissé : dans la bande de 12 px de ce bord),
+  une image demandée par image tant qu'il défile, aucune ensuite. Sous Windows (`crates/app/src/typing.rs`),
+  les codes Alt du pavé numérique écrivent leur caractère (Alt+0233 écrit é), sans passer par les raccourcis
+  (Alt et 1 à 4 du pavé ne changent pas de volet) ; un curseur du système, jamais montré, suit celui du
+  champ qui a le focus, là où le panneau des émojis (Win+.), les méthodes de saisie et la loupe le cherchent.
 - **Gros collage** : un collage de 32 Kio au moins se replie en une pièce du champ (`alpaa_ui::Piece`), qui se
   comporte comme un seul caractère et se déplie en place. Copier, Couper et tout ce que lit le composer (envoi,
   brouillon, file) donnent le texte collé mot pour mot, jamais une étiquette à la place du texte. Après un
@@ -244,6 +277,63 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   artificiel n'est ajouté sous le tour ; « Aller en bas » se montre quand le lecteur quitte le bas du fil. Un message lointain (une recherche, « Aller
   à un message ») s'ouvre dans une fenêtre autour de lui, jamais en chargeant tout ce qui le sépare de la fin
   (`AGENTS.md` §8) ; le mot trouvé vient au tiers haut. L'anneau du curseur du fil ne se dessine qu'après le clavier.
+  **Clic molette** (`alpaa_ui::autoscroll`, une seule pièce pour toute la fenêtre) : un appui du bouton du milieu
+  sur ce qui défile (le fil, la liste, les pages et les réglages, les panneaux, les listes de la palette et des
+  menus, un champ plus haut que sa boîte) lance le défilement automatique, sauf si ce qui est dessous le garde (un
+  lien s'ouvre, comme d'un clic) ou si rien ne peut bouger. Une marque ronde se pose au point d'appui, un chevron
+  pour chaque sens encore possible (celui où l'on va dans la couleur du texte) ; le curseur dit qu'il tourne
+  (sous Windows, GPUI 0.2.2 n'a que la double flèche verticale du système : c'est la marque qui dit le sens). Écarter
+  le pointeur défile de ce côté, de plus en plus vite avec la distance (au carré, après une zone morte de 16 px :
+  lent tout près, une longue conversation traversée en quelques secondes au bord de la fenêtre), au pixel de
+  l'écran, à chaque image et seulement tant qu'il tourne. Un clic rapide garde le mode jusqu'au prochain appui
+  (qui ne clique rien), une touche (Échap n'atteint rien d'autre ; toute autre touche s'écrit comme d'habitude),
+  un tour de molette (qui défile comme d'habitude), la fenêtre qui perd le focus ou une autre conversation
+  montrée ; un appui tiré hors de la zone morte finit au relâchement. Pendant qu'il tourne, rien ne s'ouvre sous
+  le pointeur (ni info-bulle ni carte). Dans le fil, il suit la règle de la molette : monter lâche le bas, descendre jusqu'à la fin le suit de
+  nouveau, « Aller en bas » et les pages chargées comme pour elle ; à la fin, rien ne bouge et la place est
+  gardée. Une zone qui disparaît d'elle-même pendant qu'il tourne (rare : l'utilisateur ne cache une zone que par
+  un appui ou une touche, qui le finissent d'abord) le garde jusqu'à l'entrée suivante, sauf le fil et les champs,
+  qui le savent : une poignée de défilement de GPUI ne dit pas si sa zone est encore dessinée.
+  **Au bord** : une sélection tirée dans une réponse au-dessus ou au-dessous du fil le fait défiler de ce côté tant
+  que le pointeur reste dehors, de plus en plus vite avec la distance (la même pièce, sans zone morte : 120 px par
+  seconde à 10 px du bord, 6 000 à 150 px), et la sélection suit le texte qui passe sous le pointeur immobile ; le
+  retour du pointeur sur le fil, le relâchement, un autre bouton ou la fenêtre qui perd le focus l'arrêtent.
+  **Liens et clic molette** : un clic molette ou Ctrl+clic (Cmd+clic sous macOS) sur un lien d'une réponse l'ouvre
+  de l'autre façon : dans le navigateur du système quand les liens s'ouvrent dans a1pa, dans a1pa sinon (le menu du
+  lien garde la façon habituelle) ; le survol d'un lien montre son adresse dans une info-bulle, coupée en son
+  milieu par « … » au-delà de 64 caractères, le site et la page gardés (rien pour une commande). Un clic molette sur l'onglet ou le titre d'un volet le
+  ferme ; sur une ligne de la liste, il ouvre la conversation à côté, comme Ctrl+clic, et un appui du milieu tiré
+  depuis la ligne fait défiler la liste (le clic, c'est l'appui et le relâchement sur le même élément sans quitter
+  la zone morte).
+  **Barres de défilement** (`alpaa_ui::scrollbar`, une seule pièce : `.scrollbar(nom, &poignée)` sur ce qui défile) :
+  le fil, la liste des conversations, les pages (réglages et leur liste de sections, Corbeille, Machine, Téléphone,
+  Usage, Analytics, Import) et les panneaux de côté. Rien au repos ; un pouce fin (4 px) sur le bord droit au survol
+  de la zone, et une seconde après un déplacement que le pointeur n'a pas fait (les touches, une page), puis il
+  s'efface en 200 ms. Le bord (8 px) le réveille : il s'élargit (8 px, plus clair) et sa cible fait 28 px, par-dessus
+  le contenu, qui ne bouge pas ; la molette y fait défiler comme ailleurs. Tirer le pouce fait défiler en suivant
+  le pointeur ; un appui dans la gouttière avance d'une page vers lui (7/8 de la vue ; dans le fil, le pas de Page
+  bas), et maintenu, recommence après 300 ms, toutes les 50 ms, jusqu'à ce que le pouce atteigne le pointeur ; Maj+appui
+  y amène le pouce et le prend. Un appui maintenu cesse si sa zone disparaît, si la fenêtre perd le focus ou si le fil
+  montre une autre conversation. Le pouce fait 28 px au moins. À côté d'une poignée de largeur (la liste, un volet à
+  côté d'un autre, le navigateur), la barre se tient à sa gauche ; au bord de la fenêtre, à 8 px de lui, hors de la
+  bordure où Windows redimensionne la fenêtre (sauf fenêtre maximisée). Dans le fil, la place se compte en messages,
+  pas en pixels : le message en haut de la vue et la part de lui déjà passée, ceux qu'elle montre jusqu'en bas ; les
+  lignes sans message (la réponse en cours, les questions de l'agent, un échec) comptent chacune pour une place après
+  la fin ; une longue conversation ne charge rien pour placer le pouce. Tirer vers le haut lâche le suivi du bas comme
+  la molette, redescendre jusqu'à la fin le reprend ; au-delà des pages tenues, la fenêtre autour du message sous le
+  pouce s'ouvre, comme au clic de la frise, une à la fois, et la dernière place demandée pendant un chargement est
+  rejointe à son arrivée. Pendant qu'une réponse s'écrit et que le fil suit la fin, le pouce garde sa longueur, en bas,
+  et ne s'affiche pas pour autant. La barre du fil passe sous la recherche, la ligne de la demande et « Aller en bas ».
+  Une liste de GPUI se compte en lignes, comme le fil en messages : elle ne mesure que les lignes que la vue a
+  approchées, et ses pixels diraient qu'elle tient.
+- **Ta demande en haut du fil** (`thread/request.rs`) : quand le message de l'utilisateur qui a ouvert ce qu'on lit
+  est sorti par le haut (ou n'y montre plus que sa fin), une ligne calme en haut du fil en donne les mots, sur une
+  ligne coupée par « … » (« Ma demande » pour des fichiers seuls) ; un clic ramène le fil à son début. Alt+↑ remonte
+  à la demande au-dessus de ce qu'on lit (d'abord au début de celle qu'on lit, si elle est coupée), Alt+↓ descend à
+  la suivante, puis en bas après la dernière ; les deux sont aussi dans la palette. Rien ne s'affiche quand la
+  demande se voit en entier, quand un compte rendu d'une autre conversation a ouvert le tour, ni pendant une
+  recherche (Ctrl+G). La ligne prend la place du haut sans rien décaler : ce qui défile dessous est caché, la
+  molette passe. Fenêtre seulement pour l'instant.
 - **Tours repliés** (`alpaa_engine::fold`) : un tour fini montre ce qui l'a ouvert et sa réponse finale ; un tour qui
   ne finit pas par sa réponse reste entier ; ce qui a été vu au travail reste entier jusqu'à ce que la conversation se
   montre de nouveau : rien ne bouge sous le lecteur.
@@ -283,7 +373,8 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   À relire, Au travail, Fini. Veille et rangement sont dans la méta (rien d'écrit au repos), effacés par un message de
   l'utilisateur ; ce qui attend l'utilisateur n'est jamais caché (ni en veille, ni rangé, ni replié), et ce qui
   travaille n'est jamais rangé pour son inactivité. Une ligne finit par son état (l'attente de l'utilisateur, seul
-  état en couleur ; au travail ; échec ou fin pas vus, atténués), sinon par le moment de sa dernière activité (rien
+  état en couleur ; un échec qu'a1pa répare ou réessaie seul, atténué ; au travail ; échec ou fin pas vus,
+  atténués), sinon par le moment de sa dernière activité (rien
   pendant sa première minute), dans une place de largeur fixe. Sa ligne d'infos ne dit que ce qui est propre à la
   conversation (sa copie de travail, sa branche, sa PR) ; la PR d'un dossier partagé par plusieurs conversations et
   les fichiers modifiés restent dans la carte (choix de l'utilisateur) ; sa carte vient après 500 ms de survol ou de
@@ -298,12 +389,17 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
 - **Piste des sous-conversations** (`alpaa_engine::subchats::track`, les mêmes règles partout) : les enfants d'une
   conversation vivent dans sa piste tant qu'ils ne sont pas détachés, et ce qui attend dans un enfant remonte à
   son parent. La fenêtre les affiche aussi en arborescence dans la liste de gauche, sous leur parent immédiat,
-  petits-enfants compris, une ligne par famille de branches. Hors d'un arbre, une ligne sans enfants ne réserve
-  aucun emplacement de chevron vide devant son titre. Un projet n'ajoute aucun retrait aux conversations : seuls
-  les descendants et les copies de travail partagées sont indentés. Un petit raccord en angle droit,
-  dessiné entre l'axe du chevron parent et celui de l'enfant, identifie les sous-agents. Les titres des enfants
-  suivent la même colonne, qu'ils aient eux-mêmes des enfants ou non. Les traits continuent derrière
-  les descendants jusqu'au dernier enfant. Leur hauteur suit la ligne,
+  petits-enfants compris, une ligne par famille de branches. Toute la liste suit une grille
+  (`crates/app/src/workspace/side_grid.rs`) : une colonne d'icône de 16 px, puis le texte. L'icône d'un projet, le
+  chevron d'une section et la branche d'une copie partagée sont dans cette colonne ; chaque conversation la garde,
+  vide ou avec le chevron de ses enfants, si bien que tous les titres d'un même niveau commencent au même endroit,
+  avec ou sans sous-agents, et que rien ne bouge quand arrive un premier enfant. Les conversations d'un projet
+  commencent sous son nom, son icône dépassant à leur gauche ; les jours et « Voir plus » sont sur la colonne des
+  titres ; un peu plus d'espace précède chaque projet qui suit les conversations d'un autre. Un niveau de l'arbre (un
+  descendant, les conversations d'une copie partagée) décale les deux colonnes de 16 px, jusqu'à quatre ; plus
+  profond, un enfant reste au niveau de son parent, sans trait entre eux. Un petit raccord en angle droit,
+  dessiné entre l'axe du chevron parent et celui de l'enfant, identifie les sous-agents. Les traits continuent
+  derrière les descendants jusqu'au dernier enfant. Leur hauteur suit la ligne,
   même lorsqu'une information secondaire est affichée.
   Le chevron reste proche du titre sans réduire sa cible de clic. Il replie ou déplie les enfants sans changer
   leur activité ; ils sont dépliés au défaut. Dans la liste, les touches flèche droite et flèche gauche ouvrent
@@ -389,25 +485,54 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   conversations où cette fenêtre a envoyé un message pendant ce lancement, par une règle pure du moteur
   (`alpaa_engine::notify::told`), et seulement pour ce qui attend l'utilisateur : une question ou une demande
   d'accord ouverte, un échec que seul l'utilisateur répare, une réponse coupée à sa longueur maximale, un objectif
-  bloqué sur sa réponse. Jamais pour un travail fini (une réponse, un objectif atteint), que disent les marques de la
-  liste, ni pour une limite ou une panne. Une capture ou un script n'atteint
-  jamais le système.
+  bloqué sur sa réponse, une conversation à court d'usage (son tour attend la remise à zéro d'une limite, faute
+  d'un autre compte où aller : `TurnState::out_of_usage`, dit au moment où l'attente commence, y compris pour une
+  conversation lancée par une de celles de cette fenêtre). Jamais pour un travail fini (une réponse, un objectif
+  atteint), que disent les marques de la liste, ni pour une panne, réessayée toute seule. Une capture ou un script
+  n'atteint jamais le système.
 - **Badge de la barre des tâches** (`crates/app/src/badge`) : le bouton d'a1pa porte un nombre, compté parmi les
   conversations de la liste, jamais les sous-agents d'une piste (ce qui attend dans un enfant remonte à son parent),
-  chacune une fois : combien attendent l'utilisateur, selon la règle des notifications (une question, que l'agent
-  l'attende ou continue en attendant ; une demande d'accord ; un échec que seul l'utilisateur répare ou une réponse
-  coupée ; un objectif bloqué), sur un disque de la couleur d'avertissement ; « 9+ » au-delà de 9 ; rien pour une
-  conversation au travail, finie, en échec sans être vue, ni pour un échec qui se répare seul (une limite, une
-  panne), que la marque de la liste dit (choix de l'utilisateur du 2026-11-19). Le détail est dans sa description,
-  pour un lecteur d'écran. Le bouton ne clignote pas.
+  chacune une fois : combien attendent l'utilisateur (une question que l'agent attend ; une demande d'accord ; un
+  échec que seul l'utilisateur répare ou une réponse coupée ; un objectif bloqué ; une conversation à court d'usage,
+  tant que son tour attend la remise à zéro), chacune une ligne que la liste marque et garde en vue ; une question
+  que l'agent n'attend pas, dite une fois par sa notification, ne compte pas, comme dans la liste, sur
+  un disque de la couleur d'avertissement ; « 9+ » au-delà de 9 ; rien pour une conversation au travail, finie, en
+  échec sans être vue, ni pour un échec qui se répare seul (une panne, une limite dont l'attente est finie ou
+  arrêtée), que la marque de la liste dit (choix de l'utilisateur du 2026-11-19). Le détail est dans sa
+  description, pour un lecteur d'écran. Le bouton ne clignote pas.
   Le badge est dessiné à l'échelle de l'écran de la fenêtre, et refait quand elle change d'écran ou d'échelle.
+  Dans la fenêtre, la ligne de la liste et l'onglet d'un volet portent le même disque, sur la même règle
+  (`workspace::attention`) : combien de choses y attendent l'utilisateur (chaque demande d'accord, chaque question
+  que l'agent attend, un objectif bloqué, un échec que seul lui répare, un tour à court d'usage, et une de plus
+  pour ce qui attend dans sa piste), écrit dans le fond de la fenêtre, « 9+ » au-delà de 9. Le nombre du badge est
+  donc celui des disques de la liste. Un échec qui se répare seul garde un triangle atténué (« Échec passager,
+  a1pa s'en occupe »). Le terminal et le téléphone gardent leur triangle d'attente, sur leur règle d'avant.
   Windows seulement pour l'instant ; une capture ou un script l'écrit dans son journal au lieu du système.
 - **Palette** : chaque réglage y est trouvé par ses mots en français et en anglais (`alpaa_engine::setting_list`, un
   test garde chaque clé de la config couverte ou justifiée) ; ouverte vide, elle propose ce que le moment rend
   probable (`alpaa_engine::suggest`), et rien quand le moment n'a rien de particulier.
 - **Clavier** : la liste est un arrêt de Tab avec un curseur ; F6 et Maj+F6 passent d'une zone à l'autre en gardant le
-  focus de chacune ; Cmd/Ctrl tenu seul 200 ms montre les touches ; Alt+← et Alt+→ parcourent les conversations vues ;
-  Ctrl+Z annule par groupe d'actions du même type. Les raccourcis se changent dans la section « Raccourcis » des
+  focus de chacune ; Cmd/Ctrl tenu seul 200 ms montre les touches ; Alt+← et Alt+→ parcourent les conversations vues,
+  comme les touches Précédent et Suivant du clavier et les boutons latéraux de la souris (sur le navigateur partagé,
+  ses pages) ; Ctrl+Z annule par groupe d'actions du même type, et hors d'un champ Ctrl+Maj+Z ou Ctrl+Y rétablit le
+  dernier groupe annulé (`workspace/redo.rs`), sa notice revenue avec Annuler : la mise à la corbeille, le retrait
+  d'un connecteur, d'un modèle d'un serveur, d'un réveil, d'une tâche, d'un préréglage ou d'un fichier du brouillon,
+  un volet fermé, un modèle masqué, une conversation désépinglée, en veille ou rangée, un projet désépinglé ou son
+  icône retirée (seulement ce que l'action avait changé : un nom donné depuis reste), une ligne du pied masquée, des
+  sous-conversations rangées (les mêmes, aucune autre) ou détachées ; un autre geste (git, un
+  chantier, les raccourcis, une règle écrite, un salon, un objectif, un dossier, un import…) ne se rétablit pas et
+  arrête la chaîne, comme toute nouvelle action, et comme ce que Rétablir referait quand il a changé depuis
+  l'annulation (dans le terminal, par un agent, par un message envoyé : un connecteur remplacé sous le même
+  nom, une conversation de nouveau au travail). Dans un champ, Ctrl+Maj+Z et Ctrl+Y restent les siens. Ctrl+Maj+T
+  rouvre le dernier volet fermé, où il était, depuis une autre page aussi (le thème se change dans les réglages et la palette) ; F11 met la
+  fenêtre en plein écran (Ctrl+Cmd+F sous macOS), la palette aussi. Dans une liste qui a le focus (la liste des
+  conversations, l'index des réglages), Début et Fin vont au premier et au dernier élément, Page haut et Page bas
+  d'une page, mesurée sur les lignes telles qu'elles s'affichent, le curseur toujours gardé en vue ; dans la palette et le sélecteur de modèles, Page haut et Page bas aussi, et Ctrl+Début et Ctrl+Fin,
+  le champ gardant Début et Fin pour son curseur ; ailleurs hors d'un volet (un panneau, un dialogue), Page haut et
+  Page bas restent à ce qui a le focus et ne font jamais défiler le fil. Le fil qui a le focus va à son premier message par Début ou
+  Ctrl+Début (une fenêtre chargée autour de lui, jamais tout l'historique) et en bas par Fin ou Ctrl+Fin. F3 et
+  Maj+F3 vont au résultat suivant et précédent de la recherche (Ctrl+F) même quand son champ n'a plus le focus (depuis une
+  autre page, en revenant à la conversation), et l'ouvrent si elle est fermée. Les raccourcis se changent dans la section « Raccourcis » des
   Réglages (toutes les actions de la fenêtre, une liste fixe en cartes par sujet, chacune nommée par ce qu'elle fait
   quel que soit le moment, `actions::listed` ; ses touches à droite, comme elles s'appliquent ; un clic ou Entrée
   les écoute : les touches pressées ensuite les remplacent, une, ou deux à la suite quand la seconde suit en moins
@@ -447,7 +572,10 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   défaut », toujours à sa place et actif une fois changé, avec Annuler (ce qu'une version plus récente a écrit
   reste) ; la palette a une entrée par agent, qui l'ouvre. Pas dans le sélecteur de
   modèle : il sert à la conversation montrée, eux aux conversations qu'elle lance. Les
-  fournisseurs : `CONNECTORS.md` §1.6. Le terminal suit la même forme : « Réglages » de la palette (et `/reglages`)
+  fournisseurs : `CONNECTORS.md` §1.6 ; la ligne de Google (le Compte Google,
+  §1.7) montre le plan à côté de l'état, « Usage pas encore lisible » là où serait la jauge, « Relire le compte »
+  parmi ses outils, une phrase calme (un seul compte Google par utilisateur de l'ordinateur) à la place de « Ajouter
+  un compte », et son éditeur n'a pas de champ de dossier. Le terminal suit la même forme : « Réglages » de la palette (et `/reglages`)
   liste les sections où il a une ligne, Entrée en ouvre une, ses réglages un par ligne (titre, valeur à droite) ;
   Entrée change la ligne sur place ou ouvre son dialogue, dont Échap revient à la section ; Échap revient aux
   sections, puis ferme. La Bascule est dans Connecteurs, le modèle des messages de commit et le modèle d'image sur une
@@ -467,11 +595,25 @@ reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et 
   place (« Aucun » quand ce modèle n'en prend pas).
 
 - **Analytics et Usage** : deux pages à elles, ouvertes depuis le pied de la liste et la palette, hors des réglages.
-  Tout vient du relevé par jour (`crates/engine/src/tally`, `STORAGE.md` §8) : rien n'est estimé, rien ne quitte la
-  machine, dessiné sur des canvas de GPUI sans dépendance de graphiques. L'économie du cache se calcule à la lecture,
-  jamais sur le disque ; le temps des agents (cinq parts, `alpaa_engine::timing`) et les revues (lancées, points, «
-  traités », jamais « corrigés ») se lisent dans le relevé ; ce qu'une conversation a consommé compte ses
-  sous-conversations et ses relecteurs, chacun à part.
+  Tout vient du relevé par jour (`crates/engine/src/tally`, `STORAGE.md` §8) : rien ne quitte la machine, dessiné sur
+  des canvas de GPUI sans dépendance de graphiques. Le coût total d'Analytics et celui de chaque modèle valorisent
+  aussi, à la lecture et sans changer le format sur disque, les appels faits par abonnement au prix public de l'API
+  (ou au prix personnalisé `[prices."model"]`), au jour de l'appel et à sa vitesse, en comptant les lectures et
+  écritures du cache comme l'API (les appels par clé gardent leur coût exact enregistré, et la valorisation est mise en
+  cache par `(connecteur, modèle, vitesse, jour de tarif)`). Les variantes de noms des comptes (suffixes `[1m]`, alias
+  `opus`, `sonnet`, `haiku`, `default` sur un compte Anthropic, snapshots datés, suffixes d'effort Gemini) sont
+  résolues vers la table des tarifs ; tout modèle absent de la table reste « sans prix », sans valeur inventée. Quand
+  des abonnements contribuent, l'en-tête précise « au prix de l'API » et une ligne discrète en dessous indique ce qui a
+  été payé par clé (« dont ... par clé » ou « rien payé par clé ») et, s'il y a lieu, « hors modèles sans prix ». Le
+  format des montants (centimes exacts, milliers groupés, `< 0,01 $` / `< $0.01` sous le centime) et ces phrases vivent
+  dans le moteur (`tally::said`) et s'appliquent à la fenêtre, au terminal et au téléphone. L'économie du cache se
+  calcule de la même manière à la lecture, jamais sur le disque ; le temps des agents (cinq parts,
+  `alpaa_engine::timing`) et les revues (lancées, points, « traités », jamais « corrigés ») se lisent dans le relevé ;
+  ce qu'une conversation a consommé compte ses sous-conversations et ses relecteurs, chacun à part.
+  Usage range les comptes par fournisseur (l'ordre des réglages), puis dans chaque fournisseur celui dont la semaine
+  se remet à zéro le plus tôt d'abord (pour un compte Google, la semaine du groupe le plus chargé, celui de sa jauge),
+  ceux sans remise connue ensuite ; un ordre unique du moteur (`usage::order`), suivi par les trois interfaces, qui
+  ne change qu'avec une nouvelle liste des connecteurs.
 - **Import et export** : le dialogue d'import liste ce que l'import connaît sans rien importer (l'import de masse
   reste dans les réglages) ; un export, en Markdown ou en JSON, est écrit en entier ou pas du tout, jamais avec des
   pensées (a1pa n'en garde pas).
@@ -515,8 +657,48 @@ illisible ou invalide le dit dans sa place ; le projet et la conversation resten
 
 ### Navigateur partagé
 
-Le navigateur intégré utilise un Chromium sans fenêtre, piloté par CDP dans le moteur. Les onglets
+Le navigateur partagé est piloté par CDP dans le moteur : celui de l'utilisateur quand il l'a ouvert
+aux agents, sinon un Chromium sans fenêtre d'a1pa, dessiné sans le GPU (`--disable-gpu`) : avec lui,
+sous Windows, son screencast n'envoyait aucune image, même d'une page qui bouge, et le dessin logiciel
+coûte moins de processeur et de mémoire (mesuré sur Edge 158). Les onglets
 appartiennent à une conversation et sont les mêmes pour l'utilisateur, les outils API et le serveur MCP.
+
+**Le navigateur de l'utilisateur** (`engine::browser::user`) : quand un navigateur installé (Chrome,
+Edge, Brave, Chromium, Vivaldi, Opera) a son débogage à distance ouvert (sa page `inspect`), il
+écrit `DevToolsActivePort` dans son dossier de données ; à l'ouverture d'une première page, a1pa
+le lit dans les dossiers que connaît l'import des cookies, vérifie que le port écoute, et s'y
+branche. Ce navigateur demande l'accord de l'utilisateur à chaque nouvelle connexion : a1pa en
+tient une seule tant qu'il tourne, jamais une par appel d'outil ; la fermeture du dernier onglet
+d'a1pa ne la lâche pas. Pendant la demande, le panneau dit en une phrase d'autoriser a1pa dans la
+fenêtre du navigateur, sans rien bloquer d'autre ; sans réponse en 30 s, ou sur un refus, le
+navigateur d'a1pa sert, comme avant ; un appel arrêté pendant la demande retire la phrase. Un
+refus (la réponse 403 du navigateur) n'est plus redemandé tant que le navigateur garde le même
+point d'accès (il redémarre, il change de port) ou que l'utilisateur ne le redemande pas ; une
+demande restée sans réponse ou une connexion coupée est reposée au prochain démarrage d'un
+navigateur. Une connexion perdue (le navigateur fermé ou redémarré) se reprend toute seule à la
+page suivante ; une page reste liée à la connexion qui l'a ouverte et n'agit jamais par une autre.
+a1pa ne pilote que les onglets qu'il ouvre : ouverts derrière celui de l'utilisateur
+(`background`), sans activer sa fenêtre ni prendre le premier plan, et avec le focus émulé
+(`Emulation.setFocusEmulationEnabled`), sans quoi un onglet caché cesse de se dessiner et son
+screencast s'arrête (mesuré sur Brave 1.100 : une image en 2 s sans, 21 avec ; lecture, capture et
+clics marchent dans les deux cas). Il ne ferme ni ne navigue jamais un autre onglet ; fermer un
+onglet d'a1pa qui est la dernière page du navigateur le laisse vide (`about:blank`) et le rend à
+l'utilisateur, puisque le fermer fermerait la fenêtre et le navigateur avec elle. Un onglet d'a1pa
+que l'utilisateur ferme quitte les listes d'a1pa. Fermer a1pa, ou revenir au navigateur d'a1pa,
+ne ferme ni le navigateur ni aucun de ses onglets, ceux d'a1pa compris : a1pa se déconnecte
+seulement, par la trame de fermeture, la connexion finie en une seconde au plus même sans
+réponse. L'en-tête du panneau dit, une fois qu'un navigateur a servi, celui qui sert ou, juste
+après un choix, celui qui servira la page suivante : « Ton Brave » ou « Celui d'a1pa », en liste
+déroulante quand le navigateur de l'utilisateur a été trouvé à l'écoute au dernier démarrage, en
+mot discret sinon ; la palette offre les deux choix à tout moment. Le choix s'applique tout de
+suite : une vidéo en cours est d'abord terminée et jointe (si elle ne s'écrit pas, le choix
+n'est pas appliqué et le panneau le dit), un import de cookies d'abord fini ; vers celui de l'utilisateur, le navigateur d'a1pa finit
+avec ses onglets ; vers celui d'a1pa, ses onglets restent dans celui de l'utilisateur. Écarter le
+navigateur de l'utilisateur écrit `user_browser = false` dans `[browser]` (rien au défaut) : il
+n'est plus demandé, même aux lancements suivants, jusqu'au choix inverse. Le terminal dit la même
+ligne dans son dialogue du navigateur, le téléphone sous le titre de sa feuille du navigateur, aux
+mêmes mots, demandée à l'ouverture puis toutes les 2 s (jamais à chaque image). Une capture ou un test (un dossier de données jetable)
+n'atteint jamais le navigateur de l'utilisateur ni ses profils.
 La fenêtre montre sa dernière image dans le panneau droit ; le téléphone reçoit seulement la nouvelle
 image de l'onglet choisi ; le terminal montre son adresse, son titre et son état. Une interface qui ferme
 son aperçu retire son propre abonnement, sans interrompre une autre interface qui regarde la même page.
@@ -529,7 +711,10 @@ immédiatement. Les onglets d'une connexion perdue disparaissent, avec leur imag
 une nouvelle ouverture relance le navigateur sans rejouer une action déjà envoyée.
 
 Ctrl+Alt+J (Cmd+Option+J sur macOS) ouvre le panneau. Ctrl+L choisit l'adresse, Ctrl+R recharge,
-Ctrl+plus, Ctrl+moins et Ctrl+0 règlent le zoom dans le panneau. « Question à côté » conserve
+Ctrl+plus, Ctrl+moins et Ctrl+0 règlent le zoom dans le panneau, et Ctrl avec la molette sur la page (là où rien ne la couvre, ni
+palette ni menu).
+Alt+←, Alt+→ et les touches Précédent et Suivant, quand le panneau a le focus, et les boutons latéraux
+de la souris sur lui, parcourent l'historique de ses pages. « Question à côté » conserve
 Ctrl+Maj+J, déjà attribué. Les raccourcis restent modifiables dans les réglages. Le menu « Ajouter »
 et la palette donnent aussi accès au navigateur. Le panneau ferme les autres panneaux droits. Rien ne
 flotte quand il est fermé : une page ouverte par un agent ou un serveur de projet trouvé attend dans le
@@ -552,8 +737,10 @@ les dimensions des champs, sans les réinitialiser pendant la saisie.
 La cadence d'enregistrement se choisit entre 30 et 60 images par seconde. Les clics et les touches
 peuvent apparaître dans la vidéo ; ces deux options sont inactives par défaut.
 
-Le profil est celui d'a1pa, séparé des profils des navigateurs installés. « Importer des cookies »,
-dans cette même carte, recherche seulement leurs métadonnées puis offre un import par profil.
+Le navigateur d'a1pa a son propre profil, séparé des profils des navigateurs installés. « Importer
+des cookies », dans cette même carte, recherche seulement leurs métadonnées puis offre un import par
+profil, toujours vers le profil d'a1pa : quand le navigateur de l'utilisateur sert ou servirait, il
+le dit en une phrase et n'écrit rien (ses cookies restent les siens).
 Le terminal le propose par I dans le dialogue du navigateur, les flèches choisissent le profil
 et Entrée l'importe ; le téléphone le propose dans « Plus d'actions ». Les valeurs des cookies
 restent sur le PC, sans passer dans une conversation, les journaux de diagnostic ou le protocole
@@ -617,7 +804,16 @@ héritent. Le bureau n'est jamais activé ; aucun clic, mouvement du pointeur ni
 n'est envoyé au bureau de l'utilisateur. Les connexions de comptes restent dans leur console
 normale. Un serveur d'agent déjà lancé par l'utilisateur, joint en HTTP, garde son propre bureau.
 Un seul bureau sert a1pa, sans ressource Windows ajoutée pour chaque conversation. Les jobs des
-processus attribuent ses fenêtres à leur conversation, y compris après la fin de leur CLI. Toutes
+processus attribuent ses fenêtres à leur conversation, y compris après la fin de leur CLI.
+Lancé par le banc, un programme passe par deux petits lanceurs (le premier pose le bureau, le
+second lance le programme) ; chacun lie ce qu'il lance à lui-même (un job à lui, qui tue à sa
+fermeture et laisse sortir en silence ce que ce programme lance). Quand a1pa termine son enfant
+seul, comme un CLI gardé pour son travail de fond, le CLI part avec ses lanceurs, et ce qu'il a
+lancé (un serveur de développement) reste, comme hors du banc. Seul le programme lui-même est
+lié : un chemin configuré vers un script (`.cmd`) lie son interpréteur, pas le CLI que le script
+lance ; a1pa ne choisit jamais de lui-même un tel script. Une fois le CLI gardé parti, sa sortie
+a encore `DRAIN` pour finir, puis a1pa cesse de la lire, même si une commande qu'il a laissée
+la tient ouverte. Toutes
 les interfaces et les outils partagent la même file d'interactions ; un défaut d'attribution est
 affiché plutôt que de présenter un banc vide ou les fenêtres d'un autre fil.
 
@@ -699,7 +895,10 @@ ne peut viser une fenêtre d'une autre conversation, même en donnant son identi
 - **Les pièges de GPUI** (`OneLine`, la boîte de largeur définie, `Window::defer`) : `AGENTS.md` §7.
 - **Menus contextuels** (`alpaa_ui::PointerMenu`) : au clic droit là où est le pointeur, à Maj+F10 et à la touche Menu
   sur l'élément du clavier ; fermés par Échap, un clic à côté ou un choix, le focus rendu où il était ; le
-  presse-papiers n'est pas lu pour l'ouvrir.
+  presse-papiers n'est pas lu pour l'ouvrir. Dans un menu ou une liste déroulante ouverts (`alpaa_ui::Menu`, et les menus
+  Permissions et Agent du composer), une
+  lettre tapée va à l'élément suivant qui commence par elle, sans compter la casse ni les accents, et la retaper
+  passe au suivant (`components/type_ahead.rs`).
 - **Rien ne bouge ni ne s'anime pour rien** (`AGENTS.md` §8) : un pouls par paliers, seulement fenêtre affichée ; le
   curseur ne clignote que dans une fenêtre active ; une durée se redessine quand son texte change, jamais sur un
   battement.

@@ -220,6 +220,43 @@ fn a_held_list_moves_no_row() {
     );
 }
 
+/// Rows changing above and below the first row shown (the conversation left, the one opened)
+/// leave it where it is, at the same offset; gone, the next row that stayed takes its place.
+#[test]
+fn the_first_row_shown_stays_when_rows_around_it_change() {
+    let old = vec![
+        SideRow::Heading("Today"),
+        SideRow::Conversation(Box::new(family("a", 30))),
+        SideRow::Conversation(Box::new(family("b", 20))),
+        SideRow::Conversation(Box::new(family("c", 10))),
+        SideRow::Conversation(Box::new(family("d", 5))),
+    ];
+    let top = ListOffset {
+        item_ix: 2,
+        offset_in_item: px(7.),
+    };
+    // a and d show something new, and a new row comes above b.
+    let new = vec![
+        SideRow::Heading("Today"),
+        SideRow::Conversation(Box::new(family("e", 40))),
+        SideRow::Conversation(Box::new(family("a", 35))),
+        SideRow::Conversation(Box::new(family("b", 20))),
+        SideRow::Conversation(Box::new(family("c", 10))),
+        SideRow::Conversation(Box::new(family("d", 6))),
+    ];
+    // The row and its offset: GPUI's `ListOffset` has no equality.
+    let kept = |new: &[SideRow]| kept_top(&old, new, top).map(|t| (t.item_ix, t.offset_in_item));
+    assert_eq!(kept(&new), Some((3, px(7.))));
+
+    // b to the trash: c, under it, comes first.
+    let new = vec![
+        SideRow::Heading("Today"),
+        SideRow::Conversation(Box::new(family("a", 35))),
+        SideRow::Conversation(Box::new(family("c", 10))),
+    ];
+    assert_eq!(kept(&new), Some((2, px(0.))));
+}
+
 /// Under the pointer, the conversations a folded section hides stay hidden when the list
 /// changes: they are not new, and never show under the folded heading.
 #[test]

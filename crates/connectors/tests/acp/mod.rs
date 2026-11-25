@@ -16,10 +16,53 @@ use serde_json::Value;
 
 use crate::{SYSTEM, Test, call, entries};
 
+mod agy;
 mod lifecycle;
 pub mod logged;
 
 pub const TESTS: &[Test] = &[
+    (
+        "agy: a Google account's turn runs a1pa's agent, counts its usage, forgets its session",
+        || Box::pin(agy::turn()),
+    ),
+    (
+        "agy: a turn reaches the user's MCP servers, one added since too",
+        || Box::pin(agy::shared()),
+    ),
+    (
+        "agy: a conversation's session goes on while its view grows at its end",
+        || Box::pin(agy::kept()),
+    ),
+    (
+        "agy: a session stopped before its first prompt is not kept",
+        || Box::pin(agy::stopped_before_its_prompt()),
+    ),
+    (
+        "agy: a session holds no more than the view's ceiling",
+        || Box::pin(agy::bounded()),
+    ),
+    ("agy: a compaction runs a1pa's agent without tools", || {
+        Box::pin(agy::compaction())
+    }),
+    (
+        "agy: its quota, said in its reply, is a plan's limit, never shown as a reply",
+        || Box::pin(agy::quota()),
+    ),
+    (
+        "agy: the preset's limit reply is a plan's limit with its reset, never a reply",
+        || Box::pin(agy::limit()),
+    ),
+    (
+        "agy: a message sent now goes into the turn between two steps, its reply kept",
+        || Box::pin(agy::sent_now()),
+    ),
+    (
+        "agy: its /usage tells each group's five hours and week",
+        || Box::pin(agy::usage()),
+    ),
+    ("agy: a read tells the plan and the models' efforts", || {
+        Box::pin(agy::read())
+    }),
     (
         "acp: reads and turns close a negotiated active session",
         || Box::pin(lifecycle::closed()),
@@ -112,6 +155,7 @@ fn agent() -> AcpConfig {
         args: vec!["acp".into()],
         env: Vec::new(),
         images: true,
+        antigravity: None,
     }
 }
 

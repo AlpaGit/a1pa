@@ -15,6 +15,9 @@ alpaa_engine::texts! {
     send_after_files { fr: "Part dès que ses fichiers sont joints.", en: "Goes once its files are attached." }
     image_open { fr: "Voir l'image", en: "View the image" }
     preview_close { fr: "Fermer", en: "Close" }
+    /// The image before and after the one opened whole, among those shown with it.
+    preview_previous { fr: "Image précédente", en: "Previous image" }
+    preview_next { fr: "Image suivante", en: "Next image" }
     /// An image opened whole that cannot be drawn.
     preview_failed { fr: "Cette image ne peut pas être affichée.", en: "This image cannot be shown." }
     /// A file of a sent message the store had lost when it was sent.

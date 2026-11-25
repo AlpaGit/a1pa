@@ -169,7 +169,9 @@ impl Engine {
             }
         });
         match moved {
-            Some((ConnectorKind::Agent, true)) => self.refresh_models(id),
+            Some((ConnectorKind::Agent | ConnectorKind::GoogleAccount, true)) => {
+                self.refresh_models(id)
+            }
             Some((_, true)) => self.check_accounts(),
             _ => {}
         }

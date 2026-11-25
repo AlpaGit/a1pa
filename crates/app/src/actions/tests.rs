@@ -37,7 +37,7 @@ fn conversations_by_number_and_back_and_forth() {
             "the digit and its AZERTY key: {name}"
         );
     }
-    assert_eq!(key_of("a1pa::NavigateBack"), ["alt-left"]);
+    assert_eq!(key_of("a1pa::NavigateBack"), ["alt-left", "back"]);
     // In the open picker, the same digits pick the N-th model; Shift+Up and Down jump.
     assert_eq!(
         key_of("a1pa::NextConnector"),
@@ -47,7 +47,7 @@ fn conversations_by_number_and_back_and_forth() {
         key_of("a1pa::PreviousConnector"),
         [format!("{secondary}-shift-up")]
     );
-    assert_eq!(key_of("a1pa::NavigateForward"), ["alt-right"]);
+    assert_eq!(key_of("a1pa::NavigateForward"), ["alt-right", "forward"]);
     assert_eq!(
         key_of("a1pa::CycleEffort"),
         [format!("{secondary}-shift-e")]

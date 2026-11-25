@@ -9,6 +9,7 @@ alpaa_engine::texts! {
     undo { fr: "annuler", en: "undo" }
     account_claude { fr: "Compte Claude", en: "Claude account" }
     account_chatgpt { fr: "Compte ChatGPT", en: "ChatGPT account" }
+    account_google { fr: "Compte Google", en: "Google account" }
     found_signed_in {
         fr: "{cli} est connecté sur cet ordinateur.",
         en: "{cli} is signed in on this computer.",
@@ -29,6 +30,7 @@ alpaa_engine::texts! {
 pub fn account_name(kind: alpaa_engine::config::ConnectorKind) -> &'static str {
     match kind {
         alpaa_engine::config::ConnectorKind::ChatgptAccount => account_chatgpt(),
+        alpaa_engine::config::ConnectorKind::GoogleAccount => account_google(),
         _ => account_claude(),
     }
 }
@@ -37,6 +39,7 @@ pub fn account_name(kind: alpaa_engine::config::ConnectorKind) -> &'static str {
 pub fn cli_name(kind: alpaa_engine::config::ConnectorKind) -> &'static str {
     match kind {
         alpaa_engine::config::ConnectorKind::ChatgptAccount => "Codex",
+        alpaa_engine::config::ConnectorKind::GoogleAccount => "Antigravity",
         _ => "Claude Code",
     }
 }

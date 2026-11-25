@@ -84,3 +84,14 @@ test("the images a result names are read by their id, as the engine reads them",
   assert.deepEqual(madeIn("kept at a photo.png of mine"), []);
   assert.deepEqual(madeIn(`Made the image (m, on "k"), kept at /srv/x.png_old/files/${id}.jpg.`), [id]);
 });
+
+test("the images a shown result names come with their sizes, as the engine reads them", async () => {
+  const { shownIn } = await import("../waiting.js");
+  const [a, b] = ["0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"];
+  const said = `Shown to the user in the chat: 2 images, kept at C:\\a1pa\\files\\${a}.png (1280x720), kept at files/${b}.gif.`;
+  assert.deepEqual(shownIn(said), [
+    { id: a, w: 1280, h: 720 },
+    { id: b, w: 0, h: 0 },
+  ]);
+  assert.deepEqual(shownIn("error: nothing was shown: no image file at shot.png."), []);
+});

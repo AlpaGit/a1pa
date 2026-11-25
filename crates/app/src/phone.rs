@@ -3,6 +3,8 @@
 //! (`Workspace` opens and closes the pairing with the page). Once a phone used it, the page
 //! says so; the phones are listed in the settings.
 
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use std::time::Duration;
 
 use alpaa_engine::phone::{PhonesView, RouteState};
@@ -64,6 +66,10 @@ pub(crate) fn shown(v: &PhonesView) -> Shown<'_> {
 
 pub struct PhonePage {
     model: Entity<Model>,
+    /// The page's scroll, for the middle button's autoscroll.
+    /// Allocated once with the view (an `Rc` the area and autoscroll share): one made at each
+    /// drawing would be another each frame.
+    scroll: gpui::ScrollHandle,
     /// The page shows a code although phones are paired: opened with none paired, or the user
     /// asked for another. Else it lists the paired phones (`opened`).
     more: bool,
@@ -91,6 +97,7 @@ impl PhonePage {
         })];
         PhonePage {
             model,
+            scroll: gpui::ScrollHandle::new(),
             more: true,
             code: None,
             no_page: false,
@@ -103,6 +110,7 @@ impl PhonePage {
     /// another.
     pub fn opened(&mut self, cx: &mut Context<Self>) {
         self.more = self.model.read(cx).phones.phones.is_empty();
+        self.scroll.set_offset(gpui::Point::default());
         cx.notify();
     }
 
@@ -346,6 +354,9 @@ impl Render for PhonePage {
             .id("phone-page")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .autoscroll(&self.scroll)
+            .scrollbar("phone-bar", &self.scroll)
             .child(
                 div()
                     .w_full()

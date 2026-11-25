@@ -69,6 +69,8 @@ pub struct AgentFacts {
     pub images: bool,
     /// Whether it loads a session again (Smart-Compact off keeps one per conversation).
     pub sessions: bool,
+    /// The plan its account runs on, when it names it (Antigravity: "Google AI Pro").
+    pub plan: Option<String>,
 }
 
 /// Why an agent could not be read: each front end says it in its own language, and only the
@@ -95,6 +97,10 @@ pub async fn read_agent(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
     };
     let cwd = steady("acp").await.map_err(said)?;
     let mut cmd = platform::command(&bin);
+    // A Google account: agy in a1pa's Gemini folder, on its own agent (no prompt is sent).
+    if let Some(agy) = &agent.antigravity {
+        cmd.args(super::antigravity::args(&agy.dir, None));
+    }
     cmd.args(&agent.args)
         .envs(agent.env.iter().map(|(k, v)| (k, v)))
         .current_dir(&cwd)
@@ -120,6 +126,8 @@ pub async fn read_agent(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
     }});
     let mut out = BufReader::new(stdout).lines();
     let mut closing = None;
+    // The session opened, forgotten after the read in a1pa's Gemini folder.
+    let mut opened: Option<String> = None;
     let mut next_id = 3;
     let read = async {
         // The session is asked for only once `initialize` answered.
@@ -137,9 +145,14 @@ pub async fn read_agent(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
         let Some(session) = answer(&mut out, 2).await? else {
             return Err(ReadFailure::Silent);
         };
+        // Owned: shutdown follows the read future, after its session answer is dropped.
+        opened = session["sessionId"].as_str().map(str::to_string);
+        // Listed at once: a crash from now on leaves it for the next process to remove.
+        if let (Some(agy), Some(id)) = (&agent.antigravity, &opened) {
+            super::ledger::opened(&agy.dir, id);
+        }
         if caps.close {
-            // Owned: shutdown follows the read future, after its session answer is dropped.
-            closing = session["sessionId"].as_str().map(str::to_string);
+            closing.clone_from(&opened);
         }
         let models = Models::of(&session);
         let profiles = Profiles::of(&session);
@@ -195,6 +208,7 @@ pub async fn read_agent(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
             let _ = tokio::time::timeout(BACK_WAIT, answer(&mut out, id)).await;
         }
         Ok(AgentFacts {
+            plan: super::antigravity::plan(&session),
             images: caps.images,
             sessions: caps.resume || caps.load,
             current: models.current,
@@ -230,6 +244,9 @@ pub async fn read_agent(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
     drop(stdin);
     // A look leaves nothing behind it (AGENTS.md §8): all it started ends with it.
     platform::stop_with(&mut child, below).await;
+    if let (Some(agy), Some(id)) = (&agent.antigravity, &opened) {
+        super::antigravity::forget(&agy.dir, id).await;
+    }
     let errors = errors.take();
     match got {
         Ok(Ok(facts)) => Ok(facts),

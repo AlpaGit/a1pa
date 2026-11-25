@@ -21,9 +21,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+pub use heavy::{Heavy, heavy};
 pub use tempfile::TempDir;
 pub use tree::Tree;
 
+mod heavy;
 mod tree;
 
 /// What every name starts with, before the process's number and its `<id>`.

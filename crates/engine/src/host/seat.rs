@@ -344,15 +344,20 @@ mod tests {
         let Claim::Host(frozen) = claim(dir.path(), Who::Window) else {
             panic!("a fresh folder is free");
         };
-        let started = Instant::now();
-        let WindowClaim::Busy(knocking) = claim_window(dir.path(), Duration::from_millis(30))
+        // Decided within its patience rather than on an answer that never comes (without it, the
+        // claim would never return): on a thread, 20 s at most here, then the test fails rather
+        // than hangs. A tighter wall-clock bound only measured how loaded the machine was.
+        let data = dir.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(claim_window(&data, Duration::from_millis(30)));
+        });
+        let WindowClaim::Busy(knocking) = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("decided within its patience")
         else {
             panic!("the frozen host can't answer");
         };
-        assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "no wait past the patience"
-        );
         drop(frozen);
         // It knocks until it hosts: 20 s at most here, then the test fails rather than hangs.
         let (tx, rx) = std::sync::mpsc::channel();

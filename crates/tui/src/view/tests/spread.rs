@@ -201,7 +201,7 @@ fn the_dialog_says_what_the_conversation_took() {
         assert!(
             has(
                 &lines,
-                "Consommé : 1,5 M tokens, 91 % lus depuis le cache, 2,03 $"
+                "Consommé : 1,5 M tokens, 91 % lus depuis le cache, 2,03\u{a0}$"
             ),
             "{lines:#?}"
         );

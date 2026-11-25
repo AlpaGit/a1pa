@@ -3,8 +3,10 @@
 //! drawn again when the day changes.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
-use gpui::Context;
+use alpaa_engine::sections::Section;
+use gpui::{Context, ListOffset, px};
 
 use super::Workspace;
 use super::side_rows::{Layout, grouped, placed, projects_of, unfolded};
@@ -61,8 +63,7 @@ impl Workspace {
         let model = self.model.read(cx);
         let tracks = alpaa_engine::subchats::track::Tracks::new(&model.list);
         // Owned: the few ids outlive the model's borrow, until the next change.
-        self.side_risen = tracks
-            .risen(&model.list, |m| crate::composer::state_of(model, m).calls())
+        self.side_risen = super::attention::risen(model)
             .into_iter()
             .map(str::to_string)
             .collect();
@@ -175,6 +176,10 @@ impl Workspace {
         // was read from its start.
         let top = self.side_list.logical_scroll_top();
         let at_top = top.item_ix == 0 && top.offset_in_item <= gpui::px(0.);
+        // Elsewhere, the first row shown stays where it is: GPUI moves a list whose first row
+        // shown is among those replaced to the first of them, which scrolls it up, to its top
+        // when the change starts there (rows above and below the ones shown changed at once).
+        let kept = (!at_top).then(|| kept_top(old, &rows, top)).flatten();
         // The rows moved under a card: it would stand beside another row.
         if head != old.len() || tail != old.len() {
             self.side_card = None;
@@ -183,6 +188,8 @@ impl Workspace {
             .splice(head..old.len() - tail, rows.len() - head - tail);
         if at_top {
             self.side_list.scroll_to(gpui::ListOffset::default());
+        } else if let Some(top) = kept {
+            self.side_list.scroll_to(top);
         }
         self.side_rows = rows;
         self.follow_project_icons(cx);
@@ -286,6 +293,56 @@ pub(super) fn held(
         }
     }
     rows
+}
+
+/// What a row is, whatever it shows: the same conversation, project, section, working copy, "Show
+/// more" or day heading before and after the list changes. Borrowed from the row.
+#[derive(PartialEq, Eq, Hash)]
+enum Identity<'a> {
+    Heading(&'static str),
+    Section(Section),
+    Project(&'a Path),
+    Copy(&'a Path),
+    More(&'a Path),
+    Conversation(&'a str),
+}
+
+fn identity(row: &SideRow) -> Identity<'_> {
+    match row {
+        SideRow::Heading(label) => Identity::Heading(label),
+        SideRow::Section { section, .. } => Identity::Section(*section),
+        SideRow::Project { key, .. } => Identity::Project(key),
+        SideRow::Copy { copy, .. } => Identity::Copy(copy),
+        SideRow::More { key, .. } => Identity::More(key),
+        SideRow::Conversation(f) => Identity::Conversation(&f.root),
+    }
+}
+
+/// Where the list scrolls once its rows go from `old` to `new`, `top` its first row shown: that
+/// same row, at the same offset, so that nothing the user looks at moves; gone, the first row
+/// after it that stayed, at its top. `None` when none stayed.
+fn kept_top(old: &[SideRow], new: &[SideRow], top: ListOffset) -> Option<ListOffset> {
+    let first = identity(old.get(top.item_ix)?);
+    if let Some(item_ix) = new.iter().position(|r| identity(r) == first) {
+        return Some(ListOffset {
+            item_ix,
+            offset_in_item: top.offset_in_item,
+        });
+    }
+    // Indexed: one lookup for each row after it rather than a scan of the new rows for each;
+    // built only when the row shown first left, which is rare.
+    let at: HashMap<Identity, usize> = new
+        .iter()
+        .enumerate()
+        .map(|(k, r)| (identity(r), k))
+        .collect();
+    old[top.item_ix + 1..]
+        .iter()
+        .find_map(|r| at.get(&identity(r)))
+        .map(|&item_ix| ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        })
 }
 
 /// Draws the window again at each midnight, when the list's groups by day move on: a single

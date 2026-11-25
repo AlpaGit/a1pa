@@ -13,6 +13,7 @@ use super::report::{report, tail_of};
 use super::{Control, GRACE, Jobs, LOOK, now_ms};
 use crate::cli::asking::Asking;
 use crate::cli::claude_ask::{self, on_control};
+use crate::cli::process::DRAIN;
 
 /// What keeps a held process going: its output, its input's writer, and where its work is told.
 pub(crate) struct Held {
@@ -56,7 +57,10 @@ pub(crate) fn hold(mut held: Held) {
         // Since when nothing runs while a job gone from the set has not said how it ended.
         let mut grace: Option<Instant> = None;
         let mut exited = false;
-        let mut reaped = false;
+        // When the process was seen gone: its output then has `DRAIN` to end. A command of its
+        // work left running may hold that output open, and must never keep this task, its
+        // input's writer and its folder for as long as it runs.
+        let mut reaped: Option<Instant> = None;
         loop {
             for e in std::mem::take(&mut jobs.ended) {
                 // Shared with the report's task: the control reads the output when no file
@@ -89,27 +93,33 @@ pub(crate) fn hold(mut held: Held) {
                 if waited && reports.is_empty() && !asking.waiting() {
                     // Finish the process, then drain stdout to EOF: a ready wait() must not
                     // discard buffered deltas or the final cumulative usage snapshot.
-                    if !reaped {
+                    if reaped.is_none() {
                         crate::platform::adopt(&child).await;
                         let _ = child.start_kill();
                         let _ = child.wait().await;
-                        reaped = true;
+                        reaped = Some(Instant::now());
                     }
                 }
             } else {
                 grace = None;
             }
+            let drained = reaped.map_or_else(Instant::now, |at| at + DRAIN);
             let line = tokio::select! {
                 l = lines.next_line() => l,
-                _ = child.wait(), if !reaped => {
-                    reaped = true;
+                _ = child.wait(), if reaped.is_none() => {
+                    reaped = Some(Instant::now());
+                    continue;
+                }
+                _ = tokio::time::sleep_until(drained), if reaped.is_some() => {
+                    exited = true;
+                    jobs.cut();
                     continue;
                 }
                 Some((id, tag, decision)) = asking.next(), if asking.busy() => {
                     let _ = control.input.send(claude_ask::answer(&id, &tag, decision));
                     continue;
                 }
-                _ = tokio::time::sleep(LOOK), if idle && !reaped => continue,
+                _ = tokio::time::sleep(LOOK), if idle && reaped.is_none() => continue,
             };
             let Ok(Some(line)) = line else {
                 exited = true;
@@ -169,7 +179,7 @@ pub(crate) fn hold(mut held: Held) {
         }
         // Itself alone: what a command of its work left running lives on, and dies with the app
         // (`platform::adopt`, while it is still below the process).
-        if !reaped {
+        if reaped.is_none() {
             crate::platform::adopt(&child).await;
             let _ = child.start_kill();
             let _ = child.wait().await;

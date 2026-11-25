@@ -37,11 +37,19 @@ impl Spend {
             .and_then(|id| model.list.iter().find(|m| &m.id == id))
             .and_then(|m| m.pick.as_ref())
             .map(|p| p.connector.as_str());
-        let rows: Vec<&ConnectorView> = model
+        let mut rows: Vec<&ConnectorView> = model
             .connectors
             .iter()
-            .filter(|v| !matches!(v.config.kind, ConnectorKind::Demo | ConnectorKind::Agent))
+            .filter(|v| match v.config.kind {
+                ConnectorKind::Demo => false,
+                // An agent of the user's tells no plan: shown only while at a limit its words
+                // said (Antigravity's), with when it is back.
+                ConnectorKind::Agent => v.limited.is_some_and(|at| at > now),
+                _ => true,
+            })
             .collect();
+        // In the engine's order, the same on every interface, which moves only with a new list.
+        rows.sort_by_key(|v| v.usage_place);
         // The soonest moment a duration shown changes its text: drawn again then.
         // A reset, a limit's end, the moment a window's pace says it runs out; a pace's share
         // left at the reset moves slowly, read again each minute while one shows.
@@ -255,7 +263,8 @@ fn connector_block(
     }
     if v.config.kind.is_account() {
         block = block.children(windows(v, now, cx));
-    } else {
+    } else if v.config.kind != ConnectorKind::Agent {
+        // An agent shows only its limit: it spends nothing a1pa counts.
         block = block.child(spending(v, cx));
     }
     block.into_any_element()
@@ -272,7 +281,7 @@ fn windows(v: &ConnectorView, now: i64, cx: &gpui::App) -> Vec<AnyElement> {
         .filter(|(n, w)| !usage::stand_in(n) && w.resets_at.is_none_or(|r| r > now))
         .map(|(n, w)| (n.as_str(), w))
         .collect();
-    live.sort_by_key(|(n, _)| (usage::scope(n).is_some(), usage::window_length(n)));
+    live.sort_by_key(|(n, _)| usage::rank(n));
     if live.is_empty() {
         return vec![
             div()

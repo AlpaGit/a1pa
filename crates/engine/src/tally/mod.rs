@@ -36,6 +36,7 @@ use codec::{Day, MAGIC};
 pub(crate) use count::About;
 pub use days::{DayNo, date, day_of, day_start_ms, month_of, month_start, today, weekday};
 use disk::{append, month_days};
+pub(crate) use query::PriceSource;
 pub use query::{
     Analytics, Cell, ConversationShare, DayTotal, Grouping, ModelShare, TOP, cells, first_shown,
     shade, span, steps,
@@ -97,10 +98,10 @@ impl Tokens {
     }
 
     pub fn add(&mut self, o: Tokens) {
-        self.input += o.input;
-        self.cache_read += o.cache_read;
-        self.cache_write += o.cache_write;
-        self.output += o.output;
+        self.input = self.input.saturating_add(o.input);
+        self.cache_read = self.cache_read.saturating_add(o.cache_read);
+        self.cache_write = self.cache_write.saturating_add(o.cache_write);
+        self.output = self.output.saturating_add(o.output);
     }
 }
 
@@ -125,7 +126,7 @@ pub struct Share {
 impl Share {
     pub fn add(&mut self, o: Share) {
         self.tokens.add(o.tokens);
-        self.micros += o.micros;
+        self.micros = self.micros.saturating_add(o.micros);
     }
 }
 

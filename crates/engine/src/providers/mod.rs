@@ -6,12 +6,15 @@
 //! - `catalog`: every provider a1pa knows, in the order they are offered;
 //! - `check`: a key checked when the user gives it, and an account CLI installed on a gesture;
 //! - `said`: the rows' words;
-//! - `seen`: what a1pa sees of a connector's program (its diagnostic).
+//! - `seen`: what a1pa sees of a connector's program (its diagnostic);
+//! - `signed`: who an account is signed in as, beside its link (the same account twice, one
+//!   that follows its CLI's sign-in, an identity that changed).
 
 mod catalog;
 mod check;
 pub mod said;
 pub mod seen;
+pub mod signed;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +35,8 @@ use crate::servers::Listing;
 pub enum ProviderId {
     Anthropic,
     OpenAi,
+    /// A Google account.
+    Google,
     /// A service online or a server of this machine, by its preset's id.
     Server(&'static str),
     /// A coding agent, by its preset's id.
@@ -65,7 +70,8 @@ pub enum Group {
 pub enum State {
     /// Set up, and nothing needs the user (connected, or its state not read yet).
     Connected,
-    /// A connector of it signed out, or its key refused: only its user can act.
+    /// A connector of it signed out, its key refused, or signed in as another account of it
+    /// (`signed::twin`): only its user can act.
     Reconnect,
     /// A connector's program is not on this machine.
     Missing,
@@ -93,7 +99,8 @@ pub enum State {
 // Clone: each button's handler owns the action it runs (a tag and an id).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Adds the account of its CLI, signed in on the machine: it works at once.
+    /// Adds an account of its CLI, signed in on the machine: its login opens in the account's
+    /// own folder, usually one click in the browser.
     Connect(ConnectorKind),
     /// Adds the account and runs its CLI's login.
     SignIn(ConnectorKind),
@@ -101,6 +108,9 @@ pub enum Action {
     Install(ConnectorKind),
     /// Signs connector `id` in again: its CLI's login, or an agent's own.
     Reconnect(String),
+    /// Signs account `id` in again in a folder of its own, though it is signed in: the same
+    /// account as another, or one that follows its CLI's sign-in (`Engine::sign_in_apart`).
+    Apart(String),
     /// A new key for connector `id`, pasted in its row.
     NewKey(String),
     /// Updates connector `id`'s CLI by the manager that installed it.
@@ -170,6 +180,7 @@ pub fn provider_of(c: &ConnectorConfig) -> ProviderId {
     match c.kind {
         ConnectorKind::AnthropicAccount | ConnectorKind::AnthropicApi => ProviderId::Anthropic,
         ConnectorKind::ChatgptAccount | ConnectorKind::OpenaiApi => ProviderId::OpenAi,
+        ConnectorKind::GoogleAccount => ProviderId::Google,
         ConnectorKind::Demo => ProviderId::Demo,
         ConnectorKind::Server => c
             .server
@@ -188,6 +199,32 @@ pub fn provider_of(c: &ConnectorConfig) -> ProviderId {
             // Owned: the row keeps the connector's id as its own.
             .unwrap_or_else(|| ProviderId::OwnAgent(Some(c.id.clone()))),
     }
+}
+
+/// Keeps the connectors grouped by provider, the providers in the catalog's order (one set up
+/// from nothing where the row that adds its kind stands, the demo's last), a provider's accounts
+/// before its key, then the order they were added in. The settings always hold them so: every
+/// list of the accounts shows them in this order, in every interface, and so does what goes "in
+/// the connectors' order".
+pub fn group(connectors: &mut [ConnectorConfig]) {
+    // Keyed once per connector, in a vector of keys (`provider_of` copies the id of one set up
+    // from nothing): a handful of connectors, at each change of the settings.
+    connectors.sort_by_cached_key(group_of);
+}
+
+/// Where `c` comes in `group`'s order: its provider's place in the catalog, then accounts before
+/// keys. Also what the Usage page groups by (`usage::order`).
+pub(crate) fn group_of(c: &ConnectorConfig) -> (usize, bool) {
+    let id = match provider_of(c) {
+        ProviderId::OwnServer(_) => ProviderId::OwnServer(None),
+        ProviderId::OwnAgent(_) => ProviderId::OwnAgent(None),
+        id => id,
+    };
+    let rank = catalog()
+        .iter()
+        .position(|e| e.id == id)
+        .unwrap_or(usize::MAX);
+    (rank, !c.kind.is_account())
 }
 
 /// Every provider, the ones set up first (in their connectors' order), then the others in the
@@ -331,6 +368,15 @@ fn set_up(row: &Row, views: &[ConnectorView], machine: &Machine<'_>) -> (State, 
         if v.listing == Some(Listing::Missing) {
             return missing_agent(v);
         }
+    }
+    // Signed in as another account of it: the one to sign in again says so, one whose login
+    // apart already runs only when no other waits for the gesture.
+    let to_fix = mine()
+        .filter(|v| signed::twin(v, views).is_some_and(|t| t.fix))
+        .min_by_key(|v| v.apart);
+    if let Some(v) = to_fix {
+        // Owned: the action names the connector it acts on.
+        return (State::Reconnect, Some(Action::Apart(v.config.id.clone())));
     }
     for v in mine() {
         use crate::clis::CliState;

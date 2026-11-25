@@ -434,3 +434,30 @@ async fn a_read_its_account_removed_meanwhile_keeps_nothing() {
     assert!(engine.inner.account_lists.get("acct").is_none());
     engine.shutdown();
 }
+
+/// A removed account's identity, and who it was before, leave the disk with it: a quit right
+/// after keeps nothing that a later account of its id would show.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_account_leaves_who_it_was_off_the_disk() {
+    crate::tests_without_disk_flush();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path());
+    let signed_in = |who: &str| Offer {
+        identity: Some(who.into()),
+        ..Default::default()
+    };
+    {
+        let mut usage = engine.inner.usage.lock();
+        usage.offer("acct", signed_in("perso@exemple.fr"));
+        usage.offer("acct", signed_in("travail@exemple.fr"));
+    }
+    engine.inner.save_usage();
+    engine.remove_connector("acct");
+    engine.shutdown();
+    let book = crate::usage::UsageBook::load(&Paths::in_dir(dir.path()).usage());
+    let left = book.get("acct");
+    assert!(
+        left.is_none_or(|u| u.identity.is_none() && u.was.is_none()),
+        "{left:?}"
+    );
+}

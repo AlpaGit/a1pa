@@ -83,6 +83,11 @@ pub struct Synced {
     /// Its push stopped by the user while it may have reached the remote: its Undo learns first
     /// whether it went.
     pub unsure: Option<Unsure>,
+    /// A round of it fetched what the remote had: the next round, once its conflicts are
+    /// resolved, goes on from there. A copy's merge keeps HEAD first and fetches nothing, so the
+    /// round after it fetches before it pushes (a push that cannot go would run the user's
+    /// pre-push hook for nothing).
+    pub fetched: bool,
 }
 
 /// A push stopped while it may have reached the remote (the remote may take it whole before git
@@ -212,10 +217,10 @@ async fn round(
     // words for it: a refusal with nothing new fetched since is git's to tell, in its words,
     // not a reason to go round again.
     let mut refused: Option<(Option<String>, String)> = None;
-    // A round after an earlier one of the same sync stopped on conflicts, now resolved (HEAD
-    // kept already): that round fetched what the remote had, and a push it refuses for having
-    // moved on fetches again. Its first turn goes on from the state just read.
-    let mut resumed = done.kept.is_some();
+    // A round after an earlier one of the same sync stopped on conflicts, now resolved: that
+    // round fetched what the remote had, and a push it refuses for having moved on fetches
+    // again. Its first turn goes on from the state just read.
+    let mut resumed = done.fetched;
     loop {
         if halt() {
             return Err(GitError::Stopped);
@@ -251,6 +256,7 @@ async fn round(
                 Err(e) => return Err(offline(e)),
             }
         }
+        done.fetched |= fetched;
         // The state after the fetch; on a resumed turn, the one read at the start stands.
         let looked;
         let s = match fetched {

@@ -8,20 +8,24 @@
 //! - [`Markdown`]: CommonMark rendered to native elements, parsed once per change.
 //!
 //! Setup, once: `Application::new().with_assets(alpaa_ui::Assets)`, then `alpaa_ui::init(cx)`
-//! before opening windows, and `.focus_navigation()` on each window's root element.
+//! before opening windows, and `.focus_navigation()` on each window's root element, with
+//! [`autoscroll::layer`] as its first child (the middle button's autoscroll).
 
 mod assets;
+pub mod autoscroll;
 mod brand;
 pub mod components;
 pub mod focus;
 pub mod hints;
 mod icon;
 pub mod markdown;
+pub mod scrollbar;
 pub mod strings;
 pub mod text_area;
 pub mod theme;
 
 pub use assets::Assets;
+pub use autoscroll::Autoscroll;
 pub use brand::{Brand, BrandMark};
 pub use components::button::{Button, ButtonSize, ButtonVariant};
 pub use components::divider::Divider;
@@ -44,6 +48,7 @@ pub use components::swatch::Swatch;
 pub use components::switch::Switch;
 pub use components::toast::Toast;
 pub use components::tooltip::Tooltip;
+pub use components::type_ahead::{typed_letter, typed_to};
 pub use focus::{FocusNavigation, focus_visible};
 pub use hints::{Renamed, keys_for, set_renamed, set_shortcut_hints, shortcut_hints, shown_keys};
 pub use icon::{Icon, IconName, IconSize};
@@ -61,6 +66,7 @@ use gpui::App;
 pub fn init(cx: &mut App) {
     theme::init(cx);
     focus::init(cx);
+    autoscroll::init(cx);
     bind_keys(cx);
 }
 

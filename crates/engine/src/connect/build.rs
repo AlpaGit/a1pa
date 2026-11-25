@@ -8,7 +8,7 @@ use std::time::Duration;
 use alpaa_connectors::{AnthropicApi, ApiConfig, ClaudeCodeCli, CodexCli, OpenAiApi, ServerApi};
 use alpaa_core::{BoxFuture, Pick, Provider};
 
-use super::{PlanLimits, cli_config, default_account_dir};
+use super::{PlanLimits, cli_config};
 use crate::config::{ConnectorConfig, ConnectorKind, Paths};
 use crate::{Build, Factory, Pricer, demo};
 
@@ -25,22 +25,29 @@ pub type PlanReader = Arc<
 >;
 
 /// The accounts' own CLIs reading their plan windows: Claude Code's control protocol, Codex's
-/// app server.
+/// app server, agy's `/usage`.
 pub fn plan_reader() -> PlanReader {
     Arc::new(
         |c: &ConnectorConfig,
          paths: &Paths,
          every: Duration|
          -> BoxFuture<'static, Option<Result<PlanLimits, String>>> {
-            let config = cli_config(c, paths);
+            // Each kind builds its own settings, only when it reads.
             match c.kind {
                 ConnectorKind::AnthropicAccount => {
-                    let cli = ClaudeCodeCli::new(config);
+                    let cli = ClaudeCodeCli::new(cli_config(c, paths));
                     Box::pin(async move { cli.limits(every).await })
                 }
                 ConnectorKind::ChatgptAccount => {
-                    let cli = CodexCli::new(config);
+                    let cli = CodexCli::new(cli_config(c, paths));
                     Box::pin(async move { cli.limits(every).await })
+                }
+                // agy's own `/usage`, in a1pa's Gemini folder: no turn, nothing spent.
+                ConnectorKind::GoogleAccount => {
+                    let agent = crate::google::config(c, paths);
+                    Box::pin(async move {
+                        alpaa_connectors::antigravity::read_quota(&agent, every).await
+                    })
                 }
                 _ => Box::pin(async { None }),
             }
@@ -145,11 +152,10 @@ pub fn factory(demo: bool) -> Factory {
                     cli_config(c, paths).with_shell(crate::shell::for_cli()),
                 )) as Arc<dyn Provider>),
                 // An account in a folder of its own shares the user's Codex setup (its MCP
-                // servers, instructions, rules), its login aside.
-                ConnectorKind::ChatgptAccount => Some(Arc::new(CodexCli::new(
-                    cli_config(c, paths)
-                        .sharing(default_account_dir(ConnectorKind::ChatgptAccount)),
-                )) as Arc<dyn Provider>),
+                // servers, instructions, rules), its login aside (`cli_config`).
+                ConnectorKind::ChatgptAccount => {
+                    Some(Arc::new(CodexCli::new(cli_config(c, paths))) as Arc<dyn Provider>)
+                }
                 ConnectorKind::Server => {
                     Some(Arc::new(ServerApi::new(crate::servers::config(c))) as Arc<dyn Provider>)
                 }
@@ -167,6 +173,11 @@ pub fn factory(demo: bool) -> Factory {
                         None => Arc::new(alpaa_connectors::AcpAgent::new(config)),
                     })
                 }
+                // agy over the protocol, in a1pa's own Gemini folder. Shared: the engine and
+                // each call's task hold the provider.
+                ConnectorKind::GoogleAccount => Some(Arc::new(alpaa_connectors::AcpAgent::new(
+                    crate::google::config(c, paths),
+                )) as Arc<dyn Provider>),
                 ConnectorKind::Demo => None,
             }
         },
@@ -188,7 +199,12 @@ pub fn factory(demo: bool) -> Factory {
 /// searches a key's API ran cost their fixed price even on a model whose tokens have none.
 pub fn pricer() -> Pricer {
     Arc::new(|pick: &Pick, usage| {
-        alpaa_connectors::cost(&pick.model, pick.speed.as_deref(), usage)
-            .unwrap_or_else(|| alpaa_connectors::searches_cost(usage))
+        alpaa_connectors::cost(
+            &pick.model,
+            pick.speed.as_deref(),
+            usage,
+            alpaa_connectors::Day::today(),
+        )
+        .unwrap_or_else(|| alpaa_connectors::searches_cost(usage))
     })
 }

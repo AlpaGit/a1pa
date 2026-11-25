@@ -188,6 +188,12 @@ const IMAGES: [(&str, &str); 4] = [
 ];
 const HTML: &str = "HTML Format";
 
+pub(super) fn has_text() -> bool {
+    // SAFETY: asks only whether a format is named; it needs no open clipboard. The system names
+    // the Unicode form of any text it holds.
+    unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 }
+}
+
 pub(super) fn joinable() -> bool {
     // SAFETY: asks only whether a format is named; it needs no open clipboard.
     let named = |format: u32| unsafe { IsClipboardFormatAvailable(format) } != 0;

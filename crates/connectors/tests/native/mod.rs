@@ -3,9 +3,10 @@
 //! message, and one the agent no longer has told as gone. Against the fakes of
 //! `fake_cli::native`: no real CLI, no subscription.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use alpaa_connectors::{ClaudeCodeCli, CodexCli};
+use alpaa_connectors::{ClaudeCodeCli, CliConfig, CodexCli};
 use alpaa_core::{Ask, Block, BoxFuture, Native, Pick, Say, Stop, ToolHost, ToolSpec};
 use serde_json::Value;
 
@@ -23,6 +24,10 @@ pub const TESTS: &[Test] = &[
     (
         "claude: off, a resume that fails before its session, in other words, is told as gone",
         || Box::pin(claude_gone_in_other_words()),
+    ),
+    (
+        "claude: off, a session one account opened goes on in another, never moved",
+        || Box::pin(claude_moved_account()),
     ),
     (
         "codex: off, a thread of its own, resumed with only the new message",
@@ -89,6 +94,15 @@ impl ToolHost for Off {
     }
 }
 
+/// What the session `id` kept in account folder `dir` holds, wherever its project folder is;
+/// None: it is not there.
+fn held(dir: &Path, id: &str) -> Option<String> {
+    std::fs::read_dir(dir.join("projects"))
+        .ok()?
+        .flatten()
+        .find_map(|p| std::fs::read_to_string(p.path().join(format!("{id}.jsonl"))).ok())
+}
+
 fn ask(model: &str, system: &str, text: &str, tools: &Arc<Off>) -> Ask {
     Ask {
         pick: Pick {
@@ -135,16 +149,17 @@ async fn claude_resumed() {
     assert!(end.ok, "{end:?}");
     assert_eq!(end.text, "native reply to two");
     assert_eq!(again.told(), Some(Some(id.clone())));
-    let held = std::fs::read_to_string(cfg.config_dir.join("sessions").join(&id)).expect("held");
-    assert_eq!(held, "one\ntwo\n");
+    assert_eq!(held(&cfg.config_dir, &id).as_deref(), Some("one\ntwo\n"));
     let got = recorded(&cfg.config_dir, "native.json");
     assert!(got["appended"].is_null(), "no instructions: none appended");
     // A command of Claude Code's the user sent goes on the session as typed, for it to run.
     let command = Off::command(&id);
     let (end, _) = call(&p, ask("haiku", "", "/review 12", &command), |_, _| {}).await;
     assert!(end.ok, "{end:?}");
-    let held = std::fs::read_to_string(cfg.config_dir.join("sessions").join(&id)).expect("held");
-    assert_eq!(held, "one\ntwo\nas typed: /review 12\n");
+    assert_eq!(
+        held(&cfg.config_dir, &id).as_deref(),
+        Some("one\ntwo\nas typed: /review 12\n")
+    );
 }
 
 async fn claude_gone() {
@@ -156,6 +171,37 @@ async fn claude_gone() {
     assert!(!end.ok);
     assert_eq!(end.stop, Some(Stop::Down), "{end:?}");
     assert_eq!(off.told(), Some(None), "told as gone");
+}
+
+/// A session one Claude account opened, resumed on another (a switch of account): both
+/// accounts keep their sessions in the user's store, where it stays, and goes on there.
+async fn claude_moved_account() {
+    let user = config("claude-native-user").config_dir;
+    let account = |name: &str| CliConfig {
+        shared: Some(user.clone()),
+        ..config(name)
+    };
+    let (first, second) = (
+        account("claude-native-first"),
+        account("claude-native-second"),
+    );
+    sign_in(&first.config_dir, "claude.ai");
+    sign_in(&second.config_dir, "claude.ai");
+    let opened = Off::new(None);
+    let p = ClaudeCodeCli::new(first);
+    let (end, _) = call(&p, ask("haiku", "", "one", &opened), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    let Some(Some(id)) = opened.told() else {
+        panic!("no session told: {:?}", opened.told());
+    };
+    assert_eq!(held(&user, &id).as_deref(), Some("one\n"), "in the store");
+    let again = Off::new(Some(&id));
+    let p = ClaudeCodeCli::new(second.clone());
+    let (end, _) = call(&p, ask("haiku", "", "two", &again), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(again.told(), Some(Some(id.clone())), "the same session");
+    assert_eq!(held(&user, &id).as_deref(), Some("one\ntwo\n"));
+    assert_eq!(held(&second.config_dir, &id).as_deref(), Some("one\ntwo\n"));
 }
 
 /// Claude Code's words may change: a resume that fails before it says its session, for no

@@ -117,9 +117,13 @@ commande `!` que son message coupe (`MEMORY.md` §7.13) y est gardée de même, 
 retirée si son message ne l'a pas coupée ; une sortie courte ne coûte aucun octet. Elle tient en 64 Mo au plus par
 commande : ses 32 premiers Mo, une ligne qui compte le milieu, ses 32 derniers Mo, ceux-ci écrits pendant qu'elle
 tourne dans un fichier tournant de 32 Mo à côté (`.w.*.t`), recopié à la fin et retiré (96 Mo sur le disque le
-temps de cette recopie, puis 64). Le fichier est écrit sur
+temps de cette recopie, puis 64). Une image qu'un agent montre (`show_image`, `MEMORY.md` §7.16) y est gardée comme
+une image faite, à l'octet près, lue par morceaux depuis son chemin et nommée `files/<id>.<ext>` par son type ; sa
+taille est lue dans son en-tête, rien n'est décodé ni réencodé. Le fichier est écrit sur
 le disque (`sync_data`) avant d'être renommé, lu par morceaux quand il vient d'un chemin (sa taille ne passe jamais
-en mémoire), et relu contre son id : un fichier dont les octets ont changé sur le disque est retiré, puis réécrit
+en mémoire), jamais renommé par-dessus le même contenu déjà gardé (un fichier gardé de nouveau par son chemin laisse
+celui qui l'est tel quel, et sa copie de passage part avant d'être mise sur le disque : renommé par-dessus, il laissait
+son lien `files/<id>.<ext>` tenir une seconde copie sur le disque), et relu contre son id : un fichier dont les octets ont changé sur le disque est retiré, puis réécrit
 au prochain ajout du même contenu. Ce qu'un écrivain interrompu laisse à côté (`.w.*`) part au démarrage suivant,
 au bout d'une heure. Une image copiée en bitmap
 (Windows) est gardée en PNG, sans perte. La copie réduite pour un modèle est faite à chaque appel, en mémoire,
@@ -731,6 +735,12 @@ au démarrage, avant la fenêtre, sans les connecteurs partis : le sélecteur mo
 lecture du lancement, qui se fait quand même. Il peut se perdre sans dommage : la liste écrite dans a1pa tient
 jusqu'à la première lecture.
 
+**Les dossiers des logins à part** (`crates/engine/src/connect/apart/folders.rs`, `docs/CONNECTORS.md` §1.2) :
+`accounts/<id>.<n>`, ce que le CLI y écrit en se connectant (quelques Ko : sa connexion, ses premiers caches),
+plus une marque vide (`.a1pa-login`, 0 octet de contenu) tant qu'aucun compte ne l'a pris. Un dossier qu'aucun
+compte ne prend part tout de suite (login abandonné ou en échec), sinon au démarrage suivant ; un dossier pris
+est celui du compte et vit comme `accounts/<id>`.
+
 **Git Bash d'a1pa** (`docs/CONNECTORS.md` §6.10), sous Windows seulement, et seulement si l'utilisateur n'a pas son
 propre Git for Windows : `git` dans le dossier de données de la machine (`LocalAppData`, jamais itinérant ni redirigé ; le dossier de données lui-même pour un `A1PA_DATA` jetable), le paquet portable officiel tel qu'il s'extrait (environ 407 Mo, 60 Mo
 téléchargés), plus `.a1pa-version` (16 octets, la version épinglée, pour suivre l'épinglage). Rien n'en est retiré :
@@ -805,7 +815,9 @@ chaque conversation, et les revues qu'a1pa a lancées (`tally::Reviews`). Jamais
   création, à la demande et hors du fil de l'interface (`Engine::used`) : aucun octet de plus.
 - La dépense du mois d'une clé (Usage) est lue dans ce relevé : aucun octet de plus dans `usage.json`. Les resets
   en réserve d'un compte ChatGPT y sont gardés (`"resets":2`, une dizaine d'octets, seulement pour un compte qui en
-  a eu). Les recherches web d'une clé n'y sont pas comptées : leur coût est dans celui de chaque ligne du relevé
+  a eu). Qui un compte était avant qu'une autre identité arrive derrière lui y est gardé une semaine (`"was":[qui,
+  quand]`, une quarantaine d'octets, seulement après un tel changement, retiré à la lecture suivante passé ce
+  délai) : sa carte le dit (`CONNECTORS.md` §3). Les recherches web d'une clé n'y sont pas comptées : leur coût est dans celui de chaque ligne du relevé
   (`CONNECTORS.md` §6.18), et rien ne lit leur nombre à part.
 - Mesuré (le test `a_busy_year_stays_small`, une année de travail soutenu : 300 jours d'activité, une vingtaine
   de conversations par jour sur trois connecteurs et cinq modèles, des tours, des résumés et des titres) : 214 849

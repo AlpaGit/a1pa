@@ -140,15 +140,23 @@ impl Spend {
         };
         let all = data.total.tokens.total().max(1) as f32;
         let parts = [
-            (data.turns, said::purpose_turns(), None, theme.heat[4]),
+            (
+                data.turns,
+                data.turns_unpriced,
+                said::purpose_turns(),
+                None,
+                theme.heat[4],
+            ),
             (
                 data.summaries,
+                data.summaries_unpriced,
                 said::purpose_summaries(),
                 None,
                 theme.heat[3],
             ),
             (
                 data.other,
+                data.other_unpriced,
                 said::purpose_other(),
                 Some(said::purpose_other_about()),
                 theme.heat[2],
@@ -165,37 +173,40 @@ impl Spend {
                     .flex_basis(gpui::relative(p.0.tokens.total() as f32 / all))
                     .flex_grow()
                     .rounded(alpaa_ui::radius::MARK)
-                    .bg(p.3)
+                    .bg(p.4)
             }));
-        let rows = parts.into_iter().map(|(share, name, about, color)| {
-            let pct = share.tokens.total() as f32 / all * 100.0;
-            figure_row(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::S2)
-                    .child(
-                        div()
-                            .size(size::GRID_CELL)
-                            .rounded(alpaa_ui::radius::MARK)
-                            .bg(color),
-                    )
-                    .child(div().text_color(theme.text).child(name))
-                    .when_some(about, |d, about| {
-                        d.child(
+        let rows = parts
+            .into_iter()
+            .map(|(share, unpriced, name, about, color)| {
+                let pct = share.tokens.total() as f32 / all * 100.0;
+                figure_row(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::S2)
+                        .child(
                             div()
-                                .min_w_0()
-                                .text_color(theme.text_faint)
-                                .child(OneLine::new(about)),
+                                .size(size::GRID_CELL)
+                                .rounded(alpaa_ui::radius::MARK)
+                                .bg(color),
                         )
-                    }),
-                said::tokens(share.tokens.total()),
-                // Built for the frame: a few bytes per row.
-                Some(said::percent().replace("{n}", &format!("{pct:.0}"))),
-                share.micros,
-                cx,
-            )
-        });
+                        .child(div().text_color(theme.text).child(name))
+                        .when_some(about, |d, about| {
+                            d.child(
+                                div()
+                                    .min_w_0()
+                                    .text_color(theme.text_faint)
+                                    .child(OneLine::new(about)),
+                            )
+                        }),
+                    said::tokens(share.tokens.total()),
+                    // Built for the frame: a few bytes per row.
+                    Some(said::percent().replace("{n}", &format!("{pct:.0}"))),
+                    share.micros,
+                    unpriced,
+                    cx,
+                )
+            });
         section(said::by_purpose(), cx)
             .child(bar)
             .children(rows)
@@ -223,8 +234,9 @@ impl Spend {
                     .min_w_0()
                     .child(
                         div()
+                            .min_w_0()
                             .text_color(theme.text)
-                            .child(crate::connect::model_label(&m.model)),
+                            .child(OneLine::new(crate::connect::model_label(&m.model))),
                     )
                     .child(
                         div()
@@ -235,6 +247,7 @@ impl Spend {
                 said::tokens(m.share.tokens.total()),
                 None,
                 m.share.micros,
+                m.unpriced,
                 cx,
             );
             if m.saved_micros < said::SAVED_FROM {
@@ -251,10 +264,7 @@ impl Spend {
                         .justify_end()
                         .text_scale(TextSize::Sm)
                         .text_color(theme.text_faint)
-                        .child(
-                            said::saved()
-                                .replace("{cost}", &super::analytics::cost(m.saved_micros)),
-                        ),
+                        .child(said::saved().replace("{cost}", &said::cost(m.saved_micros))),
                 )
                 .into_any_element()
         });
@@ -277,15 +287,18 @@ pub(super) fn section(title: &'static str, cx: &Context<Spend>) -> gpui::Div {
 }
 
 /// A row of figures: what it is on the left, its tokens, its share of the whole (where told)
-/// and its cost (where known) on the right, each in its column.
+/// and its cost (where known, or `unpriced` when none of its calls have a price) on the right,
+/// each in its column.
 pub(super) fn figure_row(
     left: gpui::Div,
     tokens: String,
     share: Option<String>,
     micros: u64,
+    unpriced: bool,
     cx: &Context<Spend>,
 ) -> AnyElement {
     let theme = cx.theme();
+    let scale = alpaa_ui::theme::text_scale() as f32 / 100.;
     div()
         .flex()
         .items_center()
@@ -295,6 +308,10 @@ pub(super) fn figure_row(
         .child(
             div()
                 .flex_shrink_0()
+                .min_w(size::TOKENS_COL * scale)
+                .whitespace_nowrap()
+                .flex()
+                .justify_end()
                 .text_color(theme.text_muted)
                 .child(tokens),
         )
@@ -302,7 +319,8 @@ pub(super) fn figure_row(
             d.child(
                 div()
                     .flex_shrink_0()
-                    .w(size::ICON_LG * 2.)
+                    .min_w(size::ICON_LG * 2. * scale)
+                    .whitespace_nowrap()
                     .flex()
                     .justify_end()
                     .text_color(theme.text_muted)
@@ -312,11 +330,17 @@ pub(super) fn figure_row(
         .child(
             div()
                 .flex_shrink_0()
-                .w(size::CHIP)
+                .min_w(size::FIGURE_COL * scale)
+                .whitespace_nowrap()
                 .flex()
                 .justify_end()
-                .text_color(theme.text_muted)
-                .when(micros > 0, |d| d.child(super::analytics::cost(micros))),
+                .text_color(if micros > 0 {
+                    theme.text_muted
+                } else {
+                    theme.text_faint
+                })
+                .when(micros > 0, |d| d.child(said::cost(micros)))
+                .when(micros == 0 && unpriced, |d| d.child(said::unpriced())),
         )
         .into_any_element()
 }
@@ -339,7 +363,7 @@ fn bar_line(day: DayNo, share: Share) -> String {
     );
     if share.micros > 0 {
         parts.push_str(", ");
-        parts.push_str(&super::analytics::cost(share.micros));
+        parts.push_str(&said::cost(share.micros));
     }
     said::bar_line()
         .replace("{when}", &said::day(day))

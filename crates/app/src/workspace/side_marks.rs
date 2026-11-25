@@ -1,16 +1,20 @@
 //! What a conversation's row says of its state, at its end, the same states as the terminal's
-//! and the phone's: waiting on the user (an approval, a question, a goal blocked, a failure to
-//! act on; a warning triangle, in the warning's color: it comes first, the only state in
-//! color); at work (the waiting line's asterisk, small, turning a step at a time while a window
+//! and the phone's: calling the user (an approval, a question its agent waits on, a goal
+//! blocked, a failure only the user repairs; a disc in the warning's color with how many, as the
+//! taskbar's badge draws it: it comes first, the only state in color); a failure a1pa repairs
+//! or retries on its own (a quiet triangle); at work (the waiting line's asterisk, small, turning a step at a time while a window
 //! is shown, still under reduced motion); a turn that failed, or finished, while the user looked
 //! elsewhere (an icon of the set, quiet, never red), until the conversation opens (a click on
 //! its row). A folded project says the most pressing of what it holds, small, on its icon's
 //! corner. Never a dot (AGENTS.md §4).
 
 use alpaa_engine::sections::Urgent;
-use alpaa_ui::{ActiveTheme, Icon, IconName, IconSize, Tooltip, motion, radius, size, space};
+use alpaa_ui::{
+    ActiveTheme, Icon, IconName, IconSize, StyledExt, TextSize, Theme, Tooltip, motion, radius,
+    size, space,
+};
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div,
 };
 
@@ -18,37 +22,56 @@ use super::Workspace;
 use crate::model::Unseen;
 use crate::strings as s;
 
+/// What waits on the user in a row, with its words (an approval, a question, a blocked goal, a
+/// failure, its track).
+// Copy: two small values, read once per row drawn.
+#[derive(Clone, Copy)]
+pub(super) enum Waits {
+    /// So many things call the user there (`attention`): the warning disc.
+    Calls(usize, &'static str),
+    /// Nothing calls the user: a failure a1pa repairs or retries on its own, quiet.
+    Quiet(&'static str),
+}
+
+/// The disc's figures, from 1 to 9, then "9+": as the taskbar's badge writes them.
+const FIGURES: [&str; 10] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "9+"];
+
 impl Workspace {
-    /// The mark at the end of row `row` (its stop key): `waits`, with its words (an approval, a
-    /// question, a blocked goal), `busy` (a turn at work), else the turn ended unseen. Each with
-    /// its words in a tooltip (AGENTS.md §4: an icon without a label has one).
+    /// The mark at the end of row `row` (its stop key): `waits`, with its words, `busy` (a turn
+    /// at work), else the turn ended unseen. Each with its words in a tooltip (AGENTS.md §4: a
+    /// mark without a label has one).
     pub(super) fn row_mark(
         &self,
         row: &str,
-        waits: Option<&'static str>,
+        waits: Option<Waits>,
         busy: bool,
         unseen: Option<Unseen>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = cx.theme();
-        let (mark, label) = if let Some(label) = waits {
-            let icon = Icon::new(IconName::TriangleAlert)
-                .size(IconSize::Sm)
-                .color(theme.warning);
-            (icon.into_any_element(), label)
-        } else if busy {
-            let moving = !theme.reduce_motion;
-            // The list's state marks stay in the muted text (AGENTS.md §4: a state, never the
-            // signature); only the waiting line is in it.
-            let mark = crate::thread::work_mark(self.side_pulse, moving, theme.text_muted);
-            (mark, s::mark_working())
-        } else {
-            let (icon, label) = match unseen? {
-                Unseen::Failed => (IconName::TriangleAlert, s::unseen_failed()),
-                Unseen::Finished => (IconName::Check, s::unseen_finished()),
-            };
-            let icon = Icon::new(icon).size(IconSize::Sm).color(theme.text_muted);
-            (icon.into_any_element(), label)
+        let (mark, label) = match waits {
+            Some(Waits::Calls(n, label)) => (calls_disc(n, theme).into_any_element(), label),
+            Some(Waits::Quiet(label)) => {
+                let icon = Icon::new(IconName::TriangleAlert)
+                    .size(IconSize::Sm)
+                    .color(theme.text_muted);
+                (icon.into_any_element(), label)
+            }
+            None if busy => {
+                let moving = !theme.reduce_motion;
+                // The list's state marks stay in the muted text (AGENTS.md §4: a state, never
+                // the signature); only the waiting line is in it.
+                let mark = crate::thread::work_mark(self.side_pulse, moving, theme.text_muted);
+                (mark, s::mark_working())
+            }
+            None => {
+                let (icon, label) = match unseen? {
+                    Unseen::Failed => (IconName::TriangleAlert, s::unseen_failed()),
+                    Unseen::Finished => (IconName::Check, s::unseen_finished()),
+                };
+                let icon = Icon::new(icon).size(IconSize::Sm).color(theme.text_muted);
+                (icon.into_any_element(), label)
+            }
         };
         Some(
             div()
@@ -176,4 +199,25 @@ impl Workspace {
             self.select(&id, window, cx);
         }
     }
+}
+
+/// The disc of what calls the user: `n` (from 1, "9+" past 9) on the warning's color, written in
+/// the window's background, which the theme keeps readable on it (the warning reads on every
+/// surface, at 4.5:1 at least, and so does that surface on it).
+fn calls_disc(n: usize, theme: &Theme) -> gpui::Div {
+    let figure = FIGURES[n.clamp(1, FIGURES.len()) - 1];
+    div()
+        .flex_none()
+        .min_w(size::ICON_MD)
+        .h(size::ICON_MD)
+        .px(space::S1)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius::FULL)
+        .bg(theme.warning)
+        .text_color(theme.bg_app)
+        .text_scale(TextSize::Xs)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(figure)
 }

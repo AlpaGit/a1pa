@@ -7,7 +7,7 @@
 //! - a1pa's `ask` never holds the call: it answers at once, each question's answer when the Auto
 //!   mode took it, else what the agent does meanwhile. The user's answers go later, together,
 //!   as one message of theirs, logged as it is, once no question waits any more: it opens the
-//!   next turn, or waits in the queue behind the one at work.
+//!   next turn, or steers the one at work, taken at its next admission as a message sent now.
 //! - A CLI's own questions hold its call: answered, their answers go back to it (`Waiters`). A
 //!   call that ends first leaves them with the conversation; their answers then go as the
 //!   user's message.
@@ -20,6 +20,7 @@
 pub mod always;
 pub mod prompt;
 pub mod said;
+mod tell;
 #[cfg(test)]
 mod tests;
 
@@ -388,55 +389,27 @@ impl Inner {
     /// to its call while it waits; then each other set fully answered sends the answers the
     /// agent was not told, all together as the user's message, and stays as quiet lines until
     /// the user writes.
-    /// During a turn they wait with their cards: the turn's end sends them (`release_queue`),
-    /// and a Stop leaves them to the user, as anything no model received.
+    /// During a turn they steer it: the running call takes them at its next admission, as a
+    /// message sent now (`offer_answers`); one that takes no message mid-turn leaves them to the
+    /// turn's end (`release_queue`), and a Stop before their admission leaves them to the user,
+    /// as anything no model received.
     pub(crate) fn settle(self: &Arc<Self>, id: &str) {
         self.to_calls(id);
         // Those another conversation's agent asked go back to it, whatever this one does.
         self.settle_asked_from(id);
         if self.at_work(id) {
+            self.offer_answers(id);
             self.emit_conversations();
             return;
         }
         let mut message = None;
-        self.convs.lock().update(id, |m| {
-            // A set answered whole that no call waits on, with something the agent was not told.
-            let ready = |s: &Set| {
-                s.from.is_none()
-                    && !(s.cli && self.questions.waits(id, s.n))
-                    && s.open() == 0
-                    && s.questions
-                        .iter()
-                        .any(|q| q.answer.as_ref().is_some_and(|t| !t.told))
-            };
-            // Borrowed: the message is made from the questions before they go.
-            let untold: Vec<(&Question, &Answer, Option<&str>)> = m
-                .questions
-                .iter()
-                .filter(|s| ready(s))
-                .flat_map(|s| &s.questions)
-                .filter_map(|q| {
-                    let t = q.answer.as_ref().filter(|t| !t.told)?;
-                    // A secret's former answer is not repeated in the message.
-                    let was = q.was.as_deref().filter(|_| !q.question.secret);
-                    Some((&q.question, &t.answer, was))
-                })
-                .collect();
-            if untold.is_empty() {
-                return;
+        {
+            let mut convs = self.convs.lock();
+            // Read first: a set partly answered writes nothing.
+            if convs.get(id).is_some_and(|m| self.answers_ready(id, m)) {
+                convs.update(id, |m| message = self.tell_answers(id, m));
             }
-            message = Some(prompt::message(&untold));
-            // Told now: they stay as quiet lines ("Change", "Always") until the user writes
-            // their own message (`questions_user_wrote`), as those a CLI's call took.
-            for s in m.questions.iter_mut().filter(|s| ready(s)) {
-                for q in &mut s.questions {
-                    q.was = None;
-                    if let Some(t) = q.answer.as_mut() {
-                        t.told = true;
-                    }
-                }
-            }
-        });
+        }
         self.emit_conversations();
         if let Some(text) = message {
             // The user answered: reports held after a Stop flow again, as after any message.
@@ -494,7 +467,10 @@ impl Inner {
             self.worklist_answered(&from, n, &words);
             // The user answered: what reached the asker after a Stop flows again.
             self.subchats.unhold(&from.chat);
-            self.send_or_queue(&from.chat, Out::text(text), None, Vec::new(), Vec::new());
+            // As a message sent now: the asker's turn at work takes them at its next admission
+            // (in its queue until then); at rest, they open its next turn. Decided under the
+            // queue's locks, so a turn starting meanwhile still takes them.
+            self.send_pending(&from.chat, Out::text(text), None, Vec::new());
         }
     }
 
@@ -522,14 +498,10 @@ impl Inner {
             }
         }
         for (n, answers) in answered {
-            // Owned: the key names the conversation.
-            let Some(tx) = self.questions.0.lock().remove(&(id.to_string(), n)) else {
-                continue;
-            };
             // Told before they go: the call may end on them at once, and its turn's end must
             // not find them untold with no call waiting, and send them again by message.
-            let told = |told: bool| {
-                self.convs.lock().update(id, |m| {
+            let told = |convs: &mut crate::conversations::Conversations, told: bool| {
+                convs.update(id, |m| {
                     if let Some(s) = m.questions.iter_mut().find(|s| s.n == n) {
                         for q in &mut s.questions {
                             // Words of the user's own to a question that takes only its choices
@@ -544,12 +516,23 @@ impl Inner {
                             }
                         }
                     }
-                })
+                });
             };
-            told(true);
+            let tx = {
+                let mut convs = self.convs.lock();
+                // Taken from the waiters and told in one hold of the list's lock: an admission
+                // of the answers (`tell_answers`) never finds them in between, untold with no
+                // call waiting, to send them again by message.
+                // Owned: the key names the conversation.
+                let Some(tx) = self.questions.0.lock().remove(&(id.to_string(), n)) else {
+                    continue;
+                };
+                told(&mut convs, true);
+                tx
+            };
             // The call stopped waiting at that very moment: untold, they go by message.
             if tx.send(answers).is_err() {
-                told(false);
+                told(&mut self.convs.lock(), false);
             }
         }
     }

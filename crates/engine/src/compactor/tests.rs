@@ -80,13 +80,14 @@ fn an_unset_compactor_takes_the_light_models_first() {
             light("claude", "opus"),
         ]
     );
-    // A server's models declare no tier: the others' light models, its own model last.
+    // A server's models declare no tier: the others' light models (in the connectors' order, by
+    // provider), its own model last.
     e.set_pick(&id, pick("local", "m"));
     assert_eq!(
         e.inner.compactor_picks(&id),
         [
-            light("api", "gpt-6-luna"),
             light("claude", "haiku"),
+            light("api", "gpt-6-luna"),
             pick("local", "m"),
         ]
     );

@@ -5,6 +5,7 @@
 mod agent;
 mod entries;
 mod event;
+mod gestures;
 mod images;
 mod models;
 mod rooms;
@@ -16,8 +17,8 @@ use std::time::Duration;
 
 use alpaa_engine::search::{Hit, fold};
 use alpaa_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledExt, TextArea, TextAreaEvent, TextSize, radius,
-    size, space,
+    ActiveTheme, Autoscroll, Icon, IconName, IconSize, StyledExt, TextArea, TextAreaEvent,
+    TextSize, radius, size, space,
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -31,6 +32,7 @@ use crate::strings as s;
 use entries::{Does, Entry};
 pub use entries::{ScriptDoes, TaskDoes, WorklistDo};
 pub use event::PaletteEvent;
+pub use gestures::Offers;
 use rows::Row;
 
 /// Messages shown at most.
@@ -101,12 +103,13 @@ pub struct Palette {
 impl EventEmitter<PaletteEvent> for Palette {}
 
 impl Palette {
-    /// `undoable`: the window offers an undo now (its entry is listed). `versions`: an older
+    /// `offers`: what the window can take back, do again or open again now (each entry listed
+    /// only then). `versions`: an older
     /// and a newer version of a message are there to go to (their entries are listed).
     /// `folded`: the composer holds a folded paste (unfolding it is listed).
     pub fn new(
         model: Entity<Model>,
-        undoable: bool,
+        offers: Offers,
         versions: (bool, bool),
         folded: bool,
         window: &mut Window,
@@ -118,7 +121,7 @@ impl Palette {
                 .max_lines(1)
                 .submit_on_enter(true)
         });
-        let mut entries = entries::entries(&model, undoable, versions, folded, cx);
+        let mut entries = entries::entries(&model, &offers, versions, folded, cx);
         let listed = entries.len();
         let suggested = suggested::suggested(&mut entries, &model, cx);
         let subs =
@@ -318,6 +321,20 @@ impl Palette {
         }
     }
 
+    /// Page Up, Page Down, and Cmd/Ctrl+Home and End: a page of rows, or either end.
+    fn jump(&mut self, m: crate::list_moves::Move, cx: &mut Context<Self>) {
+        let shown = self.list.viewport_bounds().size.height;
+        let rows = &self.rows;
+        // Each row as tall as it is drawn: a message found takes two lines.
+        let height = |k: usize| rows[k].height();
+        let to = crate::list_moves::moved(self.selected, rows.len(), shown, height, m, |k| {
+            rows[k].selectable()
+        });
+        if let Some(k) = to {
+            self.select(k, cx);
+        }
+    }
+
     /// Enter: the row selected. A message found for the text before is not what was asked for:
     /// the choice waits for the answer to the text as it is (a moment).
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -394,6 +411,18 @@ impl Render for Palette {
                     .on_action(
                         cx.listener(|this, _: &SelectPreviousItem, _, cx| this.step(false, cx)),
                     )
+                    .on_action(cx.listener(|this, _: &PageUp, _, cx| {
+                        this.jump(crate::list_moves::Move::PageUp, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &PageDown, _, cx| {
+                        this.jump(crate::list_moves::Move::PageDown, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &ScrollToStart, _, cx| {
+                        this.jump(crate::list_moves::Move::First, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &ScrollToEnd, _, cx| {
+                        this.jump(crate::list_moves::Move::Last, cx)
+                    }))
                     .on_mouse_down_out(cx.listener(|_, _, _, cx| {
                         // A click on its field's context menu, drawn above it, is not one beside.
                         if !alpaa_ui::context_menu_open() {
@@ -429,14 +458,18 @@ impl Render for Palette {
                     })
                     .when(count > 0, |d| {
                         d.child(
-                            list(
-                                self.list.clone(),
-                                cx.processor(|this: &mut Palette, k: usize, _window, cx| {
-                                    this.render_row(k, cx)
-                                }),
-                            )
-                            .h(rows_height)
-                            .p(space::S1),
+                            // The rows' own box: a middle press there scrolls them, never one
+                            // on the field above.
+                            div().h(rows_height).autoscroll(&self.list).child(
+                                list(
+                                    self.list.clone(),
+                                    cx.processor(|this: &mut Palette, k: usize, _window, cx| {
+                                        this.render_row(k, cx)
+                                    }),
+                                )
+                                .size_full()
+                                .p(space::S1),
+                            ),
                         )
                     }),
             )

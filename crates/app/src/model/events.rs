@@ -175,7 +175,18 @@ impl Model {
                 // A turn at work that ends: marked in the list if the user looked elsewhere.
                 let ended = t.running() && state == TurnState::Idle;
                 let failed = t.failure.is_some();
+                // A turn that begins to wait for a usage limit's reset: the conversation can no
+                // longer work, which calls the user back as a decision does.
+                let out_of_usage =
+                    state.out_of_usage() && !t.turn.as_ref().is_some_and(TurnState::out_of_usage);
                 t.turn = Some(state);
+                if out_of_usage {
+                    // Copied: the event names it, the thread's change too.
+                    cx.emit(Change::CallBack {
+                        id: id.clone(),
+                        moment: alpaa_engine::notify::Moment::OutOfUsage,
+                    });
+                }
                 if ended {
                     self.ended_unseen(&id, failed);
                     // Copied: the event names it, the thread's change too.

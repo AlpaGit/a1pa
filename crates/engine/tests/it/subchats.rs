@@ -294,3 +294,132 @@ async fn a_conversation_that_started_a_chat_gets_the_orchestrators_skill() {
     assert_eq!(orchestrator(&parent.id), Some(State::Present));
     engine.shutdown();
 }
+
+/// Which of the user's accounts of a provider runs a child is a1pa's choice, the switch on or
+/// off: the one with room whose week ends first, whether the child was asked on an account
+/// with a longer week or on one out of usage, and its parent is told there is nothing to fix.
+/// A run of a task the parent scheduled starts the same way. Once the switch goes by the user's
+/// own order, the first ready account of that order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_child_starts_on_the_account_with_room_whose_week_ends_first() {
+    alpaa_engine::subchats::tests_quiet(QUIET);
+    let dir = tempfile::tempdir().unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let told = |short: f32, week: f32, week_ends: i64| {
+        let w = |used: f32, hours: i64| json!({ "used": used, "resets_at": now + hours * 3_600_000, "seen_at": now });
+        json!({ "windows": { "five_hour": w(short, 3), "seven_day": w(week, week_ends) } })
+    };
+    // The week of `c` ends first, but its five hours are spent.
+    let book = json!({
+        "a": told(0.1, 0.1, 150),
+        "b": told(0.2, 0.4, 20),
+        "c": told(1.0, 0.4, 5),
+    });
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    let usage = dir.path().join("data").join("usage.json");
+    std::fs::write(usage, serde_json::to_vec(&book).unwrap()).unwrap();
+    // "Ask a c, takes b": a child asked on each account named, each one told to be on the last.
+    let key = Fake::new(move |c: Call| {
+        async move {
+            let text = turn_text(&c.ask);
+            let asked = text
+                .rsplit_once("Ask ")
+                .and_then(|(_, t)| t.split_once(", takes "));
+            let Some((asked, taken)) = asked else {
+                return reply(&c.events, "noted");
+            };
+            let tools = c.ask.tools.clone().unwrap();
+            // Where it reads the accounts, it reads that the choice among them is not its own.
+            let listed = tools.call("list_models".into(), json!({})).await.text;
+            assert!(listed.contains("a1pa takes the account itself"), "{listed}");
+            for on in asked.split(' ') {
+                let input =
+                    json!({ "title": format!("Asked on {on}"), "task": "Work.", "connector": on });
+                let said = tools.call("start_chat".into(), input).await.text;
+                assert!(said.starts_with("Started chat "), "{said}");
+                assert!(said.contains(&format!(" on {taken} ")), "{said}");
+                assert!(said.contains("a1pa takes the account itself"), "{said}");
+            }
+            // A task it schedules on the first of them: its runs are children too.
+            let on = asked.split(' ').next().unwrap_or_default();
+            let plan = json!({ "name": "sweep", "every": "1d", "task": "Look.", "connector": on });
+            let planned = tools.call("schedule_chat".into(), plan).await.text;
+            assert!(planned.starts_with("Scheduled \"sweep\""), "{planned}");
+            reply(&c.events, &format!("started on {taken}"))
+        }
+        .boxed()
+    });
+    let account = ConnectorKind::AnthropicAccount;
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![
+            ("key", ConnectorKind::AnthropicApi, key),
+            ("a", account, Fake::new(ok("done"))),
+            ("b", account, Fake::new(ok("done"))),
+            ("c", account, Fake::new(ok("done"))),
+        ],
+    );
+    let parent = engine.create();
+    engine.send(&parent.id, "Ask a c, takes b".into());
+    until(&mut rx, WITHIN, |e| said(e, &parent.id, "started on b")).await;
+    // A run of the task the parent scheduled on `a` starts as its children did.
+    let task = engine.schedules().into_iter().find(|t| t.by.is_some());
+    let run = engine.run_schedule(&task.unwrap().id).unwrap();
+    assert_eq!(run.pick.unwrap().connector, "b", "a scheduled run");
+    // The user's own order: its first account is ready, though its week is the last to end.
+    engine.set_config(|c| {
+        c.switch.enabled = true;
+        c.switch.strategy = alpaa_engine::Strategy::MyOrder;
+        c.switch.order = vec!["a".into(), "b".into(), "c".into()];
+    });
+    engine.send(&parent.id, "Ask b, takes a".into());
+    until(&mut rx, WITHIN, |e| said(e, &parent.id, "started on a")).await;
+    for (asked, taken) in [("a", "b"), ("c", "b"), ("b", "a")] {
+        let title = format!("Asked on {asked}");
+        let child = engine
+            .conversations()
+            .into_iter()
+            .find(|m| m.title == title && m.launched_by.as_deref() == Some(parent.id.as_str()))
+            .unwrap_or_else(|| panic!("{title}"));
+        assert_eq!(child.pick.unwrap().connector, taken, "{title}");
+    }
+    engine.shutdown();
+}
+
+/// Mail to a conversation whose account another one took to its limit starts a turn that never
+/// reaches the provider: it waits for the reset, out of usage, and says the limit as a refused
+/// turn does, so every list marks it as waiting for the user rather than at work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_that_starts_out_of_usage_says_the_limit() {
+    use alpaa_engine::FailureKind;
+    use std::sync::atomic::Ordering;
+    alpaa_engine::subchats::tests_quiet(QUIET);
+    let dir = tempfile::tempdir().unwrap();
+    let acct = Fake::new(at_limit(3600));
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![
+            ("m", ConnectorKind::AnthropicApi, family(&[], None)),
+            ("acct", ConnectorKind::AnthropicAccount, acct.clone()),
+        ],
+    );
+    // Made before the account is picked: a new conversation starts on the last choice.
+    let (writer, first, idle) = (engine.create(), engine.create(), engine.create());
+    let waits = |e: &EngineEvent, on: &str| matches!(e, EngineEvent::Turn { id, state, .. } if id == on && state.out_of_usage());
+    engine.set_pick(&idle.id, pick("acct", "opus"));
+    engine.set_pick(&first.id, pick("acct", "opus"));
+    engine.send(&first.id, "hello".into());
+    until(&mut rx, WITHIN, |e| waits(e, &first.id)).await;
+    let asked = acct.calls.load(Ordering::SeqCst);
+    engine.send(&writer.id, format!("Write to {}", idle.id));
+    until(&mut rx, WITHIN, |e| said(e, &writer.id, "written")).await;
+    deliver(&engine, &idle.id, 1).await;
+    let seen = until(&mut rx, WITHIN, |e| waits(e, &idle.id)).await;
+    let limit = seen.iter().any(|e| {
+        matches!(e, EngineEvent::Failure { id, failure }
+            if *id == idle.id && failure.kind == FailureKind::Limit)
+    });
+    assert!(limit, "the limit is said");
+    assert_eq!(acct.calls.load(Ordering::SeqCst), asked, "never asked");
+    engine.shutdown();
+}

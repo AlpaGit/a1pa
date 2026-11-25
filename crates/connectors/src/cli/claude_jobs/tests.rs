@@ -152,3 +152,76 @@ fn a_report_fences_its_output_whole() {
     };
     assert!(report(&blank, None).ends_with("ended failed."));
 }
+
+struct NoTools;
+
+impl alpaa_core::ToolHost for NoTools {
+    fn specs(&self) -> Arc<[alpaa_core::ToolSpec]> {
+        Default::default()
+    }
+
+    fn call(&self, _: String, _: Value) -> BoxFuture<'static, alpaa_core::Say> {
+        Box::pin(async { alpaa_core::Say::default() })
+    }
+}
+
+/// A process that exits at once, leaving a command that holds its output open until the input
+/// they share closes.
+fn left_holding() -> tokio::process::Child {
+    #[cfg(windows)]
+    let mut command = {
+        let mut c = tokio::process::Command::new("cmd");
+        c.args(["/c", "start", "/b", "findstr", "x"]);
+        c.creation_flags(0x0800_0000);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut c = tokio::process::Command::new("sh");
+        c.args(["-c", "exec 3<&0; cat <&3 &"]);
+        c
+    };
+    command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// A held process gone, a command of its work that still holds its output open never keeps the
+/// held turn: it ends a moment later, and its folder goes with it.
+#[tokio::test]
+async fn a_command_holding_the_output_never_keeps_a_held_turn() {
+    use tokio::io::AsyncBufReadExt;
+    let mut child = left_holding();
+    // Kept to the end: the command left running reads it, and ends once it closes.
+    let _input = child.stdin.take();
+    let lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    let scratch = crate::cli::Scratch::new(crate::cli::ScratchFor::Claude)
+        .await
+        .unwrap();
+    let folder = scratch.path().to_path_buf();
+    let jobs = Jobs::default();
+    let (input, _) = tokio::sync::mpsc::unbounded_channel();
+    let control = Control::new(input, &jobs);
+    hold(Held {
+        child,
+        lines,
+        writing: tokio::spawn(async {}),
+        jobs,
+        subagents: Default::default(),
+        control,
+        tools: Arc::new(NoTools),
+        mode: None,
+        scratch,
+    });
+    let started = std::time::Instant::now();
+    while folder.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the held turn still waits on the output"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}

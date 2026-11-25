@@ -101,7 +101,7 @@ fn import_uses_the_shared_browser_and_keeps_valid_rows_after_a_cdp_rejection() {
         let loaded = read::load_with(&source(database, Kind::Chromium), None).unwrap();
         let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let port = crate::browser::tests::endpoint::endpoint(Arc::clone(&asked)).await;
-        let browser = crate::browser::Browser::new(dir.path());
+        let browser = crate::browser::Browser::new(dir.path(), Vec::new());
         browser.attach(port,"/devtools/browser/test").await.unwrap();
         let tabs = crate::browser::answer::Tabs::default();
         let report = browser.import_cookies(&tabs,"fixture",loaded).await.unwrap();
@@ -128,7 +128,7 @@ async fn closing_the_last_page_waits_for_an_import_lease_before_closing_the_brow
     connection.execute_batch("CREATE TABLE moz_cookies(host TEXT,name TEXT,value TEXT,path TEXT,expiry INTEGER,isSecure INTEGER,isHttpOnly INTEGER); INSERT INTO moz_cookies VALUES('example.test','fixture','value','/',4102444800,1,1);").unwrap();
     drop(connection);
     let loaded = read::load_with(&source(database, Kind::Firefox), None).unwrap();
-    let browser = crate::browser::Browser::new(dir.path());
+    let browser = crate::browser::Browser::new(dir.path(), Vec::new());
     browser.attach(peer.port, "/browser").await.unwrap();
     let tabs = crate::browser::answer::Tabs::default();
     let import = browser.import_cookies(&tabs, "fixture", loaded);

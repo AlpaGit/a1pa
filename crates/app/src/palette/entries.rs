@@ -214,7 +214,7 @@ fn moment(entries: &mut Vec<Entry>, model: &Model, undoable: bool, versions: (bo
         entries.push(action(
             IconName::Undo,
             s::undo_last(),
-            Some("secondary-shift-z"),
+            Some("secondary-z"),
             UndoLast,
         ));
     }
@@ -408,6 +408,20 @@ fn moment(entries: &mut Vec<Entry>, model: &Model, undoable: bool, versions: (bo
             s::jump_to_bottom(),
             None,
             JumpToBottom,
+        ));
+    }
+    if items.iter().any(|i| matches!(i, Item::User { .. })) {
+        entries.push(action(
+            IconName::ArrowUp,
+            s::request_up(),
+            Some(crate::thread::REQUEST_UP_KEYS),
+            PreviousRequest,
+        ));
+        entries.push(action(
+            IconName::ArrowDown,
+            s::request_down(),
+            Some(crate::thread::REQUEST_DOWN_KEYS),
+            NextRequest,
         ));
     }
     // Any message, from the thread's cursor (else the newest): not only the last reply.
@@ -690,11 +704,11 @@ fn found_by(mut e: Entry, words: &str) -> Entry {
     e
 }
 
-/// The entries, in their order: actions first, conversations after. `undoable`: the window
-/// offers an undo now. `folded`: the composer holds a folded paste.
+/// The entries, in their order: actions first, conversations after. `offers`: what the window
+/// offers now (an undo, a redo, a pane to open again). `folded`: the composer holds a folded paste.
 pub(super) fn entries(
     model: &Entity<Model>,
-    undoable: bool,
+    offers: &super::gestures::Offers,
     versions: (bool, bool),
     folded: bool,
     cx: &App,
@@ -883,6 +897,13 @@ pub(super) fn entries(
             BrowserNarrower,
         ),
         action(
+            IconName::Link,
+            s::browser_use_yours(),
+            None,
+            BrowserUseYours,
+        ),
+        action(IconName::Link, s::browser_use_own(), None, BrowserUseOwn),
+        action(
             IconName::Columns,
             alpaa_engine::bench::said::open(),
             Some(crate::bench_panel::TOGGLE_KEYS),
@@ -1017,7 +1038,8 @@ pub(super) fn entries(
         ));
     }
     fresh(&mut entries, model.read(cx));
-    moment(&mut entries, model.read(cx), undoable, versions);
+    moment(&mut entries, model.read(cx), offers.undo, versions);
+    super::gestures::gestures(&mut entries, offers);
     entries.extend(super::settings::setting_entries(
         &model.read(cx).engine.config(),
     ));

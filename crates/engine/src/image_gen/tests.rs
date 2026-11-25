@@ -63,7 +63,7 @@ fn an_image_is_made_by_the_conversations_own_maker_and_kept() {
     let said = rt.block_on(inner.image_tool(&id, &input, true));
     assert!(said.text.contains("on \"Clé 2\""), "{}", said.text);
     assert_eq!(said.imgs.len(), 1);
-    let made = super::made_in(&said.text);
+    let made = super::kept_in(&said.text);
     assert!(std::path::Path::new(&made[0].path).is_file(), "{made:?}");
     // As the journal keeps it: the store's name, no path of this machine's, and the image in
     // the record's images; an interface finds it back from the data folder.
@@ -72,12 +72,12 @@ fn an_image_is_made_by_the_conversations_own_maker_and_kept() {
         kept.contains(&format!("kept at files/{}.png", made[0].id)),
         "{kept}"
     );
-    let ids = super::made_ids(&kept);
+    let ids = super::kept_ids(&kept);
     assert_eq!(ids, [crate::files::parse(&made[0].id).unwrap()]);
-    let named = super::made_in(&kept);
+    let named = super::kept_in(&kept);
     let back = crate::files::on_machine(&dir.path().join("data"), &named[0].path);
     assert!(back.is_file(), "{back:?}");
-    assert!(super::made_ids("the zoom quotes: kept at files/x.png").is_empty());
+    assert!(super::kept_ids("the zoom quotes: kept at files/x.png").is_empty());
     let empty = rt.block_on(inner.image_tool(&id, &serde_json::json!({}), true));
     assert!(empty.imgs.is_empty() && empty.text.starts_with("error:"));
     // An image to start from: the one made, named as the journal names it; a path that is
@@ -175,15 +175,15 @@ fn the_images_a_result_names_are_read_by_their_id_and_path() {
     let id = "0123456789abcdef0123456789abcdef";
     let path = format!("/home/a b/data/files/{id}.png");
     let result = format!("Made the image (m, on \"k\"), kept at {path}. It shows.");
-    let made = super::made_in(&result);
+    let made = super::kept_in(&result);
     assert_eq!(
         (made[0].id.as_str(), made[0].path.as_str()),
         (id, path.as_str())
     );
-    assert!(super::made_in("kept at a photo.png of mine").is_empty());
+    assert!(super::kept_in("kept at a photo.png of mine").is_empty());
     // A provider's JPEG, under a folder whose name holds an extension's letters.
     let path = format!("/srv/x.png_old/files/{id}.jpg");
-    let made = super::made_in(&format!("Made the image (m, on \"k\"), kept at {path}."));
+    let made = super::kept_in(&format!("Made the image (m, on \"k\"), kept at {path}."));
     assert_eq!(made[0].path, path);
 }
 
@@ -235,7 +235,7 @@ fn a_chatgpt_account_makes_images_by_its_codex() {
         said.starts_with(&format!("{}{CODEX_MODEL}, on \"ChatGPT\")", super::MADE)),
         "{said}"
     );
-    let made = super::made_in(&said);
+    let made = super::kept_in(&said);
     let from = serde_json::json!({"prompt": "the same, in blue", "images": [made[0].path]});
     let again = rt.block_on(inner.image_tool(&id, &from, false)).text;
     assert!(again.starts_with(super::MADE), "{again}");

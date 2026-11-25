@@ -1000,6 +1000,105 @@ mark {
   justify-content: flex-start;
 }
 
+/* The images an agent showed (`show_image`), call by call: one alone large, several in a row that
+   wraps, each box drawn from its proportions before its picture loads; the call's line under. */
+.shown {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+}
+
+.shown-pictures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.shown-picture {
+  /* A row's height (120 px); alone, the widest (480 px) and the tallest (360 px) it goes. */
+  --row: calc(var(--s8) * 3 + var(--s6));
+  --wide: calc(var(--s16) * 7 + var(--s8));
+  --high: calc(var(--s16) * 5 + var(--s8) + var(--s2));
+  flex: none;
+  height: var(--row);
+  width: calc(var(--row) * var(--ratio, 1));
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.shown-picture.alone {
+  height: auto;
+  width: 100%;
+  max-width: min(var(--natural, var(--wide)), var(--wide), calc(var(--high) * var(--ratio, 1)));
+  aspect-ratio: var(--ratio, 1);
+}
+
+.shown-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.shown-caption {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+/* An image opened large over the page, fitted to it. */
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--s12) + env(safe-area-inset-top)) var(--s4) calc(var(--s12) + env(safe-area-inset-bottom));
+  background: var(--bg-app);
+  animation: viewer-in var(--motion) ease-out;
+}
+
+@keyframes viewer-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Fitted to the screen whatever its own size, its proportions kept (the window's rule). */
+.viewer-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.viewer-close {
+  position: absolute;
+  top: calc(var(--s2) + env(safe-area-inset-top));
+  right: var(--s2);
+}
+
+.viewer-step {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.viewer-previous {
+  left: var(--s1);
+}
+
+.viewer-next {
+  right: var(--s1);
+}
+
+.viewer-step:disabled {
+  opacity: 0.4;
+}
+
 .picture {
   width: calc(var(--s16) * 2 + var(--s8));
   height: calc(var(--s16) * 2 + var(--s8));
@@ -2726,6 +2825,8 @@ details.report > summary::-webkit-details-marker {
 }
 
 .browser-phone { display: flex; flex-direction: column; gap: var(--s2); }
+/* Which browser serves: a quiet subtitle under the sheet's title. */
+.browser-serving { margin: 0; }
 .bench-controls { display: flex; flex-direction: column; gap: var(--s2); }
 .browser-tabs, .browser-actions { display: flex; flex-wrap: wrap; gap: var(--s1); }
 .browser-picture { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; }

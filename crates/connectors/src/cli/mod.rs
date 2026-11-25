@@ -10,6 +10,7 @@
 //! first call, an account's status is checked: one signed in with an API key does not run.
 
 mod account;
+pub(crate) use account::windows_of;
 pub mod answer;
 pub(crate) mod asking;
 pub(crate) mod claude;
@@ -28,10 +29,11 @@ pub(crate) mod codex;
 mod codex_app;
 mod codex_app_stream;
 mod codex_args;
-mod codex_home;
 mod codex_image;
 pub(crate) mod codex_limits;
 mod elicit;
+pub(crate) mod home;
+pub use home::{Joined, join_claude_sessions};
 pub mod manifest;
 pub(crate) mod offer;
 pub(crate) mod plan;
@@ -96,8 +98,8 @@ pub struct CliConfig {
     pub env: Vec<(String, String)>,
     /// The account's own config dir (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`): its login lives there.
     pub config_dir: PathBuf,
-    /// The CLI's own folder, whose setup an account in a folder of its own shares (Codex:
-    /// `codex_home`); None: it has none to share, or it is that folder.
+    /// The CLI's own folder, whose setup an account in a folder of its own shares (`home`);
+    /// None: it has none to share, or it is that folder.
     pub shared: Option<PathBuf>,
     /// The shell its coding agent runs commands in, on Windows (docs/CONNECTORS.md §6.10).
     pub shell: Shell,

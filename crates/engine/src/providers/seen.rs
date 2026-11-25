@@ -88,6 +88,18 @@ pub fn program(c: &ConnectorConfig, paths: &Paths) -> Option<Seen> {
             };
             (named, at, None)
         }
+        ConnectorKind::GoogleAccount => {
+            // Owned: the name said, as the settings give it or agy's own.
+            let named = c
+                .cli
+                .as_ref()
+                .and_then(|s| s.program.as_deref())
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .unwrap_or(alpaa_connectors::antigravity::PROGRAM)
+                .to_string();
+            (named, crate::google::program(c), None)
+        }
         ConnectorKind::Agent => {
             let agent = c.agent.as_ref()?;
             // Owned: the name said.
@@ -126,7 +138,9 @@ pub fn program(c: &ConnectorConfig, paths: &Paths) -> Option<Seen> {
 /// one reached at an address).
 pub fn has_program(c: &ConnectorConfig) -> bool {
     match c.kind {
-        ConnectorKind::AnthropicAccount | ConnectorKind::ChatgptAccount => true,
+        ConnectorKind::AnthropicAccount
+        | ConnectorKind::ChatgptAccount
+        | ConnectorKind::GoogleAccount => true,
         ConnectorKind::Agent => c
             .agent
             .as_ref()

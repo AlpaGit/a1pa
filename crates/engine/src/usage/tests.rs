@@ -114,6 +114,45 @@ fn the_gauge_shows_the_accounts_windows_and_the_first_of_two_used_up() {
     assert_eq!(u.limit_resets_at(None, 1_000), Some(5_000));
 }
 
+/// A Google account's plan meters its Gemini models and its Claude and GPT models apart: the
+/// gauge shows the fuller group's window, and a Gemini model's limit waits on the Gemini week,
+/// never on the other group's.
+#[test]
+fn a_google_accounts_groups_hold_their_own_models() {
+    let mut u = ConnectorUsage::default();
+    u.windows
+        .insert("five_hour_gemini".into(), w(0.3, Some(4_000)));
+    u.windows
+        .insert("seven_day_gemini".into(), w(1.0, Some(9_000)));
+    u.windows.insert("seven_day_3p".into(), w(1.0, Some(5_000)));
+    u.windows.insert("five_hour_3p".into(), w(0.0, None));
+    let top_for = |model: &str| u.top_window_for(model, 1_000).map(|(n, _)| n);
+    assert_eq!(top_for("gemini-4-neon"), Some("seven_day_gemini"));
+    assert_eq!(top_for("claude-opus-5-5"), Some("seven_day_3p"));
+    // Of the two used up, the one that resets first: the account's gauge.
+    assert_eq!(u.top_window(1_000).map(|(n, _)| n), Some("seven_day_3p"));
+    assert_eq!(u.limit_resets_at(Some("gemini-4-neon"), 1_000), Some(9_000));
+    assert_eq!(
+        u.limit_resets_at(Some("gpt-oss-120b-medium"), 1_000),
+        Some(5_000)
+    );
+}
+
+/// A Google account's group week read says more than a limit's message said of one of its
+/// models: that stand-in says nothing more, another group's model's stays.
+#[test]
+fn a_group_window_read_voids_its_models_stand_ins() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = UsageBook::load(&dir.path().join("usage.json"));
+    let now = chrono::Utc::now().timestamp_millis();
+    book.window("g", "limit:gemini-4-neon", 1.0, Some(3_600));
+    book.window("g", "limit:claude-opus-5-5", 1.0, Some(3_600));
+    book.window_read("g", "seven_day_gemini", 0.4, Some(7_200));
+    let u = book.get("g").unwrap();
+    assert!(u.spent_reset(Some("gemini-4-neon"), now).is_none());
+    assert!(u.spent_reset(Some("claude-opus-5-5"), now).is_some());
+}
+
 #[test]
 fn a_stand_in_gives_way_to_a_window_read_and_to_its_reset() {
     let dir = tempfile::tempdir().unwrap();
@@ -240,4 +279,37 @@ fn usage_not_read_at_the_start_is_never_written_over_with_an_empty_book() {
     book.by = with_input(3);
     save(&saver, &book);
     assert_eq!(input_on_disk(&path), 13);
+}
+
+/// Another account signed in behind a connector: its windows start again, and its card says
+/// who it was and who it is now for a while, across a restart, then says nothing more.
+#[test]
+fn an_identity_changed_behind_an_account_is_said_for_a_while() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut book = UsageBook::load(&dir.path().join("usage.json"));
+    let now = crate::limits::now_ms();
+    let signed_in = |who: &str| alpaa_connectors::Offer {
+        identity: Some(who.into()),
+        ..Default::default()
+    };
+    assert!(!book.offer("c", signed_in("perso@exemple.fr")));
+    book.window_read("c", "five_hour", 0.4, Some(3_600));
+    // The same address told in other letters is the same account, as for two connectors.
+    assert!(!book.offer("c", signed_in("Perso@Exemple.fr")));
+    let u = book.get("c").unwrap();
+    assert_eq!((u.windows.len(), u.changed(now)), (1, None));
+
+    assert!(book.offer("c", signed_in("travail@exemple.fr")));
+    // The same identity read again says it still.
+    assert!(!book.offer("c", signed_in("travail@exemple.fr")));
+    let u = book.get("c").unwrap();
+    assert!(u.windows.is_empty());
+    assert_eq!(
+        u.changed(now),
+        Some(("perso@exemple.fr", "travail@exemple.fr"))
+    );
+    let restarted: BTreeMap<String, ConnectorUsage> =
+        serde_json::from_slice(&book.to_bytes().unwrap()).unwrap();
+    assert_eq!(restarted["c"].changed(now), u.changed(now));
+    assert_eq!(u.changed(now + CHANGE_SHOWN + 60_000), None);
 }

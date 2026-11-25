@@ -12,6 +12,9 @@ pub(super) enum System {
     Override,
     /// After its own.
     Append,
+    /// After its own, by Antigravity's own field of the session's opening
+    /// (`_meta.antigravity.systemPrompt.append`, which its `initialize` announces).
+    Meta,
     /// Not at all: it goes at the head of the prompt.
     None,
 }
@@ -28,6 +31,10 @@ pub(super) struct AgentCaps {
     pub http: bool,
     pub dirs: bool,
     pub system: System,
+    /// Antigravity's own extension (`_meta.antigravity`, which agy and the ACP server of
+    /// Antigravity's IDE extension announce): it words some failures and its plan's limit as the
+    /// reply of a turn it ends well (`antigravity::failure`, `antigravity::limit`).
+    pub antigravity: bool,
 }
 
 impl AgentCaps {
@@ -39,6 +46,8 @@ impl AgentCaps {
             System::Override
         } else if prompt.is_object() {
             System::Append
+        } else if caps["_meta"]["antigravity"]["systemPrompt"]["append"] == true {
+            System::Meta
         } else {
             System::None
         };
@@ -50,22 +59,37 @@ impl AgentCaps {
             http: caps["mcpCapabilities"]["http"] == true,
             dirs: session["additionalDirectories"].is_object(),
             system,
+            antigravity: caps["_meta"]["antigravity"].is_object(),
         }
     }
 }
 
-/// The `systemPrompt` of a session's opening: `text` in place of the agent's own (`replace`, when
-/// it can) or after it. None: the agent takes none, or there is nothing to give.
-pub(super) fn system_prompt(caps: &AgentCaps, text: &str, replace: bool) -> Option<Value> {
+/// What a session's opening takes for the system prompt, as the field to set and its value:
+/// `text` in place of the agent's own (`replace`, when it can) or after it. None: the agent
+/// takes none, or there is nothing to give.
+pub(super) fn system_prompt(
+    caps: &AgentCaps,
+    text: &str,
+    replace: bool,
+) -> Option<(&'static str, Value)> {
     if text.trim().is_empty() {
         return None;
     }
     let mode = match (caps.system, replace) {
         (System::None, _) => return None,
+        (System::Meta, _) => {
+            return Some((
+                "_meta",
+                json!({"antigravity": {"systemPrompt": {"append": text}}}),
+            ));
+        }
         (System::Override, true) => "override",
         _ => "append",
     };
-    Some(json!({"mode": mode, "content": [{"type": "text", "text": text}]}))
+    Some((
+        "systemPrompt",
+        json!({"mode": mode, "content": [{"type": "text", "text": text}]}),
+    ))
 }
 
 /// A model a session offers.
@@ -313,7 +337,21 @@ mod tests {
         assert_eq!(AgentCaps::of(&json!({})).system, System::None);
         assert_eq!(
             system_prompt(&append, "You are a1pa.", true),
-            Some(json!({"mode": "append", "content": [{"type": "text", "text": "You are a1pa."}]}))
+            Some((
+                "systemPrompt",
+                json!({"mode": "append", "content": [{"type": "text", "text": "You are a1pa."}]})
+            ))
+        );
+        // Antigravity's own field, as agy 1.5.13 announces it.
+        let agy = AgentCaps::of(&json!({"agentCapabilities": {
+            "_meta": {"antigravity": {"tier": true, "systemPrompt": {"append": true}}},
+        }}));
+        assert_eq!(
+            system_prompt(&agy, "You are a1pa.", true),
+            Some((
+                "_meta",
+                json!({"antigravity": {"systemPrompt": {"append": "You are a1pa."}}})
+            ))
         );
         assert_eq!(system_prompt(&caps, "  ", true), None);
         assert_eq!(system_prompt(&AgentCaps::of(&json!({})), "x", true), None);

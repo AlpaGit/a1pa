@@ -35,39 +35,19 @@ pub(super) fn installed() -> Vec<Source> {
     let Some(base) = directories::BaseDirs::new() else {
         return sources;
     };
-    #[cfg(windows)]
-    {
-        let local = base.data_local_dir();
-        for (name, path, secret) in [
-            ("Chrome", "Google/Chrome/User Data", "chrome"),
-            ("Edge", "Microsoft/Edge/User Data", "microsoft-edge"),
-            ("Brave", "BraveSoftware/Brave-Browser/User Data", "brave"),
-            ("Chromium", "Chromium/User Data", "chromium"),
-            ("Vivaldi", "Vivaldi/User Data", "vivaldi"),
-        ] {
-            chromium(&mut sources, name, &local.join(path), secret);
-        }
+    // The same user data folders the shared browser looks in for the user's own browser.
+    for root in crate::browser::user::roots() {
         chromium(
             &mut sources,
-            "Opera",
-            &base.data_dir().join("Opera Software/Opera Stable"),
-            "opera",
+            root.browser.name(),
+            &root.dir,
+            secret(root.browser),
         );
-        firefox(&mut sources, &base.data_dir().join("Mozilla/Firefox"));
     }
+    #[cfg(windows)]
+    firefox(&mut sources, &base.data_dir().join("Mozilla/Firefox"));
     #[cfg(target_os = "linux")]
     {
-        let config = base.config_dir();
-        for (name, path, secret) in [
-            ("Chrome", "google-chrome", "chrome"),
-            ("Chromium", "chromium", "chromium"),
-            ("Edge", "microsoft-edge", "microsoft-edge"),
-            ("Brave", "BraveSoftware/Brave-Browser", "brave"),
-            ("Vivaldi", "vivaldi", "vivaldi"),
-            ("Opera", "opera", "opera"),
-        ] {
-            chromium(&mut sources, name, &config.join(path), secret);
-        }
         firefox(&mut sources, &base.home_dir().join(".mozilla/firefox"));
         firefox(
             &mut sources,
@@ -81,23 +61,37 @@ pub(super) fn installed() -> Vec<Source> {
         );
     }
     #[cfg(target_os = "macos")]
-    {
-        let support = base.home_dir().join("Library/Application Support");
-        for (name, path, secret) in [
-            ("Chrome", "Google/Chrome", "Chrome"),
-            ("Chromium", "Chromium", "Chromium"),
-            ("Edge", "Microsoft Edge", "Microsoft Edge"),
-            ("Brave", "BraveSoftware/Brave-Browser", "Brave"),
-            ("Vivaldi", "Vivaldi", "Vivaldi"),
-            ("Opera", "com.operasoftware.Opera", "Opera"),
-        ] {
-            chromium(&mut sources, name, &support.join(path), secret);
-        }
-        firefox(&mut sources, &support.join("Firefox"));
-    }
+    firefox(
+        &mut sources,
+        &base.home_dir().join("Library/Application Support/Firefox"),
+    );
     sources.sort_unstable_by(|a, b| a.profile.label.cmp(&b.profile.label));
     sources.dedup_by(|a, b| a.profile.id == b.profile.id);
     sources
+}
+
+/// The name a Chromium browser keeps its cookie key under in the system's secret store (unused
+/// on Windows, where the key is in the browser's `Local State`).
+fn secret(browser: crate::browser::Installed) -> &'static str {
+    use crate::browser::Installed;
+    #[cfg(target_os = "macos")]
+    match browser {
+        Installed::Chrome => "Chrome",
+        Installed::Chromium => "Chromium",
+        Installed::Edge => "Microsoft Edge",
+        Installed::Brave => "Brave",
+        Installed::Vivaldi => "Vivaldi",
+        Installed::Opera => "Opera",
+    }
+    #[cfg(not(target_os = "macos"))]
+    match browser {
+        Installed::Chrome => "chrome",
+        Installed::Chromium => "chromium",
+        Installed::Edge => "microsoft-edge",
+        Installed::Brave => "brave",
+        Installed::Vivaldi => "vivaldi",
+        Installed::Opera => "opera",
+    }
 }
 
 fn add(

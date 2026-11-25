@@ -28,6 +28,8 @@ pub enum ImportError {
     Read,
     Browser,
     Stopped,
+    /// The user's own browser serves, with its sign-ins: nothing is written into it.
+    UserBrowser,
 }
 
 impl ImportError {
@@ -38,6 +40,7 @@ impl ImportError {
             Self::Read => said::browser_import_read(),
             Self::Browser => said::browser_import_browser(),
             Self::Stopped => said::browser_unavailable(),
+            Self::UserBrowser => said::browser_import_user(),
         }
     }
 }
@@ -53,6 +56,10 @@ impl std::error::Error for ImportError {}
 impl crate::Engine {
     /// Metadata only. Run on a worker, as with the host's other synchronous disk queries.
     pub fn browser_profiles(&self) -> Vec<Profile> {
+        // A throwaway run (a test, a capture) never reads the user's browsers.
+        if !self.inner.paths.real_home() {
+            return Vec::new();
+        }
         // The wire response owns its small list after the discovery worker returns.
         discover::installed()
             .into_iter()
@@ -73,7 +80,19 @@ impl crate::Engine {
         let profile = profile.to_owned();
         let (send, receive) = futures::channel::oneshot::channel();
         self.inner.rt.spawn(async move {
+            // Copied, as for a new page: whether the user set their own browser aside decides
+            // where the cookies would go.
+            *inner.browser.preferences.write() = inner.config.read().browser.clone();
+            if inner.browser.joins_user().await {
+                let _ = send.send(Err(ImportError::UserBrowser));
+                return;
+            }
+            let real = inner.paths.real_home();
             let loaded = tokio::task::spawn_blocking(move || {
+                // A throwaway run never reads the user's browsers: no profile is theirs.
+                if !real {
+                    return Err(ImportError::Missing);
+                }
                 let source = discover::installed()
                     .into_iter()
                     .find(|s| s.profile.id == profile)
@@ -112,13 +131,19 @@ impl super::Browser {
         // profile is never launched and another conversation's tabs do not take this one.
         let has_page = tabs.open.lock().iter().any(|tab| tab.owner == owner);
         if !has_page {
-            self.open_for(tabs, owner, "about:blank", None)
+            // Only a1pa's own: a browser of the user's that appeared since it was looked at
+            // gets no tab, and its cookies stay its own.
+            self.open_for_in(tabs, owner, "about:blank", None, super::Join::OwnOnly)
                 .await
                 .map_err(|_| ImportError::Browser)?;
         }
         // Closing the final page may run concurrently. The lease keeps this exact process and
         // profile available until all cookies are handled, without locking other tab actions.
         let cdp = self.lease().await.map_err(|_| ImportError::Browser)?;
+        if cdp.live.user.is_some() {
+            // Joined since it was looked at: the user's own cookies are never replaced.
+            return Err(ImportError::UserBrowser);
+        }
         for cookie in loaded.cookies {
             // One cookie per request isolates malformed rows without losing a whole valid
             // batch. JSON owns the cookie only until CDP sends it.

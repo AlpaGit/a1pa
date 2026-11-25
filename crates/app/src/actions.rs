@@ -2,7 +2,7 @@
 //! handler; `secondary` is Cmd on macOS, Ctrl elsewhere).
 //!
 //! The window's bindings live in the "Workspace" context: a text field below it keeps its own
-//! keys (Cmd/Ctrl+Shift+Z redoes there, and undoes a deletion everywhere else).
+//! keys (Cmd/Ctrl+Shift+Z redoes its text there, and what Undo took back everywhere else).
 
 use gpui::{App, KeyBinding, actions};
 
@@ -67,6 +67,16 @@ actions!(
         RenameConversation,
         TrashConversation,
         Undo,
+        /// The last group Undo took back, done again (outside a field: a field keeps its own).
+        Redo,
+        /// The pane closed last, open again where it was, as a browser reopens a tab.
+        ReopenPane,
+        /// The window over the whole screen, without the system's frame, or back.
+        ToggleFullScreen,
+        /// The text size, one step up or down among those offered, or back to the default.
+        TextLarger,
+        TextSmaller,
+        TextReset,
         CopyLastReply,
         ToggleGit,
         ToggleBrowser,
@@ -80,6 +90,8 @@ actions!(
         BrowserZoomOut,
         BrowserZoomReset,
         BrowserPaste,
+        BrowserUseYours,
+        BrowserUseOwn,
         /// The git panel opened, never closed: where a sync's line under the composer that asks
         /// something of the user takes them, its actions there.
         OpenGit,
@@ -316,8 +328,14 @@ actions!(
         StopReply,
         /// From the palette: the last action offered in the notice is undone.
         UndoLast,
+        /// From the palette: what Undo took back last is done again (Redo, without its key's
+        /// once per press).
+        RedoLast,
         /// From the palette: the conversation's end, as "Jump to bottom".
         JumpToBottom,
+        /// The thread brought to the user's request above what is read, or to the next one.
+        PreviousRequest,
+        NextRequest,
         /// From the palette: the last message sent back in the composer, to edit it (a branch).
         EditLastMessage,
         /// From the palette: a new answer to the last reply's question (a branch).
@@ -373,8 +391,30 @@ pub const EDITOR_KEYS: &str = "secondary-e";
 pub const QUOTE_KEYS: &str = "alt-q";
 #[cfg(target_os = "macos")]
 pub const QUOTE_KEYS: &str = "ctrl-q";
-/// The active pane closes.
+/// The active pane closes; the last one closed opens again, as a browser's tab.
 pub const CLOSE_PANE_KEYS: &str = "secondary-w";
+pub const REOPEN_PANE_KEYS: &str = "secondary-shift-t";
+/// What Undo took back, done again: Cmd/Ctrl+Shift+Z everywhere, Ctrl+Y too where Windows and
+/// Linux use it (Cmd+Y is no redo on macOS).
+pub const REDO_KEYS: &str = "secondary-shift-z";
+#[cfg(not(target_os = "macos"))]
+const REDO_KEYS_Y: &str = "ctrl-y";
+/// The whole screen: F11, as browsers and Windows apps do; Ctrl+Cmd+F on macOS, its own key.
+#[cfg(not(target_os = "macos"))]
+pub const FULL_SCREEN_KEYS: &str = "f11";
+#[cfg(target_os = "macos")]
+pub const FULL_SCREEN_KEYS: &str = "ctrl-cmd-f";
+/// The text a step larger (the plus key, shifted or not, on the digit row or the keypad), and
+/// back to its default size (the zero, under its French keyboard's name too). No key makes it
+/// smaller: Cmd/Ctrl and the minus key open conversation 6 on a French keyboard; the wheel with
+/// Cmd/Ctrl held and the palette do.
+pub const TEXT_LARGER_KEYS: &str = "secondary-=";
+const TEXT_LARGER_KEYS_PLUS: &str = "secondary-+";
+pub const TEXT_RESET_KEYS: &str = "secondary-0";
+const TEXT_RESET_KEYS_AZERTY: &str = "secondary-à";
+/// The next match of the find bar (what Enter does in it), and the one before.
+pub const FIND_AGAIN_KEYS: &str = "f3";
+pub const FIND_BACK_KEYS: &str = "shift-f3";
 /// An entry moved to the trash, as each system's file manager does it (Cmd+Backspace on macOS,
 /// whose laptops have no forward Delete key).
 #[cfg(not(target_os = "macos"))]
@@ -418,7 +458,20 @@ pub fn keymap() -> Vec<KeyBinding> {
         // hints show it.
         KeyBinding::new("secondary-z", Undo, Some("Undoable")),
         KeyBinding::new("secondary-z", Undo, Some("Undoable > TextArea")),
-        KeyBinding::new("secondary-shift-z", Undo, w),
+        // Outside a field: a field below binds its own redo deeper. Before the approval's Ctrl+Y
+        // (bound at the same depth): while an approval waits, Ctrl+Y answers it.
+        KeyBinding::new(REDO_KEYS, Redo, w),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new(REDO_KEYS_Y, Redo, w),
+        KeyBinding::new(FULL_SCREEN_KEYS, ToggleFullScreen, w),
+        KeyBinding::new(TEXT_LARGER_KEYS, TextLarger, w),
+        KeyBinding::new(TEXT_LARGER_KEYS_PLUS, TextLarger, w),
+        KeyBinding::new(TEXT_RESET_KEYS, TextReset, w),
+        KeyBinding::new(TEXT_RESET_KEYS_AZERTY, TextReset, w),
+        // The find bar's steps from anywhere (from its field, its own keys run first): open, or
+        // opened on the words searched last.
+        KeyBinding::new(FIND_AGAIN_KEYS, FindOlder, w),
+        KeyBinding::new(FIND_BACK_KEYS, FindNewer, w),
         KeyBinding::new("secondary-shift-c", CopyLastReply, w),
         KeyBinding::new("secondary-shift-g", ToggleGit, w),
         KeyBinding::new(crate::progress_panel::TOGGLE_KEYS, ToggleProgress, w),
@@ -436,14 +489,21 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-alt-left", BrowserNarrower, w),
         KeyBinding::new("secondary-l", BrowserAddress, Some("BrowserPanel")),
         KeyBinding::new("secondary-r", BrowserReload, Some("BrowserPanel")),
+        // The panel keeps its own zoom keys, deeper than the text size's, the same ones.
         KeyBinding::new("secondary-=", BrowserZoomIn, Some("BrowserPanel")),
+        KeyBinding::new(TEXT_LARGER_KEYS_PLUS, BrowserZoomIn, Some("BrowserPanel")),
         KeyBinding::new("secondary--", BrowserZoomOut, Some("BrowserPanel")),
         KeyBinding::new("secondary-0", BrowserZoomReset, Some("BrowserPanel")),
+        KeyBinding::new(
+            TEXT_RESET_KEYS_AZERTY,
+            BrowserZoomReset,
+            Some("BrowserPanel"),
+        ),
         KeyBinding::new("secondary-v", BrowserPaste, Some("BrowserPage")),
         KeyBinding::new(crate::worklist_panel::TOGGLE_KEYS, ToggleWorklist, w),
         KeyBinding::new("secondary-shift-j", OpenSideChat, w),
         KeyBinding::new(NEXT_UNSEEN_KEYS, NextUnseen, w),
-        KeyBinding::new("secondary-shift-t", CycleTheme, w),
+        KeyBinding::new(REOPEN_PANE_KEYS, ReopenPane, w),
         KeyBinding::new("escape", Dismiss, Some("Overlay")),
         KeyBinding::new("escape", Dismiss, Some("ThreadTimeline")),
         KeyBinding::new("down", SelectNextItem, Some("CreateChoice")),
@@ -461,6 +521,16 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("up", SelectPreviousItem, Some("Palette > TextArea")),
         KeyBinding::new("down", SelectNextItem, Some("Picking > TextArea")),
         KeyBinding::new("up", SelectPreviousItem, Some("Picking > TextArea")),
+        // A page of their list, and its ends (the field keeps Home and End for its caret: one
+        // line, where Cmd/Ctrl+Home and End would only do the same).
+        KeyBinding::new("pageup", PageUp, Some("Palette > TextArea")),
+        KeyBinding::new("pagedown", PageDown, Some("Palette > TextArea")),
+        KeyBinding::new("secondary-home", ScrollToStart, Some("Palette > TextArea")),
+        KeyBinding::new("secondary-end", ScrollToEnd, Some("Palette > TextArea")),
+        KeyBinding::new("pageup", PageUp, Some("Picking > TextArea")),
+        KeyBinding::new("pagedown", PageDown, Some("Picking > TextArea")),
+        KeyBinding::new("secondary-home", ScrollToStart, Some("Picking > TextArea")),
+        KeyBinding::new("secondary-end", ScrollToEnd, Some("Picking > TextArea")),
         KeyBinding::new("enter", ConfirmItem, Some("Picking > TextArea")),
         // In the history's filter: its arrows and Enter drive its list.
         KeyBinding::new("down", SelectNextItem, Some("Recalling > TextArea")),
@@ -491,6 +561,9 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("enter", ConfirmItem, Some("SideList")),
         KeyBinding::new("right", ExpandItem, Some("SideList")),
         KeyBinding::new("left", CollapseItem, Some("SideList")),
+        // Its first row and its last (Page Up and Down, the window's, page it where it has them).
+        KeyBinding::new("home", ScrollToStart, Some("SideList")),
+        KeyBinding::new("end", ScrollToEnd, Some("SideList")),
         KeyBinding::new("delete", TrashConversation, Some("SideList")),
         KeyBinding::new("shift-f10", ContextMenu, Some("SideList")),
         KeyBinding::new("menu", ContextMenu, Some("SideList")),
@@ -513,6 +586,8 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("down", SelectNextItem, Some("SettingsIndex")),
         KeyBinding::new("up", SelectPreviousItem, Some("SettingsIndex")),
         KeyBinding::new("enter", ConfirmItem, Some("SettingsIndex")),
+        KeyBinding::new("home", ScrollToStart, Some("SettingsIndex")),
+        KeyBinding::new("end", ScrollToEnd, Some("SettingsIndex")),
         KeyBinding::new("left", CellLeft, Some("AnalyticsGrid")),
         KeyBinding::new("right", CellRight, Some("AnalyticsGrid")),
         KeyBinding::new("up", CellUp, Some("AnalyticsGrid")),
@@ -565,6 +640,11 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("right", ExpandItem, Some("ThreadZone")),
         KeyBinding::new("left", CollapseItem, Some("ThreadZone")),
         KeyBinding::new("menu", ContextMenu, Some("ThreadZone")),
+        // Its first message (a window loaded around it) and its end.
+        KeyBinding::new("home", ScrollToStart, Some("ThreadZone")),
+        KeyBinding::new("end", ScrollToEnd, Some("ThreadZone")),
+        KeyBinding::new("secondary-home", ScrollToStart, Some("ThreadZone")),
+        KeyBinding::new("secondary-end", ScrollToEnd, Some("ThreadZone")),
         // The `/` commands' list above the composer, while a command's word is typed.
         KeyBinding::new("down", SelectNextItem, Some("Slashing > TextArea")),
         KeyBinding::new("up", SelectPreviousItem, Some("Slashing > TextArea")),
@@ -598,6 +678,8 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("down", FindNewer, Some("ThreadFind > TextArea")),
         KeyBinding::new("pageup", PageUp, w),
         KeyBinding::new("pagedown", PageDown, w),
+        KeyBinding::new(crate::thread::REQUEST_UP_KEYS, PreviousRequest, w),
+        KeyBinding::new(crate::thread::REQUEST_DOWN_KEYS, NextRequest, w),
         // A field below has its own paste, deeper: this one only acts where none has the focus.
         KeyBinding::new("secondary-v", PasteInComposer, w),
         KeyBinding::new(ATTACH_KEYS, AttachFiles, w),
@@ -628,6 +710,10 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("shift-f6", PreviousZone, w),
         KeyBinding::new("alt-left", NavigateBack, w),
         KeyBinding::new("alt-right", NavigateForward, w),
+        // The keyboard's own Back and Forward keys; the mouse's side buttons go the same way
+        // (`workspace::gestures`).
+        KeyBinding::new("back", NavigateBack, w),
+        KeyBinding::new("forward", NavigateForward, w),
         // While an approval waits in the conversation shown ("Asking"): from anywhere, the
         // composer's field too, whose own Ctrl+Y redoes, at the same depth, before.
         KeyBinding::new(ALLOW_KEYS, AllowApproval, Some("Asking")),

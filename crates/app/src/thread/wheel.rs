@@ -14,8 +14,8 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, DispatchPhase, Hitbox, HitboxBehavior, IntoElement, ListOffset, Pixels, ScrollDelta,
-    ScrollWheelEvent, Styled, Window, canvas, px,
+    Context, DispatchPhase, Hitbox, HitboxBehavior, IntoElement, ListOffset, MouseButton,
+    MouseMoveEvent, Pixels, ScrollDelta, ScrollWheelEvent, Styled, Window, canvas, px,
 };
 
 use alpaa_ui::ActiveTheme;
@@ -82,6 +82,20 @@ pub(super) fn moved(dy: Pixels, above: Pixels, below: Option<Pixels>, windowed: 
         _ if dy == px(0.) => Moved::Stay,
         _ => Moved::By(dy),
     }
+}
+
+/// Where the view stands among its rows.
+pub(super) struct Reach {
+    /// The list sticks to its end (GPUI then holds no top of its own).
+    following: bool,
+    /// How far the view's top is below the top of the rows measured.
+    all: Pixels,
+    /// The furthest the view's top goes.
+    end: Pixels,
+    /// How far it can go up.
+    pub(super) above: Pixels,
+    /// How far the rows go on under it; None: their end is not laid out yet, far down.
+    pub(super) below: Option<Pixels>,
 }
 
 /// The glide's next step, at the start of the next frame (never from `render`), and the one after
@@ -155,12 +169,35 @@ impl Glide {
 
 impl ThreadView {
     /// Takes the wheel over the thread, before the list: a hitbox the size of the thread, and a
-    /// listener of the capture phase that keeps the turns it uses.
+    /// listener of the capture phase that keeps the turns it uses. A reply's selection dragged
+    /// past the thread's top or bottom scrolls it too (`alpaa_ui::autoscroll::drag_at`).
     pub(super) fn wheel_taker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox: Hitbox, window, _| {
+                // A second weak handle, for the drag's listener.
+                let dragged = this.clone();
+                let area = hitbox.bounds;
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    let out = !(area.top()..=area.bottom()).contains(&event.position.y);
+                    if phase != DispatchPhase::Bubble
+                        || !out
+                        || event.pressed_button != Some(MouseButton::Left)
+                    {
+                        return;
+                    }
+                    if let Some(reply) = alpaa_ui::markdown::dragged_selection(cx) {
+                        ThreadView::drag_at_edge(
+                            &dragged,
+                            &reply,
+                            area,
+                            event.position,
+                            window,
+                            cx,
+                        );
+                    }
+                });
                 window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
                         return;
@@ -241,23 +278,13 @@ impl ThreadView {
     /// top, never past the end, which the list follows again once reached. `settled`: the move
     /// ends here (the place is kept, once the user stops).
     pub(super) fn scroll_view(&mut self, dy: Pixels, settled: bool, cx: &mut Context<Self>) {
-        let viewport = self.list.viewport_bounds();
-        let following = self.following_end();
-        // The list holds no top of its own while it follows: all of its rows, less the view.
-        let all = -self.list.scroll_px_offset_for_scrollbar().y;
-        let end = all + self.list_top() - viewport.size.height;
-        let (above, below) = if following {
-            (end, Some(px(0.)))
-        } else {
-            // How far the rows go on under the view, once their end is measured.
-            let below = self
-                .rows
-                .len()
-                .checked_sub(1)
-                .and_then(|last| self.row_bounds(last))
-                .map(|b| (b.bottom() - viewport.bottom()).max(px(0.)));
-            (-self.list.scroll_px_offset_for_scrollbar().y, below)
-        };
+        let Reach {
+            following,
+            all,
+            end,
+            above,
+            below,
+        } = self.reach();
         match moved(dy, above, below, self.windowed(cx)) {
             Moved::Stay => {
                 // Nothing moved: only the pages above, asked for from the top.
@@ -279,9 +306,37 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// How far the view can go from where it is (the wheel's, and autoscroll's).
+    pub(super) fn reach(&self) -> Reach {
+        let viewport = self.list.viewport_bounds();
+        let following = self.following_end();
+        // The list holds no top of its own while it follows: all of its rows, less the view.
+        let all = -self.list.scroll_px_offset_for_scrollbar().y;
+        let end = all + self.list_top() - viewport.size.height;
+        let (above, below) = if following {
+            (end, Some(px(0.)))
+        } else {
+            // How far the rows go on under the view, once their end is measured.
+            let below = self
+                .rows
+                .len()
+                .checked_sub(1)
+                .and_then(|last| self.row_bounds(last))
+                .map(|b| (b.bottom() - viewport.bottom()).max(px(0.)));
+            (all, below)
+        };
+        Reach {
+            following,
+            all,
+            end,
+            above,
+            below,
+        }
+    }
+
     /// What follows a move of the user's: the pages above asked for near the top (and below a
     /// window's end), the end followed again or let go, and the place kept once they stop.
-    fn after_scroll(&mut self, up: bool, settled: bool, cx: &mut Context<Self>) {
+    pub(super) fn after_scroll(&mut self, up: bool, settled: bool, cx: &mut Context<Self>) {
         // Scrolled: the offer to quote would float apart from its text.
         alpaa_ui::markdown::select::hide_offer(cx);
         let count = self.list.item_count();

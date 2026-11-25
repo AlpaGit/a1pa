@@ -256,7 +256,10 @@ impl Composer {
                 // Read only for a model with such a floor: the settings' copy is not small.
                 let compacts = match self.draft_of.as_deref() {
                     Some(id) => model.smart_of(id).0,
-                    None => model.engine.config().smart_compact(),
+                    None => {
+                        let d = model.engine.smart_defaults();
+                        d.global && alpaa_engine::smart::suits(&pick.model)
+                    }
                 };
                 recall_note(&o, &pick.model, compacts)
             });

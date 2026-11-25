@@ -143,6 +143,37 @@ fn diverged(dir: &Path, files: &[&str]) -> Option<()> {
     Some(())
 }
 
+/// A merge of `other` into `main` stopped on its conflicts in `a.txt`, `b.txt` and `c.txt` (made
+/// by `diverged`), `n.txt` committed on `main` beside them: what the panel's resolution starts
+/// from. Made by git once per test binary, then written as files for each test
+/// (`tempfile::Tree`); None without git.
+fn merge_stopped(dir: &Path) -> Option<()> {
+    static MADE: std::sync::OnceLock<Option<tempfile::Tree>> = std::sync::OnceLock::new();
+    let tree = MADE
+        .get_or_init(|| {
+            let at = tempfile::tempdir().ok()?;
+            let dir = at.path();
+            diverged(dir, &["a.txt", "b.txt", "c.txt"])?;
+            std::fs::write(dir.join("n.txt"), "n\n").ok()?;
+            git(dir, &["add", "n.txt"])?;
+            git(dir, &["commit", "--quiet", "-m", "n"])?;
+            // Stopped on its conflicts: git says it failed.
+            if git(dir, &["merge", "--quiet", "other"]).is_some() {
+                return None;
+            }
+            Some(tempfile::Tree::take(dir, dir))
+        })
+        .as_ref()?;
+    tree.put(dir, dir);
+    Some(())
+}
+
+/// The kinds git sees, by path: the order git lists them in is not the test's.
+fn sorted(mut kinds: Vec<(&str, ChangeKind)>) -> Vec<(&str, ChangeKind)> {
+    kinds.sort_by_key(|(path, _)| *path);
+    kinds
+}
+
 /// What the resolution said, until it ended (or 20 s), each update shown to `on` as it came.
 fn resolution(
     rt: &tokio::runtime::Runtime,
@@ -198,21 +229,15 @@ fn status(rt: &tokio::runtime::Runtime, dir: &Path) -> alpaa_git::Status {
 /// what the user changed meanwhile, before and after.
 #[test]
 fn a_merge_is_resolved_continued_and_taken_back() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let (data, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let dir = work.path();
-    if diverged(dir, &["a.txt", "b.txt"]).is_none() {
+    if merge_stopped(dir).is_none() {
         return;
     }
-    std::fs::write(dir.join("c.txt"), "c\n").unwrap();
-    git(dir, &["add", "c.txt"]).unwrap();
-    git(dir, &["commit", "--quiet", "-m", "c"]).unwrap();
-    std::fs::write(dir.join("c.txt"), "c changed\n").unwrap();
+    std::fs::write(dir.join("n.txt"), "n changed\n").unwrap();
     std::fs::write(dir.join("notes.txt"), "mine\n").unwrap();
-    assert!(
-        git(dir, &["merge", "--quiet", "other"]).is_none(),
-        "conflicts"
-    );
     let marked = read(dir, "a.txt");
     let (e, mut rx) = engine(&rt, data.path(), "none", "none");
     e.resolve_conflicts(dir.to_path_buf(), None);
@@ -221,19 +246,19 @@ fn a_merge_is_resolved_continued_and_taken_back() {
     assert!(continuing(&seen), "{seen:?}");
     assert!(
         seen.iter()
-            .any(|r| matches!(r, Resolving::File { at: 2, of: 2, .. }))
+            .any(|r| matches!(r, Resolving::File { at: 3, of: 3, .. }))
     );
-    assert_eq!(done.files, ["a.txt", "b.txt"]);
-    assert_eq!((done.conflicts, done.left.as_slice()), (2, &[][..]));
+    assert_eq!(done.files, ["a.txt", "b.txt", "c.txt"]);
+    assert_eq!((done.conflicts, done.left.as_slice()), (3, &[][..]));
     assert!(done.pick.is_some());
     assert_eq!(done.continued, Some(Ok(())));
     assert_eq!(read(dir, "a.txt"), "top\nours\ntheirs\nbottom\n");
     let s = status(&rt, dir);
     assert_eq!(s.operation, None);
     assert_eq!(
-        kinds(&s),
+        sorted(kinds(&s)),
         [
-            ("c.txt", ChangeKind::Modified),
+            ("n.txt", ChangeKind::Modified),
             ("notes.txt", ChangeKind::Untracked)
         ]
     );
@@ -246,10 +271,10 @@ fn a_merge_is_resolved_continued_and_taken_back() {
     rt.block_on(alpaa_git::act(dir, &undo)).expect("undo");
     let s = status(&rt, dir);
     assert_eq!(s.operation, Some(Operation::Merge));
-    assert_eq!(s.conflicts(), 2);
+    assert_eq!(s.conflicts(), 3);
     assert_eq!(read(dir, "a.txt"), marked);
     assert_eq!(read(dir, "b.txt"), "top\nmine\nbottom\n");
-    assert_eq!(read(dir, "c.txt"), "c changed\n");
+    assert_eq!(read(dir, "n.txt"), "n changed\n");
     assert_eq!(read(dir, "notes.txt"), "mine\n");
     assert_eq!(
         git(dir, &["rev-list", "--count", "--merges", "HEAD"])
@@ -263,31 +288,29 @@ fn a_merge_is_resolved_continued_and_taken_back() {
 /// the merge waits.
 #[test]
 fn a_file_left_stays_in_conflict_and_the_merge_waits() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let (data, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let dir = work.path();
-    if diverged(dir, &["a.txt", "b.txt"]).is_none() {
+    if merge_stopped(dir).is_none() {
         return;
     }
-    assert!(
-        git(dir, &["merge", "--quiet", "other"]).is_none(),
-        "conflicts"
-    );
     let (e, mut rx) = engine(&rt, data.path(), "b.txt", "none");
     e.resolve_conflicts(dir.to_path_buf(), None);
     let (seen, done) = resolution(&rt, &mut rx, |_| {});
 
     assert!(!continuing(&seen), "{seen:?}");
-    assert_eq!(done.files, ["a.txt"]);
+    assert_eq!(done.files, ["a.txt", "c.txt"]);
     assert_eq!(done.left, [("b.txt".to_string(), Left::Unresolved)]);
     assert_eq!(done.continued, None);
     let s = status(&rt, dir);
     assert_eq!(s.operation, Some(Operation::Merge));
     assert_eq!(
-        kinds(&s),
+        sorted(kinds(&s)),
         [
+            ("a.txt", ChangeKind::Modified),
             ("b.txt", ChangeKind::Conflicted),
-            ("a.txt", ChangeKind::Modified)
+            ("c.txt", ChangeKind::Modified)
         ]
     );
     assert!(read(dir, "b.txt").contains("<<<<<<<"));
@@ -297,16 +320,13 @@ fn a_file_left_stays_in_conflict_and_the_merge_waits() {
 /// both others stay in conflict, each saying why, the merge waits, and Undo is offered.
 #[test]
 fn a_resolution_stopped_keeps_what_it_resolved() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let (data, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let dir = work.path();
-    if diverged(dir, &["a.txt", "b.txt", "c.txt"]).is_none() {
+    if merge_stopped(dir).is_none() {
         return;
     }
-    assert!(
-        git(dir, &["merge", "--quiet", "other"]).is_none(),
-        "conflicts"
-    );
     let (e, mut rx) = engine(&rt, data.path(), "b.txt", "c.txt");
     e.resolve_conflicts(dir.to_path_buf(), None);
     let (seen, done) = resolution(&rt, &mut rx, |r| {
@@ -336,6 +356,7 @@ fn a_resolution_stopped_keeps_what_it_resolved() {
 /// Undo puts the rebase back where it stopped, its branch where it was.
 #[test]
 fn a_rebase_is_resolved_and_continued() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let (data, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let dir = work.path();

@@ -461,6 +461,27 @@ async function run(theme, [w, h]) {
     await sleep(300);
   }
 
+  // The shared browser's sheet from the "+" menu: which browser serves, the user's Brave, then
+  // the same asking the user to let a1pa in.
+  if (want("browser")) {
+    for (const serving of ["user", "asking"]) {
+      await mock({ serving });
+      await b.click(row("Refactor du module"));
+      await b.until(`!!document.querySelector('.composer-row .icon-btn')`);
+      await b.click(`document.querySelector('.composer-row .icon-btn')`);
+      await b.until(`!!document.querySelector('#overlay.open .sheet .actions')`);
+      await b.click(`[...document.querySelectorAll('#overlay .action-row')].find((n) => /^(Navigateur|Browser)$/.test(n.textContent.trim()))`);
+      await b.until(`!!document.querySelector('#overlay.open .browser-serving:not([hidden])')`);
+      await sleep(400);
+      await b.shot(`browser-${serving}-${tag}`);
+      await b.eval(back);
+      await sleep(300);
+      await b.eval(back);
+      await sleep(300);
+    }
+    await mock({ serving: "user" });
+  }
+
   // The "+" menu, another conversation's context and its forms, the context joined, the folder
   // sheet, the modes' sheet, in a conversation tied to a folder.
   if (want("plus")) {
@@ -540,6 +561,21 @@ async function run(theme, [w, h]) {
     await b.until(`!!document.querySelector('.made img')`);
     await sleep(600);
     await b.shot(`image-made-${tag}`);
+    await b.eval(back);
+    await sleep(300);
+  }
+  // Images an agent showed (`show_image`), then one opened large on a tap.
+  if (want("image-shown")) {
+    await b.click(row("Vérifier la page d'accueil"));
+    await b.until(`document.querySelectorAll('.shown img[src]').length === 4`);
+    await sleep(600);
+    await b.shot(`image-shown-${tag}`);
+    await b.click(`document.querySelectorAll('.shown-picture')[2]`);
+    await b.until(`!!document.querySelector('.viewer img[src]')`);
+    await sleep(600);
+    await b.shot(`image-shown-viewer-${tag}`);
+    await b.click(`document.querySelector('.viewer-close')`);
+    await sleep(300);
     await b.eval(back);
     await sleep(300);
   }

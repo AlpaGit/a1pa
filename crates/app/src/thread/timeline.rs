@@ -45,7 +45,7 @@ impl ThreadView {
     }
 
     /// The conversation is loaded from its first message to its end, and its area shows it all.
-    fn all_in_sight(&self, cx: &gpui::App) -> bool {
+    pub(super) fn all_in_sight(&self, cx: &gpui::App) -> bool {
         self.list.max_offset_for_scrollbar().height <= Pixels::ZERO
             && self
                 .model
@@ -101,6 +101,12 @@ impl ThreadView {
             });
         }));
         cx.notify();
+    }
+
+    /// Home and Cmd/Ctrl+Home in the thread: its first message, a window loaded around it
+    /// (never the whole history, AGENTS.md §8), as the rail's first tick opens it.
+    pub fn jump_to_top(&mut self, cx: &mut Context<Self>) {
+        self.go_timeline(0, cx);
     }
 
     fn go_timeline(&mut self, at: u64, cx: &mut Context<Self>) {

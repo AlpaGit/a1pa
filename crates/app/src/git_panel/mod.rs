@@ -179,6 +179,10 @@ pub struct GitPanel {
     /// The branch row selected with the arrows (Enter takes it), and the list's scroll.
     branch_sel: usize,
     branch_scroll: ScrollHandle,
+    /// Git's words in an error too long for the panel, for the middle button's autoscroll.
+    /// Allocated once with the view (an `Rc` the area and autoscroll share): one made at each
+    /// drawing would be another each frame.
+    error_scroll: ScrollHandle,
     /// Where the focus was when the branch picker opened: it goes back there.
     branches_restore: Option<FocusHandle>,
     /// When the picker last closed: the Enter that closed it must not open it again.
@@ -362,6 +366,7 @@ impl GitPanel {
             branches_open: false,
             branch_sel: 0,
             branch_scroll: ScrollHandle::new(),
+            error_scroll: ScrollHandle::new(),
             branches_restore: None,
             branches_closed: None,
             creating: None,

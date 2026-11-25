@@ -42,10 +42,18 @@ impl Workspace {
             .map(|f| f.root.clone())
     }
 
-    /// The list took the focus: the cursor comes on the row of the conversation shown.
+    /// The list took the focus from the keyboard (Tab, the key to the list): the cursor comes on
+    /// the row of the conversation shown, brought into view. A press on a row gives the list the
+    /// focus too: the list scrolling then moved another row under the pointer before the button
+    /// came up, so the click was lost. From the pointer, no cursor is left out of sight: the next
+    /// key starts from the conversation shown, the one the click opens.
     pub(super) fn side_focus_in(&mut self, cx: &mut Context<Self>) {
-        self.side_cursor = self.side_cursor_root(cx);
-        self.reveal_side_cursor();
+        if alpaa_ui::focus::focus_visible(cx) {
+            self.side_cursor = self.side_cursor_root(cx);
+            self.reveal_side_cursor();
+        } else {
+            self.side_cursor = None;
+        }
         cx.notify();
     }
 

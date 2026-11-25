@@ -24,7 +24,19 @@ impl Workspace {
         self.close_export();
         self.close_import();
         self.close_cli_agent();
-        let undoable = self.notice.as_ref().is_some_and(|n| n.offers_undo());
+        let offers = crate::palette::Offers {
+            undo: self.notice.as_ref().is_some_and(|n| n.offers_undo()),
+            // A share of the line Redo would say again.
+            redo: self.gestures.redos.next().map(|g| g.line.clone()),
+            reopen: self.reopens_pane(cx),
+            full_screen: window.is_fullscreen(),
+            finding: self.thread.read(cx).finding(),
+            thread: self
+                .model
+                .read(cx)
+                .thread()
+                .is_some_and(|t| !t.items.is_empty()),
+        };
         // Where "previous version" and "next version" would lead now, from the thread's cursor:
         // each entry is listed only when it leads somewhere.
         let versions = self.thread.update(cx, |t, cx| {
@@ -36,7 +48,7 @@ impl Workspace {
         // The composer holds a folded paste: unfolding it is listed.
         let folded = !self.composer.read(cx).field().read(cx).pieces().is_empty();
         let palette =
-            cx.new(|cx| Palette::new(self.model.clone(), undoable, versions, folded, window, cx));
+            cx.new(|cx| Palette::new(self.model.clone(), offers, versions, folded, window, cx));
         // What "Optimize the instructions" offers, looked at again for the next opening (the
         // files may have changed since the conversation was shown); the project's scripts too
         // (its folders may have).
@@ -339,15 +351,15 @@ impl Workspace {
                     window,
                     cx,
                 ),
-                SideChatEvent::OpenLink(url) => {
-                    if this
+                SideChatEvent::OpenLink(url, way) => {
+                    let integrated = this
                         .model
                         .read(cx)
                         .engine
                         .config()
                         .browser
-                        .integrated_links()
-                    {
+                        .integrated_links();
+                    if way.shared_browser(integrated) {
                         this.close_side(cx);
                         if !this.browser.read(cx).open {
                             this.toggle_browser(window, cx);

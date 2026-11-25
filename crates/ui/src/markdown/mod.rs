@@ -25,11 +25,14 @@ use gpui::{
 use crate::theme::{ActiveTheme, TextSize};
 pub use model::COMMAND_LINK;
 use parse::Document;
-pub use render::Commands;
+pub use render::{Commands, LinkWay};
 use render::{LinkHandler, Renderer};
 pub use select::{
-    CopySelection, QuoteSelection, clear_selection, held as held_selection, selected_text,
+    CopySelection, QuoteSelection, clear_selection, dragging as dragged_selection,
+    held as held_selection, selected_text,
 };
+pub use selecting::drag_on as drag_selection_on;
+pub(crate) use selecting::let_go_drag;
 
 /// How long the copy button of a code block shows its check.
 const COPIED_FEEDBACK: Duration = Duration::from_millis(1600);
@@ -218,8 +221,13 @@ impl Markdown {
         true
     }
 
-    /// Called with the URL of a clicked link. By default links open in the browser.
-    pub fn on_link(mut self, handler: impl Fn(&str, &mut Window, &mut App) + 'static) -> Self {
+    /// Called with the URL of a clicked link and the way the click asks for. By default links
+    /// open in the system's browser, either way.
+    pub fn on_link(
+        mut self,
+        handler: impl Fn(&str, LinkWay, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        // Shared (`Rc`, one thread): each drawing's links hold it, past this borrow.
         self.on_link = Some(Rc::new(handler));
         self
     }

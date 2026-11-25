@@ -19,10 +19,12 @@ et il nomme chacun comme il l'entend (« Perso », « Boulot »…).
 | **API OpenAI** | clé API | API directe (Responses), notre propre boucle |
 | **Compte Anthropic** | login Claude (abonnement) | le CLI officiel Claude Code, piloté localement |
 | **API Anthropic** | clé API | API directe (Messages), notre propre boucle |
+| **Compte Google** | login Google (Google AI Pro, Ultra ou gratuit) | le CLI officiel Antigravity (`agy`), piloté par l'Agent Client Protocol (§1.7) |
 | **Serveur** | clé facultative | le protocole que le serveur parle (Chat Completions, Responses, Messages), notre propre boucle (§1.3) |
 | **Agent** | celle de l'agent, faite chez lui | un agent de code de l'utilisateur, piloté par l'Agent Client Protocol (§1.4) |
 
-Les quatre premiers sont les connecteurs de la v1 ; le serveur couvre tout endpoint compatible (OpenRouter, Groq,
+Les quatre premiers sont les connecteurs de la v1, le Compte Google les rejoint (choix de l'utilisateur du
+2026-11-21) ; le serveur couvre tout endpoint compatible (OpenRouter, Groq,
 Mistral, Google, modèles locaux…), sans rien changer au moteur.
 
 ### 1.1 Connecteurs « API »
@@ -137,22 +139,83 @@ conserve l'alias de secours sans en inventer une.
 - L'environnement du CLI est nettoyé des variables de clé API et de fournisseur (`ANTHROPIC_*`, etc.), pour
   qu'un connecteur compte ne bascule jamais en silence vers une facturation API.
 - **Plusieurs comptes du même type** : chaque connecteur compte a son propre dossier de configuration du CLI
-  (pour Claude Code, `CLAUDE_CONFIG_DIR` ; pour Codex, `CODEX_HOME`), donc son propre login. Ajouter un compte
-  lance le login officiel du CLI dans ce dossier. Le premier compte d'un type prend le dossier du CLI lui-même.
-  Un compte Codex dans un dossier à lui partage la configuration de l'utilisateur, prise dans le dossier du
-  CLI avant chaque appel : `config.toml`, `AGENTS.md`, `AGENTS.override.md`, `hooks.json` copiés quand ceux de
-  l'utilisateur sont plus récents (le plus récent gagne : Codex peut réécrire sa copie ; rien du compte n'est
-  jamais effacé), et chaque entrée de ses `rules`, `skills` et `prompts` dans le dossier du compte (un fichier
-  copié de même, un dossier lié une fois : une jonction sous Windows, sans droits ; un lien symbolique ailleurs ;
-  ce que Codex garde caché, `skills/.system`, reste au compte). Ses sessions sont celles de l'utilisateur : les
-  dossiers `sessions`, `archived_sessions`, `sqlite`, `shell_snapshots` et `thread-writer-locks` du dossier de
-  l'utilisateur (faits d'abord s'il ne les a pas) sont liés entiers dans celui du compte (un dossier vide du compte
+  (pour Claude Code, `CLAUDE_CONFIG_DIR` ; pour Codex, `CODEX_HOME`), donc son propre login, le premier de son type
+  compris : dans les données d'a1pa (`accounts/<id>`), jamais le dossier du CLI lui-même, qu'une connexion faite
+  dans un terminal changerait (deux connecteurs devenaient alors un seul compte sans rien dire). Ajouter un compte
+  lance le login officiel du CLI dans ce dossier ; le navigateur ne demande en général qu'un clic quand
+  l'utilisateur y est déjà connecté. a1pa ne lit ni ne copie jamais les identifiants d'un CLI (`auth.json`,
+  `.credentials.json`).
+- **Un compte qui suit le CLI** : un compte ajouté avant ce choix peut encore nommer le dossier du CLI
+  (`config_dir`, `connect::follows_cli`). Il marche comme avant ; sa carte dit en une phrase qu'il suit la
+  connexion du CLI sur cet ordinateur, avec « Séparer » (`Engine::sign_in_apart`) : le login officiel tourne dans
+  un dossier fait pour lui, vide (`accounts/<id>.<n>`, le premier numéro libre : jamais un dossier qu'un login
+  précédent a laissé connecté), le compte répond comme avant pendant ce temps, et il passe à ce dossier (nommé
+  dans `config_dir`) seulement quand le login a fini sans erreur et qu'ensuite le dossier se dit connecté. Un
+  login abandonné ou en échec ne change rien et son dossier part. Tant qu'aucun compte ne l'a pris, ce dossier
+  porte une marque, un fichier vide (`.a1pa-login`, `connect/apart/folders.rs`), retirée à l'adoption : un
+  dossier encore marqué que n'est le dossier d'aucun connecteur et où aucun login ne tourne (un login qui
+  tournait encore au bout de 10 min, ou a1pa fermé pendant le login) part au démarrage suivant. Un dossier
+  qu'un compte a pris, même retiré ensuite, n'est jamais effacé, comme `accounts/<id>`. Un seul login à part
+  par compte (`connect::Aparts`) : un second geste pendant qu'il tourne ne lance rien, son bouton le dit en
+  cours dans la fenêtre comme dans le terminal, et un compte retiré entre-temps (même redonné sous le même
+  identifiant) ne prend rien de lui. Ce qu'il partageait de la configuration de l'utilisateur reste partagé
+  (ci-dessous) : le partage se fait à chaque appel, dans le nouveau dossier aussi.
+- **L'ancien dossier, après « Séparer » ou « Se reconnecter »** : rien n'est effacé, exprès. Un compte qui a déjà
+  son propre dossier se reconnecte dans ce même dossier, qui garde ses sessions. Un compte qui suivait le CLI
+  laisse le dossier du CLI, celui de l'utilisateur, qu'a1pa n'efface jamais : ses sessions y restent, et
+  `claude --resume` ou Codex les trouvent toujours dans le terminal. Une conversation Smart-Compact coupé
+  (§6.9) garde sa session native, avec Codex comme avec Claude Code : leurs sessions se partagent entre les
+  dossiers des comptes (ci-dessous).
+- **La configuration de l'utilisateur, partagée** (`connectors/src/cli/home.rs`) : un compte dans un dossier à lui
+  la prend dans le dossier du CLI. Pour Codex, avant chaque appel : `config.toml`, `AGENTS.md`,
+  `AGENTS.override.md`, `hooks.json` copiés quand ceux de l'utilisateur sont plus récents (le plus récent gagne :
+  le CLI peut réécrire sa copie ; rien du compte n'est jamais effacé), et chaque entrée de ses `rules`, `skills`
+  et `prompts` dans le dossier du compte (un fichier copié de même, un dossier lié une fois : une jonction sous
+  Windows, sans droits ; un lien symbolique ailleurs ; ce que le CLI garde caché, `skills/.system`, reste au
+  compte). Pour Claude Code, avant chaque appel lié à des dossiers et chaque lecture de ses commandes dans des
+  dossiers (un chat ne charge rien de l'utilisateur) : `settings.json` et `CLAUDE.md` copiés de même, et chaque
+  entrée de ses `agents`, `commands`, `skills`, `output-styles`, `rules` et `plugins`. Restent au compte sa
+  connexion, ses caches et `.claude.json`, l'état de Claude Code qui dit aussi quel compte est
+  connecté : les serveurs MCP de portée utilisateur qu'il garde là ne sont pas vus d'un compte dans son propre
+  dossier (limite dite telle quelle ; ceux de `settings.json` et d'un projet le sont). Les sessions Codex sont
+  celles de l'utilisateur : les dossiers `sessions`, `archived_sessions`, `sqlite`, `shell_snapshots` et
+  `thread-writer-locks` du dossier de l'utilisateur (faits d'abord s'il ne les a pas) sont liés entiers dans celui du compte (un dossier vide du compte
   est remplacé ; un dossier où le compte a déjà écrit reste le sien, rien n'est perdu). Une session ouverte par un
   compte se reprend donc dans un autre : Smart-Compact coupé, une conversation qui passe d'un compte ChatGPT à
   l'autre (à la main ou par la bascule automatique) garde sa session native au lieu d'en ouvrir une neuve
   (`connect::share_sessions`). Sa connexion (`auth.json`) et ses caches restent à lui.
+- **Les sessions de Claude Code, partagées** (`cli::home::CLAUDE_SESSIONS`, documentation lue le 2026-11-21,
+  code.claude.com/docs/en/claude-directory) : Claude Code garde une session dans `projects/<projet>/<id>.jsonl`
+  du dossier du compte, et ce qui va avec elle dans `projects/<projet>/<id>/` (sous-agents, gros résultats
+  d'outils, tâches MCP qu'une reprise suit), avec la mémoire du projet (`projects/<projet>/memory/`). Avant
+  chaque appel qui garde une session (Smart-Compact coupé, un chat compris), le dossier `projects` de
+  l'utilisateur, le magasin des sessions, est lié entier dans celui d'un compte à son propre dossier, comme
+  ceux de Codex (un dossier vide ou absent du compte est remplacé). Restent au compte `sessions` (les
+  processus en cours), `session-env`, `file-history` (les points de retour, qu'a1pa n'utilise pas), `tasks` et
+  `shell-snapshots`. Une session ne bouge jamais : elle a une seule place, le magasin, où chaque compte la
+  trouve. Un compte qui avait déjà ses propres sessions les y rejoint une fois, au démarrage d'a1pa
+  (`connect/sessions.rs`, `alpaa_connectors::join_claude_sessions`), avant tout appel : a1pa est seul à
+  écrire dans le dossier d'un compte, et un appel qui garde une session attend la fin de ce passage. Un compte
+  où un Claude Code tourne encore (son `sessions/<pid>.json`, au processus vivant) attend le démarrage
+  suivant. Chaque projet du compte rejoint le magasin : entier s'il n'y est pas, entrée par entrée sinon
+  (une session et son dossier ensemble), sans jamais rien remplacer : un fichier passe par un lien fait là
+  où il n'y a rien, puis son ancien nom part ; un fichier que le magasin a déjà sous le même nom, avec d'autres
+  octets, reste à côté sous le nom du compte (`notes.claude-2.md`). La mémoire du projet (`memory/`,
+  `connectors/src/cli/home/sessions/memory.rs`) garde tout ce que le compte avait noté dans ce que Claude Code
+  charge : ses fichiers rejoignent ceux du magasin, un fichier renommé voit d'abord sa ligne de l'index du
+  compte pointer vers son nouveau nom, puis les lignes de l'index du compte (`MEMORY.md`) qui manquent à celui
+  du magasin y sont ajoutées à la fin, dans leur ordre ; une ligne est déjà là quand l'index du magasin l'a
+  telle quelle, ou a une ligne vers le même fichier. Rien de ce que l'utilisateur avait n'est retiré ni
+  réécrit. Le `projects` vidé devient alors le lien. Un démarrage coupé au milieu laisse un
+  passage que le suivant finit (un fichier déjà lié n'est pas gardé deux fois) ; d'ici là, une session
+  introuvable repart de la sélection de l'historique (§6.9), comme un fichier qui ne peut pas passer (un autre
+  disque, sans lien possible), resté au compte. La liste de `claude --resume` dans le terminal montre ensuite
+  toutes les sessions des comptes, comme Codex les siennes. Smart-Compact coupé, une conversation qui passe
+  d'un compte Claude à l'autre (à la main, par la bascule, « Séparer » ou « Se reconnecter ») garde donc sa
+  session native (`connect::share_sessions`).
 - **Au premier lancement** (aucun connecteur), l'état vide dit quels CLI sont installés et connectés dans leur
-  propre dossier (leur commande de statut seulement) : un compte connecté s'ajoute en un geste ; un CLI absent
+  propre dossier (leur commande de statut seulement) : un CLI connecté s'ajoute en un geste, qui ouvre son login
+  dans le dossier du nouveau compte (un clic dans le navigateur, en général) ; un CLI absent
   s'installe par la commande que sa doc recommande, prête à copier : pour Claude Code son installateur natif
   (`irm https://claude.ai/install.ps1 | iex` sous Windows, `curl -fsSL https://claude.ai/install.sh | bash`
   ailleurs, code.claude.com/docs/en/setup, lu le 2026-11-08), pour Codex `npm install -g @openai/codex`. Un CLI
@@ -255,9 +318,11 @@ Ces diagnostics sont aussi écrits dans `a1pa-latency.log` du dossier de donnée
 `a1pa-latency.old.log` (16 Mio au plus en tout). Chaque ligne porte le PID ; `summary_call`
 relie le résumé à son lancement Claude, et `claude_call` relie l'admission à ce lancement.
 L'admission distingue les places de fond, les places du compte et l'authentification, avec
-leur durée, les places occupées, la promotion de priorité et la sortie de file ; un appel ne
+leur durée, les places occupées, les appels de l'utilisateur en cours (`work_running`, ils
+n'occupent aucune place), la promotion de priorité et la sortie de file ; un appel ne
 dit une étape que s'il y a attendu. Tant que des appels attendent, le compte donne une seule
-ligne toutes les cinq secondes (combien attendent à chaque étape, places occupées), quel que
+ligne toutes les cinq secondes (combien attendent à chaque étape, places occupées, appels de
+l'utilisateur en cours), quel que
 soit leur nombre. Les résumés annoncent aussi leur promotion. Les identifiants de comptes sont des numéros locaux sans chemin.
 Une saturation du tampon est comptée dans le fichier. Le flush rend les écritures visibles
 rapidement ; les dernières 250 ms peuvent se perdre à la sortie, et aucune synchronisation
@@ -271,8 +336,12 @@ de l'arbre. Ils distinguent une longue file de résumés d'une feuille retenue p
 Un résumé déjà en file reçoit la priorité dès qu'un tour l'attend, sans annulation ni nouveau
 lancement, sauf si son compte n'a plus de place et qu'un autre compacteur en a une : il y est alors
 relancé (passation, `docs/MEMORY.md` §4.4). Cette promotion libère aussi l'attente du fil de cache Codex quand un fil éphémère peut
-servir la même vue. Le compte dispose de douze places, dont dix au plus pour le fond ;
-deux restent réservées aux appels attendus. Ce plafond est partagé par toutes ses conversations.
+servir la même vue. Les résumés du compte disposent de douze places, dont dix au plus pour le fond ;
+deux restent réservées aux résumés qu'un tour attend. Ce plafond est partagé par toutes ses conversations.
+Le travail de l'utilisateur n'y entre pas : un tour, une question à part, un message de commit ou une
+image ne prend aucune place et ne fait jamais la queue derrière les autres conversations du compte ; il
+ne passe que par sa porte d'authentification (et, pour Codex, la lecture de l'état du compte et le verrou
+d'écriture du fil de sa propre conversation).
 Un résumé marque, le temps qu'il attend sa place, qu'il est en file (`alpaa_core::Admission`) : il
 n'en occupe aucune parmi celles de sa conversation pour les feuilles qu'un tour attend
 (`docs/MEMORY.md` §4.1). Un connecteur dit aussi s'il a de la place pour un appel attendu
@@ -329,19 +398,43 @@ Un connecteur « serveur » atteint n'importe quel endpoint, réglé entièremen
   efforts), OpenRouter (`https://openrouter.ai/api/v1`), Groq (`https://api.groq.com/openai/v1`), Together
   (`https://api.together.ai/v1`), Fireworks (`https://api.fireworks.ai/inference/v1`), DeepSeek
   (`https://api.deepseek.com`), Mistral (`https://api.mistral.ai/v1`, sans `stream_options`), xAI
-  (`https://api.x.ai/v1`), Google Gemini (`https://generativelanguage.googleapis.com/v1beta/openai`), Cerebras
+  (`https://api.x.ai/v1`), Google Gemini (`https://generativelanguage.googleapis.com/v1beta/openai`, avec les modèles
+  de Google, ci-dessous), Cerebras
   (`https://api.cerebras.ai/v1`, sans `stream_options`), et sur la machine Ollama (`http://localhost:11434/v1`, fenêtre
   de 4 096 tokens pour un modèle que rien ne décrit : la fenêtre d'exécution d'Ollama par défaut, qui coupe sans rien
   dire un prompt plus long), LM Studio (`http://localhost:1234/v1`), llama.cpp (`http://localhost:9931/v1`) et vLLM
   (`http://localhost:8000/v1`). Un préréglage remplit les réglages ; tout reste modifiable. « Personnalisé » part de
   zéro.
+- **Les modèles de Google** (`connectors/src/google.rs`, écrits une seule fois, lus dans la doc de Google le
+  2026-11-21 : `aistudio.google.com/docs/models` et la page de chaque modèle, `/docs/thinking`, `/docs/openai`,
+  `/docs/pricing`, `/docs/caching`) : Gemini 4 Hydrogen, Carbon, Neon et Argon, 3.8 Flash, 3.6 Flash, 3.5
+  Flash-Lite, 3.1 Flash-Lite, 3.1 Pro Preview, 3 Flash Preview et 2.5 Flash-Lite, chacun avec sa fenêtre
+  (1 048 576 tokens), sa sortie (65 536), les images, le PDF, ses niveaux de réflexion tels que `reasoning_effort`
+  les nomme (`xhigh` pour Neon et Hydrogen seulement, `minimal` hors Gemini 4 et 3.8 Flash, `none` pour 2.5
+  Flash-Lite, dont c'est le défaut) et son niveau par défaut, et son prix (Standard, payant ; une lecture du cache
+  implicite au prix de Google, aucune écriture facturée ; les changements datés de Google, Carbon et Argon au
+  2026-12-01, 3.8 et 3.6 Flash au 2027-01-01, s'appliquent au jour de l'appel, en UTC). Le préréglage Google Gemini
+  les donne à une clé Gemini : sa liste lue montre d'abord ces modèles, dans cet ordre, puis les autres dans l'ordre
+  du serveur ; un id donné comme un chemin (`models/gemini-4-hydrogen`) est gardé sous son id nu, que le service
+  prend aussi ; 2.5 Flash et 2.5 Pro, que Google dit dépréciés, sont laissés de côté. Une relecture range aussi ce que le
+  serveur tenait déjà : un modèle gardé comme un chemin passe sous son id nu avec ce que l'utilisateur y avait réglé,
+  sans doublon, et un modèle déprécié quitte le sélecteur (une conversation qui l'avait le garde). Ces faits valent
+  tout de suite, sans relire la liste : ce que les réglages d'un modèle laissent vide, la doc du préréglage le dit, là
+  où le modèle est offert (ordre, paliers, efforts et effort par défaut) et là où il est appelé (fenêtre, images,
+  raisonnement, prix), et un choix fait sous le chemin tourne sous l'id que les réglages gardent. Une nouvelle conversation
+  prend Hydrogen, le compacteur 3.5 Flash-Lite, le palier intermédiaire 3.8 Flash (`docs/DECISIONS.md`,
+  2026-11-21). Le cache est implicite (rien à marquer) ; ce qu'il a lu se lit dans l'usage comme pour tout serveur,
+  la page de compatibilité de Google ne nommant pas son champ. Un PDF n'y part pas entier : la page de
+  compatibilité ne dit pas comment l'envoyer. Un compte Google (CLI Antigravity, dont les noms de modèle portent
+  l'effort, `gemini-4-neon-xhigh`) retrouvera ces faits par l'id de base (`google::gemini_model`).
 - **Ajout en un geste** : la ligne du service dans Réglages > Connecteurs (sa clé, puis l'adresse et le protocole sous
   « Plus de réglages », §1.6 ; « Autre serveur » pour un serveur de zéro), la
   palette (« Ajouter un serveur : … »), le terminal (palette, « Ajouter un serveur », protocole aux flèches). Les
   modèles apparaissent dans le sélecteur sous le nom du serveur, avec leur nom tel quel, l'usage du jour en tokens (en
   coût quand un prix est connu) ; le sélecteur a un filtre et montre 100 modèles à la fois (un agrégateur en a des
   centaines). Le premier serveur ajouté donne le modèle des nouvelles conversations une fois ses modèles lus (le
-  premier qui prend les outils). Le prix d'un modèle, s'il en a un, se donne dans `[prices."modèle"]`.
+  premier qui prend les outils). Le prix d'un modèle, s'il en a un, se donne dans `[prices."modèle"]` (ceux de
+  Google sont déjà connus).
 - **Appels en même temps** : autant que la mémoire pour un service en ligne, un seul pour un serveur de la machine
   (qui traite une requête à la fois par défaut : d'autres ne feraient qu'attendre et chasser son préfixe en cache).
 - **Modèles locaux** : tant qu'aucun connecteur n'existe, et tant que les réglages sont affichés (§1.6), a1pa demande
@@ -470,6 +563,23 @@ Protocol : JSON-RPC 2.0 sur l'entrée et la sortie standard de l'agent, une lign
   `GEMINI_API_KEY` dans ses variables ; Agent Platform (Vertex AI) par les identifiants par défaut de Google Cloud avec
   `GOOGLE_CLOUD_PROJECT` et `GOOGLE_CLOUD_LOCATION` dans ses variables (doc d'Antigravity, « ACP », lue le
   2026-11-09).
+  L'entrée `antigravity-acp` du registre télécharge le serveur ACP de l'extension d'IDE d'Antigravity
+  (`agy_acp_server`, 1.5.2 le 2026-11-21), pas le CLI `agy` : le Compte Google (§1.7) installe le CLI par
+  l'installateur de Google. Le préréglage reste dans les agents : il sert les autres façons de se connecter (clé
+  Gemini, Gemini Enterprise, Agent Platform), que le Compte Google n'offre pas. Comme tout agent qui l'annonce
+  (`agentCapabilities._meta.antigravity.systemPrompt.append`), il reçoit notre prompt dans le champ d'Antigravity
+  à l'ouverture de la session (après le prompt d'agy, qu'un agent du préréglage garde), plus en tête du prompt.
+  Son serveur dit la limite de son forfait comme la réponse entière d'un tour qu'il finit bien (son module
+  `quota_errors`, serveur 1.5.2, lu le 2026-11-25) : « Usage Limit Reached » sur sa ligne, puis « You have reached
+  your current quota for this period. Your limit will reset in 5 days, 6 hours. » (ou « … reset on <heure> UTC. »).
+  Chez tout agent qui annonce l'extension d'Antigravity (`agentCapabilities._meta.antigravity`, un objet), cette
+  réponse, et seulement elle en entier (512 octets au plus, le titre puis cette phrase), fait échouer l'appel en
+  limite d'un forfait (`Stop::Limit`, dans ses mots sans le titre), avec sa remise à zéro (une fenêtre `limit` pleine,
+  §4) ; elle n'est ni montrée ni journalisée comme la réponse du modèle (§1.7, « Erreurs »). Le préréglage ne dit pas
+  ses fenêtres hors de cette limite. Sa connexion est le jeton de son serveur, à part de celle d'agy
+  (`~/.gemini/antigravity-acp/acp_token.json`) : tant qu'il est valide, « Se reconnecter » (`authenticate`) le reprend
+  sans ouvrir le navigateur ; changer de compte demande que le serveur se déconnecte d'abord (sa méthode ACP
+  `logout`, ou sa commande `/logout`).
 - **Connexion d'un agent du registre** (un programme qu'a1pa a téléchargé, un paquet qu'il lance) : il n'a pas de
   commande de connexion à lui ; « Se reconnecter » passe par le protocole : `initialize`, puis `authenticate` avec la
   première façon que l'agent offre (`authMethods`, l'agent mettant d'abord son usage courant : le compte Google pour
@@ -574,8 +684,19 @@ Protocol : JSON-RPC 2.0 sur l'entrée et la sortie standard de l'agent, une lign
   l'offre (« toujours » pourrait s'écrire dans ses réglages, et ne sert que s'il n'offre rien d'autre) ; « Autoriser pour ce tour » couvre le même type d'outil
   jusqu'à la fin de l'appel. Un mode que l'agent applique de lui-même avant de demander (un réglage de l'utilisateur
   chez lui) n'est pas vu par a1pa.
-- **Message transmis en cours d'appel** : le protocole ne permet pas d'en glisser un dans un tour ; il part dans un
-  prompt suivant de la même session, à la fin du tour. Un message jamais pris revient au moteur (`End::left`).
+- **Message transmis en cours d'appel** (« Envoyer maintenant ») : le protocole ne permet pas d'en glisser un dans un
+  tour. Dès que le tour est entre deux étapes (aucun appel d'outil annoncé et pas fini, aucune demande en attente de
+  l'utilisateur), le prompt est annulé (`session/cancel`, `acp/call/now.rs`). Sa fin se lit comme celle de tout
+  prompt : la réponse vérifiée (une limite ou une panne d'Antigravity reste un échec), journalisée, puis le message,
+  resté annulable dans la file jusque-là, est admis au moment de partir dans un prompt suivant de la même session, la
+  réponse partielle gardée. Cette fin peut être `cancelled`, comme le protocole le veut, une fin normale arrivée
+  avant l'annulation, ou une erreur qui dit l'annulation ; une autre erreur (connexion, limite, crédit) fait échouer
+  l'appel dans sa classe, les messages du prompt gardés. Un message repris avant le moment d'annuler n'annule rien,
+  et une réponse qui peut encore être la limite ou une panne d'Antigravity n'est jamais coupée : l'annulation
+  attend qu'elle ne le puisse plus. Un message arrivé pendant qu'une demande attend la réponse de l'utilisateur
+  attend qu'elle soit répondue (un message qui y répond annule déjà le prompt, §6.3). agy annonce dans ses notes de version qu'un second `session/prompt` oriente le tour en cours, sans le dire
+  dans ses capacités : ce chemin n'est pas pris, ses réponses n'ayant pas été vues en vrai. Un message jamais pris
+  revient au moteur (`End::left`).
 - **Stop** : chaque demande en attente reçoit `cancelled`, `session/cancel` est envoyé (écrit en 200 ms au plus),
   puis l'arbre de processus est tué. Si la fermeture est annoncée, `session/close` est aussi envoyé dans ce même
   délai, sans attendre sa réponse.
@@ -638,13 +759,23 @@ retire la variable, `NOM=valeur` la pose.
 ### 1.6 La liste des fournisseurs
 
 Les réglages montrent les connecteurs comme une **ligne par fournisseur** (`crates/engine/src/providers`, partagé
-par la fenêtre et le terminal) : Anthropic (compte Claude ou clé API), OpenAI (compte ChatGPT ou clé API), les services
+par la fenêtre et le terminal) : Anthropic (compte Claude ou clé API), OpenAI (compte ChatGPT ou clé API), Google
+(Compte Google, §1.7 ; une clé Gemini reste la ligne du service Google Gemini), les services
 en ligne et les serveurs de la machine (les préréglages du §1.3), les agents de code (les préréglages du §1.4), puis
 « Autre serveur » et « Autre agent ». Un serveur ou un agent fait d'un préréglage est la ligne de ce préréglage ; un
 serveur ou un agent monté de zéro a sa propre ligne, sous son nom. Les fournisseurs déjà là passent en tête, dans
 l'ordre de leurs connecteurs ; les autres restent en bas, dans l'ordre du catalogue, sous le titre de leur groupe.
 Un fournisseur ajouté pendant que la page est ouverte garde sa place jusqu'à la prochaine ouverture : rien ne bouge
 sous le pointeur.
+
+**Les connecteurs restent rangés par fournisseur** (`providers::group`), toujours : les fournisseurs dans l'ordre
+du catalogue (un serveur ou un agent monté de zéro à la place d'« Autre serveur » ou d'« Autre agent »), les comptes
+d'un fournisseur avant sa clé, puis l'ordre de leur ajout ; un connecteur modifié garde sa place. Les réglages les
+gardent ainsi à chaque changement (le fichier lu, une fusion avec un autre processus comprise) : toute liste des
+comptes, dans les trois interfaces (sélecteur de modèles, palette, réglages), les montre dans cet ordre sans tri à
+elle, et « l'ordre des connecteurs » des autres règles est celui-là. Seuls les ordres que l'utilisateur choisit
+lui-même (« Mon ordre » de la bascule, l'ordre du modèle d'image) gardent le leur, et la page Usage, qui garde ces
+groupes mais range les comptes d'un fournisseur par la remise à zéro de leur semaine (§3).
 
 - **D'un coup d'œil** : une ligne dit où en est son fournisseur. Pas encore là : ce que la machine en sait (« Claude
   Code est connecté sur cet ordinateur », « est installé, pas encore connecté », « n'est pas installé », « Recherche
@@ -698,6 +829,166 @@ sous le pointeur.
   lui-même quand le programme est introuvable) ; le programme et ce qu'il a lancé sont arrêtés dès que la réponse est
   là ou que le délai passe ; « Copier le diagnostic » ne porte aucun secret ; un scénario ne lance aucun programme de
   l'utilisateur.
+
+### 1.7 Le Compte Google (`ConnectorKind::GoogleAccount`)
+
+Google sert Google AI Pro, Ultra et les comptes individuels gratuits par son CLI Antigravity (`agy`), plus par
+Gemini CLI, depuis le 2026-06-18. Le Compte Google est un compte comme les deux autres (même place dans les
+réglages, le premier lancement et la palette, sous la marque de Google), piloté par le client ACP d'a1pa (§1.4,
+`crates/connectors/src/acp`, avec `acp/antigravity.rs` ; côté moteur `crates/engine/src/google.rs`). Faits mesurés
+avec agy 1.5.13 et un vrai compte Google AI Pro le 2026-11-21.
+
+- **Programme** : celui des réglages du compte (`[connector.cli]`, comme pour un autre compte : programme,
+  arguments, variables), sinon `agy` sur le PATH, sinon là où son installateur le met (`%LOCALAPPDATA%\agy\bin`,
+  `~/.local/bin` ailleurs). « Installer » lance l'installateur de Google (`irm https://antigravity.google/cli/install.ps1
+  | iex` sous Windows, `curl -fsSL https://antigravity.google/cli/install.sh | bash` ailleurs, lus le 2026-11-21),
+  comme celui de Claude Code ; agy se met à jour tout seul.
+- **Son dossier** : agy tourne avec `--gemini-dir` sur un dossier d'a1pa (`antigravity` dans le dossier de données
+  de la machine), jamais le `~/.gemini` de l'utilisateur : ses sessions, ses journaux et les agents d'a1pa y vivent.
+  La connexion n'y est pas : agy la garde dans le magasin d'identifiants du système (cible `gemini:antigravity`
+  sous Windows), que tout dossier voit (vérifié). Les règles d'un projet (`GEMINI.md`, `AGENTS.md`, `.agents/`)
+  sont chargées, agy les cherchant depuis le dossier de travail.
+- **La configuration de l'utilisateur, partagée** : comme un compte Claude ou Codex dans son propre dossier (§1.2,
+  `cli/home.rs`), le dossier d'a1pa reprend avant chaque appel ce que l'utilisateur a réglé pour agy dans son
+  `~/.gemini`, lu et jamais écrit : ses règles globales (`GEMINI.md`), ses serveurs MCP (`config/mcp_config.json`),
+  ses réglages (`config/config.json` : les plugins allumés), et ses skills, plugins et workflows (`config/skills`,
+  `config/plugins`, `config/workflows`, `config/global_workflows`), les fichiers copiés quand le sien est plus
+  récent, les dossiers liés. Ni connexion (il n'y en a pas dans le dossier), ni sessions, ni caches, ni
+  `config/agents` (a1pa y écrit les siens). Vérifié avec agy 1.5.13 sans prompt : un serveur de
+  `config/mcp_config.json` démarre à l'ouverture de la session, une skill de `config/skills` est offerte. Mais
+  l'agent d'un tour n'atteint un serveur MCP de l'utilisateur que s'il le nomme : a1pa écrit donc les noms de
+  `mcp_config.json` dans ses agents de tour (`a1pa`, `a1pa-solo`), réécrits quand la liste change, et le modèle les
+  atteint par `call_mcp_tool` (vérifié par un prompt). Les règles globales, elles, ne passent pas dans un tour
+  d'a1pa : sans les composants d'agy (`excludeDefaultComponents`), son modèle ne les suit pas (vérifié) ; elles
+  valent pour la session d'agy que garde une conversation sans Smart-Compact.
+- **Un compte par utilisateur du système** : un second Compte Google serait le même compte ; la ligne de Google le
+  dit en une phrase, sans bouton « Ajouter un compte », et n'en refuse aucun. a1pa ne lit ni ne copie la connexion.
+- **Connexion** : « Se connecter » et « Se reconnecter » lancent `agy acp --login --gemini-dir <dossier>` dans une
+  console à lui (le navigateur s'ouvre, agy sort une fois connecté), puis le compte est relu. Une session refusée
+  (`-32000`) passe le compte à « déconnecté ».
+- **Lecture** (`initialize` puis `session/new` sans prompt, dans le dossier d'a1pa, puis la session oubliée) : à
+  l'ajout, sur « Relire le compte », quand ses réglages changent, et à chaque vérification des comptes (fenêtre
+  affichée, retour du focus) au plus toutes les 3 minutes, puisque chaque lecture lance agy (environ 2 s). Elle dit
+  la connexion, le plan (`_meta.antigravity.tier.name` : « Google AI Pro »), montré où l'état du compte se montre,
+  les modèles de l'option `model` de la session et leurs efforts (`thought_level`, lus modèle par modèle comme pour
+  un agent).
+- **Modèles** : ceux de la session (Pro : Gemini 4 Neon, Argon, Hydrogen, les deux Orchestrator, Gemini 3.8 Flash,
+  Claude Opus 5.5 et Sonnet 5.5, GPT-OSS 120B), sous les noms qu'agy leur donne ; leur fenêtre de contexte et leur
+  effort par défaut viennent des faits de Google (`alpaa_connectors::google`) et, pour Claude, de la liste
+  d'Anthropic. Paliers : le léger (compacteur) est le Flash-Lite de Google s'il est listé, sinon le modèle
+  intermédiaire, Gemini 3.8 Flash (celui d'un compte Pro) ; une nouvelle conversation prend le modèle par défaut
+  d'agy (Neon).
+- **Un appel** : agy lancé avec un agent d'a1pa (`--agent`), écrit dans `config/agents` du dossier : sans corps et
+  avec `excludeDefaultComponents: true`, il n'ajoute rien de son prompt d'environ 9 000 tokens ; notre system prompt
+  (`MEMORY.md` §10) passe mot pour mot dans le champ d'Antigravity (`_meta.antigravity.systemPrompt.append`). Le modèle
+  voit alors notre prompt seul, à l'octet près (vérifié en lui faisant recopier ce qui précède son message ; le corps
+  d'un agent, lui, verrait ses titres `#` changés en balises). Trois agents : `a1pa` pour un tour (les outils de
+  travail d'agy, `read_file`, `run_command`, `write_file`, `edit_file`, `search_web`, `generate_image`,
+  `manage_task`, `ask_question`, sans ses sous-agents ni `schedule` et `send_message` ; le serveur MCP d'a1pa par son
+  nom, `mcpServers: [{name: a1pa}]`, qui reprend l'adresse que la session donne, puis ceux de l'utilisateur),
+  `a1pa-solo` pour un tour sans le serveur MCP d'a1pa (avec ceux de l'utilisateur), `a1pa-bare` pour une compaction ou une question à côté (`tools: []`, aucun outil). Le serveur MCP
+  d'a1pa passe en HTTP dans `session/new`, bien qu'agy n'annonce pas `mcpCapabilities` (vérifié) ; ses outils sont
+  marqués `_meta: {"antigravity/alwaysLoad": true}`, sans quoi agy ne les offrait que par un `call_mcp_tool`
+  générique qu'un modèle léger a manqué dans un vrai tour. Smart-Compact coupé : l'agent d'agy lui-même, la session
+  de la conversation reprise (§6.9), avec les instructions de l'utilisateur dans le même champ.
+- **La session oubliée** : agy garde chaque session dans son dossier (une base SQLite d'environ 400 Ko, ses fichiers
+  `-wal` et `-shm`, un dossier d'artefacts). Après chaque appel d'un agent d'a1pa, ils sont retirés (réessayés 3 s
+  pendant qu'agy lâche ses fichiers, sans faire attendre un Stop) ; ce qui reste attend dans `a1pa-sessions` et
+  est retiré au premier appel suivant. Le dossier d'artefacts n'est retiré que vide : une image que `generate_image` y a faite
+  reste à l'utilisateur. Une fois ses fichiers partis, sa fiche part aussi de la liste qu'agy tient de ses sessions
+  (`antigravity-cli/conversation_summaries.db`, SQLite en WAL : a1pa attend le verrou d'agy 2 s au plus, retire
+  cette seule ligne, ne crée jamais la base ; `acp/summaries.rs`). Une fois par processus et par dossier, les fiches
+  dont la session n'a plus aucun fichier de base (oubliées avant, ou qu'un verrou a gardées) partent aussi, sauf
+  celles changées depuis moins de 10 minutes : une session qui s'ouvre, une session vivante ou gardée ont leur base.
+  Les sessions gardées pour Smart-Compact coupé restent à agy.
+- **Usage** : chaque appel compte son usage, lu dans la réponse de `session/prompt` (`inputTokens` sans le cache,
+  `cachedReadTokens`, `outputTokens` avec les pensées : une seule décomposition, §1.4). La jauge du plan vient de la
+  commande `/usage` d'agy en mode print, dans le dossier d'a1pa : `agy --gemini-dir <dossier> -p /usage
+  --output-format json` (agy 1.5.17, lu le 2026-11-25 : aucun tour, rien de dépensé, `command.name` à `usage` ; les
+  arguments passent tels quels, sans shell, pour que `/usage` ne devienne pas un chemin envoyé comme prompt). Elle est
+  lue comme les fenêtres des autres comptes (§3 : au même rythme, au même moment, après la vérification du compte
+  au démarrage, au retour au premier plan et à sa reconnexion, jamais avant que la fenêtre soit affichée, une
+  lecture à la fois par compte), et aussi après chaque refus d'une limite, même propre à un modèle (la fenêtre de
+  son groupe dit quand il revient), avec les variables du compte et sans ses arguments,
+  `alpaa_connectors::antigravity::read_quota`. Une fenêtre lue remplace ce que le message d'une limite avait dit des
+  modèles qu'elle lie (la semaine `gemini` et `limit:gemini-4-neon`), et une lecture qui dit les fenêtres de tous ses
+  groupes remplace aussi ce qui avait été dit du compte entier. Le plan compte
+  à part chaque groupe de modèles, nommé par l'id de ses buckets (`gemini-5h`, `3p-weekly`) : les modèles Gemini
+  (`gemini`), puis ceux de Claude et de GPT (`3p`), chacun sur 5 heures et sur la semaine. Chaque bucket devient une
+  fenêtre (`five_hour_gemini`, `seven_day_gemini`, `five_hour_3p`, `seven_day_3p`), utilisée de ce qui ne reste pas
+  (`remaining_fraction`) ; une remise à zéro qui n'est pas à venir (agy dit 1970 pour une fenêtre pas encore entamée)
+  n'est pas connue, et un bucket coupé (`disabled`), sans part ou d'une autre durée ne dit rien. Connecté par une clé
+  Gemini, le compte n'a pas de quota à montrer : agy le dit en nommant la clé et sort avec le code 2 (ses notes de
+  version) ; aucune fenêtre, et ce n'est pas une lecture ratée. La fenêtre d'un
+  groupe lie ses modèles, ceux dont l'id dit le groupe (`gemini-…` ; `claude-…` et `gpt-…` ; un autre, `default`
+  compris, n'est lié par aucun, `connect::binds`) : la bascule juge le modèle d'une conversation sur la fenêtre de son
+  groupe, avec les seuils des 5 heures et de la semaine, une limite d'un de ses modèles attend sa remise à zéro, et la
+  jauge du compte montre la plus pleine des fenêtres de ses groupes (`usage::whole`). Les modèles du compte viennent
+  de sa propre lecture (ci-dessus), jamais de celle des fenêtres.
+- **Erreurs** : agy écrit certaines pannes comme le texte de sa réponse, finie normalement, derrière un signe
+  d'avertissement (U+26A0 : « failed to construct executor… », « You have exhausted your quota on this model. ») :
+  une réponse qui commence par ce signe fait échouer
+  l'appel, dans ses mots, classés comme les autres (« exhausted your quota » est la limite d'un plan, réessayée à la
+  remise à zéro). La limite dite comme une réponse entière par le serveur ACP d'Antigravity (§1.4) est reconnue de
+  même. Une telle réponse est tenue sans s'afficher tant qu'elle peut encore en être une (`antigravity::may_fail`),
+  puis n'est ni montrée ni journalisée comme celle du modèle. Stop : comme pour tout agent ACP (§1.4).
+- **Accès complet imposé** (§6.2) : les demandes d'agy sont approuvées par a1pa ; ses modes (`default`, `accept-edits`,
+  `plan`) restent ses profils.
+- **Cache : la session gardée** (*écart à `MEMORY.md` §7 validé par l'utilisateur le 2026-11-21*) : le cache de Google
+  suit la session d'agy, pas le contenu. Avec une session neuve par appel, rien ne se relisait d'un appel à l'autre
+  (0 %, mesuré le 2026-11-21 pour les tours comme pour les compactions, même pour le même message exact dans deux
+  sessions, ou une session vide rechargée). Chaque conversation (chaque branche, par son propre identifiant) garde
+  donc sa session d'agy d'un tour à l'autre (`acp/kept.rs`) :
+  - le tour suivant reprend la session par `session/resume` dans un nouveau processus (mesuré aussi bon qu'un
+    processus gardé vivant : 63 % relus contre 67 % sur le même essai), et n'y envoie que ce que le modèle n'a pas
+    vu : l'état du tour et ses nouveaux messages entiers. Rien ne vit entre deux tours (ni processus, ni mémoire) :
+    une session au repos ne coûte que ses fichiers ;
+  - elle va plus loin tant que la vue n'a fait que grandir à sa fin depuis l'ouverture de la session (la vue
+    d'ouverture sans sa ligne `</chat>`, retrouvée octet pour octet au début de la vue du tour : aucun lot de
+    fusion, ni vue plus grossière, ni autres skills devant), sur le même system prompt, le même modèle, le même
+    effort et le même agent d'a1pa, et si le dernier tour de la conversation a tourné sur le même choix (compte,
+    modèle, effort), Smart-Compact allumé, et que les messages entiers du tour commencent juste là où ce tour a
+    laissé le journal, sa réponse écrite (`Thread::continues`) : un message dont le début est passé dans la vue
+    (des messages en attente au-delà de `HIGH`), un rapport laissé au journal pour la vue suivante (une revue
+    qui n'a rien trouvé) ou tout autre ajout que la session n'a pas reçu ouvre une session neuve ; et tant que ce qu'elle porte (la vue d'ouverture,
+    puis ce que chaque tour envoie, les réponses, les appels d'outils et leurs résultats, en octets UTF-8) ne dépasse
+    pas le plafond de la vue (`HIGH`, 128 000 octets). Sinon une session neuve s'ouvre avec la vue du moment, comme
+    avant, et l'ancienne est oubliée ; une reprise refusée par agy ouvre aussi une session neuve, dans le même appel ;
+  - Stop : la réponse coupée reste dans la session, comme dans le fil ; une session neuve arrêtée avant son premier
+    prompt (pendant le réglage du modèle ou de l'effort) n'est pas gardée, puisqu'elle n'a rien reçu de la vue. Un
+    appel en échec oublie sa session. La file et « Envoyer maintenant » passent dans la session du tour, comme
+    avant ;
+  - un redémarrage d'a1pa ouvre des sessions neuves. Chaque session qu'a1pa ouvre dans le dossier (tour, compaction,
+    lecture du compte) y est inscrite dès qu'agy la nomme (`a1pa-sessions`, réécrit en entier à chaque changement,
+    `acp/ledger.rs`), et en sort une fois ses fichiers retirés : la liste ne tient que les sessions encore là. Ce
+    qu'un crash, un appel lâché ou un fichier encore tenu y laisse est retiré à l'appel suivant, et par le processus
+    suivant à son premier appel. Un appel que le moteur lâche en cours (une tentative de compaction remplacée)
+    oublie ses sessions par une tâche à part ;
+  - les compactions gardent une session neuve par appel : une session gardée mettrait les tâches et les résumés
+    précédents devant chaque nouvelle compaction, ce que le compacteur ne voit pas d'après la spec (non mesuré).
+
+  **Ce qui diffère de la spec** : dans une même session, le modèle garde les appels d'outils (les zooms) et les
+  réponses entières de ses tours précédents au lieu de leurs lignes dans la vue. La vue elle-même ne change pas : le
+  moteur de mémoire n'est pas touché, ses lots et sa dent de scie restent les mêmes.
+
+  **Mesures** (en vrai, le 2026-11-21, compte Google AI Pro, Gemini 3.8 Flash, effort bas, un premier message de
+  15,5 Ko puis des messages courts, la part du préfixe lue depuis le cache) :
+
+  | Tour | Session | Lus / préfixe | Part |
+  |---|---|---|---|
+  | 1 | neuve | 0 / 16 619 | 0 % |
+  | 2 (3 minutes après, la compaction du premier message entre deux) | reprise | 7 164 / 16 942 | 42 % |
+  | 3 | reprise | 14 915 / 17 265 | 86,4 % |
+  | 4 | reprise | 15 116 / 17 588 | 85,9 % |
+  | 5 (moteur redémarré) | neuve | 0 / 14 176 | 0 % |
+  | 6 | reprise | 12 014 / 14 499 | 82,9 % |
+
+  Avant : 0 % à chaque tour. Il reste de 2 100 à 2 500 tokens neufs par tour : une part fixe qu'agy place en fin de
+  chaque requête (mesurée aussi sans notre prompt : 2 125 tokens), plus l'état du tour et le message. La part relue
+  monte avec la vue (environ 93 % estimés pour une vue de 128 Ko), mais les 98 % du `MEMORY.md` §12 restent hors
+  d'atteinte avec agy. Le cache de Google se perd en partie en quelques minutes (42 % après 3 minutes). Le moteur
+  qu'`a1pa-tui` lance en arrière-plan s'arrête après moins de deux minutes de repos : chaque tour après une pause y
+  ouvre alors une session neuve.
 
 ---
 
@@ -756,6 +1047,8 @@ sous le pointeur.
       l'événement lui-même refuse (son `status` de tête) : le schéma de Claude Code dit qu'une fenêtre `rejected`
       seule ne veut pas dire que les requêtes sont refusées. Le message « usage limit reached|<date> » donne la
       réinitialisation quand aucune fenêtre ne la dit.
+    - **Compte Google** : la commande `/usage` d'agy en mode print, une fenêtre par groupe de modèles et par durée
+      (§1.7).
     - **Ce que le compte offre**, dans la même réponse à `initialize` de Claude Code : qui il est (`account` :
       son e-mail, sinon son organisation), ses modèles (`models` : l'alias, le modèle qu'il désigne, ses niveaux
       d'effort, son mode rapide `supportsFastMode` ; une entrée `disabled` est laissée de côté) et les commandes de
@@ -766,7 +1059,24 @@ sous le pointeur.
       écrits pour le lancement suivant, qui les montre en attendant sa propre lecture (§1.2,
       `account-models.json`) ; les commandes restent en mémoire seulement ; l'identité est écrite avec l'usage, et
       montrée dans les réglages à côté du nom du connecteur. Une autre identité derrière le même
-      connecteur (un autre compte connecté dans son dossier) efface les fenêtres et le plan du précédent.
+      connecteur (un autre compte connecté dans son dossier) efface les fenêtres et le plan du précédent, et la
+      carte du compte le dit une semaine, en une phrase : qui il est maintenant, qui il était, et que son usage
+      repart de zéro (`ConnectorUsage::was`, `docs/STORAGE.md`).
+    - **Le même compte deux fois** (`providers::signed`) : deux comptes d'un même fournisseur connectés sous la
+      même identité (celle que dit chaque CLI, sans tenir compte de la casse) le disent sur leurs deux cartes
+      (« Même compte que ChatGPT 2 », et sur la ligne de chacun quand la carte est fermée), sans rien bloquer : les
+      appels continuent. Celui à reconnecter est celui qui y est arrivé en dernier : un compte qui suit la
+      connexion du CLI avant un compte dans son propre dossier, puis celui dont l'identité a changé le plus
+      récemment, puis le dernier de la liste. Il porte « Se reconnecter » (sur sa carte et sur la ligne du
+      fournisseur, aussi dans le terminal), qui relance le login officiel dans son propre dossier même s'il est
+      connecté (dans un dossier à lui pour un compte qui suivait le CLI, comme « Séparer », §1.2), puis relit tout de
+      suite qui il est. La bascule automatique ne compte jamais l'autre comme un compte où aller (§4).
+    - **Une nouvelle connexion derrière un compte** (le login à part adopté, §1.2) : ce qui avait été lu de la
+      connexion d'avant ne compte plus (`UsageBook::signed_in_elsewhere`, l'ère du compte change) ; une lecture
+      partie avant et finie après n'écrit rien et ne touche pas au rythme des lectures. Le rythme repart de zéro
+      (une lecture ratée de l'ancienne connexion ne fait pas attendre la nouvelle) et la nouvelle connexion est
+      lue tout de suite. Deux identités qui ne diffèrent que par la casse sont le même compte, ici comme pour
+      les doublons (`usage::same_account`).
     - Au repos, chaque compte à son rythme (`crates/engine/src/plans/cadence.rs`), compté depuis sa dernière
       lecture ou la dernière fenêtre qu'un appel a dite (un compte actif les donne avec ses appels). Chaque lecture
       qui réussit fixe la suivante d'après ce qui a bougé : la moitié de l'intervalle quand la fenêtre la plus
@@ -819,7 +1129,9 @@ sous le pointeur.
   qui n'est jamais venue, c'est la même tentative (Codex dit alors `alreadyRedeemed`), jamais un second reset. Le
   résultat est dit en une ligne, dans les mots d'a1pa ; une erreur, dans ceux de Codex.
 - **La page Usage** (son bouton au pied de la liste, entre Analytics et Réglages, la palette,
-  `Ctrl+Maj+U`) : une ligne par compte et par clé. Un compte : chaque fenêtre (5 heures, 7 jours, celles d'un modèle ou d'une famille), ce qui
+  `Ctrl+Maj+U`) : une ligne par compte et par clé, et par agent tant qu'il est à une limite que ses mots ont dite
+  (§1.4, avec son retour), rangées par fournisseur puis par la remise à zéro de la semaine (`docs/INTERFACE.md`,
+  « Analytics et Usage »). Un compte : chaque fenêtre (5 heures, 7 jours, celles d'un groupe, puis d'un modèle ou d'une famille), ce qui
   reste, la jauge avec la marque d'un rythme régulier, la prochaine réinitialisation, le rythme de la semaine (« à ce
   rythme : épuisé dans 22 h », et « en avance » quand l'usage dépasse de plus de 15 points la part de la semaine
   écoulée, jamais dans les 24 h qui suivent une réinitialisation ni sur les 5 heures), ses resets en réserve. Une
@@ -864,6 +1176,8 @@ dialogue « Bascule automatique » du terminal, par un seul chemin (`Engine::swi
   heures au leur, quel que soit son seuil, et chaque côté du seuil est linéaire (avec un seul seuil, c'est
   simplement ce qui reste). La fenêtre qui retient un compte est celle qui est au-dessus de son seuil d'abord, puis
   celle qui a le moins de marge : c'est elle qui décide, et elle que la ligne de bascule nomme.
+- **le même compte deux fois** : un connecteur connecté sous la même identité que celui de la conversation (§3)
+  n'est jamais une cible : ses fenêtres sont les siennes ;
 - **hors bascule** : un compte que la bascule ne prend jamais (gardé, choisi à la main seulement), en un geste dans
   les réglages, la palette (« Sortir Perso de la bascule ») et le sélecteur de modèle (le clic droit sur son titre ;
   « Hors bascule » s'y lit à côté du nom) ;
@@ -928,9 +1242,44 @@ Comportement :
   de la machine sans qu'il l'ait réglé ainsi) ;
   un compacteur limité ou déconnecté laisse place au suivant.
 
+**Le compte d'une sous-conversation**, bascule active ou non (`crates/engine/src/chat/switch/started.rs`, le choix
+dans `policy::start`, une fonction pure) : un agent nomme un modèle, et c'est a1pa qui choisit lequel des comptes de
+l'utilisateur le fait tourner. L'agent ne sait rien de leur usage, et rien ne lui en est dit (`AGENTS.md` §3).
+
+- **Quand** : au lancement d'une conversation par une autre, sur un compte (Claude ou ChatGPT) : `start_chat` (que
+  le compte vienne de la conversation qui lance, d'un agent tout fait, d'un préréglage ou du `connector` passé), un
+  passage d'une tâche planifiée par un agent (choisi au moment où il part), le relecteur d'a1pa. Une clé, un
+  serveur ou un agent de l'utilisateur ne sont jamais pris ni quittés ainsi.
+- **Parmi** les comptes du même fournisseur qui offrent ce modèle même (jamais un autre modèle à sa place),
+  connectés et dans la bascule (« hors bascule » : jamais pris tout seul) ; le compte nommé reste candidat.
+- **Lequel** : le compte prêt (sous tous ses seuils, ceux de la bascule) dont la semaine se réinitialise le plus
+  tôt, pour ne pas perdre un reste de semaine ; la marge départage, puis le compte nommé. Le compte du projet
+  (`projects.json`) passe avant, quand il est prêt. Sans compte prêt : celui qui a le plus de place avant sa
+  limite ; sinon un compte dont les fenêtres ne disent rien (jamais lu, ou lu il y a plus d'une heure) ; tous à
+  leur limite, celui qui se réinitialise d'abord (la sous-conversation y attend le moins). Un compte déconnecté
+  n'est gardé que s'il est le compte nommé et qu'il n'y a rien d'autre.
+- **Sous « Mon ordre »** avec la bascule active, c'est l'ordre de l'utilisateur qui dit lequel des comptes prêts,
+  pas la semaine : le premier de sa liste, le compte du projet toujours avant ; sans compte prêt, la suite est la
+  même. Le choix se fait au lancement, sans attendre la bascule : elle ne remonte l'ordre que sur des fenêtres
+  lues à l'instant et si le retour au compte préféré est permis, et un premier tour partirait sinon sur le compte
+  que l'agent a nommé.
+- **Ce qui ne change pas** : un seul compte de ce fournisseur, rien à choisir. Ensuite la sous-conversation vit
+  comme une autre : la bascule la déplace si elle est active, et un compte choisi à la main dans son sélecteur
+  reste. Aucune ligne de bascule : elle commence là.
+- **Ce que l'agent lit** : avant, la réponse de `list_models` dit en une phrase, quand un fournisseur a plusieurs
+  comptes, qu'il en nomme un quelconque, qu'a1pa prend le compte, et qu'un compte précis se règle à la main par
+  l'utilisateur dans la sous-conversation (il peut ainsi le dire à qui lui demande « lance-le sur tel compte »).
+  Après, la réponse de `start_chat` nomme le compte pris, et dit en une phrase, quand ce n'est pas celui demandé,
+  que le choix est celui d'a1pa et qu'il n'y a rien à corriger (un coordinateur qui vérifie sur quoi tourne ce
+  qu'il lance ne le relance pas). Les deux phrases sont dans des réponses d'outils, pas dans la description des
+  outils : celle-ci reste fixe pour le cache et ne porte pas ces mots à chaque tour.
+
 **Sans bascule configurée**, une limite atteinte ne bloque pas non plus : on peut continuer à écrire (un message
 envoyé pendant l'attente est essayé tout de suite, voir plus bas), une action en un clic propose de changer de compte
-ou de modèle sur place, et si rien n'est fait, la file repart toute seule quand la fenêtre se réinitialise.
+ou de modèle sur place, et si rien n'est fait, la file repart toute seule quand la fenêtre se réinitialise. Tant
+que son tour attend ainsi (bascule coupée, ou plus aucun compte où aller), la conversation rappelle l'utilisateur
+comme une décision à prendre : badge de la barre des tâches, notification, marque « attend » de la liste
+(`docs/INTERFACE.md`, « Notifications du système » et « Badge de la barre des tâches »).
 
 **Toute limite et toute saturation se réessaient toutes seules**, quelle que soit leur formulation :
 
@@ -943,8 +1292,9 @@ ou de modèle sur place, et si rien n'est fait, la file repart toute seule quand
   écrit autour (son stderr, qui peut parler de « token » ou de « context ») ne cache jamais la limite.
 - **Heure de réinitialisation** (`crates/connectors/src/reset.rs`) : quand aucune fenêtre ne la donne, elle se lit
   dans le message : « resets 3am », « resets Mon 9am », « resets Nov 12, 3am », « try again at Nov 9th, 2026 8:30
-  PM », « try again in 2 days 3 hours », « try again in 20ms », un instant ISO 8601, une date `2026-11-12 03:00`, ou
-  la forme `limit reached|<epoch>`. L'heure est lue dans le fuseau de la machine, celui où les CLI l'écrivent ; si
+  PM », « try again in 2 days 3 hours », « try again in 20ms », « will reset in 5 days, 6 hours » et « will reset on
+  Nov 12, 03:00 UTC » (Antigravity), un instant ISO 8601, une date `2026-11-12 03:00`, ou
+  la forme `limit reached|<epoch>`. Une heure suivie de « UTC » est placée en UTC ; sinon, l'heure est lue dans le fuseau de la machine, celui où les CLI l'écrivent ; si
   le message nomme un autre fuseau (« (Europe/Paris) » sur une machine réglée ailleurs), l'heure n'est pas placée.
   Une heure seule qui tombe à plus de 20 h, ou un jour de la semaine à plus de 6 jours 20 h, vient sans doute de
   passer (fuseau décalé, horloge un peu fausse). Un reset à plus de 8 jours est mal lu. Dans ces cas, rien n'est dit,
@@ -958,6 +1308,8 @@ ou de modèle sur place, et si rien n'est fait, la file repart toute seule quand
   compte répondent tout de suite ; la bascule automatique ne quitte le compte que pour un modèle en limite, et le
   sélecteur montre le retour de ce modèle sur sa ligne (la jauge du compte ne montre que les fenêtres qui valent pour
   tous ses modèles). Les fenêtres communes (`five_hour`, `seven_day`, `overage`…) mettent le compte entier de côté.
+  Celles d'un groupe que le plan compte à part (le Compte Google, §1.7 : `seven_day_gemini`) lient les modèles du
+  groupe : la limite d'un de ses modèles attend leur remise à zéro, et la bascule juge ses modèles sur elles.
   Ce qui décide : d'abord les fenêtres pleines que l'appel refusé a dites, puis les mots du fournisseur (s'ils nomment
   le modèle appelé), sinon le compte entier. Le modèle refusé est toujours mis de côté, jamais redemandé en boucle.
 - **Levée** : une limite se lève dès que les fenêtres relues (une lecture du compte, ou celles d'un autre appel)
@@ -1000,7 +1352,7 @@ ou de modèle sur place, et si rien n'est fait, la file repart toute seule quand
   « try again later »… est passagère, même avec un statut 4xx : un tour ne finit jamais en échec pour ça, il est
   redemandé (20 s, puis un délai qui double jusqu'à 5 min, sans fin).
 - **Ce qui n'attend rien** : un crédit, un quota ou un plafond de dépense épuisés (« out of credits », « spend cap »,
-  « Quota exceeded », un plan sans Codex) sont `Credit` : la conversation dit quoi faire, et le message suivant
+  « Quota exceeded », « prepaid balance is insufficient » d'agy, un plan sans Codex) sont `Credit` : la conversation dit quoi faire, et le message suivant
   réessaie. Une requête trop grande pour le modèle (« ran out of room in the model's context window ») échoue tout
   de suite avec sa raison, au lieu d'être redemandée sans fin.
 
@@ -1563,7 +1915,9 @@ journal d'a1pa, pas une mémoire de plus.
 **Où vivent les sessions** : dans les dossiers des CLI de l'utilisateur, comme celles qu'il ouvre lui-même ; a1pa ne
 garde que leur id. Claude Code les range dans `projects/<dossier>` du dossier de config du compte (elles apparaissent
 dans `claude --resume`, lancé avec ce dossier de config) ; Codex garde ses threads non éphémères dans son historique.
-Rien n'est effacé par a1pa : c'est le CLI qui les gère, comme les siennes.
+Rien n'est effacé par a1pa : c'est le CLI qui les gère, comme les siennes. Les sessions d'un CLI se partagent entre
+les dossiers de ses comptes (§1.2) : une conversation qui change de compte Claude ou ChatGPT les reprend là où elle
+les avait laissées, et ne repart d'une sélection de l'historique que pour une session vraiment introuvable.
 
 **La compaction au repos de Claude Code** (`chat/native/idle.rs`) : après un tour sur la session native d'un compte
 Claude, si son dernier appel tenait au moins 100 000 tokens de contexte, a1pa envoie la commande `/compact` de Claude
@@ -1712,9 +2066,18 @@ liste de reprises), et quatre d'orchestration par les outils des conversations
 `second-opinion` (un seul avis, d'un autre fournisseur de préférence, briefé sans la conclusion, sans rien modifier),
 `committee` (deux conversations aux positions contrastées, leurs désaccords renvoyés de l'une à l'autre jusqu'au
 consensus), `orchestrator` (mener un travail par d'autres conversations, jugé à ce qui est posé dans l'arbre et
-vérifié : un seul exécutant par tâche du début à la fin, une relecture au plus et là où un défaut coûterait plus
-qu'elle, deux tours au plus sur la même chose, aucune cérémonie, des poses par lots, le produit lancé pour de
-vrai, et des tours du coordinateur courts). Ceux de
+vérifié, avec jugement et initiative avant les règles : ce que le coordinateur voit à faire, il le lance sans
+attendre qu'on le demande, avec le bon agent sur le bon modèle, et seul ce que l'utilisateur ou le projet
+interdit ou exige tient quoi qu'il en pense ; un seul exécutant par tâche du début à la fin, une relecture au
+plus et là où un défaut coûterait plus qu'elle, deux tours au plus sur la même chose, aucune cérémonie, un
+modèle qu'il choisit tâche par tâche selon ce qu'elle demande (le modèle que nomme le projet ou un préréglage
+est un départ, sauf règle qui dit en toutes lettres qu'il doit tenir ;
+ce que l'usage a montré : une tâche d'optimisation, ou un texte à lire et à comprendre, va bien à Opus ou Fable
+de Claude, et un modèle GPT écrit dense, on se fie à ce qu'il a lancé plus qu'à son récit), chaque briefing qui
+demande du code demandant le plus efficace possible en disque, en mémoire et en CPU, des poses par lots,
+jamais d'un changement qui n'a pas compilé sur l'arbre courant, le produit lancé pour de vrai, l'ensemble de ce
+qui a été posé relu de temps en temps (ce qui manque, ce qui ferait gagner du disque, du réseau, du CPU ou de la
+mémoire), et des tours du coordinateur courts, d'une ligne quand rien n'est posé). Ceux de
 l'utilisateur vivent dans `skills/<nom>/SKILL.md` à côté du fichier de config, relus chaque fois qu'on les demande ;
 un skill de l'utilisateur du même nom remplace celui d'a1pa, un fichier sans en-tête ni nom est laissé de côté (dit au
 journal). L'en-tête peut dire `always: true` (toujours présent) et `paths` (motifs comme `**/*.rs` ou
@@ -2040,6 +2403,9 @@ prennent le même verrou de métadonnées. Le connecteur réclame le contenu seu
 à le transmettre ; les API attendent d'abord leur vol unique. Stop interrompt aussi cette attente et les messages
 déjà admis dans un lot, mais pas transmis, sont rendus dans `End.left`. La préparation initiale d'un appel garde
 son admission normale par la file du moteur ; ce contrat n'attend pas un accusé de réception distant.
+Les réponses aux questions de l'agent passent par le même ticket, sans entrer dans la file : elles restent avec
+leurs questions, non dites, jusqu'à la prise, qui en fait le message de l'utilisateur ; un ticket dont les réponses
+sont déjà parties n'est plus en attente et ne livre rien (`MEMORY.md` §7.7).
 
 ### 6.15 Le travail en arrière-plan d'un agent de code
 

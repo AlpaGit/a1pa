@@ -51,6 +51,35 @@ pub(crate) fn row_for_offset(rows: &[Row], offset: usize) -> usize {
         .unwrap_or_else(|| rows.len().saturating_sub(1))
 }
 
+/// Where a move of `by` rows from row `row` of `rows` lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Landing {
+    Row(usize),
+    /// Past the first row: the start of the text.
+    Start,
+    /// Past the last row: the end of the text.
+    End,
+}
+
+pub(crate) fn land(row: usize, by: isize, rows: usize) -> Landing {
+    match row.checked_add_signed(by) {
+        None => Landing::Start,
+        Some(to) if to >= rows => Landing::End,
+        Some(to) => Landing::Row(to),
+    }
+}
+
+/// How many rows Page Up or Page Down moves in a field `viewport` tall showing `content`: the
+/// rows it shows whole, one at least. None when the text fits: the key then pages what holds
+/// the field.
+pub(crate) fn page_rows(content: Pixels, viewport: Pixels, line_height: Pixels) -> Option<isize> {
+    if content <= viewport || line_height <= px(0.) {
+        return None;
+    }
+    // A float's cast saturates: a field shows a few dozen rows.
+    Some(((viewport / line_height).floor() as isize).max(1))
+}
+
 /// The text of a `TextArea`, shaped at a given width.
 pub(crate) struct TextLayout {
     pub lines: Vec<WrappedLine>,
@@ -216,6 +245,26 @@ mod tests {
         assert_eq!(row_for_offset(&rows, 17), 3);
         assert_eq!(row_for_offset(&rows, 20), 3);
         assert_eq!(row_for_offset(&rows, 99), 3);
+    }
+
+    /// A page moves by the rows the field shows whole, and past either end of the text it lands
+    /// on that end; a text that fits has no page of its own.
+    #[test]
+    fn a_page_moves_by_the_rows_shown() {
+        let line = px(24.);
+        assert_eq!(page_rows(px(240.), px(240.), line), None, "it fits");
+        assert_eq!(page_rows(px(480.), px(240.), line), Some(10));
+        assert_eq!(
+            page_rows(px(480.), px(250.), line),
+            Some(10),
+            "a row cut off"
+        );
+        assert_eq!(page_rows(px(480.), px(12.), line), Some(1));
+        assert_eq!(land(15, -10, 40), Landing::Row(5));
+        assert_eq!(land(5, 10, 40), Landing::Row(15));
+        assert_eq!(land(3, -10, 40), Landing::Start);
+        assert_eq!(land(29, 10, 40), Landing::Row(39), "the last row");
+        assert_eq!(land(30, 10, 40), Landing::End);
     }
 
     #[test]

@@ -41,6 +41,7 @@ pub fn key(id: &ProviderId) -> SharedString {
     SharedString::from(match id {
         ProviderId::Anthropic => "anthropic".to_string(),
         ProviderId::OpenAi => "openai".to_string(),
+        ProviderId::Google => "google".to_string(),
         ProviderId::Server(p) => format!("server-{p}"),
         ProviderId::Agent(p) => format!("agent-{p}"),
         ProviderId::OwnServer(Some(c)) | ProviderId::OwnAgent(Some(c)) => format!("own-{c}"),

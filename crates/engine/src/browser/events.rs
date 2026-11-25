@@ -15,7 +15,7 @@ impl Browser {
         presentation: Arc<Mutex<super::interface::Presentation>>,
     ) -> Result<tokio::task::JoinHandle<()>, CdpError> {
         // Shared: frame acknowledgements use the connection independently of the UI.
-        let cdp = self.cdp().await?;
+        let cdp = self.cdp_for(page).await?;
         // A route owns the session until this listener ends, and unregisters on cancellation.
         let route = cdp.frames(page.session.clone(), &presentation);
         let mut events = cdp.events();

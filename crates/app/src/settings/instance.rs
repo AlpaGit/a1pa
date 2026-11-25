@@ -140,6 +140,7 @@ impl Settings {
         let cli_name = match c.kind {
             ConnectorKind::AnthropicAccount => "claude",
             ConnectorKind::ChatgptAccount => "codex",
+            ConnectorKind::GoogleAccount => alpaa_engine::google::PROGRAM,
             _ => "",
         };
         let address = alpaa_engine::agents::speaks_http(c);
@@ -242,9 +243,13 @@ impl Settings {
                     &self.instance.program,
                     cx,
                 ))
-                .when(account, |d| {
+                // A Google account has no folder of its own: agy's is a1pa's, its sign-in the
+                // system's.
+                .when(account && *kind != ConnectorKind::GoogleAccount, |d| {
                     d.child(Self::labeled(s::inst_folder(), &self.instance.folder, cx))
-                        .child(Self::labeled(s::inst_args(), &self.instance.args, cx))
+                })
+                .when(account, |d| {
+                    d.child(Self::labeled(s::inst_args(), &self.instance.args, cx))
                 })
                 .child(self.instance.env.render(window, cx))
                 .child(Self::labeled(s::inst_models(), &self.instance.models, cx))

@@ -336,6 +336,32 @@ fn closest(layout: &TextLayout, text: &str, point: Point<Pixels>) -> usize {
 thread_local! {
     /// The reply holding the selection, if any: one pointer, on the UI thread.
     static HELD: RefCell<Option<WeakEntity<Markdown>>> = const { RefCell::new(None) };
+    /// The reply whose selection is being dragged, with the pieces its last frame drew: what a
+    /// drag goes on with when the thread moves under a pointer at rest (`drag_on`). Kept only
+    /// while the button is down: its glyphs go with the release.
+    static DRAGGED: RefCell<Option<(WeakEntity<Markdown>, Pieces)>> = const { RefCell::new(None) };
+}
+
+/// The reply `entity`, its selection dragged, drew `pieces` in this frame.
+pub(super) fn note_drag(entity: &WeakEntity<Markdown>, pieces: &Pieces) {
+    // Shared: a weak handle and the frame's pieces (counted handles), replaced at each frame.
+    DRAGGED.with(|d| *d.borrow_mut() = Some((entity.clone(), pieces.clone())));
+}
+
+/// The drag ended: its pieces go.
+pub(super) fn forget_drag() {
+    DRAGGED.with(|d| d.borrow_mut().take());
+}
+
+/// The reply being dragged and its last pieces, taken: the drag is over.
+pub(super) fn take_drag() -> Option<(WeakEntity<Markdown>, Pieces)> {
+    DRAGGED.with(|d| d.borrow_mut().take())
+}
+
+/// The reply being dragged and the pieces it drew last, if a drag goes on.
+pub(super) fn in_drag() -> Option<(WeakEntity<Markdown>, Pieces)> {
+    // Shared: counted handles, for the call.
+    DRAGGED.with(|d| d.borrow().clone())
 }
 
 /// `holder` takes the selection: the reply that held it until now loses its own.
@@ -353,6 +379,12 @@ pub(super) fn hold(holder: WeakEntity<Markdown>, cx: &mut App) {
 pub fn held(cx: &App) -> Option<Entity<Markdown>> {
     let held = HELD.with(|h| h.borrow().as_ref().and_then(WeakEntity::upgrade))?;
     held.read(cx).has_selection().then_some(held)
+}
+
+/// The reply whose selection is being dragged (its button still down), empty or not.
+pub fn dragging(cx: &App) -> Option<Entity<Markdown>> {
+    HELD.with(|h| h.borrow().as_ref().and_then(WeakEntity::upgrade))
+        .filter(|md| md.read(cx).selection.is_some_and(|s| s.dragging.is_some()))
 }
 
 /// The offer to quote, wherever it floats, goes (the reply scrolled: it would float apart from

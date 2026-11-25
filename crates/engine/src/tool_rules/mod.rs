@@ -285,12 +285,14 @@ impl crate::Inner {
             .filter(|c| c.kind == crate::config::ConnectorKind::AnthropicAccount)
             .map(|c| crate::connect::account_dir(c, &self.paths))
             .collect();
-        let own = alpaa_connectors::env_var("CLAUDE_CONFIG_DIR")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                crate::connect::default_account_dir(crate::config::ConnectorKind::AnthropicAccount)
-            });
+        // The user's own Claude Code folder, in the home these paths reach (never the user's in
+        // a test).
+        let own = self.paths.cli_var("CLAUDE_CONFIG_DIR").or_else(|| {
+            crate::connect::default_account_dir(
+                crate::config::ConnectorKind::AnthropicAccount,
+                &self.paths,
+            )
+        });
         if let Some(own) = own
             && !dirs.contains(&own)
         {

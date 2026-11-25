@@ -58,6 +58,11 @@ pub(in crate::browser) async fn endpoint(asked: Asked) -> u16 {
                 }
                 "Runtime.evaluate" => json!({ "result": { "type": "string", "value": value } }),
                 "Page.captureScreenshot" => json!({ "data": "iVBORw0K" }),
+                // A page of the user's beside a1pa's first one.
+                "Target.getTargets" => json!({ "targetInfos": [
+                    { "type": "page", "targetId": "U1" },
+                    { "type": "page", "targetId": "T1" },
+                ] }),
                 "Page.getLayoutMetrics" => json!({"cssVisualViewport":{"pageX":0,"pageY":100}}),
                 "Page.startScreenRecording" if screencasting => {
                     ws.send(Message::text(
@@ -96,6 +101,7 @@ pub(in crate::browser) async fn endpoint(asked: Asked) -> u16 {
                     json!({})
                 }
                 "Page.enable"
+                | "Emulation.setFocusEmulationEnabled"
                 | "Emulation.setPageScaleFactor"
                 | "Emulation.setEmulatedMedia"
                 | "Network.enable"

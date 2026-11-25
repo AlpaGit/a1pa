@@ -282,7 +282,8 @@ async fn answer(inner: &Weak<Inner>, conv: &str, msg: Value) -> (u16, Option<Val
 /// tasks' (`schedules`); `scoped`: the words a conversation that began with them reads
 /// (`conversations::SCOPED_TOOLS`); `images`: the `Meta::prompt` it began with, while a connector
 /// makes images (`image_gen::spec`); `agents`: `start_chat` takes `agent` (one that began with it,
-/// `conversations::AGENT_PARAM`). Made once per set of switches (`tools::kit`), then shared.
+/// `conversations::AGENT_PARAM`); `began` gives the bench's and `show_image` to one that began
+/// with them. Made once per set of switches (`tools::kit`), then shared.
 pub(crate) fn listed(
     compacts: bool,
     timed: bool,
@@ -295,6 +296,7 @@ pub(crate) fn listed(
     use crate::tools::kit;
     kit::specs(kit::Kit::Served(kit::Served {
         bench: began >= crate::conversations::BENCH_TOOLS,
+        show: began >= crate::conversations::SHOW_IMAGE,
         end: began >= crate::conversations::END_CHILD,
         compacts,
         timed,
@@ -335,8 +337,16 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
             } else {
                 listed(compacts, timed, images, scoped, agents, browser, began)
             };
+            // Each tool marked to load at once where a client defers MCP tools until searched:
+            // Antigravity's (agy 1.5.13) offers them through a generic `call_mcp_tool` otherwise,
+            // which a light model missed in a real turn (2026-11-21). Other clients ignore the key.
             json!({
-                "tools": specs.iter().map(|s| json!({ "name": s.name, "description": s.description, "inputSchema": s.schema })).collect::<Vec<_>>()
+                "tools": specs.iter().map(|s| json!({
+                    "name": s.name,
+                    "description": s.description,
+                    "inputSchema": s.schema,
+                    "_meta": {"antigravity/alwaysLoad": true},
+                })).collect::<Vec<_>>()
             })
         }
         "tools/call" => {
@@ -471,6 +481,13 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
                             .push(json!({ "type": "image", "data": data, "mimeType": img.mime }));
                     }
                     json!({ "content": content, "isError": false })
+                }
+                Some((_, i)) if name == crate::show_image::TOOL && i.show_tool_offered(conv) => {
+                    // The answer's text alone (a CLI opens an image by its path), an error flagged
+                    // as one.
+                    let text = i.show_tool(conv, &args).await.text;
+                    let failed = text.starts_with("error:");
+                    json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
                 }
                 Some((_, i)) if name == crate::unfinished::TOOL => {
                     let text = i.unfinished_tool(conv, &args).await;

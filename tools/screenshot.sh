@@ -30,7 +30,8 @@
 #   --wayland         on Wayland (Weston), the window filling the compositor's screen
 #   --exe PATH        the app (default: $CARGO_TARGET_DIR, else ~/a1pa-target, then debug/a1pa)
 #   --name NAME       the capture's name (default: SCENARIO-THEME-WxH, "-wayland" after it)
-#   --keep-data       keep the data folder of an earlier run of the same name
+#   --keep-data       start from the data folder an earlier run of the same name kept, and keep
+#                     this one's at the end (without it, the folder goes once the capture is done)
 #
 # Build in a folder of the Linux file system, never the repository's target/ (Windows builds
 # there): CARGO_TARGET_DIR=~/a1pa-target cargo build --workspace --all-targets.
@@ -102,11 +103,23 @@ rm -f "$done_file"
 
 xvfb_pid="" app_pid="" weston_pid="" runtime=""
 cleanup() {
-    if [ -n "$app_pid" ]; then kill -9 "$app_pid" 2> /dev/null; wait "$app_pid" 2> /dev/null; fi
+    if [ -n "$app_pid" ]; then
+        # The whole group at once: a program on trial in its install is a launcher, and the run
+        # it starts uses the data folder too. The launcher reaped first (a zombie still counts
+        # in its group), then the group waited for, up to 3 s, before the folder goes.
+        kill -9 -- "-$app_pid" 2> /dev/null
+        wait "$app_pid" 2> /dev/null
+        for _ in $(seq 60); do
+            kill -0 -- "-$app_pid" 2> /dev/null || break
+            sleep 0.05
+        done
+    fi
     if [ -n "$weston_pid" ]; then kill "$weston_pid" 2> /dev/null; wait "$weston_pid" 2> /dev/null; fi
     if [ -n "$xvfb_pid" ]; then kill "$xvfb_pid" 2> /dev/null; wait "$xvfb_pid" 2> /dev/null; fi
     [ -n "$runtime" ] && rm -rf "$runtime"
     rm -f "$done_file"
+    # The data folder goes with its run (left behind, they fill gigabytes), unless kept.
+    [ "$keep" = 0 ] && rm -rf "$data"
     return 0
 }
 trap cleanup EXIT
@@ -188,7 +201,10 @@ fi
 
 # Only the virtual display (or Weston): no desktop socket, and a session bus address that leads
 # nowhere (unset, a client would try the runtime folder's own).
-env "${gone[@]}" \
+# In a group of its own, which the cleanup stops whole: setsid does not fork here (a background
+# command of a script without job control never leads a group), so the app keeps $!, and its
+# group is that number.
+setsid env "${gone[@]}" \
     DBUS_SESSION_BUS_ADDRESS="$nobus" \
     "${where[@]}" \
     A1PA_DATA="$data" \

@@ -237,7 +237,8 @@ fn smart(entries: &mut Vec<Entry>, model: &Model) {
     if model.python_only(id) {
         return;
     }
-    let (on, chosen) = model.smart_of(id);
+    let (on, source) = model.smart_of(id);
+    let chosen = source == alpaa_engine::smart::Source::Own;
     let flip = if on {
         s::smart_turn_off_here()
     } else {

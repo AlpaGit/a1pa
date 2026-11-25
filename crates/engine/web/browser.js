@@ -6,9 +6,19 @@ import { el, fill, t, iconButton } from "./ui.js";
 import { openSheet, toast } from "./sheet.js";
 import { browserImport } from "./browser-import.js";
 
+/** Which browser serves, in the words of the window and the terminal (`browser::said::serving`):
+ * the user's own by its name, asking them first, or a1pa's; nothing before one has served. */
+export function servingWords(serving) {
+  if (serving?.Asking) return t("browser.browser_asking").replace("{browser}", serving.Asking);
+  if (serving?.User) return t("browser.browser_yours").replace("{browser}", serving.User);
+  if (serving && "Own" in serving) return t("browser.browser_own");
+  return "";
+}
+
 export function openBrowser(owner) {
   const viewer = `phone-${crypto.randomUUID()}`;
-  let live = true, selected = null, serial = 0, frame = null, timer = null, inFlight = false, tabKey = "", objectUrl = null, installing = null, decoding = false, pendingFrame = null, renewed = 0;
+  let live = true, selected = null, serial = 0, frame = null, timer = null, inFlight = false, tabKey = "", objectUrl = null, installing = null, decoding = false, pendingFrame = null, renewed = 0, servingAsked = 0;
+  const serving = el("p.faint.browser-serving", { hidden: true });
   const tabs = el("div.browser-tabs");
   const address = el("input.field", { type: "text", placeholder: t("browser.browser_address"), "aria-label": t("browser.browser_address") });
   const picture = el("img.browser-picture", { alt: "" });
@@ -55,6 +65,16 @@ export function openBrowser(owner) {
     if (selected && Date.now()-renewed >= 2000) {
       renewed=Date.now();
       call("browser_action",{owner,command:{Show:{page:selected,viewer,visible:true}}},()=>{});
+    }
+    // What serves changes rarely: asked on opening, then with the view's renewal.
+    if (Date.now()-servingAsked >= 2000) {
+      servingAsked=Date.now();
+      call("browser_serving",{},answer=>{
+        if (!live) return;
+        const words=servingWords(answer);
+        if (serving.textContent!==words) serving.textContent=words;
+        serving.hidden=!words;
+      });
     }
     inFlight = true;
     call("browser_installing",{},progress=>{
@@ -152,7 +172,7 @@ export function openBrowser(owner) {
       if (!selected || !frame) return;
       run({Annotate:{page:selected,x:0,y:0,width:frame.width,height:frame.height,note:note.value}},()=>{note.value="";});
     }}), browserImport(owner,()=>live,ask));
-  const body = el("div.browser-phone", null, tabs, address,
+  const body = el("div.browser-phone", null, serving, tabs, address,
     el("div.browser-actions", null, action("back", "browser_back","chevron-left"), action("forward", "browser_forward","chevron-right"), action("reload", "browser_reload","refresh-cw"),
       iconButton("plus",t("browser.browser_new"),()=>run({Open:{url:"about:blank"}},()=>show(null))),
       action("close", "browser_close_tab","x")), picture, input, status, control,more);

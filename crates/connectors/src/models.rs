@@ -9,6 +9,8 @@
 //! breakpoints on marked blocks, kept 30 minutes; the CLIs cache on
 //! their own, so marks do not apply.
 //!
+//! Google's models, with the pages they were read in and when, are in `google`.
+//!
 //! Speeds, as each provider's documentation lists them (read 2026-11-09, docs/CONNECTORS.md §7):
 //! Anthropic's fast mode on Opus 5.5 (also on Opus 5 and 4.8, which these catalogs do not list),
 //! Claude Code's on the Opus it runs; OpenAI's Fast on every model here and Ultrafast on GPT-6
@@ -234,8 +236,8 @@ pub const CODEX: &[Model] = &[
 ];
 
 /// How many calls may run at once: the API connectors take `JOBS` (docs/MEMORY.md §1); a CLI call is a
-/// process of a few hundred MB, so an account runs fewer, all its conversations together
-/// (`cli::account`).
+/// process of a few hundred MB, so an account runs fewer summaries, all its conversations together
+/// (`cli::account`). The user's own work (turns) is never held by it.
 pub(crate) const API_JOBS: u32 = 64;
 pub(crate) const CLI_JOBS: usize = 12;
 

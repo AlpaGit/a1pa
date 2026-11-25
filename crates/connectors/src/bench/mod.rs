@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 mod windows;
+#[cfg(all(windows, test))]
+pub(crate) use windows::tied;
 
 /// The process entry point used to set STARTUPINFO.lpDesktop with stable Rust.
 pub const ARG: &str = "--a1pa-bench-launch";

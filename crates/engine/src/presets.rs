@@ -438,7 +438,7 @@ impl Engine {
             (pick, preset) => pick.or(preset),
         };
         if let Some(pick) = pick {
-            self.pick_alone(id, &pick);
+            self.pick_alone(id, pick);
         }
         if let Some(mode) = mode {
             self.set_mode(id, Some(mode));

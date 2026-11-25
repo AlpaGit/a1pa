@@ -7,7 +7,7 @@
 // context went in one line, which opens it whole (`context.js`). It stays open while it changes: each
 // change is drawn again in place, the focus kept on the control that had it.
 
-import { S, modelsTouched, pickOf, setPick, setProfile } from "./state.js";
+import { S, compactsOf, modelsTouched, pickOf, setPick, setProfile } from "./state.js";
 import { closeSheet, openPicker, openSheet } from "./sheet.js";
 import { contextLine, openContext } from "./context.js";
 import { capitalized, clean, effortInForce, effortsOf, el, fill, icon, modelLabel, recallOf, speedIcon, speedsOf, t } from "./ui.js";
@@ -202,9 +202,7 @@ function fillPanel(id, body) {
   // From which effort the model searches its memory on its own, when the PC knows: said
   // whatever the level, so moving it never moves the slider.
   // Smart-Compact off, there is no memory to search: nothing said.
-  const m = S.list.get(id);
-  const compacts = !!m?.python_only || (m && m.smart && typeof m.smart.on === "boolean" ? m.smart.on : !(S.config && S.config.smart_compact === false));
-  const floor = compacts ? recallOf(pick.connector, pick.model) : null;
+  const floor = compactsOf(id) ? recallOf(pick.connector, pick.model) : null;
   const recall = floor ? el("p.panel-recall", { text: t("effort_recall", { effort: capitalized(floor.label) }) }) : null;
   // Where the last turn's context went, in one line that opens it whole.
   const said = contextLine(id);

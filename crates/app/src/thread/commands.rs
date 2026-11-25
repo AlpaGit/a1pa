@@ -8,7 +8,7 @@
 use std::rc::Rc;
 
 use alpaa_engine::slash::Known;
-use alpaa_ui::markdown::{COMMAND_LINK, Commands};
+use alpaa_ui::markdown::{COMMAND_LINK, Commands, LinkWay};
 use gpui::{App, Context, Window};
 
 use super::ThreadView;
@@ -89,22 +89,24 @@ impl ThreadView {
     }
 }
 
-/// Where a reply's links go: a command to the composer's field, an address to the system. The
+/// Where a reply's links go: a command to the composer's field, an address to a browser. The
 /// thread by a weak handle: it is asked for its hook at the click.
 pub(super) fn reply_link(
     thread: gpui::WeakEntity<ThreadView>,
-) -> impl Fn(&str, &mut Window, &mut App) + 'static {
-    move |url, window, cx| match url.strip_prefix(COMMAND_LINK) {
+) -> impl Fn(&str, LinkWay, &mut Window, &mut App) + 'static {
+    move |url, way, window, cx| match url.strip_prefix(COMMAND_LINK) {
         // Owned: the field takes it.
         Some(command) => put_command(&thread, command.to_string(), window, cx),
-        None => open_address(&thread, url, window, cx),
+        None => open_address(&thread, url, way, window, cx),
     }
 }
 
-/// A message's ordinary link follows the user's browser choice at the instant of the click.
+/// A message's ordinary link follows the user's browser choice at the instant of the click; the
+/// other way (a middle click, Cmd/Ctrl held) takes the other browser.
 pub(super) fn open_address(
     thread: &gpui::WeakEntity<ThreadView>,
     url: &str,
+    way: LinkWay,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -113,7 +115,7 @@ pub(super) fn open_address(
             t.model.read(cx).engine.config().browser.integrated_links()
         })
         .unwrap_or(false);
-    if !integrated {
+    if !way.shared_browser(integrated) {
         cx.open_url(url);
         return;
     }

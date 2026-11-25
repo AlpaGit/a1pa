@@ -7,6 +7,7 @@
 //! closes it, and so does the focus leaving its filter. A text the user empties the field of goes
 //! there too (`kept_if_cleared`): what was typed is never lost (AGENTS.md §3).
 
+use alpaa_ui::Autoscroll;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
@@ -255,7 +256,8 @@ impl Composer {
             .min_h_0()
             .max_h(half.min(size::PALETTE_HEIGHT))
             .overflow_y_scroll()
-            .track_scroll(&menu.scroll);
+            .track_scroll(&menu.scroll)
+            .autoscroll(&menu.scroll);
         // Where each text was sent, or cleared, and when: read before the rows' listeners borrow
         // the context. Allocated: a few words a row, once per drawing.
         let model = self.model.read(cx);

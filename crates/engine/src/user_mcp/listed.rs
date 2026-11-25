@@ -114,7 +114,7 @@ impl Inner {
     /// capture, a demo) and any engine under test its own home in the data folder, never the
     /// user's.
     pub(crate) fn mcp_places(&self) -> Places {
-        match self.pretend.get().is_some() || cfg!(test) {
+        match self.pretend.get().is_some() || cfg!(test) || !self.paths.real_home() {
             true => {
                 let home = self.paths.data.join(PRETEND_HOME);
                 Places {

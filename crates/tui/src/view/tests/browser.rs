@@ -32,10 +32,16 @@ fn browser_metadata_follows_the_host_and_says_when_it_is_unavailable() {
                         }]),
                         _ => None,
                     };
+                    use alpaa_engine::browser::{Installed, Serving};
                     app.handle(Msg::BrowserState {
                         owner: "a".into(),
                         tabs,
                         installing: None,
+                        serving: match state {
+                            1 => Serving::Asking(Installed::Brave),
+                            2 => Serving::User(Installed::Brave),
+                            _ => Serving::Idle,
+                        },
                     });
                 }
                 for (width, height) in [(120, 40), (80, 24)] {
@@ -47,12 +53,16 @@ fn browser_metadata_follows_the_host_and_says_when_it_is_unavailable() {
                     assert!(has(&lines, alpaa_engine::browser::said::browser_title()));
                     match state {
                         0 => assert!(has(&lines, alpaa_engine::browser::said::browser_loading())),
-                        1 => assert!(has(&lines, "adresse") || has(&lines, "address")),
+                        1 => assert!(
+                            (has(&lines, "adresse") || has(&lines, "address"))
+                                && (has(&lines, "Brave demande") || has(&lines, "Brave asks"))
+                        ),
                         2 => assert!(
                             has(&lines, "Local preview")
                                 && has(&lines, "127.0.0.1:5173")
                                 && (has(&lines, "Tu as la main")
                                     || has(&lines, "You have control"))
+                                && (has(&lines, "Ton Brave") || has(&lines, "Your Brave"))
                         ),
                         _ => assert!(has(&lines, "PC")),
                     }

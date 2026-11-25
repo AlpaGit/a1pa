@@ -3,7 +3,7 @@
 //! the highlighted line or where it repairs something, the action Enter runs.
 
 use alpaa_engine::ConnectorView;
-use alpaa_engine::providers::{Action, Row, said};
+use alpaa_engine::providers::{Action, Row, said, signed};
 use alpaa_engine::servers::Listing;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -34,6 +34,9 @@ fn set_up_detail(row: &Row, views: &[ConnectorView], now: i64) -> String {
             [
                 (v.config.name != *name).then(|| v.config.name.clone()),
                 Some(said::standing(v, false)),
+                // Signed in as another account of it: named.
+                signed::twin(v, views)
+                    .map(|t| signed::same_as_fact().replace("{name}", &t.other.config.name)),
                 // An agent being read, fetched, or why it could not be: a1pa's words, else the
                 // agent's own.
                 v.listing.as_ref().and_then(|l| match l {
@@ -135,7 +138,12 @@ pub fn providers<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, p: &Providers
                 .replace("{hint}", &detail)
                 .replace("{command}", command);
         }
-        let runs = provider_runs(row);
+        // A login apart under way: its line says so, and Enter has nothing more to start.
+        let under_way = row
+            .action
+            .as_ref()
+            .is_some_and(|a| signed::under_way(a, &app.connectors));
+        let runs = provider_runs(row) && !under_way;
         let quiet = !row.set_up() && matches!(row.action, Some(Action::Open | Action::AddAgent(_)));
         let action = said::row_action(row).filter(|_| runs && (k == p.sel || !quiet));
         let name = said::name(row).into_owned();
@@ -146,10 +154,11 @@ pub fn providers<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, p: &Providers
         let detail = wrap::truncate(&detail, left);
         let used = name_w + 3 + wrap::width(&detail);
         let pad = room_w.saturating_sub(used + action_w);
-        let needs = matches!(
-            row.state,
-            alpaa_engine::providers::State::Reconnect | alpaa_engine::providers::State::Missing
-        );
+        let needs = !under_way
+            && matches!(
+                row.state,
+                alpaa_engine::providers::State::Reconnect | alpaa_engine::providers::State::Missing
+            );
         let mut spans = vec![
             Span::styled(name, theme::text()),
             Span::raw("   "),

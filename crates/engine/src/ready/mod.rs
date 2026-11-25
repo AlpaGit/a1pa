@@ -367,11 +367,12 @@ fn by_rule<'v>(
         Rule::OtherBest => {
             let family = mine.map(|v| provider_of(&v.config));
             // Another provider whose catalog says which model is its best: a server's or an
-            // agent's list says nothing of it (its first may be a small model on the machine).
+            // agent's list says nothing of it (its first may be a small model on the machine),
+            // unless its preset's documentation ranks its models.
             views
                 .iter()
                 .filter(|v| v.link.reachable())
-                .filter(|v| !crate::connect::catalog(v.config.kind).is_empty())
+                .filter(|v| !crate::connect::documented(&v.config).is_empty())
                 .filter(|v| Some(provider_of(&v.config)) != family)
                 .find_map(best)
                 .or_else(|| mine.and_then(best))

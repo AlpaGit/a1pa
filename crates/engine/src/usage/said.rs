@@ -28,6 +28,19 @@ pub const WINDOWS: &[(&str, &str, &str)] = &[
     ("seven_day", "7 jours", "7 days"),
     ("seven_day_opus", "Opus, 7 jours", "Opus, 7 days"),
     ("seven_day_sonnet", "Sonnet, 7 jours", "Sonnet, 7 days"),
+    // A Google account's groups (`usage::whole`).
+    ("five_hour_gemini", "Gemini, 5 heures", "Gemini, 5 hours"),
+    ("seven_day_gemini", "Gemini, 7 jours", "Gemini, 7 days"),
+    (
+        "five_hour_3p",
+        "Claude et GPT, 5 heures",
+        "Claude and GPT, 5 hours",
+    ),
+    (
+        "seven_day_3p",
+        "Claude et GPT, 7 jours",
+        "Claude and GPT, 7 days",
+    ),
     ("overage", "Usage en plus", "Extra usage"),
     ("limit", "Limite", "Limit"),
 ];

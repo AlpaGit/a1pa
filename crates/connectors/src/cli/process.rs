@@ -106,7 +106,7 @@ impl Errors {
     }
 
     /// Whether the stream ended within `wait`.
-    async fn ended(&mut self, wait: Duration) -> bool {
+    pub(crate) async fn ended(&mut self, wait: Duration) -> bool {
         tokio::time::timeout(wait, &mut self.task).await.is_ok()
     }
 

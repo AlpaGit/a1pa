@@ -55,12 +55,14 @@ mod tests {
         (at, read)
     }
 
-    #[tokio::test]
+    // On the paused clock, as the other two: each wait lasts what its logic says, whatever the
+    // load of the machine (a bound on the real clock only measured that load).
+    #[tokio::test(start_paused = true)]
     async fn a_wait_ends_on_the_wall_clock_after_a_sleep() {
         // An hour to wait; a moment in, the machine sleeps two hours. Its monotonic clock
         // (macOS, Linux) never counted them: a wait on it would go on for most of an hour.
         let (at, read) = clock();
-        let start = std::time::Instant::now();
+        let start = tokio::time::Instant::now();
         let jump = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(30)).await;
             at.store(2 * 3_600_000, Ordering::SeqCst);
@@ -75,12 +77,12 @@ mod tests {
         jump.await.unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_clock_set_back_never_stretches_a_wait() {
         // 150 ms to wait; at once, the clock goes back an hour.
         let (at, read) = clock();
         at.store(3_600_000, Ordering::SeqCst);
-        let start = std::time::Instant::now();
+        let start = tokio::time::Instant::now();
         let target = 3_600_000 + 150;
         let back = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -96,9 +98,9 @@ mod tests {
         back.await.unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_short_wait_takes_its_own_time() {
-        let start = std::time::Instant::now();
+        let start = tokio::time::Instant::now();
         let at = now_ms() + 120;
         sleep_until(at).await;
         assert!(now_ms() >= at);

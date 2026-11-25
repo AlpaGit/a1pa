@@ -27,7 +27,7 @@ fn numbers_read_in_each_language() {
     assert_eq!(decimal_in(fr, 0.5, 1), "0,5");
     assert_eq!(bytes_in(fr, 512), "512 o");
     assert_eq!(bytes_in(fr, 1_500), "1,5 Ko");
-    assert_eq!(dollars_in(fr, 1_230_000), "1,23 $");
+    assert_eq!(dollars_in(fr, 1_230_000), "1,23\u{a0}$");
     assert_eq!(tokens_in(fr, 840), "840");
     assert_eq!(tokens_in(fr, 12_500), "12,5 k");
     assert_eq!(tokens_in(fr, 3_100_000), "3,1 M");
@@ -96,6 +96,7 @@ fn both_languages_carry_the_same_placeholders() {
         .chain(files::ALL)
         .chain(settings_page::ALL)
         .chain(alpaa_engine::sections::said::WORDS)
+        .chain(alpaa_engine::browser::said::WORDS)
     {
         assert!(
             !fr.trim().is_empty() && !en.trim().is_empty(),

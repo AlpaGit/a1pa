@@ -26,13 +26,13 @@ fn image(mime: &str, data: &[u8]) -> Value {
 
 /// The first prompt of a call. `system`: whether the system prompt (or, Smart-Compact off, the
 /// user's instructions) opens it; `images`: whether the agent takes images.
-pub(super) fn first(ask: &Ask, system: bool, images: bool) -> Vec<Value> {
+pub(super) fn first(ask: &Ask, system: bool, images: bool, from: usize) -> Vec<Value> {
     let mut out = Vec::with_capacity(ask.blocks.len() + ask.imgs.len() + 1);
     if system && !ask.system.trim().is_empty() {
         out.push(text(&ask.system));
     }
     let last = ask.blocks.len().saturating_sub(1);
-    for (i, b) in ask.blocks.iter().enumerate() {
+    for (i, b) in ask.blocks.iter().enumerate().skip(from) {
         // The turn's words are the user's: one that starts with `/` would run as one of the
         // agent's commands.
         let t = if i == last {
@@ -96,14 +96,14 @@ mod tests {
     /// command; images only for an agent that takes them.
     #[test]
     fn the_first_prompt() {
-        let blocks = first(&ask(), true, true);
+        let blocks = first(&ask(), true, true, 0);
         assert_eq!(blocks[0], json!({"type": "text", "text": "You are a1pa."}));
         assert_eq!(blocks[1]["text"], "view");
         let turn = blocks[2]["text"].as_str().unwrap();
         assert!(turn.ends_with("/goal ship") && !turn.starts_with('/'));
         assert_eq!(blocks[3]["type"], "image");
         assert_eq!(blocks[3]["data"], "cG5n");
-        let plain = first(&ask(), false, false);
+        let plain = first(&ask(), false, false, 0);
         assert_eq!(plain.len(), 2, "no system prompt, no image");
     }
 

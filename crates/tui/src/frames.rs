@@ -162,7 +162,8 @@ fn draw_loop(
         let now = Instant::now();
         let wait = app
             .next_tick(now)
-            .min(tab.refresh_in(now).unwrap_or(Duration::MAX));
+            .min(tab.refresh_in(now).unwrap_or(Duration::MAX))
+            .min(cache.next_frame().unwrap_or(Duration::MAX));
         match rx.recv_timeout(wait) {
             Ok(msg) => resized |= take(app, msg, front),
             Err(RecvTimeoutError::Timeout) => {}

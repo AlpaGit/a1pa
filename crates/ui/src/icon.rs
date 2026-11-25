@@ -87,6 +87,7 @@ icons! {
     Play => "play",
     PinOff => "pin-off",
     Plus => "plus",
+    Redo => "redo",
     RefreshCw => "refresh-cw",
     Search => "search",
     Server => "server",

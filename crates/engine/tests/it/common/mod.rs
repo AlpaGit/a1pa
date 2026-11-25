@@ -303,7 +303,7 @@ pub fn start(
     alpaa_engine::tests_without_card_guard();
     // A test's folder sits in the system's temporary folder: git looks in it alone.
     alpaa_engine::unfinished::tests_with_own_repos_only();
-    Engine::start_on(
+    let (engine, rx) = Engine::start_on(
         tokio::runtime::Handle::current(),
         Options {
             paths: Paths::in_dir(dir),
@@ -311,7 +311,10 @@ pub fn start(
             pricer: Arc::new(|_, u| u.output * 15),
             features: Features::default(),
         },
-    )
+    );
+    // a1pa's summaries, which these tests check, are off by default (docs/MEMORY.md §9 bis).
+    engine.set_smart_compact(true);
+    (engine, rx)
 }
 
 /// An engine whose connectors are the given fakes, by id, the first one picked (if any).

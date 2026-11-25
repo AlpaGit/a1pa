@@ -231,6 +231,7 @@ fn server(url: &str, password: Option<&str>) -> AcpConfig {
             .map(|p| vec![("OPENCODE_SERVER_PASSWORD".to_string(), p.to_string())])
             .unwrap_or_default(),
         images: false,
+        antigravity: None,
     }
 }
 

@@ -48,6 +48,10 @@ pub enum ConnectorKind {
     /// A coding agent of the user's own, through the Agent Client Protocol
     /// (`ConnectorConfig::agent`).
     Agent,
+    /// A Google account (Google AI Pro, Ultra, or a free one), through Google's Antigravity CLI
+    /// over the Agent Client Protocol (`crate::google`): what it offers is kept as an agent's
+    /// (`ConnectorConfig::agent`), how it starts as an account's (`ConnectorConfig::cli`).
+    GoogleAccount,
     /// A local fake, for demos and screenshots.
     Demo,
 }
@@ -56,8 +60,25 @@ impl ConnectorKind {
     pub fn is_account(self) -> bool {
         matches!(
             self,
+            ConnectorKind::ChatgptAccount
+                | ConnectorKind::AnthropicAccount
+                | ConnectorKind::GoogleAccount
+        )
+    }
+
+    /// Whether its CLI loads a1pa's plugin folder (the skills it lists itself): Claude Code's
+    /// and Codex's accounts; agy (a Google account) takes none, its skills go as an agent's.
+    pub fn loads_plugin(self) -> bool {
+        matches!(
+            self,
             ConnectorKind::ChatgptAccount | ConnectorKind::AnthropicAccount
         )
+    }
+
+    /// Whether it is driven over the Agent Client Protocol: an agent, or a Google account, whose
+    /// models, efforts and profiles are read from its sessions.
+    pub fn speaks_acp(self) -> bool {
+        matches!(self, ConnectorKind::Agent | ConnectorKind::GoogleAccount)
     }
 
     /// Whether its calls cost money (a key, a server): the automatic switch takes it only where
@@ -85,6 +106,7 @@ impl ConnectorKind {
             ConnectorKind::AnthropicApi => "Anthropic API",
             ConnectorKind::Server => "Server",
             ConnectorKind::Agent => "Agent",
+            ConnectorKind::GoogleAccount => "Google account",
             ConnectorKind::Demo => "Demo",
         }
     }
@@ -168,9 +190,10 @@ impl Config {
     }
 
     /// Smart-Compact (docs/MEMORY.md §9 bis) for the conversations that follow the settings:
-    /// on unless the user turns it off.
+    /// off unless the user turns it on (the user's choice of 2026-11-21). An earlier version wrote
+    /// only `false`, which reads as off too.
     pub fn smart_compact(&self) -> bool {
-        self.smart_compact.unwrap_or(true)
+        self.smart_compact == Some(true)
     }
 
     /// Whether a turn cut by a restart (a crash, a quit, an update) goes on by itself at the next
@@ -252,7 +275,8 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "alpaa_core::Mode::is_default")]
     pub default_mode: alpaa_core::Mode,
     /// Smart-Compact for the conversations that follow the settings (`Config::smart_compact`);
-    /// None: on, the default, never written.
+    /// None: off, the default, never written; on is written `true` (`false`, from an earlier
+    /// version, reads as off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smart_compact: Option<bool>,
     /// Turns cut by a restart go on by themselves (`Config::resume_turns`); None: on, the

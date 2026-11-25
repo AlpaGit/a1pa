@@ -103,7 +103,11 @@ pub fn price_line(o: &Offering<'_>, model: &str, speed: &str) -> Option<String> 
     let named = name(Some(speed), o.speed_name(model, speed));
     match o.config.kind {
         ConnectorKind::AnthropicApi | ConnectorKind::OpenaiApi | ConnectorKind::Demo => {
-            let times = alpaa_connectors::speed_times(Some(speed));
+            let times = alpaa_connectors::speed_times_for(
+                model,
+                Some(speed),
+                alpaa_connectors::Day::today(),
+            );
             (times > 1).then(|| {
                 speed_costs_times()
                     .replace("{speed}", named)
@@ -119,7 +123,8 @@ pub fn price_line(o: &Offering<'_>, model: &str, speed: &str) -> Option<String> 
             // A tier we have no word of: what Codex says of it, as it says it.
             _ => o.speed_said(model, speed).map(crate::words::plain),
         },
-        ConnectorKind::Server | ConnectorKind::Agent => None,
+        // A Google account tells no speeds.
+        ConnectorKind::Server | ConnectorKind::Agent | ConnectorKind::GoogleAccount => None,
     }
 }
 
@@ -155,6 +160,14 @@ impl Inner {
         let Some(c) = cfg.connector(&pick.connector) else {
             return pick;
         };
+        // A server's model picked under a path its settings no longer hold (`models/…`, before
+        // its list was read under the documented ids): the id they hold it by.
+        if let Some(held) = crate::servers::held_as(c, &pick.model)
+            && held != pick.model
+        {
+            // Owned: the call's pick keeps it (one short id).
+            pick.model = held.to_string();
+        }
         let offer = self.usage.lock().offered(&pick.connector);
         let offered = offer.as_deref().map_or(&[][..], |o| o.models.as_slice());
         let o = Offering { config: c, offered };

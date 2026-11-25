@@ -245,7 +245,7 @@ mod tests {
         let running = super::super::launch::launch(&program, &root.path().join("profile"))
             .await
             .expect("hidden process");
-        let browser = super::super::Browser::new(root.path());
+        let browser = super::super::Browser::new(root.path(), Vec::new());
         browser
             .attach(running.port, &running.path)
             .await

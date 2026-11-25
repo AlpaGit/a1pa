@@ -187,9 +187,22 @@ fn main() {
         let outcome = rt.block_on(rt.spawn(timed(test())));
         report(name, outcome.ok(), &mut failed);
     }
+    // A few scenarios at a time (`HEAVY`): each starts fake CLIs, and on Windows a binary's
+    // process creations wait for one another, so ninety at once made each wait for all the
+    // others (13 s each under load, those that time a wait failing). Each is timed from its
+    // place.
+    let places = Arc::new(tokio::sync::Semaphore::new(HEAVY));
     let running: Vec<_> = rest
         .iter()
-        .map(|(name, test)| (*name, rt.spawn(timed(test()))))
+        .map(|(name, test)| {
+            let places = Arc::clone(&places);
+            let test = *test;
+            let task = rt.spawn(async move {
+                let _place = places.acquire_owned().await;
+                timed(test()).await
+            });
+            (*name, task)
+        })
         .collect();
     for (name, task) in running {
         let outcome = rt.block_on(task);
@@ -212,6 +225,10 @@ fn main() {
         std::process::exit(101);
     }
 }
+
+/// The scenarios run at once. Measured on 2026-11-21: all at once, 4.4 s alone, 4 failures in 3
+/// runs beside the engine's tests; 16, 4.7 to 5.5 s alone, none in 3; 4 and 8, 5 to 8 s alone.
+const HEAVY: usize = 16;
 
 /// How long a test took, from its start to its end (the others run at the same time).
 async fn timed(test: BoxFuture<'static, ()>) -> Duration {

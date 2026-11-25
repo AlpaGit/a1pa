@@ -246,6 +246,9 @@ fn view(id: &str, kind: crate::config::ConnectorKind) -> crate::ConnectorView {
         commands: Vec::new(),
         in_folders: Vec::new(),
         images: false,
+        apart: false,
+        follows_cli: false,
+        usage_place: 0,
     }
 }
 

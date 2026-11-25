@@ -142,3 +142,88 @@ fn both_languages_carry_the_same_placeholders() {
         assert_eq!(holes(fr), holes(en), "{name}: placeholders differ");
     }
 }
+
+/// A conversation started by `parent`, at rest.
+fn started_by(engine: &Engine, parent: &str) -> String {
+    let id = engine.create().id;
+    engine
+        .inner
+        .convs
+        .lock()
+        .update(&id, |m| m.launched_by = Some(parent.to_string()));
+    id
+}
+
+fn meta_of(engine: &Engine, id: &str) -> Meta {
+    engine
+        .conversations()
+        .into_iter()
+        .find(|m| m.id == id)
+        .expect("the conversation is listed")
+}
+
+/// Redo of a trash takes again the children that went with it, and no other: one started
+/// since, or kept then by its pane (closed since), stays out of the trash.
+#[tokio::test]
+async fn a_trash_done_again_takes_the_same_children_and_no_other() {
+    crate::tests_without_disk_flush();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = crate::plans::tests::engine(dir.path());
+    engine.tests_without_search_index();
+    let parent = engine.create().id;
+    let went = started_by(&engine, &parent);
+    let shown = started_by(&engine, &parent);
+    engine.keep_panes(Some(crate::panes::Layout(
+        vec![parent.clone(), shown.clone()],
+        0,
+        0,
+        0,
+        false,
+    )));
+    engine.trash(&parent);
+    let with = engine.trashed_with(&parent);
+    assert_eq!(with, std::slice::from_ref(&went));
+    engine.restore(&parent);
+    engine.keep_panes(None);
+    let since = started_by(&engine, &parent);
+    engine.trash_again(&parent, &with);
+    let trashed = |id: &str| meta_of(&engine, id).trashed.is_some();
+    assert!(trashed(&parent) && trashed(&went));
+    assert!(!trashed(&shown), "kept by its pane then");
+    assert!(!trashed(&since), "started since");
+    // Undo after it gives back the same set.
+    engine.restore(&parent);
+    assert!(!trashed(&parent) && !trashed(&went));
+    engine.shutdown();
+}
+
+/// Redo of a tidy settles the same children the same way as the tidy: a child's own moment
+/// back in the list stays, and a child come to rest since stays in the track.
+#[tokio::test]
+async fn a_tidy_done_again_keeps_what_the_tidy_keeps() {
+    crate::tests_without_disk_flush();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = crate::plans::tests::engine(dir.path());
+    engine.tests_without_search_index();
+    let parent = engine.create().id;
+    let child = started_by(&engine, &parent);
+    engine
+        .inner
+        .convs
+        .lock()
+        .update(&child, |m| m.back = Some(1_000));
+    let ids = engine.tidy(&parent);
+    assert_eq!(ids, std::slice::from_ref(&child));
+    engine.untidy(&parent, ids.clone());
+    let since = started_by(&engine, &parent);
+    assert_eq!(engine.retidy(&parent, &ids), std::slice::from_ref(&child));
+    let again = meta_of(&engine, &child);
+    assert!(again.settled);
+    assert_eq!(
+        again.back,
+        Some(1_000),
+        "the tidy keeps it, so does its redo"
+    );
+    assert!(!meta_of(&engine, &since).settled, "not in the group");
+    engine.shutdown();
+}

@@ -5,16 +5,18 @@
 alpaa_engine::texts! {
     /// Under the setting, word for word as docs/MEMORY.md §9 bis says it.
     smart_compact_body {
-        fr: "a1pa résume la conversation au fil de l'eau : elle ne se remplit jamais et n'oublie rien. Coupé, l'agent gère son propre contexte.",
-        en: "a1pa summarizes the conversation as it goes: it never fills up and forgets nothing. Off, the agent manages its own context.",
+        fr: "a1pa résume la conversation au fil de l'eau : elle ne se remplit jamais et n'oublie rien. Coupé, l'agent gère son propre contexte, comme le font par défaut les modèles GPT.",
+        en: "a1pa summarizes the conversation as it goes: it never fills up and forgets nothing. Off, the agent manages its own context, as GPT models do by default.",
     }
     smart_on { fr: "Actif", en: "On" }
     smart_off { fr: "Coupé", en: "Off" }
     /// The composer menu's row for the conversation shown: its state in place of `{state}`,
-    /// said as the settings' (`smart_here_settings`) or its own (`smart_here_own`).
+    /// said as the settings' (`smart_here_settings`), its own (`smart_here_own`) or its model's
+    /// (`smart_here_model`: a GPT model manages its own context).
     smart_here { fr: "Smart-Compact : {state}", en: "Smart-Compact: {state}" }
     smart_here_settings { fr: "{state} (réglages)", en: "{state} (settings)" }
     smart_here_own { fr: "{state} ici", en: "{state} here" }
+    smart_here_model { fr: "{state} pour ce modèle", en: "{state} for this model" }
     smart_on_word { fr: "actif", en: "on" }
     smart_off_word { fr: "coupé", en: "off" }
     /// The palette's actions for the conversation shown.

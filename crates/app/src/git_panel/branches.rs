@@ -3,6 +3,8 @@
 //! works from the keyboard as from the mouse. A branch just created can be taken back for a few
 //! seconds, like every action that changes something (AGENTS.md §3: undo rather than confirm).
 
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use std::time::Instant;
 
 use alpaa_engine::git::{Branch, Op, Probe};
@@ -253,6 +255,8 @@ impl GitPanel {
                             .max_h(size::PALETTE_HEIGHT)
                             .overflow_y_scroll()
                             .track_scroll(&self.branch_scroll)
+                            .autoscroll(&self.branch_scroll)
+                            .scrollbar("git-branches-bar", &self.branch_scroll)
                             .children(choices.into_iter().enumerate().map(|(k, choice)| {
                                 let (id, icon, label, remote) = match &choice {
                                     BranchChoice::Switch { name, remote } => (

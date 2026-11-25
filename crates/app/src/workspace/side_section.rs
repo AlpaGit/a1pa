@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use super::Workspace;
+use super::side_grid as grid;
 use alpaa_engine::sections::said::section_label;
 
 /// Whether a cursor key is a family's root (a section's and a project's own have a colon).
@@ -53,7 +54,8 @@ impl Workspace {
             .pb(space::S1)
             .child(
                 div()
-                    .px(space::S3)
+                    .pl(grid::text_at(0))
+                    .pr(space::S3)
                     .text_scale(TextSize::Xs)
                     .text_color(cx.theme().text_faint)
                     .child(label),
@@ -71,8 +73,8 @@ impl Workspace {
         self.relist_now(cx);
     }
 
-    /// The line of a working copy several conversations share, set in under its project: its
-    /// branch, quiet; its conversations follow, set in once more.
+    /// The line of a working copy several conversations share, a level in under its project: its
+    /// branch, quiet; its conversations follow on the same level, their titles under its branch.
     pub(super) fn render_copy(&self, branch: String, cx: &gpui::App) -> gpui::AnyElement {
         let theme = cx.theme();
         div()
@@ -84,15 +86,15 @@ impl Workspace {
                     .items_center()
                     .gap(space::S2)
                     .h(size::SIDE_ROW)
-                    .pl(space::S3 + space::S4)
+                    .pl(grid::glyph_at(1))
                     .pr(space::S3)
                     .text_scale(TextSize::Sm)
                     .text_color(theme.text_faint)
-                    .child(
+                    .child(grid::glyph(Some(
                         Icon::new(IconName::GitBranch)
                             .size(IconSize::Sm)
                             .color(theme.text_faint),
-                    )
+                    )))
                     .child(div().flex().flex_1().min_w_0().child(OneLine::new(branch))),
             )
             .into_any_element()
@@ -128,7 +130,8 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .h(size::SIDE_ROW)
-                    .pl(space::S3 + space::S4)
+                    // Under its project's titles.
+                    .pl(grid::text_at(0))
                     .pr(space::S3)
                     .rounded(radius::MD)
                     .cursor_pointer()
@@ -173,13 +176,14 @@ impl Workspace {
                     .items_center()
                     .gap(space::S2)
                     .h(size::SIDE_ROW)
-                    .px(space::S3)
+                    .pl(grid::glyph_at(0))
+                    .pr(space::S3)
                     .rounded(radius::MD)
                     .cursor_pointer()
                     .text_scale(TextSize::Xs)
                     .text_color(theme.text_faint)
                     .hover(|d| d.bg(theme.bg_hover).text_color(theme.text_muted))
-                    .child(
+                    .child(grid::glyph(Some(
                         Icon::new(if open {
                             IconName::ChevronDown
                         } else {
@@ -187,7 +191,7 @@ impl Workspace {
                         })
                         .size(IconSize::Sm)
                         .color(theme.text_faint),
-                    )
+                    )))
                     .child(div().flex().flex_1().min_w_0().child(OneLine::new(label)))
                     .when(cursor, |d| d.child(focus_ring(radius::MD, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(section, cx))),

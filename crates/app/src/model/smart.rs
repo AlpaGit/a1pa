@@ -1,32 +1,31 @@
 //! Smart-Compact as the window shows and changes it (docs/MEMORY.md §9 bis): the conversation's
 //! own choice, which wins over the setting.
 
-use alpaa_engine::smart::flipped;
+use alpaa_engine::smart::{Source, flipped, state};
 use gpui::Context;
 
 use super::{Change, Model};
 
 impl Model {
-    /// Whether conversation `id` summarizes, and whether that is its own choice (else the
-    /// settings').
-    pub fn smart_of(&self, id: &str) -> (bool, bool) {
-        if self.python_only(id) {
-            return (true, true);
-        }
-        match self.meta(id).and_then(|m| m.smart.on) {
-            Some(on) => (on, true),
-            None => (self.engine.config().smart_compact(), false),
+    /// Whether conversation `id` summarizes, and where that comes from (its own choice, the
+    /// settings, or its model, which manages its own context).
+    pub fn smart_of(&self, id: &str) -> (bool, Source) {
+        let d = self.engine.smart_defaults();
+        match self.meta(id) {
+            Some(m) => state(m, d),
+            None => (d.global, Source::Settings),
         }
     }
 
     /// Smart-Compact flipped for the conversation shown.
     pub fn flip_smart(&mut self, cx: &mut Context<Model>) {
-        let Some(id) = self.current.as_deref() else {
+        let Some(m) = self.current.as_deref().and_then(|id| self.meta(id)) else {
             return;
         };
-        let (on, _) = self.smart_of(id);
-        let global = self.engine.config().smart_compact();
-        self.set_compact(flipped(on, global), cx);
+        let d = self.engine.smart_defaults();
+        let (on, _) = state(m, d);
+        let follows = d.on_for(m);
+        self.set_compact(flipped(on, follows), cx);
     }
 
     /// Smart-Compact for the conversation shown; None: as the settings say.

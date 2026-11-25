@@ -50,6 +50,8 @@ pub(crate) struct Ours {
     /// `generate_image`, in the words of the `Meta::prompt` its conversation began with.
     pub image: Option<u8>,
     pub browser: bool,
+    /// `show_image`.
+    pub show: bool,
 }
 
 /// What the local MCP server lists for a conversation (`mcp::listed` says what each switch
@@ -57,6 +59,7 @@ pub(crate) struct Ours {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Served {
     pub bench: bool,
+    pub show: bool,
     pub end: bool,
     pub compacts: bool,
     pub timed: bool,
@@ -122,6 +125,10 @@ fn of_turn(kit: Turn) -> Vec<ToolSpec> {
         if o.browser {
             specs.extend(crate::browser::tools::specs());
         }
+        // Last: a conversation that began before keeps every byte of its list.
+        if o.show {
+            specs.push(crate::show_image::spec());
+        }
     }
     specs
 }
@@ -152,6 +159,10 @@ fn of_server(kit: Served) -> Vec<ToolSpec> {
     }
     if kit.bench {
         specs.extend(crate::bench::tools::specs());
+    }
+    // Images shown to the user in the chat, last: one that began before keeps its list whole.
+    if kit.show {
+        specs.push(crate::show_image::spec());
     }
     specs
 }

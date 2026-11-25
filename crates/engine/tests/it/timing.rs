@@ -41,6 +41,10 @@ async fn a_build_counts_for_the_day_and_for_its_conversation() {
             ("b", ConnectorKind::AnthropicApi, Fake::new(ok("hi"))),
         ],
     );
+    // A turn that ran a command is reviewed by default, and its reviewer, on this same fake, would
+    // run the tests too: its conversation's build would rank here whenever it landed. This test
+    // reads a turn's own time, not its review.
+    engine.set_config(|c| c.review = Some(false));
     let coding = engine.create();
     engine.send(&coding.id, "run the tests".into());
     until(&mut rx, Duration::from_secs(20), idle).await;

@@ -16,11 +16,13 @@ enum Cli {
     Missing,
 }
 
-/// The pretended machine (two tags and a flag: copied freely).
+/// The pretended machine (three tags and a flag: copied freely).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Machine {
     claude: Cli,
     codex: Cli,
+    /// agy, a Google account's CLI.
+    agy: Cli,
     /// Its editors do not start (`editor:broken`): an opening says so, in the system's own
     /// words for a program that is not there.
     pub(crate) editor_broken: bool,
@@ -37,6 +39,7 @@ impl Machine {
         let mut machine = Machine {
             claude: Cli::SignedOut,
             codex: Cli::SignedOut,
+            agy: Cli::SignedOut,
             editor_broken: false,
         };
         for part in said.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -56,7 +59,10 @@ impl Machine {
             match cli {
                 Some(("claude", state)) => machine.claude = state,
                 Some(("codex", state)) => machine.codex = state,
-                _ => tracing::warn!("A1PA_CLIS: {part:?} is not `claude|codex:in|out|missing`"),
+                Some(("agy", state)) => machine.agy = state,
+                _ => {
+                    tracing::warn!("A1PA_CLIS: {part:?} is not `claude|codex|agy:in|out|missing`")
+                }
             }
         }
         machine
@@ -67,6 +73,7 @@ impl Machine {
         let cli = match kind {
             ConnectorKind::AnthropicAccount => self.claude,
             ConnectorKind::ChatgptAccount => self.codex,
+            ConnectorKind::GoogleAccount => self.agy,
             _ => Cli::Missing,
         };
         match cli {

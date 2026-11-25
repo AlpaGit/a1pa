@@ -56,19 +56,24 @@ impl AnalyticsDialog {
 }
 
 impl<P: Port> App<P> {
-    /// The accounts and keys the Usage dialog lists: every connector but the demo's.
+    /// The accounts and keys the Usage dialog lists: every connector but the demo's, in the
+    /// engine's order (`usage::order`), the same on every interface.
     pub fn usage_rows(&self) -> Vec<&alpaa_engine::ConnectorView> {
-        self.connectors
+        let mut rows: Vec<_> = self
+            .connectors
             .iter()
-            // As in the window and on the phone: an agent has nothing of its own to show.
-            .filter(|v| {
-                !matches!(
-                    v.config.kind,
-                    alpaa_engine::config::ConnectorKind::Demo
-                        | alpaa_engine::config::ConnectorKind::Agent
-                )
+            // As in the window and on the phone: an agent shows only while at a limit its words
+            // said (Antigravity's), with when it is back.
+            .filter(|v| match v.config.kind {
+                alpaa_engine::config::ConnectorKind::Demo => false,
+                alpaa_engine::config::ConnectorKind::Agent => {
+                    v.limited.is_some_and(|at| at > self.now_ms)
+                }
+                _ => true,
             })
-            .collect()
+            .collect();
+        rows.sort_by_key(|v| v.usage_place);
+        rows
     }
 
     /// Opens the Usage dialog: the accounts' windows are read now if they are not fresh.

@@ -108,6 +108,7 @@ pub async fn read_pi(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
             })
             .collect();
         Ok(AgentFacts {
+            plan: None,
             current: id_of(&state["model"]).filter(|c| list.iter().any(|m| m.id == *c)),
             models: list,
             profiles: Vec::new(),

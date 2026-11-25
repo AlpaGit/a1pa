@@ -8,6 +8,8 @@
 //! that scrolls keeps the wheel until it reaches its end in the wheel's way: the column does not
 //! move under the pointer as well.
 
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use alpaa_ui::{ActiveTheme, size, space};
 use gpui::{
     App, Bounds, Context, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
@@ -111,6 +113,8 @@ impl GitPanel {
                     div()
                         .id("git-foot")
                         .track_scroll(foot)
+                        .autoscroll(foot)
+                        .scrollbar("git-foot-bar", foot)
                         .min_h_0()
                         .overflow_y_scroll()
                         .flex()

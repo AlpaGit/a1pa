@@ -79,8 +79,23 @@ fn pick(connector: &str, model: &str) -> Pick {
     }
 }
 
-/// A repository with one commit and a change waiting; None without git.
+/// A repository with one commit and a change waiting; None without git. Made by git once per
+/// test binary, then written as files for each test (`tempfile::Tree`).
 fn repo(dir: &Path) -> Option<()> {
+    static MADE: std::sync::OnceLock<Option<tempfile::Tree>> = std::sync::OnceLock::new();
+    let tree = MADE
+        .get_or_init(|| {
+            let at = tempfile::tempdir().ok()?;
+            make_repo(at.path())?;
+            Some(tempfile::Tree::take(at.path(), at.path()))
+        })
+        .as_ref()?;
+    tree.put(dir, dir);
+    Some(())
+}
+
+/// What `repo` starts from, made by git in `dir`.
+fn make_repo(dir: &Path) -> Option<()> {
     let git = |args: &[&str]| {
         alpaa_git::blocking_command()
             .arg("-C")
@@ -172,6 +187,7 @@ fn the_middle_model_of_the_conversations_connector_comes_first() {
 /// The message streams, then comes whole; nothing of it goes in any conversation.
 #[test]
 fn a_commit_message_streams_and_touches_no_conversation() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let dir = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -241,6 +257,7 @@ impl alpaa_core::Provider for Gated {
 /// Stopped (the user typed, or asked), it ends at once and nothing streams after.
 #[test]
 fn a_commit_message_stops_when_asked() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let dir = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -263,6 +280,7 @@ fn a_commit_message_stops_when_asked() {
 /// Nothing to commit, or no connector: said at once, nothing asked of a model.
 #[test]
 fn nothing_to_write_from_is_said_at_once() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let dir = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -286,6 +304,7 @@ fn nothing_to_write_from_is_said_at_once() {
 /// answers takes over.
 #[test]
 fn a_refusal_lets_the_next_model_write_it() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let dir = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -331,6 +350,7 @@ fn a_message_comes_without_its_wrapping() {
 /// lower than the new one's, so the panel can drop it instead of stopping the new message.
 #[test]
 fn a_message_asked_again_is_told_apart_from_the_one_it_replaces() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let dir = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();

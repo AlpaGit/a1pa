@@ -6,6 +6,8 @@
 
 use alpaa_engine::import::State;
 use alpaa_engine::import::said as w;
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use alpaa_ui::{
     ActiveTheme, Button, Icon, IconName, IconSize, OneLine, StyledExt, TextSize, radius, size,
     space,
@@ -209,6 +211,8 @@ impl Render for ImportPick {
             )
             // Shared: the list and the cursor's keys scroll the same list (a handle).
             .track_scroll(self.scroll.clone())
+            .autoscroll(&self.scroll)
+            .scrollbar("import-pick-bar", &self.scroll)
             .flex_1()
             .min_h_0()
             .px(space::S2)

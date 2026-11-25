@@ -11,6 +11,7 @@
 
 pub(crate) mod change;
 mod policy;
+pub(crate) mod started;
 
 use std::sync::Arc;
 
@@ -89,6 +90,12 @@ fn decide(
             let mut k = candidate(inner, cfg, pick, c, now);
             if failed && *c == pick.connector {
                 k.usable = false;
+            }
+            // The same account behind another connector is no other account to go to: its
+            // windows are this one's.
+            let usage = inner.usage.lock();
+            if crate::providers::signed::one_account(cfg, &usage, &pick.connector, c) {
+                k.in_rotation = false;
             }
             k
         })
@@ -215,11 +222,28 @@ pub fn list(cfg: &Config) -> Vec<&str> {
 /// that bind that model, its own line, whether it can answer, whether it is in rotation and, a
 /// key, whether the user let it in.
 fn candidate(inner: &Inner, cfg: &Config, pick: &Pick, c: &str, now: i64) -> Candidate {
-    let moved = moved(inner, cfg, pick, c);
+    weighed(
+        inner,
+        cfg,
+        pick,
+        moved(inner, cfg, pick, c).as_ref(),
+        c,
+        now,
+    )
+}
+
+/// `candidate`, for a caller that worked out `there` already (the pick that stands for `pick` on
+/// `c`, `moved`) and keeps it: it is worked out once.
+fn weighed(
+    inner: &Inner,
+    cfg: &Config,
+    pick: &Pick,
+    there: Option<&Pick>,
+    c: &str,
+    now: i64,
+) -> Candidate {
     let kind = cfg.connector(c).map(|k| k.kind);
-    let model = moved
-        .as_ref()
-        .map_or(pick.model.as_str(), |p| p.model.as_str());
+    let model = there.map_or(pick.model.as_str(), |p| p.model.as_str());
     // Read under the book's lock, nothing of it copied but what the switch weighs; none told
     // yet: no window, nothing spent.
     let (windows, spent, fresh): (Vec<Seen>, u64, bool) = {
@@ -260,7 +284,7 @@ fn candidate(inner: &Inner, cfg: &Config, pick: &Pick, c: &str, now: i64) -> Can
         }
     };
     // Taken after the book's lock: the limits are locked on their own.
-    let usable = moved.as_ref().is_some_and(|p| inner.usable_for(p));
+    let usable = there.is_some_and(|p| inner.usable_for(p));
     Candidate {
         usable,
         reachable: inner.reachable(c),
@@ -282,7 +306,8 @@ fn candidate(inner: &Inner, cfg: &Config, pick: &Pick, c: &str, now: i64) -> Can
 /// week long, every model's), or another long one (a model's own, a limit's stand-in).
 fn span(name: &str) -> Span {
     const DAY: i64 = 24 * 3_600_000;
-    let every_model = crate::usage::scope(name).is_none() && !crate::usage::stand_in(name);
+    // A group's own five hours or week (a Google account's Gemini models') is its models' span.
+    let every_model = crate::usage::whole(name) && !crate::usage::stand_in(name);
     match crate::usage::window_length(name) {
         Some(l) if every_model && l <= policy::SHORT_MAX_MS => Span::Short,
         Some(l) if every_model && (6 * DAY..=8 * DAY).contains(&l) => Span::Week,

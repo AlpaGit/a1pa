@@ -46,7 +46,7 @@ pub(super) fn sidebar(engine: &Engine) {
     made("Formulaire de contact", vec![folder("site")]);
     made("Refonte de l'accueil", vec![folder("site")]);
     let pinned = made("Plan du trimestre", Vec::new());
-    made("Pagination des résultats", vec![folder("api")]);
+    let pages = made("Pagination des résultats", vec![folder("api")]);
     let rate = made("Limite de débit", vec![folder("api")]);
     made("Idées pour le week-end à Lyon", Vec::new());
     let migrate = made("Migration des données", vec![folder("boutique")]);
@@ -87,7 +87,8 @@ pub(super) fn sidebar(engine: &Engine) {
         }
     }
     engine.inner.emit_conversations();
-    // The states a row shows: at work, an approval asked, failed, finished while not shown.
+    // The states a row shows: at work, an approval asked, failed, out of usage, finished while
+    // not shown.
     let turn = |id: &str, state: crate::TurnState| {
         engine.inner.emit(crate::EngineEvent::Turn {
             // Copied: the event owns the id.
@@ -109,19 +110,53 @@ pub(super) fn sidebar(engine: &Engine) {
             connector: None,
         },
     });
-    let _ = engine.inner.events.send(crate::EngineEvent::Approval {
+    // Out of usage: the limit said, its turn waiting two hours for the reset.
+    engine.inner.emit(crate::EngineEvent::Failure {
         // Copied: as above.
-        id: pay.clone(),
-        approval: alpaa_core::Approval {
-            id: "demo-sidebar".into(),
-            need: alpaa_core::Need::Command,
-            tool: "Bash".into(),
-            what: "npm run deploy".into(),
-            why: None,
-            input: serde_json::Value::Null,
-            covers: Default::default(),
+        id: pages.clone(),
+        failure: crate::Failure {
+            kind: crate::FailureKind::Limit,
+            text: String::new(),
+            connector: None,
         },
     });
+    turn(
+        &pages,
+        crate::TurnState::Waiting {
+            // Owned: the state keeps its words.
+            why: "usage limit".into(),
+            until: Some(crate::conversations::now_ms() + 2 * 3_600_000),
+            limit: true,
+            in_call: false,
+        },
+    );
+    // A breakdown a1pa retries on its own: nothing calls the user.
+    engine.inner.emit(crate::EngineEvent::Failure {
+        // Copied: as above.
+        id: rate.clone(),
+        failure: crate::Failure {
+            kind: crate::FailureKind::Down,
+            text: "Overloaded.".into(),
+            connector: None,
+        },
+    });
+    // Two approvals asked at once: the row counts them.
+    for (n, what) in [(1, "npm run deploy"), (2, "npm run migrate")] {
+        let _ = engine.inner.events.send(crate::EngineEvent::Approval {
+            // Copied: as above.
+            id: pay.clone(),
+            approval: alpaa_core::Approval {
+                // Owned: the approval keeps its id.
+                id: format!("demo-sidebar-{n}"),
+                need: alpaa_core::Need::Command,
+                tool: "Bash".into(),
+                what: what.into(),
+                why: None,
+                input: serde_json::Value::Null,
+                covers: Default::default(),
+            },
+        });
+    }
 }
 
 /// The list of `sidebar`, with more: a project long enough for "Show more", two conversations

@@ -16,6 +16,7 @@ use crate::connect;
 use crate::tally::Spend;
 
 mod file;
+pub mod order;
 mod pace;
 pub mod said;
 pub use pace::{Pace, ahead, pace, window_length};
@@ -63,6 +64,41 @@ pub fn scope(name: &str) -> Option<&str> {
     name.rsplit_once('_')
         .map(|(_, last)| last)
         .filter(|w| connect::is_range(w))
+}
+
+/// Whether window `name` is a five hours or a week of the account's own: one that binds every
+/// model, or every model of a group its plan meters apart (a Google account's Gemini models, its
+/// Claude and GPT models: `five_hour_gemini`), never a family's allowance (`seven_day_opus`).
+pub fn whole(name: &str) -> bool {
+    scope(name).is_none_or(|key| alpaa_connectors::antigravity::QUOTA_GROUPS.contains(&key))
+}
+
+/// Where window `name` comes among an account's windows, as every front end lists them: the
+/// account's own first, a group's next (in its plan's order: Gemini's, then Claude's and GPT's),
+/// a family's or a model's last; the shorter first within each.
+pub fn rank(name: &str) -> (u8, usize, Option<i64>) {
+    let key = scope(name);
+    let group = key.and_then(|k| {
+        alpaa_connectors::antigravity::QUOTA_GROUPS
+            .iter()
+            .position(|g| *g == k)
+    });
+    let kind = match (key, group) {
+        (None, _) => 0,
+        (Some(_), Some(_)) => 1,
+        (Some(_), None) => 2,
+    };
+    (kind, group.unwrap_or(0), window_length(name))
+}
+
+/// Whether a window of scope `window` (`scope`) counts for a limit of scope `key`: the same, or
+/// one that binds the limit's model (a Google account's `gemini` week holds back a limit of
+/// `gemini-4-neon`, Claude Code's `seven_day_opus` one of `claude-opus-5-5`).
+fn counts_for(window: Option<&str>, key: Option<&str>) -> bool {
+    match (window, key) {
+        (Some(w), Some(k)) => connect::binds(w, k),
+        (w, k) => w == k,
+    }
 }
 
 /// The name a window a call on `model` told is kept under: one of the call's model that does
@@ -119,6 +155,11 @@ pub struct ConnectorUsage {
     /// connector starts its windows and plan again from nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
+    /// Who it was signed in as before its identity changed behind it, and when: its card says
+    /// so for a while (`changed`), so the user knows why its usage started again. Nothing
+    /// written while it never changed, nor once said long enough.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<Was>,
     /// A ChatGPT account's banked resets (a reserve the user spends at will, one at a time), as
     /// Codex's app server last counted them; None: never told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,15 +179,32 @@ pub struct ConnectorUsage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Moved(pub i64, pub String, pub String);
 
+/// Who an account was signed in as before another identity came behind it, and when (ms since
+/// the epoch). Written as `[who, at]`.
+// Clone: part of the usage the interfaces are sent, copied with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Was(pub String, pub i64);
+
+/// How long a card says an account's identity changed behind it: a week, long enough for a
+/// user who opens the settings now and then.
+pub const CHANGE_SHOWN: i64 = 7 * 24 * 3_600_000;
+
+/// Whether two identities a CLI told are one account, as everything that compares them says it
+/// (another account behind a connector, two connectors signed in as one): an address's case and
+/// its surrounding blanks aside.
+pub fn same_account(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
 /// The moves a connector keeps for its day: a page of history, never a log.
 pub const MOVES_KEPT: usize = 50;
 
 impl ConnectorUsage {
-    /// What the gauge shows: the most used live window that binds every model of the account (a
-    /// model's own window shows on that model, once it stops it). Of two used up, the one that
-    /// resets first: when the account is back (`limit_resets_at`).
+    /// What the gauge shows: the most used live window of the account's own (`whole`: a model's
+    /// own window shows on that model, once it stops it). Of two used up, the one that resets
+    /// first: when the account is back (`limit_resets_at`).
     pub fn top_window(&self, now: i64) -> Option<(&str, &Window)> {
-        self.top_where(now, |name| scope(name).is_none())
+        self.top_where(now, whole)
     }
 
     /// The most used live window that binds `model`: the account's, and that model's own.
@@ -167,6 +225,13 @@ impl ConnectorUsage {
                     .then_with(|| reset(b.1).cmp(&reset(a.1)))
             })
             .map(|(n, w)| (n.as_str(), w))
+    }
+
+    /// Who the account was and who it is now, when its identity changed behind it less than
+    /// `CHANGE_SHOWN` before `now`: what its card says.
+    pub fn changed(&self, now: i64) -> Option<(&str, &str)> {
+        let was = self.was.as_ref().filter(|w| now - w.1 < CHANGE_SHOWN)?;
+        Some((was.0.as_str(), self.identity.as_deref()?))
     }
 
     /// As of local day `day`: what `today` counted on another day counts nothing now.
@@ -220,7 +285,7 @@ impl ConnectorUsage {
             .collect()
     }
 
-    /// `scope`'s windows that have not reset yet.
+    /// The windows that have not reset yet and count for `scope` (`counts_for`).
     fn live<'a>(
         &'a self,
         key: Option<&'a str>,
@@ -228,7 +293,7 @@ impl ConnectorUsage {
     ) -> impl Iterator<Item = (&'a str, &'a Window)> + 'a {
         self.windows
             .iter()
-            .filter(move |(n, w)| scope(n) == key && w.resets_at.is_none_or(|r| r > now))
+            .filter(move |(n, w)| counts_for(scope(n), key) && w.resets_at.is_none_or(|r| r > now))
             .map(|(n, w)| (n.as_str(), w))
     }
 
@@ -281,8 +346,9 @@ pub struct UsageBook {
     /// with what this run's reads told besides (`shown`). Never what a choice is weighed
     /// against: a model missing there may be a newer one.
     restored: BTreeMap<String, Arc<Offer>>,
-    /// How many times each connector id was removed in this run (`era`).
-    removed: BTreeMap<String, u64>,
+    /// How many times each connector id stopped naming the account it named in this run
+    /// (`era`): removed, or signed in elsewhere.
+    eras: BTreeMap<String, u64>,
 }
 
 /// The local day, as `ConnectorUsage::day` names it.
@@ -350,11 +416,13 @@ impl UsageBook {
     }
 
     /// A window read from the account itself (`plans`): it says more than what a limit's message
-    /// said of the same models, so that stand-in says nothing more (docs/CONNECTORS.md §4).
+    /// said of the models it binds (the same scope, or one of its models: a Google account's
+    /// `gemini` week and `limit:gemini-4-neon`), so that stand-in says nothing more
+    /// (docs/CONNECTORS.md §4).
     pub fn window_read(&mut self, connector: &str, name: &str, used: f32, resets_in: Option<u64>) {
         if !stand_in(name) {
             let key = scope(name);
-            self.drop_stand_ins(connector, |k| k == key);
+            self.drop_stand_ins(connector, |k| counts_for(key, k));
         }
         self.window(connector, name, used, resets_in);
     }
@@ -408,14 +476,24 @@ impl UsageBook {
     pub fn offer(&mut self, connector: &str, mut offer: Offer) -> bool {
         let mut changed = false;
         if let Some(who) = offer.identity.as_deref() {
+            let now = crate::limits::now_ms();
             let u = self.entry(connector);
-            changed = u.identity.as_deref().is_some_and(|before| before != who);
+            changed = u
+                .identity
+                .as_deref()
+                .is_some_and(|before| !same_account(before, who));
             if changed {
                 u.windows.clear();
                 u.plan = None;
                 u.resets = None;
+                // Moved, not copied: the identity before is replaced just below.
+                u.was = u.identity.take().map(|before| Was(before, now));
+            } else if u.was.as_ref().is_some_and(|w| now - w.1 >= CHANGE_SHOWN) {
+                // Said long enough: its bytes leave the file.
+                u.was = None;
             }
-            if u.identity.as_deref() != Some(who) {
+            // The same account told in other letters keeps the spelling it was first told in.
+            if u.identity.is_none() {
                 // Kept in the book (saved with it): the offer itself is not.
                 u.identity = Some(who.to_string());
             }
@@ -476,11 +554,20 @@ impl UsageBook {
             .is_some_and(|o| !o.models.is_empty())
     }
 
-    /// Which connector `connector` names now: the same answer before and after a read that
-    /// awaits says it was not removed meanwhile (its id may be given to a new one since).
+    /// Which account `connector` names now: the same answer before and after a read that awaits
+    /// says it was neither removed nor signed in elsewhere meanwhile (its id may be given to a
+    /// new one since, or its sign-in be another).
     pub fn era(&self, connector: &str) -> u64 {
-        // Never removed in this run: its first era, not a value made up.
-        self.removed.get(connector).copied().unwrap_or(0)
+        // Never removed nor signed in elsewhere in this run: its first era, not a value made up.
+        self.eras.get(connector).copied().unwrap_or(0)
+    }
+
+    /// Connector `connector` now signs in elsewhere (`Engine::sign_in_apart`): a read asked of
+    /// its sign-in before tells nothing of this one and records nothing (`era`). What it showed
+    /// stays until a read of the new sign-in says who it is (`offer`).
+    pub fn signed_in_elsewhere(&mut self, connector: &str) {
+        // Owned: the map keeps the id, once per such sign-in.
+        *self.eras.entry(connector.to_string()).or_insert(0) += 1;
     }
 
     /// A connector removed: who its account was, its windows, its plan and its offer go, and a
@@ -488,10 +575,10 @@ impl UsageBook {
     pub fn forget_account(&mut self, connector: &str) {
         self.offers.remove(connector);
         self.restored.remove(connector);
-        // Owned: the map keeps the id, once per removal.
-        *self.removed.entry(connector.to_string()).or_insert(0) += 1;
+        self.signed_in_elsewhere(connector);
         if let Some(u) = self.by.get_mut(connector) {
             u.identity = None;
+            u.was = None;
             u.plan = None;
             u.resets = None;
             u.windows.clear();
@@ -513,6 +600,31 @@ impl UsageBook {
             .get(connector)
             .or_else(|| self.offers.get(connector))
             .map(Arc::clone)
+    }
+
+    /// `(connector, alias_id, resolved_model)` for every offered model whose CLI alias resolves to
+    /// a different concrete model id, so read-time Analytics valuation maps aliases accurately.
+    pub(crate) fn offered_aliases(&self) -> Vec<(String, String, String)> {
+        // Allocated once per Analytics read: only the handful of aliases whose resolved id differs.
+        let mut out = Vec::new();
+        for (cid, offer) in &self.offers {
+            for m in &offer.models {
+                if !m.model.is_empty() && m.model != m.id {
+                    out.push((cid.clone(), m.id.clone(), m.model.clone()));
+                }
+            }
+        }
+        for (cid, offer) in &self.restored {
+            if self.offers.get(cid).is_some_and(|o| !o.models.is_empty()) {
+                continue;
+            }
+            for m in &offer.models {
+                if !m.model.is_empty() && m.model != m.id {
+                    out.push((cid.clone(), m.id.clone(), m.model.clone()));
+                }
+            }
+        }
+        out
     }
 
     /// As recorded (`today` may count an earlier day: see `ConnectorUsage::as_of`).

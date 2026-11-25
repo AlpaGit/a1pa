@@ -75,10 +75,13 @@ pub fn ui_word(w: alpaa_ui::strings::Word) -> &'static str {
         Word::CopyCode => copy_code(),
         Word::Copied => copied(),
         Word::Dismiss => close(),
+        Word::Undo => undo(),
+        Word::Redo => menu_redo(),
         Word::Cut => menu_cut(),
         Word::Copy => copy(),
         Word::Paste => menu_paste(),
         Word::PastePlain => menu_paste_plain(),
+        Word::DeleteText => delete(),
         Word::Unfold => menu_unfold(),
         Word::SelectAll => menu_select_all(),
         Word::Quote => quote(),
@@ -98,6 +101,8 @@ pub fn ui_word(w: alpaa_ui::strings::Word) -> &'static str {
         Word::End => key_end(),
         Word::Insert => key_insert(),
         Word::Menu => key_menu(),
+        Word::Back => key_back(),
+        Word::Forward => key_forward(),
     }
 }
 
@@ -116,6 +121,13 @@ fn window_label_in(l: Lang, name: &str) -> String {
         "seven_day_opus" => "7 days, Opus",
         "seven_day_sonnet" if fr => "7 jours, Sonnet",
         "seven_day_sonnet" => "7 days, Sonnet",
+        "five_hour_gemini" => "5 h, Gemini",
+        "seven_day_gemini" if fr => "7 jours, Gemini",
+        "seven_day_gemini" => "7 days, Gemini",
+        "five_hour_3p" if fr => "5 h, Claude et GPT",
+        "five_hour_3p" => "5 h, Claude and GPT",
+        "seven_day_3p" if fr => "7 jours, Claude et GPT",
+        "seven_day_3p" => "7 days, Claude and GPT",
         "seven_day_overage_included" if fr => "7 jours, ce modèle",
         "seven_day_overage_included" => "7 days, this model",
         "overage" if fr => "Usage en plus",
@@ -269,17 +281,13 @@ fn tokens_in(l: Lang, n: u64) -> String {
     }
 }
 
-/// A cost in micro-dollars.
+/// A cost in micro-dollars, formatted by the engine (`tally::said::dollars_in`).
 pub fn dollars(micros: u64) -> String {
     dollars_in(lang::current(), micros)
 }
 
 fn dollars_in(l: Lang, micros: u64) -> String {
-    let amount = decimal_in(l, micros as f64 / 1e6, 2);
-    match l {
-        Lang::Fr => format!("{amount} $"),
-        Lang::En => format!("${amount}"),
-    }
+    alpaa_engine::tally::said::dollars_in(l, micros)
 }
 
 /// A wait, the way one says it: "3 min", "2 h 10", "4 j 6 h" (minutes rounded up: never

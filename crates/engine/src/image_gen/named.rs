@@ -1,5 +1,6 @@
-//! The images an agent names to start from (`images`, or one `image` of a schema of before): each
-//! found where it may be, and read only once it shows as an image.
+//! The images an agent names to start from (`images`, or one `image` of a schema of before), or
+//! to show the user (`show_image`): each found where it may be, and read only once it shows as an
+//! image.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,83 +38,123 @@ pub(super) fn starts(input: &Value) -> Result<Vec<&str>, &'static str> {
     Ok(named)
 }
 
-/// What a path an agent names to start from holds.
-enum Found {
+/// An image an agent names, found: its media type, its bytes (none when they were not asked
+/// for), and where it is.
+pub(crate) struct Found {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+    pub path: PathBuf,
+}
+
+/// Why a name an agent gives holds no image.
+pub(crate) enum Miss {
     /// No file there.
     Nowhere,
     /// A file that is not an image.
     Other,
-    /// An image: its media type, its bytes (none when they were not asked for), and where it is.
-    Image(&'static str, Vec<u8>, PathBuf),
+    /// A file that could not be read, and why.
+    Unread(std::io::ErrorKind),
+}
+
+/// Where an image an agent names may be, in order: a file of the store as the journal names it
+/// (`files/<id>.png`), then, for a name that is relative, each folder of its conversation, the
+/// first one first (a project's own `files/logo.png` among them); a path of this machine as it
+/// is.
+pub(crate) struct Places {
+    paths: Vec<PathBuf>,
+    /// A relative name in a conversation without a folder: said so when nothing is there.
+    pub homeless: bool,
+}
+
+impl Places {
+    /// The first file of the places, on the calling thread (a blocking one): read only once its
+    /// first bytes show an image (a large file of another kind is never read whole), and whole
+    /// only when `whole` asks.
+    pub(crate) fn find(self, whole: bool) -> Result<Found, Miss> {
+        use std::io::Read;
+        let unread = |e: std::io::Error| Miss::Unread(e.kind());
+        let Some(path) = self
+            .paths
+            .into_iter()
+            .find(|p| p.is_absolute() && p.is_file())
+        else {
+            return Err(Miss::Nowhere);
+        };
+        let mut file = std::fs::File::open(&path).map_err(unread)?;
+        let mut head = [0u8; 16];
+        let n = file.read(&mut head).map_err(unread)?;
+        let crate::files::Sort::Image(mime) = crate::files::sort(&head[..n]) else {
+            return Err(Miss::Other);
+        };
+        // Allocated: the image's bytes, read once and shared with each request.
+        let mut bytes = Vec::new();
+        if whole {
+            bytes.extend_from_slice(&head[..n]);
+            file.read_to_end(&mut bytes).map_err(unread)?;
+        }
+        Ok(Found { mime, bytes, path })
+    }
+}
+
+impl Miss {
+    /// Why `named` gives no image, in words the agent reads (no `error:` before them, no full
+    /// stop after: the answer that says them puts what it needs around them). `homeless`: a
+    /// relative name in a conversation without a folder. Allocated: the words, once.
+    pub(crate) fn said(&self, named: &str, homeless: bool) -> String {
+        match self {
+            Miss::Nowhere if homeless => format!(
+                "{named} is not in the files of this conversation, and it has no folder: give its full path"
+            ),
+            Miss::Nowhere => format!("no image file at {named}"),
+            Miss::Other => format!("{named} is not a PNG, JPEG, WebP, GIF, BMP or TIFF image"),
+            Miss::Unread(kind) => format!("{named} could not be read: {kind}"),
+        }
+    }
 }
 
 impl Inner {
-    /// The image an agent names to start from: a file of the store as the journal names it
-    /// (`files/<id>.png`), a path on this machine, or one in a folder of conversation `id`; read
-    /// off the async threads, and only once it shows as an image; with where it is. `whole`: its
-    /// bytes are read (an API takes them; an account's Codex reads the file itself, so its type
-    /// alone is read then). Why not, in an error the agent reads.
+    /// Where the image `named` may be for conversation `id` (`Places`). Allocated: a few paths,
+    /// once per name.
+    pub(crate) fn image_places(&self, id: &str, named: &str) -> Places {
+        let stored = crate::files::on_machine(&self.paths.data, named);
+        let relative = Path::new(named).is_relative();
+        let convs = self.convs.lock();
+        let folders = convs.get(id).map_or(&[][..], |m| m.folders.as_slice());
+        let mut paths = Vec::with_capacity(1 + folders.len());
+        paths.push(stored);
+        if relative {
+            paths.extend(folders.iter().map(|f| f.join(named)));
+        }
+        Places {
+            paths,
+            homeless: relative && folders.is_empty(),
+        }
+    }
+
+    /// The image an agent names to start from (`image_places`), read off the async threads, and
+    /// only once it shows as an image; with where it is. `whole`: its bytes are read (an API
+    /// takes them; an account's Codex reads the file itself, so its type alone is read then).
+    /// Why not, in an error the agent reads.
     pub(super) async fn image_named(
         &self,
         id: &str,
         named: &str,
         whole: bool,
     ) -> Result<(Img, PathBuf), String> {
-        let stored = crate::files::on_machine(&self.paths.data, named);
-        // Cloned: the conversation's folders outlive the list's lock, a few paths.
-        let folders = self
-            .convs
-            .lock()
-            .get(id)
-            .map(|m| m.folders.clone())
-            .unwrap_or_default();
-        // Where it may be, in order: the store, then each folder for a name that is relative (a
-        // project's own `files/logo.png` among them). Allocated: a few paths, once per call.
-        let mut places = vec![stored];
-        if Path::new(named).is_relative() {
-            places.extend(folders.iter().map(|f| f.join(named)));
-        }
-        let folders_empty = folders.is_empty();
-        // The first bytes tell an image apart: a large file of another kind is never read whole.
-        let read = tokio::task::spawn_blocking(move || {
-            use std::io::Read;
-            let Some(path) = places.into_iter().find(|p| p.is_absolute() && p.is_file()) else {
-                return Ok(Found::Nowhere);
-            };
-            let mut file = std::fs::File::open(&path)?;
-            let mut head = [0u8; 16];
-            let n = file.read(&mut head)?;
-            let crate::files::Sort::Image(mime) = crate::files::sort(&head[..n]) else {
-                return Ok(Found::Other);
-            };
-            // Allocated: the image's bytes, read once and shared with each request.
-            let mut bytes = Vec::new();
-            if whole {
-                bytes.extend_from_slice(&head[..n]);
-                file.read_to_end(&mut bytes)?;
-            }
-            Ok::<_, std::io::Error>(Found::Image(mime, bytes, path))
-        })
-        .await;
-        let relative = Path::new(named).is_relative();
+        let places = self.image_places(id, named);
+        let homeless = places.homeless;
+        let read = tokio::task::spawn_blocking(move || places.find(whole)).await;
         // Allocated: each answer, once.
         match read {
-            Ok(Ok(Found::Image(mime, bytes, path))) => Ok((
+            Ok(Ok(found)) => Ok((
                 Img {
-                    mime: mime.into(),
+                    mime: found.mime.into(),
                     // Shared: the bytes go to the fitting as they are.
-                    data: Arc::from(bytes),
+                    data: Arc::from(found.bytes),
                 },
-                path,
+                found.path,
             )),
-            Ok(Ok(Found::Nowhere)) if relative && folders_empty => Err(format!(
-                "error: {named} is not in the files of this conversation, and it has no folder: give its full path."
-            )),
-            Ok(Ok(Found::Nowhere)) => Err(format!("error: no image file at {named}.")),
-            Ok(Ok(Found::Other)) => Err(format!(
-                "error: {named} is not a PNG, JPEG, WebP, GIF, BMP or TIFF image."
-            )),
-            Ok(Err(e)) => Err(format!("error: {named} could not be read: {}", e.kind())),
+            Ok(Err(miss)) => Err(format!("error: {}.", miss.said(named, homeless))),
             Err(e) => Err(format!("error: {named} could not be read: {e}")),
         }
     }

@@ -24,6 +24,7 @@ impl Settings {
             }
             Action::Install(kind) => model.update(cx, |m, cx| m.install_cli(*kind, cx)),
             Action::Reconnect(id) => model.update(cx, |m, cx| m.sign_in_again(id, cx)),
+            Action::Apart(id) => model.read(cx).engine.sign_in_apart(id),
             Action::NewKey(id) => {
                 let kind = model
                     .read(cx)

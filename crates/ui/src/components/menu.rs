@@ -1,6 +1,7 @@
 //! A menu: a list of actions on a popover, driven by the keyboard (arrows, Enter, Escape) as well
 //! as the pointer. It emits [`MenuDismissed`] when an item runs or when it should close.
 
+use crate::autoscroll::Autoscroll;
 use std::rc::Rc;
 
 use gpui::{
@@ -12,6 +13,7 @@ use gpui::{
 use crate::components::kbd::Kbd;
 use crate::components::one_line::OneLine;
 use crate::components::popover::Popover;
+use crate::components::type_ahead::{typed_letter, typed_to};
 use crate::focus::note_pointer;
 use crate::icon::{Icon, IconName, IconSize};
 use crate::theme::{ActiveTheme, StyledExt, TextSize, radius, size, space};
@@ -267,6 +269,27 @@ impl Menu {
         cx.emit(MenuDismissed);
     }
 
+    /// A letter typed: the next item that begins with it (`typed_to`), kept in view.
+    fn type_ahead(&mut self, ev: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(typed) = typed_letter(&ev.keystroke) else {
+            return;
+        };
+        let entries = &self.entries;
+        let to = typed_to(entries.len(), self.highlighted, typed, |k| {
+            match entries.get(k) {
+                Some(MenuEntry::Item(item)) if !item.disabled => Some(item.label.as_ref()),
+                _ => None,
+            }
+        });
+        // A letter no item begins with does nothing, and goes no further either.
+        cx.stop_propagation();
+        if let Some(k) = to {
+            self.highlighted = Some(k);
+            self.scroll.scroll_to_item(k);
+            cx.notify();
+        }
+    }
+
     fn run(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(MenuEntry::Item(item)) = self.entries.get(ix) else {
             return;
@@ -400,6 +423,7 @@ impl Render for Menu {
             .on_action(cx.listener(Self::select_last))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
+            .on_key_down(cx.listener(Self::type_ahead))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(MenuDismissed)))
             .child(match self.max_height {
                 None => Popover::new().width(self.width).children(rows),
@@ -411,6 +435,7 @@ impl Render for Menu {
                         .flex_col()
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
+                        .autoscroll(&self.scroll)
                         // Each row keeps its height: the list scrolls rather than shrinks them.
                         .children(rows.into_iter().map(|row| div().flex_none().child(row))),
                 ),

@@ -1,5 +1,6 @@
-//! Smart-Compact (docs/MEMORY.md §9 bis): a1pa's summaries, on by default, off by a setting
-//! (`Config::smart_compact`) or by the conversation's own choice, which wins.
+//! Smart-Compact (docs/MEMORY.md §9 bis): a1pa's summaries, off by default, on by a setting
+//! (`Config::smart_compact`) but on a GPT model (`suits`), or by the conversation's own choice,
+//! which wins.
 //!
 //! On, nothing changes: the memory's summaries and views, a fresh call each turn. Off, the
 //! conversation's agent manages its own context (`native`): its own session, resumed each turn
@@ -13,6 +14,9 @@ use std::sync::Arc;
 use alpaa_memory::Summaries;
 use serde::{Deserialize, Serialize};
 
+use alpaa_core::Pick;
+
+use crate::config::Config;
 use crate::conversations::Meta;
 use crate::{Engine, Inner};
 
@@ -99,12 +103,12 @@ impl From<Session> for (String, String, u64, String) {
     }
 }
 
-/// The choice a conversation keeps when the user flips Smart-Compact from `on`, with the
-/// settings' `global`: its own choice, or none when it lands on the settings' (it follows them
-/// from then on). Both interfaces flip it so.
-pub fn flipped(on: bool, global: bool) -> Option<bool> {
+/// The choice a conversation keeps when the user flips Smart-Compact from `on`, `follows` being
+/// what it would be following the settings (`Defaults::on_for`): its own choice, or none when it
+/// lands there (it follows them from then on). Every interface flips it so.
+pub fn flipped(on: bool, follows: bool) -> Option<bool> {
     let next = !on;
-    (next != global).then_some(next)
+    (next != follows).then_some(next)
 }
 
 /// Where the thread says each change, as both interfaces place it: the user's message it goes
@@ -154,16 +158,108 @@ pub fn shown(turned: &[Turned]) -> Vec<Turned> {
         .collect()
 }
 
-/// Whether a conversation of meta `m` summarizes, with the settings' `global`.
-pub fn compacts(m: &Meta, global: bool) -> bool {
-    m.python_only || m.smart.on.unwrap_or(global)
+/// Whether Smart-Compact is on by default for `model`, the settings' switch on: not for a GPT
+/// model (`gpt-…`, also behind a provider's prefix such as `openai/gpt-…`), which works poorly
+/// with a view of summaries and manages its own context better (the user's choice of
+/// 2026-11-19). Told by the model's own name, so a key's, a server's or an agent's GPT model
+/// follows it too.
+pub fn suits(model: &str) -> bool {
+    let name = model.rsplit_once('/').map_or(model, |(_, name)| name);
+    !name
+        .get(..4)
+        .is_some_and(|start| start.eq_ignore_ascii_case("gpt-"))
+}
+
+/// Where a conversation's Smart-Compact comes from, as the interfaces say it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The conversation's own choice (or its single Python tool, which always summarizes).
+    Own,
+    /// The settings' switch.
+    Settings,
+    /// The settings' switch is on, but the model it runs on manages its own context (`suits`).
+    Model,
+}
+
+/// What the settings say of Smart-Compact for a conversation that follows them: their switch,
+/// and whether it suits the model of their pick (what a conversation without its own runs on).
+/// Two booleans, so the settings' lock is not held while the conversations' is taken.
+// Clone, Copy: two booleans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Defaults {
+    pub global: bool,
+    pub default_suits: bool,
+}
+
+impl Defaults {
+    /// The settings' switch `global` and their pick `default`.
+    pub fn new(global: bool, default: Option<&Pick>) -> Defaults {
+        Defaults {
+            global,
+            default_suits: default.is_none_or(|p| suits(&p.model)),
+        }
+    }
+
+    /// The settings' switch, and the model a conversation without its own pick runs on: their
+    /// pick, else their first connector's default model, as a turn takes it (`crate::new_pick`).
+    pub fn of(cfg: &Config) -> Defaults {
+        let default_suits = match &cfg.default_pick {
+            Some(p) => suits(&p.model),
+            // No pick saved yet (a connector just added): its offering lists its ids, an
+            // allocation made only in this rare case.
+            None => cfg
+                .connectors
+                .first()
+                .and_then(|k| crate::connect::Offering::settings(k).default_model())
+                .is_none_or(suits),
+        };
+        Defaults {
+            global: cfg.smart_compact(),
+            default_suits,
+        }
+    }
+
+    /// Whether a conversation of meta `m` summarizes when it follows the settings: the value a
+    /// flip lands on to follow them again (`flipped`).
+    pub fn on_for(self, m: &Meta) -> bool {
+        self.global && self.model_suits(m)
+    }
+
+    fn model_suits(self, m: &Meta) -> bool {
+        m.pick
+            .as_ref()
+            .map_or(self.default_suits, |p| suits(&p.model))
+    }
+}
+
+/// Whether a conversation of meta `m` summarizes, and why (`Defaults`: what the settings say).
+pub fn state(m: &Meta, d: Defaults) -> (bool, Source) {
+    if m.python_only {
+        return (true, Source::Own);
+    }
+    if let Some(on) = m.smart.on {
+        return (on, Source::Own);
+    }
+    if !d.global {
+        return (false, Source::Settings);
+    }
+    if d.model_suits(m) {
+        (true, Source::Settings)
+    } else {
+        (false, Source::Model)
+    }
+}
+
+/// Whether a conversation of meta `m` summarizes (`state`).
+pub fn compacts(m: &Meta, d: Defaults) -> bool {
+    state(m, d).0
 }
 
 /// How a conversation's memory opens: off if it is off, or was when it last changed (the
 /// change is told once it is open, `Inner::smart_check`); on, the messages before its last
 /// switch back on build in the background.
-fn summaries(m: &Meta, global: bool) -> Summaries {
-    if !compacts(m, global) || !m.smart.last_on() {
+fn summaries(m: &Meta, d: Defaults) -> Summaries {
+    if !compacts(m, d) || !m.smart.last_on() {
         return Summaries::Off;
     }
     Summaries::On {
@@ -172,12 +268,12 @@ fn summaries(m: &Meta, global: bool) -> Summaries {
 }
 
 impl Engine {
-    /// Smart-Compact for every conversation that follows the settings; on is the default, never
-    /// written.
+    /// Smart-Compact for every conversation that follows the settings; off is the default, never
+    /// written (an earlier version's `false` goes too).
+    /// The conversations that follow it look again (`Inner::set_config`).
     pub fn set_smart_compact(&self, on: bool) {
         self.inner
-            .set_config(|c| c.smart_compact = (!on).then_some(false));
-        self.inner.smart_check_all();
+            .set_config(|c| c.smart_compact = on.then_some(true));
     }
 
     /// Smart-Compact for conversation `id`; None: as the settings say. From the next turn on;
@@ -194,23 +290,26 @@ impl Engine {
 impl Inner {
     /// Whether conversation `id` summarizes now.
     pub(crate) fn compacts(&self, id: &str) -> bool {
-        let global = self.config.read().smart_compact();
-        self.convs
-            .lock()
-            .get(id)
-            .is_none_or(|m| compacts(m, global))
+        let d = self.smart_defaults();
+        self.convs.lock().get(id).is_none_or(|m| compacts(m, d))
+    }
+
+    /// What the settings say of Smart-Compact (`Defaults`), read out of their lock.
+    pub(crate) fn smart_defaults(&self) -> Defaults {
+        Defaults::of(&self.config.read())
     }
 
     /// How conversation `id`'s memory opens (`summaries`).
     pub(crate) fn summaries_of(&self, id: &str) -> Summaries {
-        let global = self.config.read().smart_compact();
+        let d = self.smart_defaults();
         self.convs
             .lock()
             .get(id)
-            .map_or(Summaries::default(), |m| summaries(m, global))
+            .map_or(Summaries::default(), |m| summaries(m, d))
     }
 
-    /// Every open conversation looks again at its Smart-Compact (the setting changed).
+    /// Every open conversation looks again at its Smart-Compact (the settings changed what those
+    /// that follow them summarize by).
     pub(crate) fn smart_check_all(self: &Arc<Self>) {
         // Allocated: the ids are taken out of the lock, as each check takes it again.
         let ids: Vec<String> = self.chats.lock().keys().cloned().collect();

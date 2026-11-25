@@ -11,18 +11,48 @@ use crate::strings as s;
 impl Workspace {
     /// Moves a conversation and all its branches to the trash, at once; the notice can undo it.
     pub(super) fn trash_conversation(&mut self, id: String, cx: &mut Context<Self>) {
+        let family = self.model.read(cx).family_of(&id);
+        let members = family.map(|f| f.members).unwrap_or_else(|| vec![id]);
+        self.trash_all(members, s::deleted(), cx);
+    }
+
+    /// Moves conversations `members` to the trash, at once, said by `line`; the notice can undo
+    /// it.
+    pub(super) fn trash_all(&mut self, members: Vec<String>, line: &str, cx: &mut Context<Self>) {
         // A rename in progress ends first (its name kept): it may name a conversation leaving.
         self.keep_rename(cx);
-        let (engine, family, current) = {
-            let m = self.model.read(cx);
-            (m.engine.clone(), m.family_of(&id), m.current.clone())
-        };
-        let members = family
-            .map(|f| f.members)
-            .unwrap_or_else(|| vec![id.clone()]);
+        // Shared: the engine's handle, used past the model's borrow.
+        let engine = std::sync::Arc::clone(&self.model.read(cx).engine);
         for m in &members {
             engine.trash(m);
         }
+        self.trashed(members, line, cx);
+    }
+
+    /// Redo of `trash_all`: each conversation again with exactly the children that went with it
+    /// then (`Engine::trash_again`), said and undone the same way.
+    pub(super) fn trash_again(
+        &mut self,
+        went: Vec<(String, Vec<String>)>,
+        line: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_rename(cx);
+        // Shared: the engine's handle, used past the model's borrow.
+        let engine = std::sync::Arc::clone(&self.model.read(cx).engine);
+        for (id, with) in &went {
+            engine.trash_again(id, with);
+        }
+        // Allocated: the conversations alone, for the notice that takes them back (a few).
+        let members = went.into_iter().map(|(id, _)| id).collect();
+        self.trashed(members, line, cx);
+    }
+
+    /// Conversations `members` just went to the trash: the panes that showed them close, and the
+    /// notice says so with Undo.
+    fn trashed(&mut self, members: Vec<String>, line: &str, cx: &mut Context<Self>) {
+        // Copied: the id shown, used past the model's borrow.
+        let current = self.model.read(cx).current.clone();
         let shown = current.filter(|c| members.contains(c));
         let next = self
             .model
@@ -40,7 +70,7 @@ impl Workspace {
             shown,
             panes,
         };
-        self.notify(s::deleted(), Some(undo), cx);
+        self.notify(line, Some(undo), cx);
     }
 
     /// Removes a connector at once; the notice can put it back where it was.

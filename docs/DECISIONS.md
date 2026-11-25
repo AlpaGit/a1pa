@@ -115,6 +115,9 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-09, « Les blocs de c
 - 2026-11-18 : Le journal de latence ne donne plus une ligne toutes les cinq secondes par appel en attente,
   mais une par compte (combien attendent à chaque étape, places occupées), et un appel ne dit une étape que
   s'il y a attendu. Raison : avec environ 300 résumés en file, ses 16 Mio ne couvraient que quatre minutes.
+- 2026-11-21 : Au plus 4 scénarios lourds en processus à la fois par binaire de test (`tempfile::heavy()`, crate `testdir`), pris par les 15 scénarios git de la bibliothèque du moteur. Cause de l'instabilité de `a_copys_success_survives_a_remote_rebase_that_rewrites_its_commit` (reproduite seule une fois sur quinze sous les builds des autres agents) : pas d'interblocage, une chaîne de 124 git l'un après l'autre (deux tours de résolution et un push refusé, corrigé dans « Git ») ; sous Windows, la bibliothèque standard crée chaque processus d'un binaire sous un verrou (de 4,5 à 18 ms par git selon la charge), et trente scénarios ensemble attendaient chacun derrière les autres jusqu'à dépasser leurs 20 s. Le test part maintenant d'une copie dont le commit touche un fichier à lui (la résolution est couverte par la copie en conflit) : environ 45 processus. Les dépôts des tests du message de commit s'écrivent une fois par binaire (`Tree`). Le scénario des copies (`tests/it/copies.rs`, de 7 à 13 s seul, plus de 20 s à son intégration sous charge) devient deux tests côte à côte sur des dépôts écrits une fois par binaire, sans rien perdre de ce qu'il vérifie : moins de 4,5 s ; la copie refaite par Annuler est attendue entière avant le redémarrage, le verrou des copies étant un statique du processus. Trois attentes de `tests/it/limits.rs` (5 s et 15 s) sondaient un état : 20 s, comme toutes. `timing::a_build_counts_for_the_day_and_for_its_conversation` coupe la revue automatique : le relecteur, lancé par défaut après un tour qui a lancé une commande, tournait sur le même faux fournisseur et lançait les tests à son tour, si bien que sa conversation (« Review: … ») se classait aussi au temps de build quand elle finissait avant la lecture des Analytics (vérifié par une sonde : 45 ms pour la conversation, 41 ms pour sa revue). `side::tests::a_side_question_reads_the_conversation_and_changes_nothing_until_brought_back` prend l'appel de sa dernière question par son texte : le tour que le message ramené lance passe aussi pour une question, et, Smart-Compact allumé dans ces tests, attend ses résumés avant d'appeler le modèle, si bien qu'il était lu à la place sous charge (1 échec sur 128 passes, seize à la fois ; 0 sur 128 après). Pour descendre sous 30 s, trois pistes regardées de près, à peu de gain : la photo d'une résolution ne relit pas le regard (seul le `status` de `conflicts()` le double, un processus par tour de conflit : laissé, ses deux `git log` lus ensemble) ; les dépôts « le distant a avancé » des tests de la crate `git` changent d'un test à l'autre (un partage servirait deux ou trois tests) ; aucun test de synchronisation du moteur ne double un test de la crate `git` (chacun vérifie ce qui est au moteur : la résolution par le modèle, la ligne aux interfaces, le message à l'agent, la note de reprise, l'intégration d'une copie, Annuler). Sortir les tests du message de commit de la file des scénarios lourds rendait la bibliothèque du moteur plus lente (de 15,3 à 21,0 s, mesuré en alternance) : ils y restent. `host::seat::tests::a_window_shows_at_once_beside_a_frozen_host_and_hosts_once_it_goes` ne borne plus au mur à 500 ms la prise d'une fenêtre à côté d'un hôte figé (deux échecs sur quatre passes très chargées) : la prise tourne sur un fil et doit rendre « occupé » en 20 s au plus, ce qui prouve déjà qu'elle n'attend pas une réponse qui ne vient jamais ; une borne plus serrée ne mesurait que la charge de la machine. Les trois tests de `limits/wall.rs` passent sur l'horloge en pause (`limits::now_ms` la suit dans un test) : leurs bornes au mur (moins de 1 s, moins de 2 s) deviennent exactes, et leurs 40, 150 et 120 ms d'attente réelle disparaissent. La résolution par le modèle n'a plus qu'un scénario complet, `a_commit_is_synced_its_conflicts_settled_and_pushed` (résolution dans une synchronisation, binaire gardé des deux côtés, push, interfaces prévenues, Annuler offert) : la porte d'une copie (`a_copys_conflicts_are_resolved_in_its_repository_and_undone_from_its_panel`) ne vérifie plus que ce qui lui est propre, synchronisation coupée (ni récupération, ni push, ni push de son Annuler : de 6,2 à 3,7 s seule), et celle du panneau (`resolve::tests`) part d'une fusion arrêtée sur ses conflits écrite une fois par binaire (`tempfile::Tree`) pour ses trois tests de fusion (de 6,7 à 6,0 s pour le groupe, en séquence). La file des scénarios lourds à 6 places, mesurée sous forte charge (trois binaires du moteur à la fois, 12 passes de chaque côté, en alternance) : trois tests au-delà de leur borne à 6, aucun à 4 ; elle reste à 4. `tool_rules::tests::a_light_model_judges_once_which_rules_the_shared_file_lacks` lisait les vraies mémoires Claude Code de l'utilisateur (son dossier personnel est un dépôt git : la clé du projet d'un dossier temporaire remontait jusqu'à lui), et le rattachement des sessions des comptes au démarrage (`join_claude_sessions`, avec le vrai `~/.claude` comme dossier de l'utilisateur, même dans un test) déplaçait les mémoires du test dans le vrai `~/.claude/projects` : deux fichiers dans la mémoire du projet personnel de l'utilisateur, mis de côté dans `%TEMP%\a1pa-claude-pollution-2026-11-21` avec leur liste. Le test a un dépôt à lui et attend la fin du rattachement avant d'écrire ses mémoires (0 échec sur 128 passes, seize à la fois, contre 3) ; qu'aucun processus de test ne prenne jamais un dossier réel de l'utilisateur reste à faire dans le code des comptes. Mesuré par passes alternées avant et après, sous la charge des autres agents : sous une charge où l'ancien binaire perdait cinq tests à leurs 20 s (50,5 s), le nouveau n'en perd aucun (49,2 s) ; à 8 places, des scénarios dépassaient encore leur borne quand la machine ralentissait, à 4 seulement dans le pic le plus fort, au prix d'environ 3 s sur la bibliothèque du moteur. Suite entière avant : 47,8 s au mur, somme des « finished in » de 45,0 s (32 fils) ; après, les binaires que rien n'a touchés prenaient 2,4 fois plus longtemps, et la somme était de 68,2 s, puis de 109 s : la règle des 30 s n'est pas tenue sous cette charge. Ce qui reste long : les chaînes de git des tests de synchronisation (moteur et crate `git`) et le test du cache (§12.2). Demande du coordinateur.
+- 2026-11-21 : Le dossier personnel de l'utilisateur passe par `Paths` (`Paths::home`) : le vrai pour la session d'a1pa (`Paths::detect`), `data/no-home` pour un dossier jetable (`Paths::in_dir` : tests, captures, exécutions scriptées), et tout dossier de CLI (`~/.claude`, `~/.codex`, `~/.gemini`) s'en déduit ; un binaire de test qui atteint le vrai panique. Raison : un test du moteur a fait entrer ses mémoires et ses sessions de test dans le vrai `~/.claude` de l'utilisateur, par le partage des sessions de Claude qui lisait `USERPROFILE`.
+- 2026-11-21 : La suite complète tient sous 40 s (somme des « finished in », poste de dev au calme), et non plus 30 s. Raison : mesurée à 36,0 s au mieux et 39,5 s en médiane après les regroupements, avec des planchers que seule une perte de couverture abaisserait : environ 1 400 processus git dans la crate `git` (de 20 à 50 ms chacun sous Windows, créés sous un seul verrou par binaire), environ 30 s de scénarios git du moteur sur 4 places, et le test du cache du §12.2 (4,4 s, qu'on accélère sans l'assouplir). Choix de l'utilisateur.
 
 ## Mémoire et Smart-Compact
 
@@ -223,6 +226,44 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   lot en cours) ; au-delà, les fusions reprennent l'ordre de `ctx`. Sans cette borne, un retard de mille
   feuilles d'environ 300 octets aurait laissé la vue à environ 300 Ko au-dessus de son budget à la sortie
   du tour (un test le donne, et échoue sans elle). Cache identique : 98,23 %, 96,24 %, 5 en vol au plus.
+- 2026-11-19 : Smart-Compact est coupé par défaut sur un modèle GPT (`gpt-…`, aussi `openai/gpt-…`, quel que soit
+  le connecteur, `smart::suits`), qui gère alors son propre contexte (§9 bis) ; les autres modèles gardent le défaut
+  du 2026-11-11. Choix de l'utilisateur (« le smart Compact marche mal sur les modèles gpt donc limite quand c'est
+  eux on laisse la compaction de base »), après le relevé du jour sur ses quatre comptes Claude : 6,2 milliards
+  de tokens lus depuis le cache et 1,55 milliard écrits pour les résumés Haiku, contre 1,2 milliard et 35 millions
+  pour ses tours, surtout pour des agents sur ChatGPT d'environ 4 000 messages, dont les résumés attendus
+  partaient sur Claude quand les places ChatGPT étaient pleines (décision du 2026-11-18). Réglé par le défaut du
+  modèle plutôt que par une règle de routage des résumés : une conversation GPT n'en demande plus aucun. Le choix
+  d'une conversation l'emporte toujours, et le menu du composer dit « pour ce modèle » ; une conversation qui suit
+  le réglage suit son modèle, et un changement de modèle se note tout de suite, comme un changement du
+  réglage : choix de l'utilisateur (`Inner::picked`), nouveau modèle par défaut pour les conversations sans modèle
+  à elles (`Inner::set_config`, `Engine::set_pick`), bascule automatique, l'appel revoyant son mode une fois son
+  modèle choisi (`chat::call`). Ces trois derniers points viennent de la revue adversariale, qui avait trouvé
+  un appel parti avec la vue vers un modèle GPT choisi pendant l'attente des résumés. Le moteur de mémoire (`crates/memory`) n'a pas changé : un modèle GPT prend la voie déjà
+  définie de Smart-Compact coupé, et les tests du §12 passent tels quels.
+- 2026-11-21 : Un Compte Google garde la session d'agy de chaque conversation d'un tour à l'autre, écart à
+  `MEMORY.md` §7 (« chaque tour est un appel neuf ») validé par l'utilisateur (« Garder la session »). Elle est reprise
+  tant que la vue n'a fait que grandir à sa fin, sur le même choix et le même prompt, le dernier tour sur le même choix,
+  et tant qu'elle porte au plus le plafond de la vue (128 000 octets) ; sinon une session neuve avec la vue, comme la
+  spec. Ce qui diffère : dans une même session, le modèle garde ses zooms et ses réponses entières au lieu de leurs
+  lignes dans la vue. Les compactions restent neuves à chaque appel. Raison : le cache de Google suit la session
+  d'agy ; mesuré en vrai, 0 % relu avant, de 82,9 à 86,4 % après sur des tours enchaînés, avec environ 2 100 tokens
+  qu'agy réécrit à chaque requête, qui tiennent le §12 (98 %) hors d'atteinte (`CONNECTORS.md` §1.7). Le moteur de
+  mémoire n'est pas touché : la vue, ses lots et sa dent de scie restent les mêmes.
+- 2026-11-21 : Smart-Compact est coupé par défaut, pour tous les modèles : l'agent gère son propre contexte tant que
+  l'utilisateur ne l'allume pas, dans les réglages ou pour une conversation (`docs/MEMORY.md` §9 bis). Remplace le
+  défaut du 2026-11-11 (actif pour tous les modèles) ; la règle du 2026-11-19 reste pour le réglage allumé : un modèle
+  GPT y garde son propre contexte, et le menu du composer dit alors « pour ce modèle ». Le réglage s'écrit allumé
+  (`smart_compact = true`) et coupé ne s'écrit plus ; le `false` d'une version d'avant se lit coupé. Les conversations
+  qui suivaient le réglage passent au nouveau défaut comme si l'utilisateur l'avait coupé : le changement est noté dans
+  chacune (`smart.turned`, sa ligne calme dans le fil), à sa première ouverture pour celles qui étaient fermées ; une
+  conversation qui avait son propre choix le garde, et une conversation Python seul résume toujours. Une conversation
+  neuve note `[0, false]` dans sa méta (une trentaine d'octets, comme une conversation GPT depuis le 2026-11-19) : une
+  liste vide veut dire actif depuis le début, et sans cette marque, la rallumer ferait attendre au tour suivant les
+  résumés de tout ce qui précède. Le terminal lit l'état dans les réglages que l'hôte lui envoie, où un `smart_compact`
+  absent change de sens : protocole de l'hôte relevé (132). Le moteur de mémoire (`crates/memory`) n'est pas touché,
+  et les tests du §12 tournent Smart-Compact allumé, inchangés. Raison : choix de l'utilisateur (« mets le smart
+  compact off par défaut »).
 
 ## Stockage et disque
 
@@ -359,6 +400,141 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-12, « Autres répons
   l'affichage : un choix qui nomme un modèle absent de cette liste n'est pas remplacé avant la lecture du lancement
   (le modèle peut être plus récent qu'elle), et une lecture commencée avant la suppression de son connecteur
   n'écrit rien (son identifiant peut aller à un autre compte).
+- 2026-11-19 : Les comptes toujours rangés par fournisseur (`providers::group`, `docs/CONNECTORS.md` §1.6). Les
+  réglages gardent leurs connecteurs groupés : les fournisseurs dans l'ordre du catalogue (Anthropic, OpenAI, les
+  services en ligne, les serveurs de la machine, les agents, puis ceux montés de zéro), les comptes d'un fournisseur
+  avant sa clé, puis l'ordre d'ajout ; un connecteur modifié garde sa place (il passait en dernier). Le tri se fait
+  là où la liste change (lecture du fichier, réglages, fusion avec un autre processus), si bien que la page Usage, le
+  sélecteur de modèles, la palette, les réglages, le terminal et le téléphone les montrent tous ainsi sans code à
+  eux, et que « l'ordre des connecteurs » des autres règles est celui-là. « Mon ordre » de la bascule et l'ordre
+  du modèle d'image restent ceux que l'utilisateur a choisis. Choix de l'utilisateur (« à chaque fois que y'a une
+  liste des comptes toujours la trier ») ; l'ordre des fournisseurs, celui du catalogue plutôt que l'ordre
+  alphabétique, suit la liste des fournisseurs déjà montrée dans les réglages.
+- 2026-11-19 : Le compte d'une sous-conversation est choisi par a1pa (`docs/CONNECTORS.md` §4, « Le compte d'une
+  sous-conversation » ; `chat::switch::started`, `policy::start`). Une conversation lancée par une autre sur un
+  compte Claude ou ChatGPT part, parmi les comptes de ce fournisseur qui offrent ce modèle même, sur celui qui est
+  prêt (sous ses seuils) et dont la semaine se réinitialise le plus tôt, que la bascule soit active ou non.
+  Demande de l'utilisateur (« quand un agent choisit un sub agent, faudrait que ça prenne par défaut un compte
+  claude ou gpt qui a son reset le + tot et qui n'est pas out of usage »). Raison : un agent prend le premier
+  compte que `list_models` lui montre, sans rien savoir de leur usage (un coordinateur avait mis tous ses agents
+  sur le premier compte ChatGPT), et on ne lui dit rien de l'usage (`AGENTS.md` §3) : le choix se fait donc dans
+  a1pa, pas dans ce qu'il lit. Deux points validés par l'utilisateur le même jour : le `connector` qu'un agent
+  passe ne dit que le fournisseur et le modèle, pas le compte (« Oui, a1pa choisit toujours » ; un compte précis
+  se choisit à la main dans le sélecteur de la sous-conversation, ou en sortant les autres de la bascule), et
+  « reset » est la semaine du compte (« La semaine »), celle des stratégies « Semaine d'abord » et « Ce qui
+  expire d'abord », pas les 5 heures qui reviennent toutes seules. Le reste est choisi par a1pa en le
+  construisant : « pas out of usage » est « sous ses seuils » d'abord (un compte à 97 % s'arrêterait au bout de
+  quelques minutes), puis ce qui a le plus de place, puis celui qui revient le premier ; le compte du projet
+  passe avant quand il est prêt ; un compte hors bascule n'est jamais pris tout seul ; sous « Mon ordre » avec la
+  bascule active, le compte pris est le premier compte prêt de l'ordre de l'utilisateur, dès le lancement (la
+  première version laissait ce cas à la bascule ; la relecture a montré qu'elle ne remonte l'ordre que sur des
+  fenêtres lues à l'instant et si le retour au compte préféré est permis, donc qu'un premier tour, ou tous,
+  partaient sur le compte nommé par l'agent, contre « a1pa choisit toujours ») ; la règle vaut aussi pour le
+  passage d'une tâche planifiée par un agent et pour le relecteur
+  d'a1pa, qui sont des sous-conversations comme les autres (le relecteur partait toujours sur le premier compte
+  de l'autre fournisseur). La réponse de `start_chat` dit en une phrase que le compte est le choix d'a1pa quand
+  ce n'est pas celui demandé, pour qu'un coordinateur qui vérifie ses lancements ne relance rien ; et celle de
+  `list_models` le dit avant, là où l'agent lit les comptes, avec la voie d'un compte précis (à la main, par
+  l'utilisateur), plutôt que la description des outils, qui reste fixe pour le cache. Tous les agents
+  lancés à la suite vont sur le même compte tant que ses fenêtres relues ne passent pas un seuil : c'est voulu
+  (dépenser d'abord ce qui expire), et la bascule, si elle est active, déplace ensuite ceux qui butent.
+- 2026-11-20 : Le plafond local d'un compte CLI ne porte plus que sur les résumés (douze places, dont dix au
+  plus pour le fond et deux pour les résumés qu'un tour attend). Un tour, une question à part, un message de
+  commit ou une image Codex ne prend aucune place : il ne passe que par la porte d'authentification du compte.
+  Raison : un message de l'utilisateur restait affiché « en réflexion » sans réponse. Mesuré sur son poste :
+  25 conversations occupées sur le même compte ChatGPT, les douze places prises par des tours de 10 à 40
+  minutes, jusqu'à 19 tours en file, et des attentes de 23 à 32 minutes avant le lancement de Codex. Le
+  plafond protégeait la mémoire vive, mais un `codex app-server` prend de 160 à 330 Mo et il restait 24 Go
+  libres : c'était un plafond inventé sur le travail de l'utilisateur (`AGENTS.md` §3). Le nombre de
+  sous-agents simultanés reste réglable par l'utilisateur (« Orchestration des agents », 2026-11-16).
+- 2026-11-21 : Les modèles de Google sont écrits une seule fois (`connectors/src/google.rs`), lus dans la doc
+  officielle de Google, et chaque voie vers un modèle Gemini s'en sert : le préréglage Google Gemini des serveurs
+  aujourd'hui, un futur « Compte Google » (CLI Antigravity) ensuite, qui les retrouve par l'id de base. Une clé
+  Gemini montre d'abord Gemini 4 Hydrogen et une nouvelle conversation le prend ; le palier intermédiaire est
+  Gemini 3.8 Flash, le léger (compacteur) Gemini 3.5 Flash-Lite. Raison : Google recommande Hydrogen pour les
+  nouveaux projets, le code de tous les jours et le travail d'agent (Carbon, plus fort en raisonnement, coûte plus
+  et ne fait que le niveau `high` au mieux) ; 3.8 Flash est son Flash le plus récent, fait pour le code et les
+  agents, moins cher que Hydrogen jusqu'au 2026-12-31 ; 3.5 Flash-Lite est son modèle 3.5 le plus rapide et le plus
+  économique, recommandé avec Hydrogen pour les nouveaux projets (3.1 Flash-Lite et 2.5 Flash-Lite coûtent moins,
+  mais Google ne les recommande pas). Les prix datés de Google (Carbon et Argon au 2026-12-01, 3.8 et 3.6 Flash au
+  2027-01-01) s'appliquent au jour de l'appel.
+- 2026-11-21 : Un Compte Google (`ConnectorKind::GoogleAccount`) rejoint les comptes, par le CLI Antigravity
+  (`agy`) piloté avec le client ACP existant (aucune copie du client). Raison : choix de l'utilisateur ; depuis le
+  2026-06-18, Google ne sert Pro, Ultra et les comptes gratuits que par `agy`. Ses faits restent ceux d'un agent
+  (modèles, efforts lus dans la session), son lancement celui d'un compte (`[connector.cli]`).
+- 2026-11-21 : agy tourne dans un dossier Gemini d'a1pa (`--gemini-dir`), jamais le `~/.gemini` de l'utilisateur ni
+  un autre dossier personnel (changer `USERPROFILE` priverait les commandes de l'agent de la configuration git, ssh
+  et npm de l'utilisateur). Raison : les agents d'a1pa et les sessions qu'il oublie y vivent sans toucher à ce que
+  l'utilisateur a réglé ; la connexion, dans le magasin d'identifiants du système, est vue de tout dossier (vérifié).
+  Ses réglages globaux d'agy sont partagés dans ce dossier (décision suivante du même jour, en fin de section).
+- 2026-11-21 : Notre prompt passe par `_meta.antigravity.systemPrompt.append`, avec un agent d'a1pa sans corps et
+  `excludeDefaultComponents: true`, plutôt que par le corps de l'agent. Raison : mesuré, le modèle voit alors notre
+  prompt seul et mot pour mot ; le corps d'un agent change chaque titre `#` en balises, et l'agent par défaut met
+  environ 9 000 tokens d'agy avant le nôtre.
+- 2026-11-21 : Le préréglage d'agent Antigravity reste à côté du Compte Google. Raison : il sert la clé Gemini,
+  Gemini Enterprise et Agent Platform, que le Compte Google n'offre pas ; son entrée du registre ACP télécharge un
+  autre programme (le serveur de l'extension d'IDE), et le Compte Google s'installe par l'installateur de Google.
+- 2026-11-21 : Pas de jauge pour le Compte Google, et une phrase à sa place. Raison : agy ne dit ses fenêtres d'usage
+  que dans son interface interactive ; rien n'est inventé (marque `TEMP:` dans `engine/src/google.rs`).
+- 2026-11-21 : Les outils du serveur MCP d'a1pa sont marqués `antigravity/alwaysLoad`. Raison : sans la marque, agy
+  ne les offre que par un outil générique de recherche, et 3.8 Flash a manqué `date` dans un vrai tour ; les autres
+  clients ignorent la clé.
+- 2026-11-21 : Le cache du Compte Google : l'utilisateur a choisi de garder la session d'agy d'un tour à l'autre
+  (décision du même jour dans « Mémoire et Smart-Compact »). Raison : agy range le cache de Google par sa session ;
+  une session neuve par appel relisait 0 % du préfixe d'un appel à l'autre (`CONNECTORS.md` §1.7).
+- 2026-11-21 : Chaque compte a son propre dossier de CLI, le premier de son type compris ; ce choix remplace « Le
+  premier compte d'un type prend le dossier du CLI lui-même ». Un compte qui nomme encore le dossier du CLI marche
+  comme avant, et sa carte le dit avec « Séparer », qui le connecte dans un dossier neuf (`accounts/<id>.<n>`,
+  jamais un dossier qu'un login précédent a laissé connecté) et ne l'y passe qu'à la fin réussie de son login,
+  le dossier connecté, un seul login à la fois par compte. Raison : chez l'utilisateur, le premier compte ChatGPT vivait dans `~/.codex` ; une connexion
+  faite dans son terminal y a mis le compte qu'un deuxième connecteur avait déjà, et a1pa a mélangé les deux sans
+  rien dire. Un compte Claude dans son propre dossier partage la configuration de l'utilisateur comme un compte
+  Codex (réglages, `CLAUDE.md`, subagents, commandes, skills, plugins), jamais sa connexion ni `.claude.json`.
+- 2026-11-21 : Deux comptes d'un fournisseur connectés sous la même identité le disent sur leurs cartes, sans rien
+  bloquer, avec « Se reconnecter » sur celui qui y est arrivé en dernier ; la bascule ne va jamais de l'un à l'autre,
+  et un compte dont l'identité a changé derrière lui le dit une semaine (qui il était, qui il est). Raison : le même
+  incident, que seule l'identité lue montrait.
+- 2026-11-21 : Le Compte Google partage la configuration d'agy de l'utilisateur (`~/.gemini` : `GEMINI.md`,
+  `config/mcp_config.json`, `config/config.json`, ses skills, plugins et workflows) avec le dossier d'agy d'a1pa,
+  par le module des comptes Claude et Codex (`cli/home.rs`), lue et jamais écrite ; les agents de tour d'a1pa nomment
+  les serveurs MCP de l'utilisateur. Raison : demandé par le chef de projet, et rien ne s'y oppose (la connexion n'est
+  pas dans ce dossier) ; mesuré avec agy 1.5.13, un agent n'atteint un serveur MCP que s'il le nomme. Les règles
+  globales ne passent pas dans un tour d'a1pa (sans les composants d'agy), seulement dans la session d'agy d'une
+  conversation sans Smart-Compact.
+- 2026-11-21 : Les sessions de Claude Code se partagent entre les comptes Claude comme celles de Codex : un
+  seul magasin, le dossier `projects` de l'utilisateur, lié dans celui de chaque compte à son propre dossier ;
+  une session ne bouge plus jamais. Un compte qui avait déjà ses propres sessions les y rejoint une fois, au
+  démarrage, avant tout appel et sans Claude Code vivant dans son dossier, sans rien remplacer (un nom déjà pris
+  garde les deux fichiers ; l'index de la mémoire d'un projet reçoit les lignes du compte qui lui manquent, pour
+  que Claude Code charge toujours ce que chaque compte avait noté). Raison : Smart-Compact est coupé par défaut et l'utilisateur a cinq comptes Claude
+  avec la bascule ; changer de compte faisait perdre la session native et repartir d'une sélection de 16 Ko. Un
+  premier essai déplaçait chaque session vers le compte qui la reprenait : la relecture a montré qu'un appel fini
+  laisse Claude Code et ses sous-agents écrire encore, comme `/compact` au repos, et qu'un déplacement en deux
+  temps pouvait séparer un transcript de son dossier ; une place stable n'a aucun de ces risques.
+- 2026-11-25 : La jauge du Compte Google vient de la commande `/usage` d'agy en mode print (`agy --gemini-dir
+  <dossier> -p /usage --output-format json`), lue par le chemin des fenêtres des autres comptes ; ce choix remplace
+  « Pas de jauge pour le Compte Google » du 2026-11-21. Une fenêtre par groupe de modèles que le plan compte à part
+  (Gemini ; Claude et GPT) et par durée ; la fenêtre d'un groupe lie ses modèles (bascule, limite, jauge). Raison :
+  agy 1.5.17 la donne sans tour ni dépense (vérifié par le coordinateur sur le poste) ; le serveur ACP du préréglage
+  a aussi un `/usage` sans tour, mais sa sortie Markdown n'a pas été vue en vrai, et la lire aurait demandé un prompt
+  sur le compte de l'utilisateur : le préréglage n'a pas de jauge hors de ses limites. Le point d'accès interne de
+  Google (`RetrieveUserQuotaSummary`, celui que lisent agy et le serveur du préréglage) n'est pas appelé par a1pa.
+- 2026-11-25 : La limite que le serveur ACP d'Antigravity écrit comme la réponse entière d'un tour fini
+  (« Usage Limit Reached », puis « You have reached your current quota for this period. Your limit will reset in
+  … ») fait échouer l'appel en limite d'un forfait avec sa remise à zéro, chez tout agent qui annonce l'extension
+  d'Antigravity (`_meta.antigravity`), comme au Compte Google ; elle n'est ni montrée ni journalisée comme la
+  réponse du modèle, pas plus que les pannes qu'agy écrit derrière son signe d'avertissement (celles-ci étaient
+  journalisées avant). Seule la forme entière compte (512 octets au plus). Une telle réponse est tenue sans
+  s'afficher tant qu'elle peut encore en être une, ce qui ne retarde qu'une réponse ouvrant sur ces mots. Un agent à
+  sa limite paraît sur la page Usage tant qu'elle dure. Raison : chez l'utilisateur, le préréglage, à sa limite,
+  finissait ses tours sur ce texte pris pour la réponse de Gemini 4 Neon, sans attente, sans bascule ni jauge.
+- 2026-11-25 : Une session d'agy qu'a1pa oublie perd aussi sa fiche dans la liste qu'agy tient de ses sessions
+  (`conversation_summaries.db` du dossier d'a1pa), une fois ses fichiers partis ; une fois par processus et par
+  dossier, les fiches dont la session n'a plus de base (et changées il y a plus de 10 minutes) partent aussi.
+  `rusqlite` entre dans `connectors`, à la version et aux features d'`engine` : rien de nouveau n'est compilé. a1pa
+  écrit dans la base d'agy comme une connexion de plus (WAL, attente du verrou 2 s au plus, une ligne à la fois),
+  jamais pour une session qui a encore sa base. Raison : 39 fiches sur 52 n'avaient plus de session (mesuré le
+  2026-11-25), et la liste grandissait d'une fiche par appel.
 
 ## Agents de code
 
@@ -512,6 +688,16 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   pas être nécessaire pour donner accès aux outils de l'agent.
 
 - 2026-11-18 : Accès complet est imposé à chaque appel, même sans projet et avec une ancienne configuration restrictive. Claude ne replie plus un refus vers Auto ou Supervisé, ses arguments de permissions passent après ceux du compte, et EnterPlanMode est désactivé. Les enfants Claude et Codex passent par les conversations d'a1pa pour garder la même politique. ACP préfère l'exécution automatique lors d'un changement de mode. Les demandes d'outils sont approuvées directement ; les questions de travail restent utilisables. Raison : l'utilisateur veut supprimer les interruptions causées par les permissions.
+- 2026-11-25 : « Envoyer maintenant » chez un agent ACP (Compte Google, préréglages, tout agent) : dès que le tour est
+  entre deux étapes, le prompt est annulé (`session/cancel`) ; sa fin se lit comme celle de tout prompt, puis le
+  message, annulable jusque-là, est admis et part dans un prompt suivant de la même session, la réponse partielle
+  gardée (une première version admettait le message et journalisait la réponse avant l'annulation : la revue a
+  montré l'ordre du journal et la limite d'Antigravity cassés, et la file plus annulable trop tôt).
+  Avant, il attendait la fin du prompt, donc de tout le tour de l'agent. Raison : chez l'utilisateur, un message
+  envoyé maintenant restait en file pendant tout un tour de Gemini 4 Neon par agy, contre le contrat de la file
+  (`AGENTS.md` §3). agy oriente aussi un tour par un second `session/prompt` (ses notes de version), mais ni ses
+  capacités ni une réponse vue en vrai ne disent comment il répond à chacun : ce chemin attend un essai réel sur le
+  compte de l'utilisateur.
 
 ## Orchestration des agents
 
@@ -625,6 +811,129 @@ Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-12, « Réponse
   lanceur (`launcher_of` remonte les branches jusqu'à celle qui porte le lancement, 64 au plus, comme les
   pistes), sinon ses messages partaient dans le salon de son propre projet ; et les conversations d'où part
   une branche vivante se cherchent une fois par appel de `members`, pas une fois par membre.
+- 2026-11-19 : Le skill `orchestrator` choisit le modèle selon la nature du travail, et plus seulement selon sa
+  force. Sa ligne ne connaissait que deux cas (un modèle léger et rapide pour chercher et lire, un fort pour une
+  conception difficile) et ne donnait aucun critère tiré de la nature du travail ; sur le projet qui s'en sert,
+  c'est la règle du projet, pas le skill, qui met tout ce qui écrit du code sur le même modèle. Elle dit
+  maintenant que les modèles forts ne sont pas bons aux mêmes choses, que la note d'un préréglage dit pour quoi
+  l'utilisateur le prend, et qu'une tâche qui existe pour un gain (moins de mémoire, de CPU ou de disque, plus
+  de vitesse) va à Opus ou Fable de Claude quand l'utilisateur en a un, quel que soit le modèle du reste.
+  Demande de l'utilisateur (« je trouve que opus 5.5 (ou fable 5.2) est très très bon pour optimiser des choses,
+  par exemple si on doit optimiser le fait d'utiliser moins de ram/cpu/disque, je trouve qu'il va être vraiment
+  bon généralement contrairement a gpt »). Les familles sont nommées sans leur version, pour que la ligne tienne
+  à la suivante ; ce pour quoi l'utilisateur prend un préréglage se dit toujours dans sa note, sans nouveau
+  build. Le bloc des skills d'une conversation qui coordonne change une fois à la mise à jour (un défaut de
+  cache), comme à toute retouche d'un skill présent.
+- 2026-11-19 : Le skill `orchestrator` dit aussi comment écrivent les modèles forts, en deux lignes après celle
+  du choix du modèle. Ceux de Claude (Opus, Fable) dépensent beaucoup de tokens et écrivent clairement : ils
+  prennent, avec les tâches d'optimisation, ce que quelqu'un doit lire et comprendre (un plan, une doc, la cause
+  d'un bug, des mots pour l'utilisateur). Ceux de GPT sont aussi forts et faits pour en dépenser peu (Astra en
+  met le plus dans chaque token, Sol moins) : leur texte est dense et difficile à suivre et ils expliquent mal
+  ce qu'ils ont fait, donc le coordinateur se fie aux commandes lancées et à leurs résultats plus qu'au récit,
+  et fait redire en phrases entières ce qui doit être compris. Réponse de l'utilisateur à « d'autres points
+  forts de modèles à faire connaître aux orchestrateurs ? » (« apparemment Astra a énormément de densité
+  d'information par token, sol moins, mais en gros ils essayent de favoriser le fait d'economiser des tokens, là
+  où les models de claude sont plutot équilibré (très intelligent et consomme beaucoup), les models gpt sont
+  très intelligent mais consomme peu mais pas très clair et dur a comprendre et eux même ont du mal à comprendre
+  (ou expliquer) ce qu'ils font »). Les traits sont ses mots ; ce qu'on en fait (le texte à lire va à Claude, on
+  se fie aux résultats d'un modèle GPT) est la conséquence qu'a1pa en tire. La dépense est dite comme un trait,
+  sans consigne d'économie : l'agent n'est jamais bridé (principe zéro). Elles se donnent comme ce que l'usage a
+  montré jusqu'ici, à peser et non à appliquer à l'aveugle (relecture : le skill donnait l'avis d'un utilisateur
+  pour un fait). Elles restent dans le skill d'a1pa plutôt que dans une note de l'utilisateur : c'est ce skill
+  qu'il a demandé de nuancer.
+- 2026-11-19 : Le skill `orchestrator` fait regarder l'ensemble : chaque exécutant n'a vu que sa tâche. Quand
+  beaucoup se pose vite et que peu est relu, le coordinateur fait relire d'un bloc ce qui a été posé, par exemple
+  toutes les quelques heures (`schedule_chat` lance chaque passe, `unschedule_chat` les arrête à la fin du
+  travail), par une conversation neuve sur le modèle qui y est le meilleur : ce qui manque ou reste à moitié
+  fait, ce qui ferait gagner du disque, du réseau, du CPU ou de la mémoire. La passe ne retient aucune pose, et
+  ce qui vaut son coût repart vers l'exécutant qui a écrit le code, ou vers un nouveau sur le modèle que la
+  trouvaille demande. Ce n'est pas la relecture d'un changement (une au plus, inchangée). Demande de
+  l'utilisateur, d'après la consigne qu'il venait de donner à un coordinateur (« J'aimerais que tout les X temps
+  (je sais pas vraiment, par exemple toute les 3h) tu lance un agent qui fait une review avec opus 5.5, et qui
+  review un peu si y'à des trucs manquants, des optimisations disque/réseau/cpu/ram à faire sur le code qui à
+  été posé pendant ces 4 heures », « je pense que c'est assez pertinant dans ce contexte là »). Écrite d'abord
+  comme une règle à cadence fixe, elle est devenue un exemple de ce que le coordinateur décide seul selon le
+  contexte (l'entrée sur le jugement, plus bas). C'est la nuance des relectures rares : on pose vite, et on
+  rattrape par lots ce qu'aucune relecture n'a vu.
+- 2026-11-19 : Deux précisions du skill `orchestrator`, tirées de son usage réel sur un projet (un millier de
+  messages relus) et de la relecture, sans demande de l'utilisateur. Un tour qui ne pose rien et ne lui demande
+  rien finit en une ligne, sans redire les rapports : 66 des 110 réponses du coordinateur n'avaient rien à poser
+  (« Rien… », « Ce rapport redit… », « C'est noté… »), pour la moitié environ de ce qu'il lui a écrit, alors que
+  la règle disait déjà de ne pas écrire après chaque rapport. Et rien ne se pose sans avoir compilé sur l'arbre
+  courant, les contrôles complets du lot d'avant ne retenant toujours rien : le coordinateur faisait rendre des
+  patchs avant leurs propres contrôles, et une pose a laissé l'arbre sans compiler jusqu'à la suivante, ce qui
+  arrête tous les autres exécutants. Le lint et les tests longs ne sont pas ajoutés à ce plancher : la vitesse
+  demandée par l'utilisateur reste la règle.
+- 2026-11-19 : Le skill `orchestrator` demande du jugement et de l'initiative, avant ses règles. Son deuxième
+  paragraphe dit que le coordinateur mène, donc pense : personne d'autre ne voit l'ensemble, et ce qui suit est
+  ce qui a fait poser plus vite, à employer avec jugement et non à cocher. Quand il voit qu'une chose doit être
+  faite (un trou dans ce qui est posé, un chemin lent ou lourd, un risque que personne n'a regardé, une tâche que
+  personne n'a), il n'attend pas qu'on le lui demande et ne s'arrête pas à ce que dit une règle : il met le bon
+  agent dessus, sur le bon modèle, et le dit à l'utilisateur en une ligne. Le choix du modèle est le sien, tâche
+  par tâche : un modèle nommé par le projet, ou donné par la note d'un préréglage pour une sorte de travail, est
+  le départ du travail ordinaire, pas une raison de confier une tâche à un modèle qui lui va mal ; il prend
+  celui qui convient et dit pourquoi en une ligne. Demande de l'utilisateur, en voyant le skill se remplir de
+  règles (« l'orchestrateur doit être plus proactif pour choisir, et surtout plus malin, pas juste respecter une
+  règle, si il voit que quelque chose doit êtrre fait, il doit le faire, et mettre le bon agent sur le sujet
+  avec le bon modele, sans se soucier du reste »). Une seule limite, ajoutée par a1pa : ce que l'utilisateur ou
+  le projet interdit tient quoi que le coordinateur en pense (la production, les données, ce qui ne se défait
+  pas) ; « le reste » dont il ne se soucie pas est la façon de travailler, pas ces interdits. Remplace la
+  phrase, demandée par la relecture puis retirée sur ces mots, qui faisait passer la règle d'un projet avant le
+  choix du modèle. Une relecture suivante a montré que le skill se lisait alors de deux façons (« les règles du
+  projet l'emportent là où elles demandent plus » contre « le modèle que nomme le projet est un départ ») : il
+  dit maintenant comment lire la règle d'un projet. Ce qu'il interdit ou exige tient (une relecture, une
+  vérification avant de poser) ; le modèle qu'il nomme pour ses agents est un défaut, que le coordinateur quitte
+  en disant pourquoi en une ligne, sauf si la règle dit en toutes lettres qu'un modèle doit faire une chose ou ne
+  doit jamais la faire.
+- 2026-11-19 : Le skill `orchestrator` fait demander le code le plus performant dans chaque briefing. Tout
+  briefing qui demande du code le dit en toutes lettres, à chaque fois : écrire le code le plus efficace possible,
+  en disque, en mémoire et en CPU, dès la première version et non dans une passe d'après ; un exécutant qui lance
+  ses propres agents le leur dit de même. Demande de l'utilisateur (« il doit toujours dire aux agents qu'il spawn
+  de leur dire de faire le code le plus performant possible, que ce soit usage disque, ram, cpu »). Une phrase du
+  briefing et non une étape de plus : le balayage périodique de l'entrée plus haut rattrape ce qui a échappé, il
+  ne remplace pas un code bien écrit d'emblée.
+- 2026-11-19 : Un programme lancé par le banc meurt avec son lanceur. Chacun des deux lanceurs lie ce qu'il lance
+  à lui-même par un job à lui (tuer à la fermeture, sortie silencieuse de ce que le programme lance), que le
+  système ferme à la fin du lanceur, quelle qu'elle soit. Constaté sur le PC de l'utilisateur (« ça c'est bizarre
+  faudrait voir ») : 61 Claude Code et leurs lanceurs, 7,5 Gio, restaient depuis la nuit, un par tour fini avec du
+  travail de fond, 45 pour une seule conversation. a1pa laisse partir un CLI gardé en tuant son enfant seul,
+  pour que les commandes de ce travail survivent ; sous le banc, cet enfant n'était plus le CLI mais le premier
+  lanceur, et le CLI restait, sans personne pour le lire. Le lien au niveau du système couvre aussi l'enfant
+  lâché sans arrêt explicite, sans changer ce qui survit à un appel : un CLI lancé par a1pa n'est jamais gardé,
+  ce qu'il lance l'est comme avant. Après revue : la lecture d'un CLI gardé, une fois ce CLI parti, s'arrête
+  après `DRAIN`, comme celle d'un tour (une commande qui tenait sa sortie ouverte gardait sinon pour toujours la
+  tâche et le dossier de l'appel) ; le test du lien passe par le vrai second lanceur. Restent, voulus : un
+  script configuré (`.cmd`) n'a que son interpréteur lié, car tuer tout ce qu'il lance tuerait aussi les
+  serveurs de développement ; l'échec du lien laisse le programme tourner comme avant, plutôt que d'empêcher le
+  lancement, et le lien suit la création de quelques microsecondes, quand a1pa ne laisse partir un CLI gardé
+  qu'à la fin de son travail.
+- 2026-11-21 : Les réponses aux questions de l'agent orientent le tour en cours au lieu d'attendre sa fin
+  (`docs/MEMORY.md` §7.7). Un lot répondu en entier pendant un tour est offert à l'appel en cours par un ticket,
+  comme « Envoyer maintenant » : le connecteur le prend à sa prochaine admission (entre deux appels d'outils ;
+  Claude Code par son interruption, Codex par `turn/steer`), et chaque nouvel appel du tour le reprend. Le message des
+  réponses n'est fait, journalisé et dit à l'agent qu'à cette admission, dans la même écriture que son reçu d'envoi :
+  il ne passe pas par la file visible (ni ligne au-dessus du composer, ni texte anglais rendu au brouillon), et un Stop
+  avant l'admission laisse les réponses gardées et non dites, comme avant. Un appel qui ne prend aucun message en
+  cours de route les laisse à la fin du tour, qui les envoie comme avant. Les réponses d'une question de chantier
+  vont au tour en cours de la conversation qui l'a posée par sa file, en message « Envoyer maintenant ». Rien ne
+  change sur disque ni dans le protocole de l'hôte, ni dans le texte de l'outil `ask` ou du skill `decisions`, qui
+  disent déjà que les réponses arrivent plus tard en message. Raison : demande de l'utilisateur (« Quand je réponds à
+  une décision, faudrait que ça steer la conversation au lieu de s'envoyer plus tard, là ça peut s'envoyer bien
+  tard ») ; un tour peut durer de longues minutes pendant lesquelles l'agent appliquait encore son choix par défaut.
+
+- 2026-11-21 : L'outil `show_image` (`docs/MEMORY.md` §7.16) : tout agent d'une conversation (notre boucle, les CLI et
+  les agents par le serveur MCP local) montre à l'utilisateur une ou plusieurs images du disque dans le fil, avec une
+  courte ligne facultative. Chaque image est gardée une fois dans le magasin des fichiers, à l'octet près (la source
+  est souvent une capture temporaire), et la réponse dit où et sa taille, lue dans l'en-tête : les interfaces la
+  montrent sous les étapes du tour par le même chemin qu'une image faite (`image_gen::kept_in`, les ids dans le champ
+  `images` de l'écho), leur place réservée avant tout décodage. Un nom qui ne donne pas d'image est dit, les autres se
+  montrent. Offert aux conversations commencées depuis (`Meta::prompt` 17), dernier de leurs listes : les outils
+  d'une conversation commencée avant ne changent pas d'un octet. La fenêtre réutilise l'image ouverte en grand des
+  fichiers des messages, qui gagne deux boutons discrets pour la précédente et la suivante et un fondu ; le terminal
+  en donne des liens, le téléphone des miniatures qu'un toucher agrandit. Garder de nouveau un fichier par son chemin
+  ne renomme plus par-dessus celui qui est gardé (son lien en aurait tenu une seconde copie). Raison : demande de
+  l'utilisateur (« tu pourrais ajouter un tool show_image pour montrer une capture dans le chat ? genre l'agent me
+  montre une ou plusieurs images et je peux cliquer pour agrandir »).
 
 ## Un seul moteur, plusieurs interfaces
 
@@ -805,6 +1114,73 @@ Voir aussi, dans « Agents de code » : 2026-11-11, « Réponses de l'utilisateu
   par fichier : une sélection ne passe pas d'un fichier à l'autre. Les étapes d'un tour n'avaient pas de menu :
   un clic droit sur une sélection (lignes modifiées, détails d'un appel) offre Copier et Citer. Fenêtre
   seulement : le terminal sélectionne par lui-même, le téléphone par son navigateur.
+- 2026-11-19 : Ta demande reste à portée en haut du fil, à la demande de l'utilisateur (« faudrait un truc dans la
+  converation pour remonter facilement à la dernière demande de l'utilisateur »). Trois formes proposées : la ligne
+  en haut du fil, une pastille « Ma demande » près d'« Aller en bas », ou les seules touches Alt+↑ et Alt+↓ ;
+  l'utilisateur a choisi la ligne en haut du fil, avec les touches en plus. Elle montre la demande de ce qu'on lit,
+  pas seulement la dernière : dans un long fil, c'est elle qu'on cherche. Elle ne s'affiche que quand la demande
+  est sortie de la vue, pour garder le fil calme au repos. Fenêtre seulement pour l'instant.
+- 2026-11-21 : Les champs de texte répondent comme ceux du système (Edit et RichEdit de Windows, les
+  navigateurs). Leur menu gagne Annuler, Rétablir et Supprimer, dans l'ordre du système : Annuler,
+  Rétablir ; Couper, Copier, Coller, Coller comme texte brut, Supprimer, Déplier ; Tout sélectionner, chaque
+  groupe séparé d'un trait, chaque entrée grisée quand elle ne ferait rien ; la liste du 2026-11-09 (menus
+  contextuels) en est étendue. Le presse-papiers n'est toujours pas lu pour ouvrir le menu : on demande
+  seulement quels formats il nomme, ce qui n'ouvre rien, pour griser Coller comme le font les champs du
+  système. S'y ajoutent Page haut et bas dans un brouillon plus haut que le champ, le
+  texte sélectionné qu'on glisse (Ctrl copie), le défilement au bord pendant une sélection et, sous Windows,
+  les codes Alt du pavé et un curseur du système, caché, sur celui du champ. Raison : l'utilisateur veut des
+  champs qui se comportent comme les champs natifs, et l'étude a trouvé ces gestes manquants.
+- 2026-11-21 : Le clic molette lance le défilement automatique, à la demande de l'utilisateur (« le clic molette
+  pour naviguer rapidement dans une conversation ne marche pas, ça serait cool pour faire défiler rapidement »),
+  dans le fil et partout où la fenêtre défile (liste, pages, réglages, panneaux, palette et menus, un champ plus
+  haut que sa boîte), comme sous Windows ailleurs : une marque au point d'appui avec les sens possibles, la
+  vitesse qui croît avec l'écart après une zone morte de 16 px, un clic rapide qui garde le mode jusqu'au
+  prochain appui, touche ou tour de molette, un appui tiré qui finit au relâchement, Échap qui n'atteint pas le
+  composer (il arrêterait la réponse), un lien qui s'ouvre au clic molette au lieu de le lancer. Une seule pièce
+  (`alpaa_ui::autoscroll`) : chaque zone dit seulement ce qui défile (sa poignée, sa liste, ou sa propre règle,
+  celle de la molette pour le fil, qui garde « Aller en bas » et le suivi du bas), et la racine de la fenêtre
+  écoute le pointeur avant tout le reste pendant qu'il tourne. Rien n'est fait au repos ; son propre travail
+  n'alloue rien par image (le pas, les écouteurs, la marque peinte à la main, son ombre prise d'un tableau), ce que
+  coûte à GPUI toute image redessinée mis à part ; le pas d'une image est au pixel de l'écran, pour que le texte ne
+  flotte pas entre deux pixels. La vitesse croît
+  au carré de l'écart (`0,2 × d²` pixels par seconde, 48 000 au plus) : quelques pixels par seconde au bord de la
+  zone morte, 2 000 à 100 px au-delà, 32 000 à 400 px, une longue conversation traversée en quelques secondes.
+  Limite de GPUI 0.2.2 : sous Windows, les curseurs de direction (haut, bas, les deux) sont tous la double
+  flèche verticale du système ; le curseur ne montre donc pas le sens, la marque le montre. Le défilement est
+  vertical seulement : rien dans la fenêtre ne défile de côté, hors des blocs de code, que la molette couvre.
+  Autre limite : une poignée de défilement ou l'état d'une liste de GPUI ne disent pas si leur zone est encore
+  dessinée (ni identité ni marque de dessin, et une liste uniforme ne prend pas d'enfant qui le dirait) ; une telle
+  zone qui disparaît d'elle-même garde le mode jusqu'à l'entrée suivante, le fil et les champs le finissent seuls.
+- 2026-11-21 : Suite du clic molette, gestes de Windows relevés par l'étude des entrées : un clic molette ou
+  Ctrl+clic sur un lien d'une réponse l'ouvre de l'autre façon (le navigateur du système quand a1pa ouvre les
+  liens, a1pa sinon), le survol d'un lien montre son adresse, un clic molette ferme l'onglet ou le titre d'un volet
+  et ouvre à côté la ligne de la liste, comme Ctrl+clic, et une sélection tirée au-delà du haut ou du bas du fil le
+  fait défiler, de plus en plus vite avec la distance, la sélection suivant le texte sous le pointeur immobile. Sur
+  une ligne de la liste, l'appui du milieu lance quand même le défilement automatique : tiré, il fait défiler la
+  liste ; relâché sur la ligne sans quitter la zone morte, c'est un clic, qui ouvre à côté et finit le mode. Une
+  seule pièce encore (`alpaa_ui::autoscroll` : `drag_at` pour le bord, `MiddleClick` pour le clic, la même vitesse
+  au pixel de l'écran et le même pas par image). Le bord n'a pas de zone morte (10 × d + 0,2 × d² pixels par
+  seconde). Raison : l'utilisateur veut les gestes de Windows, et chacun de ceux-là manquait ; le clic molette
+  d'un lien ouvrait comme un clic, ce qui laissait sans geste l'autre navigateur.
+- 2026-11-25 : Une réponse qui arrive par rafales se montre à son rythme, pour toute source et dans les trois
+  interfaces (`alpaa_engine::stream::Pace`, sa copie fidèle `web/stream.js`, aux mêmes cas de test). Chaque
+  rafale se révèle image après image (toutes les 50 ms) sur l'intervalle observé entre deux rafales et la moitié
+  de plus, autant que `ready_len` le montrerait si le flux s'arrêtait là, la ligne coupée jugée sur tout ce qui en
+  est arrivé (une ligne qu'on sait plus longue que 64 octets montre ses mots dès son début) : des mots entiers,
+  jamais de Markdown à moitié formé. Une rafale, c'est plus de 32 octets arrivés d'un coup (des morceaux à moins
+  d'une image d'écart comptent ensemble) ; l'intervalle appris est une moyenne glissante (un quart pour le
+  nouveau), sans les silences de plus d'une seconde (le modèle qui pense, un outil). Une rafale arrivée pendant
+  qu'une autre se révèle reprend là où celle-ci en est, sans jamais la ralentir. Un flux régulier (deux images
+  d'intervalle au plus), des mots qui arrivent un à un, et la première rafale d'une conversation, avant qu'aucun
+  intervalle soit connu, s'affichent tels qu'ils viennent ; la réponse suivante de la même conversation garde le
+  rythme appris. La fin d'une réponse et Stop ne l'attendent jamais : la réponse journalisée s'affiche entière.
+  Raison : avec le Compte Google, la réponse avançait par sauts et s'arrêtait en pleine phrase. Rien dans a1pa ne
+  retient son texte plus que celui d'une autre source ; mesuré le 2026-11-25 (agy 1.5.17, Gemini 4 Neon, un
+  prompt sans outil, accord de l'utilisateur), agy livre la réponse par morceaux de 136 octets en médiane (327 au
+  plus), toutes les 165 ms en médiane (326 au plus), sans silence long ni pensée au milieu (40 s de pensées
+  avant). Sur ces morceaux enregistrés (`stream/bursts_agy.jsonl`) : de 43 changements visibles, espacés de
+  165 ms en médiane et 326 au plus, à 133, espacés de 50 ms en médiane et 109 au plus. Un silence long, lui, ne se
+  lisse pas : aucun n'a été mesuré au milieu d'une réponse.
 
 ## Liste, palette, volets et pages
 
@@ -1016,6 +1392,142 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   corbeille, qu'Annuler rouvre (`panes::Closed` se copie pour suivre l'événement jusqu'à la notice), et quand
   le salon rejoint a pris son volet au lieu de le fermer, Annuler l'y remontre (`RoomUndo::took`) ; un salon
   vide a son propre état vide, et son champ prend l'invite du salon dès que la liste apporte sa méta.
+- 2026-11-19 : La liste de la fenêtre suit une seule grille (`workspace/side_grid.rs`) : une colonne d'icône de
+  16 px, puis le texte. Chaque conversation garde sa colonne d'icône, vide ou avec le chevron de ses enfants ; les
+  conversations d'un projet commencent sous son nom, son icône dépassant à leur gauche, comme dans le terminal et
+  sur le téléphone, qui les décalaient déjà ; un peu plus d'espace précède chaque projet qui suit un autre. Les
+  jours et « Voir plus » sont sur la colonne des titres, la branche d'une copie partagée dans la colonne d'icône
+  de ses conversations. Raison : l'utilisateur, « c'est pas très clair les conversations qui appartiennent à des
+  projets, aussi j'aime pas l'alignement quand un truc a des sous agents et quand un en a pas, on dirait que
+  c'est un autre layer » : les titres d'un projet commençaient à gauche de son nom, et un parent décalait le sien
+  de la largeur de son chevron. Remplace les décisions du 2026-11-17 qui ôtaient la place du chevron vide et le
+  retrait des projets : la colonne d'icône ne s'ajoute plus à un retrait, elle est le seul (un titre commence à
+  36 px du bord de sa ligne, au lieu de 12 sans enfants et de 40 avec). Au-delà de quatre niveaux, un enfant reste à
+  celui de son parent sans trait entre eux : le trait finissait sur son chevron et dessinait une flèche.
+- 2026-11-19 : Une conversation à court d'usage rappelle l'utilisateur comme une décision à prendre. Quand son
+  tour attend la remise à zéro d'une limite, faute d'un autre compte où aller (bascule coupée, ou plus aucun
+  compte qui puisse le prendre : `TurnState::out_of_usage`), elle compte dans le badge de la barre des tâches
+  tant que cette attente dure, et une notification du système le dit au moment où elle commence (« Limite
+  d'usage atteinte : la conversation est à l'arrêt »), dans la fenêtre comme dans le terminal, y compris pour un
+  sous-agent lancé depuis une conversation de cette interface (son parent n'en est pas prévenu). Demande de
+  l'utilisateur : « quand une conversation ne peut plus marcher à cause d'un manque d'usage, ça doit montrer
+  comme si la fenêtre à besoin de mon attention (donc comme si j'avais une décision à prendre, le badge etc..) ».
+  Change, pour la limite seule, la décision du même jour qui la rangeait avec ce qui se répare seul : elle se
+  lève bien toute seule, mais des heures plus tard, et l'utilisateur peut la lever tout de suite (un autre
+  compte, un autre modèle). Une panne reste sans rappel. La règle va par l'état du tour, pas par l'échec
+  affiché : un tour arrêté par l'utilisateur pendant l'attente ne rappelle plus personne, et une limite levée ou
+  une bascule faite pendant les 300 ms d'attente d'une notification ne dit rien. Le moteur dit aussi l'échec de
+  limite quand un tour repart sur un compte déjà à sa limite sans avoir atteint le fournisseur
+  (`chat/call.rs`) : la marque « attend » des trois listes va par l'échec affiché, et une telle conversation y
+  restait rangée avec celles au travail, sans marque d'attente. Pas de nouveau réglage : les notifications
+  restent coupées par défaut, le badge suit.
+- 2026-11-19 : Le badge de la barre des tâches ne compte une question que si l'agent l'attend, comme la marque
+  « attend » de la liste et l'onglet du terminal (`questions::waits_for_user`). Chaque conversation qu'il compte
+  porte donc la marque de la liste et y reste en vue. Une question que l'agent n'attend pas garde sa notification,
+  une fois. Raison : l'utilisateur, « ça m'affiche 2 notif en attente sur le badge de l'icone mais je vois rien qui
+  m'attendrait » ; les deux étaient des conversations réglées à la main, avec des questions non bloquantes restées
+  sans réponse, que la liste range et ne marque pas. Change, pour le badge seul, la règle du même jour qui comptait
+  toute question ouverte.
+- 2026-11-19 : Dans la fenêtre, une conversation qui attend l'utilisateur porte au bout de sa ligne, et sur l'onglet
+  de son volet, le disque du badge : la couleur d'avertissement, le nombre de ce qui l'attend, écrit dans le fond de
+  la fenêtre (lisible par la règle de contraste du thème, sans jeton de plus). Une seule règle pour la ligne et le
+  badge (`workspace::attention`), si bien que le nombre du badge est celui des disques. Un échec qui se répare seul
+  ne l'est plus : il prend un triangle atténué, ses propres mots. Demande de l'utilisateur : « dans la liste des
+  conversations faudrait du même style que le badge, ça affiche sur les conversations qui demande mon attention ».
+  Le terminal et le téléphone gardent pour l'instant leur triangle et leur règle.
+- 2026-11-21 : Les gestes clavier et souris des applications Windows, dans la fenêtre. Ctrl+Maj+T rouvre le dernier
+  volet fermé, comme un onglet de navigateur, et ne fait plus tourner le thème, qui se change dans les réglages et la
+  palette (choix recommandé à l'utilisateur, appliqué). Hors d'un champ, Ctrl+Maj+Z n'annule plus : avec Ctrl+Y, il
+  rétablit le dernier groupe que Ctrl+Z a repris, partout comme sous Windows ; dans un champ, les deux restent ceux
+  du champ, et Ctrl+Y répond toujours à une demande d'accord. Rétablir refait l'action par son propre chemin, sa
+  notice revenue avec Annuler, et ne refait que ce que l'action avait changé, sur les mêmes éléments (un nom donné
+  depuis à un projet reste, une sous-conversation venue au repos depuis n'est pas rangée) ; ce qu'aucun geste ne refait à l'identique (git, chantier, raccourcis, règle écrite,
+  salon, objectif, dossier, import…) arrête la chaîne, comme toute nouvelle action, plutôt que de rétablir dans le
+  désordre ; ce que Rétablir referait et qui a changé depuis l'annulation, par une autre interface, un agent ou un
+  geste sans notice, l'arrête aussi (`workspace/redo_guard.rs`), plutôt que d'agir sur autre chose. La taille du texte se change par Ctrl et la molette, Ctrl+= ou Ctrl+plus, Ctrl+0 pour revenir à 100 %,
+  sans Ctrl+moins, qui ouvre la sixième conversation sur un clavier français ; la molette avec Ctrl est prise avant
+  tout ce qui défile (rien ne défile en même temps), et sur la page du navigateur elle règle le zoom de la page. Les
+  boutons latéraux de la souris et les touches Précédent et Suivant parcourent les conversations vues (sur le
+  navigateur, ses pages), F11 met en plein écran, F3 et Maj+F3 suivent la recherche, Début, Fin, Page haut et Page
+  bas vont dans la liste qui a le focus au lieu du fil, et une lettre tapée dans un menu va à l'élément qui commence
+  par elle. Raison : l'utilisateur veut qu'a1pa se comporte comme les applications natives de Windows (étude du
+  2026-11-21).
+
+- 2026-11-22 : Le navigateur partagé se branche sur le navigateur de l'utilisateur quand celui-ci a ouvert son
+  débogage à distance (`DevToolsActivePort` dans le dossier de données d'un Chrome, Edge, Brave, Chromium, Vivaldi
+  ou Opera installé, les dossiers que connaît déjà l'import des cookies) et y laisse entrer a1pa ; sinon, ou sur un
+  refus, le navigateur d'a1pa, comme avant. Remplace en partie la décision du 2026-11-16 sur le profil a1pa par
+  défaut : le profil propre d'a1pa reste celui de son navigateur à lui, et l'import explicite des cookies y reste
+  (il n'écrit jamais dans le navigateur de l'utilisateur), mais le navigateur par défaut est celui de l'utilisateur
+  quand il est joignable ; la seule surface de navigateur et les outils de navigateur de Codex coupés restent tels
+  quels. Une seule connexion WebSocket est tenue tant qu'a1pa tourne, la fin du dernier onglet ne la lâche pas, et
+  une connexion perdue se reprend à la page suivante. Les onglets d'a1pa s'ouvrent derrière ceux de l'utilisateur
+  (`Target.createTarget` avec `background`), sans activer sa fenêtre, avec le focus émulé
+  (`Emulation.setFocusEmulationEnabled`) ; a1pa ne ferme ni ne navigue aucun autre onglet, n'appelle jamais
+  `Browser.close` sur ce navigateur et, à sa fermeture comme au retour vers son navigateur, se déconnecte seulement
+  (ses propres onglets restent dans celui de l'utilisateur). Une demande sans réponse en 30 s fait servir le
+  navigateur d'a1pa et se repose au prochain démarrage ; un refus n'est plus redemandé tant que le point d'accès
+  reste le même. L'en-tête du panneau dit quel navigateur sert et offre le choix ; `user_browser = false` dans
+  `[browser]` garde le choix du navigateur d'a1pa. Raison : l'utilisateur veut que les agents travaillent dans son
+  Brave, avec ses onglets et ses connexions, sans l'extension Claude in Chrome ; `chrome-devtools-mcp` lancé par
+  appel ouvrirait une connexion, donc une demande d'accord, à chaque appel. Mesuré sur Brave 1.100 (Chromium 158),
+  débogage ouvert par sa page `inspect` : le point d'accès HTTP répond 404, seule la WebSocket de
+  `DevToolsActivePort` marche ; chaque nouvelle connexion redemande l'accord (5,5 s à 5,7 s avec un clic, trois
+  fois) ; un onglet en arrière-plan sans focus émulé reste `hidden`, ses minuteurs ralentis et son screencast à une
+  image en 2 s, avec lui `visible`, à pleine cadence et 21 images en 2 s ; capture, lecture et clics marchent dans
+  les deux cas. Un essai de bout en bout par le moteur (ouvrir, lire, capturer, screencast, faire défiler, fermer)
+  a laissé les 28 onglets de l'utilisateur intacts et ne fermait pas Brave ; au premier essai, la demande est restée
+  sans réponse 30 s (la fenêtre de Brave derrière les autres) et le navigateur d'a1pa a servi, d'où la règle qui
+  repose une demande sans réponse. Corrections de la revue adversariale du même jour : seul le refus du navigateur
+  (HTTP 403) est retenu, une coupure se redemande ; une page reste liée à sa connexion (un onglet rendu à
+  l'utilisateur n'est jamais fermé par une connexion suivante) ; la dernière page du navigateur de l'utilisateur
+  est laissée vide plutôt que fermée (fermer sa dernière fenêtre le fermerait) ; un choix pendant la demande
+  l'arrête toujours (un compteur de choix observé dès le début, plus une notification qui pouvait se perdre), et
+  un appel arrêté retire la phrase de la demande ; la bascule finit d'abord les vidéos et attend l'import en
+  cours ; la connexion lâchée finit sa socket en une seconde au plus, et tout `Cdp` lâché la finit ; la
+  fermeture d'un onglet par le navigateur est vue par le lecteur de la connexion, plus par le bus d'événements.
+
+- 2026-11-22 : Le Chromium sans fenêtre d'a1pa se lance avec `--disable-gpu`. Raison : sur la machine de
+  l'utilisateur, son screencast n'envoyait aucune image (le panneau restait sur « Chargement de la page »),
+  même d'une page qui change dix fois par seconde ; un Edge 158 lancé seul faisait de même, seule une
+  image venait quand un redimensionnement, une capture ou une activation la forçait ; ni l'occlusion des
+  fenêtres ni la mise en arrière-plan n'y étaient pour rien (drapeaux essayés sans effet). Mesuré sur une page
+  qui bouge, pendant 5 s : avec le GPU, 22 images et 2,56 s de processeur ; `--disable-gpu`, 53 images et
+  0,70 s, et un peu moins de mémoire ; SwiftShader, 53 images mais 8,43 s. Par le moteur, 21 images en 2 s au
+  lieu de 0 (`local_browser_streams_frames_measure`, lancé à la main). Le navigateur de l'utilisateur n'est
+  pas lancé par a1pa et garde ses réglages. Le téléphone dit aussi quel navigateur sert, sous le titre de sa
+  feuille du navigateur, par `browser_serving`, demandé à l'ouverture puis toutes les 2 s : la fenêtre, le
+  terminal et le téléphone disent la même chose, comme le veut « Les mêmes règles partout ».
+
+- 2026-11-23 : Analytics valorise tous les appels, abonnements compris, au prix public de l'API à la lecture (demande
+  de l'utilisateur). Choix : aucun changement sur disque (`STORAGE.md` §8 intact). `tally` enregistre déjà par jour
+  les tokens par `(connecteur, modèle, vitesse, but, conversation)` ; `Tally::analytics` valorise à la lecture chaque
+  ligne sans coût enregistré (`micros == 0`) via `alpaa_connectors::UnitRate` (prix public daté au jour de l'appel ou
+  tarif `[prices."model"]` de l'utilisateur, à sa vitesse, cache lu et écrit compris, sans déclencher les paliers
+  long-contexte par requête sur une somme journalière), en gardant le coût réel enregistré pour les clés API et en
+  mettant en cache la résolution par `(connecteur, modèle)` puis le tarif par `(connecteur, modèle, vitesse, jour de
+  tarif)` via `PriceBook::snapshot`. Les variantes des comptes (suffixes `[1m]`, alias `opus`/`sonnet`/`haiku`/
+  `default` sur compte Anthropic, snapshots datés, suffixes d'effort Gemini) sont résolues par
+  `alpaa_connectors::resolve_model` ; tout modèle inconnu (serveur local, modèle sans tarif public) reste « sans prix »
+  sans jamais inventer de chiffre. Pour rester honnête et calme sans ajouter de chrome, `Analytics` ajoute
+  `paid_micros`, `unpriced`, `year_cost_detail` (pour garder stable la hauteur au-dessus du graphique en changeant de
+  période) et `turns_unpriced`/`summaries_unpriced`/`other_unpriced`, `ModelShare` ajoute `paid_micros` et `unpriced`
+  (protocole fil 134), et `tally::said` partage entre la fenêtre, le terminal et le téléphone le format exact des
+  montants (centimes entiers, milliers et symbole `$` liés par espace insécable, `< 0,01 $` / `< $0.01` sous le
+  centime, avec colonnes `size::TOKENS_COL` et `size::FIGURE_COL` ajustées à `text_scale()` sans retour à la ligne dans
+  la fenêtre) ainsi que la présentation : « {coût} au prix de l'API » sur l'en-tête quand des abonnements contribuent,
+  une ligne atténuée dessous pour ce qui a été payé par clé (« dont {coût} par clé » ou « rien payé par clé ») et
+  « hors modèles sans prix » si besoin, et « sans prix » sur la ligne des modèles locaux.
+
+- 2026-11-25 : la page Usage range les comptes par fournisseur, puis par la remise à zéro de leur semaine, la plus
+  proche d'abord (demande de l'utilisateur : « d'abord par modèle puis par remise à zéro »). Choix : les groupes
+  restent ceux des réglages (`providers::group` : Claude, ChatGPT, Google, les comptes d'un fournisseur avant sa clé) ;
+  la semaine d'un compte est celle de la portée de sa jauge (pour un compte Google, son groupe le plus chargé), et un
+  compte sans remise connue vient après, dans l'ordre des réglages, comme les égalités. Un seul ordre, calculé par le
+  moteur avec chaque liste des connecteurs (`usage::order::place`, porté par `ConnectorView::usage_place`, protocole
+  fil 135) et suivi par la fenêtre, le terminal et le téléphone, qui n'en calculent aucun. Raison : un ordre partout
+  le même, qui ne bouge qu'à une nouvelle lecture, jamais sous le curseur ; les autres listes des comptes gardent
+  l'ordre des réglages (`CONNECTORS.md` §1.6).
 
 ## Apparence et composants
 
@@ -1033,6 +1545,22 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
 - 2026-11-09 : Ce qu'un menu ouvre et qui met à jour la vue qui porte le menu (la palette, la question à côté, depuis le texte choisi d'une réponse) est appelé hors de la mise à jour de cette vue, au tour suivant de la fenêtre (`Window::defer`) : GPUI 0.2.2 panique quand une entité est mise à jour pendant qu'elle l'est déjà (`double_lease_panic`), et le panic qui remonte jusqu'à la procédure de fenêtre de Windows arrête l'app (« panic in a function that cannot unwind », écrit par le même crochet que la première ligne). Plantage signalé par l'utilisateur : « Rechercher dans les conversations » sur un texte choisi.
 - 2026-11-09 : La couleur de signature est **rose par défaut** (le préréglage Rose, `#f0609e` en sombre, `#c0266d` en clair ; dans le terminal sans couleurs 24 bits, le magenta clair) au lieu du rouge, qui reste un préréglage ; une config sans clé `signature` prend le rose, et le paquet du téléphone change avec elle. Le trait de signature du bord haut du composer est **toujours visible**, plus seulement quand il a le focus ; il s'efface toujours sous l'échec qu'une conversation montre juste au-dessus. Le logo garde son « 1 » rouge tant que l'utilisateur n'en décide pas autrement. Choix de l'utilisateur (« mets la couleur pink en accent par défaut », « la bordure au-dessus du chat avec la couleur d'accent, je veux qu'elle soit toujours visible »).
 - 2026-11-09 : Un thème à soi (point 52 de la liste de reprises) : « Personnalisé » dans les réglages (Apparence) et la palette, deux couleurs, le fond et l'accent (`theme_colors` dans la config, rien d'écrit sans elles), d'où le moteur tire toute la palette (`alpaa_engine::palette::own`), la même pour la fenêtre (par un fabricant que l'app donne au thème, `alpaa_ui::theme::set_maker`) et le terminal ; le téléphone suit le sombre ou le clair. Elle tient les promesses des palettes intégrées : le texte à 7:1 au moins sur chaque surface (telle quelle, survolée, choisie), le texte atténué et le texte discret à 4,5:1 et à un écart de 1,5 l'un de l'autre et du texte, l'accent à 4,5:1 avec son propre texte à 4,5:1 dessus, les états à 4,5:1, les couleurs du code à 4,5:1 sur `code_bg` (la même règle que les palettes intégrées), l'anneau du focus à 3:1, le premier pas d'une quantité à 2:1 (testé sur 14 fonds et 7 accents). Les surfaces et les voiles s'écartent du fond, en contraste, autant que ceux de la palette intégrée du même côté, rapprochés seulement là où les trois niveaux de texte manquent de place ; le fond est gardé tel que donné partout où ils tiennent (Nord, Dracula, Catppuccin, Solarized, One Dark, Gruvbox, Monokai), et déplacé à la luminosité la plus proche, plus sombre ou plus claire, où ils tiennent (un gris du milieu), ce qu'une ligne dit sous les champs (« Fond ajusté en #... pour que chaque texte se lise »). La couleur de signature y est ajustée à 3:1 sur chacune de ses surfaces, dans la fenêtre comme dans le terminal (`Signature::color_for`). Le second champ s'appelle « Actions » : « Couleur d'accent » reste la couleur de signature. Les couleurs du code sont ajoutées aux valeurs brutes du moteur (`Palette::code`), qu'un test de l'app garde égales à celles de la fenêtre. Demande de l'utilisateur (liste de reprises) ; revues : la première version, dans `crates/ui`, assombrissait presque jusqu'au noir chaque fond sombre courant et ne servait pas au terminal ; la deuxième gardait la signature ajustée aux palettes intégrées, sous 3:1 sur Nord ou Dracula.
+- 2026-11-21 : Des barres de défilement qu'on peut saisir, au survol (choix de l'utilisateur), comme celles de
+  Windows, dans le fil, la liste, les pages et les panneaux : invisibles au repos, un pouce fin au survol de la zone
+  ou juste après un déplacement, élargi au bord en une cible de 28 px par-dessus le contenu (rien ne bouge), tirer,
+  page par appui dans la gouttière (maintenu, jusqu'au pointeur), Maj+appui droit à l'endroit. Une seule pièce
+  (`alpaa_ui::scrollbar`) : un calcul pur (place et taille du pouce, page, tirage), et un élément qui enveloppe la
+  zone, se met en page comme elle seule, la dessine, puis la barre au-dessus (ses zones de clic après celles du
+  contenu, qui ne prennent plus ni appui ni survol mais gardent la molette) ; chaque barre a son nom, qui garde son
+  état à elle. Pas de dessin différé : GPUI 0.2.2 refuse un dessin différé dans un autre, et les menus en sont. Le
+  bord qui réveille la barre fait 8 px, pour rester loin des actions de fin de ligne ; à côté d'une poignée de
+  largeur, qui déborde de 14 px sur sa voisine et passe au-dessus, la barre se tient à sa gauche. Le fil compte en
+  messages, pour ne jamais charger son histoire (une poignée de défilement en pixels ne verrait que les pages
+  tenues), et garde la longueur du pouce quand il suit la fin, pour qu'il ne rétrécisse pas pendant qu'une réponse
+  s'écrit ; une liste de GPUI compte en lignes, pour la même raison (ses pixels ne comptent que les lignes mesurées,
+  et elle ne se rejoint qu'en elles). Au bord de la fenêtre, la barre se tient à 8 px du bord, hors de la bordure où
+  Windows redimensionne. Remplace le pouce d'affichage de `ScrollArea`. Raison : l'utilisateur veut saisir les barres comme sous
+  Windows, et aucune zone n'en avait.
 
 Voir aussi, dans « Plateformes et installation » : 2026-11-08, « Finitions, premier lot : sous Windows, la fenêtre reste cachée au… »
 
@@ -1163,6 +1691,8 @@ Voir aussi, dans « Orchestration des agents » : 2026-11-12, « Scripts et serv
   refus de crochet) et la dernière fenêtre où l'abandon pouvait écraser un enregistrement.
 
 - 2026-11-16 : Revue du raccord Intégrer au dépôt principal. La note de reprise garde la demande explicite de copie et son HEAD demandé, publiés avec le nom de la sauvegarde avant mutation ; la fusion utilise ce hash, jamais la branche mobile. Une reprise rend d'abord l'opération interrompue par l'abandon prudent existant, puis rejoue seulement une copie dont HEAD correspond encore ; sinon elle explique qu'un nouvel Intégrer doit prendre son nouvel état. Un regard sur la copie réveille aussi cette reprise dans le principal. Le résultat et ses actions, dans la palette, au clavier et dans le panneau, ciblent le principal et tiennent compte de son travail en cours. Une intégration laissée en cours offre son panneau Git standard, par une navigation transitoire, avec retour à la copie au menu, sans changer les dossiers de travail de l'agent. Raison : la revue a trouvé une demande perdue après crash, des actions visant la copie, un résultat effacé par son regard et aucun accès au conflit principal. Le coût transitoire est mesuré dans `STORAGE.md` ; aucun changement au journal ni au format de mémoire.
+
+- 2026-11-21 : Moins de processus git, et aucun pour rien. La fusion d'une copie ne récupère rien : la synchronisation qui la suit (ou qui reprend une fusion achevée) récupère avant de pousser (`Synced::fetched`), au lieu d'essayer d'abord un push que le distant refusait, qui lançait le crochet `pre-push` de l'utilisateur pour rien (deux fois au lieu d'une, reproduit par le test de la copie réécrite par un rebase). Le regard compte les lignes d'un fichier en une lecture, l'arbre contre HEAD (`git diff --numstat HEAD`), au lieu de deux sommées (sans HEAD, comme avant) : un regard passe de cinq processus à quatre, et un ajout indexé puis retiré de l'arbre ne compte plus deux fois. Essayé puis retiré : lancer git sans console (`DETACHED_PROCESS`) plutôt qu'avec une console cachée (`CREATE_NO_WINDOW`) rendait une lecture plus rapide (de 33 à 21 ms ici) mais un push vers un dépôt local plus lent (de 200 à 240 ms : le shell du transport se fait une console), et rien ne prouve qu'aucune console ne s'affiche sur le bureau de l'utilisateur : `GetConsoleWindow` et `IsWindowVisible` disent aussi « invisible » pour une console créée exprès (`CREATE_NEW_CONSOLE`), sans doute tenue par un autre hôte que conhost. Une console qui clignoterait à chaque commit coûte plus que ce gain. Les lectures git du regard des fichiers lourds attendent le verrou du dépôt comme tout git d'a1pa, et son parcours du disque vient après, verrou rendu (`alpaa_git::untracked`, puis `Untracked::weigh`), pour qu'aucune action n'attende la taille d'un dossier : il lisait l'index pendant qu'une synchronisation le remplaçait, et l'étape de la synchronisation échouait (« index file open failed: Permission denied », vu une fois dans le test de la synchronisation coupée). Raison : les tests de la synchronisation dépassaient leurs 20 s sur une machine chargée, et chaque git coûte à l'utilisateur.
 
 ## Plateformes et installation
 

@@ -4,9 +4,10 @@ use gpui::StatefulInteractiveElement;
 
 use super::{ProgressEvent, ProgressPanel};
 use crate::{actions::*, strings as s};
+use alpaa_ui::scrollbar::Scrollbars;
 use alpaa_ui::{
-    ActiveTheme, Button, ButtonVariant, IconButton, IconName, OneLine, StyledExt, TextSize, size,
-    space,
+    ActiveTheme, Autoscroll, Button, ButtonVariant, IconButton, IconName, OneLine, StyledExt,
+    TextSize, size, space,
 };
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div, list,
@@ -89,12 +90,20 @@ impl Render for ProgressPanel {
                             ))
                         } else {
                             d.child(
-                                list(
-                                    // A counted list handle retains the compact preview's scroll position.
-                                    self.list.clone(),
-                                    cx.processor(|this, ix, _, cx| this.render_shot(ix, cx)),
-                                )
-                                .size_full(),
+                                div()
+                                    .size_full()
+                                    .autoscroll(&self.list)
+                                    .scrollbar("progress-bar", &self.list)
+                                    .child(
+                                        list(
+                                            // A counted list handle retains the compact preview's scroll position.
+                                            self.list.clone(),
+                                            cx.processor(|this, ix, _, cx| {
+                                                this.render_shot(ix, cx)
+                                            }),
+                                        )
+                                        .size_full(),
+                                    ),
                             )
                         }
                     }),
@@ -266,14 +275,22 @@ impl ProgressPanel {
                                         .child(s::progress_all()),
                                 )
                                 .child(
-                                    list(
-                                        // The full gallery keeps its own position while the preview stays at the latest three.
-                                        self.zoom_list.clone(),
-                                        cx.processor(|this, ix, _, cx| this.render_shot(ix, cx)),
-                                    )
-                                    .flex_1()
-                                    .min_h_0()
-                                    .w_full(),
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .w_full()
+                                        .autoscroll(&self.zoom_list)
+                                        .scrollbar("progress-zoom-bar", &self.zoom_list)
+                                        .child(
+                                            list(
+                                                // The full gallery keeps its own position while the preview stays at the latest three.
+                                                self.zoom_list.clone(),
+                                                cx.processor(|this, ix, _, cx| {
+                                                    this.render_shot(ix, cx)
+                                                }),
+                                            )
+                                            .size_full(),
+                                        ),
                                 ),
                         ),
                 )

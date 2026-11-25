@@ -7,6 +7,7 @@
 //! edits it in the field (a branch once sent; not in a room, which never branches). Escape closes
 //! the list, and so does the focus leaving its filter or the pane showing another conversation.
 
+use alpaa_ui::Autoscroll;
 use std::time::Duration;
 
 use alpaa_engine::goto::{LIMIT, Sents, looks_for, said};
@@ -375,7 +376,8 @@ impl Composer {
             .min_h_0()
             .max_h(half.min(size::PALETTE_HEIGHT))
             .overflow_y_scroll()
-            .track_scroll(&menu.scroll);
+            .track_scroll(&menu.scroll)
+            .autoscroll(&menu.scroll);
         let line = match &menu.found {
             None => Some(said::goto_reading()),
             Some((f, words)) => {

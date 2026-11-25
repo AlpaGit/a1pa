@@ -84,7 +84,7 @@ pub(super) fn on_event(
                 // The journal keeps no path of this machine's: a kept file as a message names it;
                 // an image a1pa made, in the record's images too (docs/MEMORY.md §7.14).
                 let named = inner.files.shrink(&msg.text);
-                msg.images = crate::image_gen::made_ids(&named);
+                msg.images = crate::image_gen::kept_ids(&named);
                 msg.text = clip_output(&named);
             }
             log_entries(inner, chat, vec![msg]);

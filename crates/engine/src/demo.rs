@@ -37,7 +37,9 @@ mod reviewed;
 mod rooms;
 mod rules;
 mod shell;
+mod shown;
 mod sidebar;
+mod signed;
 mod speeds;
 mod steps;
 mod subagents;
@@ -357,9 +359,20 @@ impl Provider for DemoProvider {
                 None => REPLY.to_string(),
             };
             let mut written = String::new();
-            for piece in reply.split_inclusive(' ') {
+            // Words in bursts, a dozen in one piece every so many ms, for the captures of a reply
+            // shown at its pace only (`A1PA_DEMO_BURSTS_MS`): word by word otherwise.
+            let bursts: Option<Duration> = std::env::var("A1PA_DEMO_BURSTS_MS")
+                .ok()
+                .and_then(|ms| ms.parse().ok())
+                .map(Duration::from_millis);
+            let (wait, words) = match bursts {
+                Some(gap) => (gap, 12),
+                None => (pace, 1),
+            };
+            let mut pieces = reply.split_inclusive(' ').peekable();
+            while pieces.peek().is_some() {
                 tokio::select! {
-                    _ = pause(pace) => {}
+                    _ = pause(wait) => {}
                     _ = stop.cancelled() => {
                         if !written.is_empty() {
                             let _ = events.send(Event::Entry { kind: Kind::Agent, text: written.clone() });
@@ -367,8 +380,12 @@ impl Provider for DemoProvider {
                         return End::failed(alpaa_core::Stop::Lost, "Stopped.");
                     }
                 }
-                written.push_str(piece);
-                let _ = events.send(Event::Text(piece.to_string()));
+                let from = written.len();
+                for piece in pieces.by_ref().take(words) {
+                    written.push_str(piece);
+                }
+                // Owned by the event: what was just written, one piece (or burst) at a time.
+                let _ = events.send(Event::Text(written[from..].to_string()));
             }
             let _ = events.send(Event::Entry {
                 kind: Kind::Agent,
@@ -662,8 +679,9 @@ pub fn seed(engine: &Engine, scenario: &str) {
     }
     match scenario {
         "chat" | "review" | "streaming" | "long" | "refused" | "limit" | "inactive" | "smart"
-        | "panes2" | "panes3" | "panes3top" | "panes4" | "dictation" | "dictation-here"
-        | "decisions" | "decisions-auto" | "decisions-writing" | "used" | "processes" => {
+        | "smart-gpt" | "panes2" | "panes3" | "panes3top" | "panes4" | "dictation"
+        | "dictation-here" | "decisions" | "decisions-auto" | "decisions-writing" | "used"
+        | "processes" => {
             if scenario == "inactive" {
                 let day = 86_400_000;
                 for (title, days) in [
@@ -811,9 +829,36 @@ pub fn seed(engine: &Engine, scenario: &str) {
                 });
                 engine.inner.emit_conversations();
             }
+            // On a GPT model, which manages its own context even with the settings' switch on:
+            // the composer's menu says Smart-Compact is off for this model.
+            if scenario == "smart-gpt" {
+                engine.set_smart_compact(true);
+                accounts(engine);
+                engine.set_pick(
+                    &meta.id,
+                    alpaa_core::Pick {
+                        connector: "chatgpt-travail".into(),
+                        model: "gpt-6.1-sol".into(),
+                        effort: None,
+                        speed: None,
+                    },
+                );
+            }
+        }
+        // The shared browser as the user's own serves it, asks them first, or is set aside for
+        // a1pa's: what the panel is told only, no browser joined (a capture never reaches the
+        // user's).
+        "browser-user" | "browser-asking" | "browser-own" => {
+            use crate::browser::{Installed::Brave, Serving};
+            engine.inner.browser.pretend(match scenario {
+                "browser-user" => Serving::User(Brave),
+                "browser-asking" => Serving::Asking(Brave),
+                _ => Serving::Own(Some(Brave)),
+            });
         }
         "accounts" => accounts(engine),
         "providers" => providers::providers(engine),
+        "same-account" => signed::signed_in(engine),
         "usage" => usage::usage(engine),
         "switch" => usage::switch(engine),
         "speeds" => speeds::speeds(engine),
@@ -823,6 +868,7 @@ pub fn seed(engine: &Engine, scenario: &str) {
         "web-search" => web::web_search(engine),
         "image-made" => images::image_made(engine),
         "image-makers" => images::image_makers(engine),
+        "image-shown" => shown::image_shown(engine),
         "heavy" => heavy::heavy(engine),
         "long-turn" => long_turn::seed(engine),
         "tables" => tables::seed(engine),

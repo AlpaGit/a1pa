@@ -7,7 +7,9 @@
 
 use alpaa_engine::config::Config;
 use alpaa_engine::setting_list::{Section, Setting, group_of, section_name};
+use alpaa_ui::Autoscroll;
 use alpaa_ui::focus::{FocusNext, FocusPrevious};
+use alpaa_ui::scrollbar::Scrollbars;
 use alpaa_ui::{ActiveTheme, IconButton, IconName, StyledExt, TextSize, size, space};
 use gpui::{
     AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
@@ -267,6 +269,8 @@ impl Render for Settings {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .autoscroll(&self.scroll)
+            .scrollbar("settings-page-bar", &self.scroll)
             .flex()
             .flex_col()
             .gap(space::S6)

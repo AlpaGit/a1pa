@@ -9,6 +9,8 @@
 //! counted; when the panel lacks height, the blocks over the actions scroll together (`foot`).
 
 use alpaa_engine::unfinished::{Mark, said};
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use alpaa_ui::{
     ActiveTheme, Icon, IconButton, IconName, IconSize, OneLine, StyledExt, TextSize, focus_visible,
     radius, size, space,
@@ -96,6 +98,8 @@ impl GitPanel {
             let mut rows = div()
                 .id("unfinished-rows")
                 .track_scroll(&self.scrolls.unfinished)
+                .autoscroll(&self.scrolls.unfinished)
+                .scrollbar("git-unfinished-bar", &self.scrolls.unfinished)
                 .on_scroll_wheel(own_wheel(&self.scrolls.unfinished))
                 .max_h(size::UNFOLDED_LIST)
                 .overflow_y_scroll()

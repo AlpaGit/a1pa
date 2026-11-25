@@ -2,6 +2,7 @@
 //! its row, four in a square, each its title line and its close button; their splits, dragged or
 //! evened by a double click, each pane keeping its least size; as tabs when they lack room.
 
+use alpaa_ui::autoscroll::MiddleClick;
 use alpaa_ui::{
     ActiveTheme, IconButton, IconName, OneLine, StyledExt, TextSize, radius, size, space,
 };
@@ -18,7 +19,8 @@ use super::pane_drop::DraggedSplit;
 use super::pane_tabs::pane_title;
 use super::panes::PaneViews;
 use crate::actions::{
-    CollapseItem, ConfirmItem, ContextMenu, ExpandItem, SelectNextItem, SelectPreviousItem,
+    CollapseItem, ConfirmItem, ContextMenu, ExpandItem, ScrollToEnd, ScrollToStart, SelectNextItem,
+    SelectPreviousItem,
 };
 use crate::strings as s;
 
@@ -355,6 +357,13 @@ impl Workspace {
                     .gap(space::S2)
                     .text_scale(TextSize::Sm)
                     .text_color(color)
+                    // A middle click on the title closes the pane, as on its tab.
+                    .on_middle_click(
+                        ("pane-head", key),
+                        cx.listener(move |this, _, window, cx| {
+                            this.close_pane_key(key, window, cx)
+                        }),
+                    )
                     .child(div().flex_1().min_w_0().child(OneLine::new(title)))
                     .child(
                         IconButton::new(("pane-close", key), IconName::X, s::pane_close())
@@ -392,12 +401,16 @@ impl Workspace {
         );
         // Shared: Enter reads whether the zone itself has the focus.
         let zone = p.zone.clone();
+        // Shared: Home and End act on this pane's thread (counted handles).
+        let (top, end) = (p.thread.clone(), p.thread.clone());
         div()
             .relative()
             .flex_1()
             .min_h_0()
             .track_focus(&p.zone)
             .key_context("ThreadZone")
+            .on_action(move |_: &ScrollToStart, _, cx| top.update(cx, |t, cx| t.jump_to_top(cx)))
+            .on_action(move |_: &ScrollToEnd, _, cx| end.update(cx, |t, cx| t.jump_to_bottom(cx)))
             .on_action(move |_: &SelectNextItem, _, cx| {
                 next.update(cx, |t, cx| t.cursor_step(false, cx))
             })

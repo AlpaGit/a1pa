@@ -5,7 +5,7 @@ mod changes;
 mod figures;
 mod lists;
 
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc};
 
 use super::tint::Tints;
 
@@ -21,11 +21,35 @@ use super::select::{Joint, PieceText, Spot, range_in};
 use super::{Body, Found, Highlighter, Markdown, Tone};
 use crate::components::icon_button::IconButton;
 use crate::components::pointer_menu::{Pointed, point_at};
+use crate::components::tooltip::Tooltip;
 use crate::icon::IconName;
 use crate::strings;
 use crate::theme::{StyledExt, TextSize, Theme, radius, size, space};
 
-pub(super) type LinkHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+pub(super) type LinkHandler = Rc<dyn Fn(&str, LinkWay, &mut Window, &mut App)>;
+
+/// How a click asks a link to open: the usual way, or the other one (a middle click, or a click
+/// with Cmd/Ctrl held), which a view that knows two ways to open an address gives it (the
+/// shared browser and the system's). Copied: a choice, handed by value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkWay {
+    Usual,
+    Other,
+}
+
+impl LinkWay {
+    /// Whether the link opens in the shared browser, when that is the usual way or not.
+    pub fn shared_browser(self, usually: bool) -> bool {
+        usually != (self == LinkWay::Other)
+    }
+}
+
+thread_local! {
+    /// The way the last release over a reply's links asks for, and whether it was the left
+    /// button's: noted as the release is captured, read by the click it makes, in the same
+    /// dispatch (one pointer, on the UI thread).
+    static RELEASED: Cell<(LinkWay, bool)> = const { Cell::new((LinkWay::Usual, true)) };
+}
 /// Whether a command a reply writes is known (`Markdown::commands`). Shared (`Rc`, one thread):
 /// the view that draws the replies holds it, each reply asks it while it draws.
 pub type Commands = Rc<dyn Fn(&str) -> bool>;
@@ -353,21 +377,32 @@ impl Renderer {
         let on_link = self.on_link.clone();
         // A weak handle: a drag that selected text over a link does not open it.
         let reply = self.entity.clone();
+        // Shared with the hover: the address the pointer rests on shows in a tooltip (its
+        // builder held by GPUI for the drawing, as the click's is).
+        let hovered = Rc::clone(&urls);
         let text = InteractiveText::new(("md-text", self.texts), text)
+            .tooltip(move |ix, _, cx| {
+                let (_, url) = hovered.iter().find(|(range, _)| range.contains(&ix))?;
+                // Shared: the address, for the tooltip's text.
+                (!url.starts_with(COMMAND_LINK)).then(|| Tooltip::address(url.clone(), cx))
+            })
             .on_click(
                 links.into_iter().map(|(range, _)| range).collect(),
                 move |ix, window, cx| {
                     let Some((_, url)) = urls.get(ix) else {
                         return;
                     };
-                    if reply
-                        .upgrade()
-                        .is_some_and(|md| md.read(cx).has_selection())
+                    let (way, left) = RELEASED.get();
+                    // Only the left button selects: its click after a drag opens nothing.
+                    if left
+                        && reply
+                            .upgrade()
+                            .is_some_and(|md| md.read(cx).has_selection())
                     {
                         return;
                     }
                     match &on_link {
-                        Some(handler) => handler(url, window, cx),
+                        Some(handler) => handler(url, way, window, cx),
                         // A command is no address: only a view that knows it takes it.
                         None if url.starts_with(COMMAND_LINK) => {}
                         None => cx.open_url(url),
@@ -377,24 +412,37 @@ impl Renderer {
             .into_any_element();
         let text = div()
             // A right press is no click: GPUI's interactive text takes a press of any button,
-            // and would open the link on its release.
+            // and would open the link on its release. The middle button, or Cmd/Ctrl held, opens
+            // it the other way (noted before the text hears the release).
             .capture_any_mouse_up(|event, _, cx| {
                 if event.button == MouseButton::Right {
                     cx.stop_propagation();
                 }
+                let way = match event.button == MouseButton::Middle || event.modifiers.secondary() {
+                    true => LinkWay::Other,
+                    false => LinkWay::Usual,
+                };
+                RELEASED.set((way, event.button == MouseButton::Left));
             })
-            .on_mouse_down(MouseButton::Right, move |event, _, _| {
+            .on_any_mouse_down(move |event, _, cx| {
+                if !matches!(event.button, MouseButton::Right | MouseButton::Middle) {
+                    return;
+                }
                 let Ok(ix) = layout.index_for_position(event.position) else {
                     return;
                 };
-                // A right press on a command is no link's (no address to open or copy): the menu
-                // of what holds it.
-                if let Some((_, url)) = pointed
-                    .iter()
-                    .find(|(range, url)| range.contains(&ix) && !url.starts_with(COMMAND_LINK))
-                {
-                    // Shared: the address, for the menu.
-                    point_at(event.position, Pointed::Link(url.clone()));
+                let link = pointed.iter().find(|(range, _)| range.contains(&ix));
+                match (event.button, link) {
+                    // A middle click opens a link as a click does (on its release, above): the
+                    // press never starts autoscroll.
+                    (MouseButton::Middle, Some(_)) => cx.stop_propagation(),
+                    // A right press on a command is no link's (no address to open or copy): the
+                    // menu of what holds it.
+                    (MouseButton::Right, Some((_, url))) if !url.starts_with(COMMAND_LINK) => {
+                        // Shared: the address, for the menu.
+                        point_at(event.position, Pointed::Link(url.clone()));
+                    }
+                    _ => {}
                 }
             })
             .child(text)

@@ -85,6 +85,7 @@ fn what_an_agent_told() {
             current: Some("m1".into()),
             images: true,
             sessions: true,
+            plan: None,
             profiles: vec![
                 AgentProfile {
                     id: "default".into(),

@@ -76,7 +76,8 @@ pub fn tests_home(data: &Path, home: Option<PathBuf>) {
 }
 
 /// The user's home: `A1PA_IMPORT_HOME` if set (demos, copies), else the system's.
-fn home(data: &Path) -> PathBuf {
+fn home(paths: &crate::config::Paths) -> PathBuf {
+    let data = paths.data.as_path();
     {
         let t = TEST_HOMES.lock();
         if t.on {
@@ -95,14 +96,13 @@ fn home(data: &Path) -> PathBuf {
     if std::env::var_os("A1PA_SCENARIO").is_some_and(|s| !s.is_empty()) {
         return data.join(crate::user_mcp::PRETEND_HOME);
     }
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_default()
+    // The home these paths reach: never the user's in a test (`Paths::in_dir`).
+    paths.home().unwrap_or_default()
 }
 
 impl Importer {
-    pub fn new(data: &Path) -> Importer {
+    pub fn new(paths: &crate::config::Paths) -> Importer {
+        let data = paths.data.as_path();
         let file = data.join(FILE);
         let kept: Kept = std::fs::read(&file)
             .ok()
@@ -115,7 +115,7 @@ impl Importer {
         };
         let told = tokio::sync::watch::Sender::new(view.clone());
         Importer {
-            home: RwLock::new(home(data)),
+            home: RwLock::new(home(paths)),
             file,
             state: Mutex::new(State {
                 kept,

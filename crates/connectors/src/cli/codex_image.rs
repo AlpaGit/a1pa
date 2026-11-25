@@ -59,7 +59,7 @@ pub(super) async fn make(codex: &Codex, ask: &CodexImage) -> Result<Made, Unmade
         return Err(Unmade::of(Class::Auth, why));
     }
     // A call the user waits on, as the turn that asked for it.
-    let (_room, mut pass) = codex.account.enter(super::account::Lane::Waiting).await;
+    let (_room, mut pass) = codex.account.enter(super::account::Lane::Work).await;
     // Allocated below: the failures' words, each once.
     let scratch = Scratch::new(ScratchFor::CodexImage)
         .await

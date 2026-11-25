@@ -87,7 +87,9 @@ fn epoch(text: &str) -> Option<u64> {
 /// A reset in words: each place that may say one, in the order they come, until one reads.
 fn said<Tz: TimeZone>(text: &str, now: DateTime<Tz>) -> Option<u64> {
     let lower = text.to_ascii_lowercase();
-    const KEYS: [&str; 4] = ["resets ", "reset at ", "try again ", "available again "];
+    // "reset " covers "will reset at 15:00", "will reset in 5 days, 6 hours" and "will reset on
+    // Dec 2, 12:17 UTC" (Antigravity's).
+    const KEYS: [&str; 4] = ["resets ", "reset ", "try again ", "available again "];
     let mut starts: Vec<usize> = KEYS
         .iter()
         .flat_map(|k| lower.match_indices(k).map(|(at, _)| at + k.len()))
@@ -162,12 +164,20 @@ fn span(text: &str) -> Option<u64> {
 /// "2026-11-09") before it; or an ISO 8601 instant ("2026-11-09t03:00:00z"). `foreign`: the
 /// message names another zone than the machine's, so a time of day cannot be placed.
 fn moment(text: &str, now: DateTime<Local>, foreign: bool) -> Option<u64> {
-    let today = now.date_naive();
     let words: Vec<&str> = text
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter(|w| !w.is_empty())
         .take(8)
         .collect();
+    // A time said in UTC ("Nov 25, 23:45 UTC") is placed in UTC, its day and year too: read at
+    // 00:15 in Paris, the 25th in UTC is still today, not next year.
+    let utc = words
+        .iter()
+        .any(|w| matches!(w.trim_end_matches(['.', ')']), "utc" | "gmt"));
+    let (today, clock) = match utc {
+        true => (now.naive_utc().date(), now.naive_utc().time()),
+        false => (now.date_naive(), now.time()),
+    };
     let mut date: Option<NaiveDate> = None;
     let mut weekday: Option<Weekday> = None;
     let mut tomorrow = false;
@@ -207,7 +217,8 @@ fn moment(text: &str, now: DateTime<Local>, foreign: bool) -> Option<u64> {
         }
         k += 1;
     }
-    if foreign {
+    // A zone named that is not the machine's places nothing, unless the time says UTC.
+    if foreign && !utc {
         return None;
     }
     let time = time_of(words.get(k..)?)?;
@@ -217,21 +228,27 @@ fn moment(text: &str, now: DateTime<Local>, foreign: bool) -> Option<u64> {
         (None, Some(w)) => {
             let ahead = (7 + w.num_days_from_monday() - today.weekday().num_days_from_monday()) % 7;
             let d = today + Duration::days(i64::from(ahead));
-            if ahead == 0 && time <= now.time() {
+            if ahead == 0 && time <= clock {
                 d + Duration::days(7)
             } else {
                 d
             }
         }
-        (None, None) if tomorrow || time <= now.time() => today + Duration::days(1),
+        (None, None) if tomorrow || time <= clock => today + Duration::days(1),
         (None, None) => today,
     };
-    let at = Local.from_local_datetime(&day.and_time(time)).earliest()?;
-    let ahead = at.timestamp() - now.timestamp();
+    let at = match utc {
+        true => day.and_time(time).and_utc().timestamp(),
+        false => Local
+            .from_local_datetime(&day.and_time(time))
+            .earliest()?
+            .timestamp(),
+    };
+    let ahead = at - now.timestamp();
     if (alone && ahead > DAY_AHEAD) || (date.is_none() && weekday.is_some() && ahead > WEEK_GONE) {
         return None;
     }
-    u64::try_from(at.timestamp()).ok()
+    u64::try_from(at).ok()
 }
 
 /// "9", "9th", "21st", "2026".
@@ -381,6 +398,31 @@ mod tests {
             Some(n + 2 * 86_400 + 3 * 3_600 + 300)
         );
         assert_eq!(read("resets in 2h 10m"), Some(n + 7_800));
+    }
+
+    #[test]
+    fn antigravity_words() {
+        let n = now().timestamp() as u64;
+        let body = "You have reached your current quota for this period.";
+        let said = |when: &str| read(&format!("{body} Your limit will reset {when}."));
+        assert_eq!(said("in 5 days, 6 hours"), Some(n + 5 * 86_400 + 6 * 3_600));
+        assert_eq!(said("in 1 hour, 43 minutes"), Some(n + 3_600 + 43 * 60));
+        assert_eq!(said("in 1 day, 1 minute"), Some(n + 86_400 + 60));
+        assert_eq!(said("on Nov 12, 03:00 UTC"), Some(1_794_452_400));
+        assert_eq!(said("in 45 minutes"), Some(n + 45 * 60));
+        assert_eq!(said("in 1 minute"), Some(n + 60));
+        assert_eq!(said("in 6 hours"), Some(n + 6 * 3_600));
+        assert_eq!(said("in 1 hour"), Some(n + 3_600));
+    }
+
+    /// Read just after midnight where the machine is ahead of UTC (00:15 in Paris is 23:15 UTC):
+    /// the day it names in UTC is still today there, half an hour away, not next year.
+    #[test]
+    fn a_utc_time_just_after_local_midnight() {
+        // 2026-11-25T23:15:00Z, whatever the machine's zone.
+        let late = DateTime::from_timestamp(1_795_648_500, 0).unwrap();
+        let said = "Your limit will reset on Nov 25, 23:45 UTC.";
+        assert_eq!(reset_from(said, late), Some(1_795_648_500 + 30 * 60));
     }
 
     #[test]

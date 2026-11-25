@@ -9,6 +9,7 @@ use alpaa_engine::plus::{
     context_filter, context_nothing, context_points, context_points_body, context_view,
     context_view_body,
 };
+use alpaa_ui::Autoscroll;
 use alpaa_ui::components::menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use alpaa_ui::{
     ActiveTheme, OneLine, Popover, StyledExt, TextArea, TextAreaEvent, TextSize, radius, size,
@@ -267,7 +268,8 @@ impl Composer {
                     .min_h_0()
                     .max_h(size::PALETTE_HEIGHT)
                     .overflow_y_scroll()
-                    .track_scroll(&scroll);
+                    .track_scroll(&scroll)
+                    .autoscroll(&scroll);
                 let none = p.rows.is_empty();
                 for (k, (_, title)) in p.rows.iter().enumerate() {
                     // Shared, not copied: a title is a shared string.

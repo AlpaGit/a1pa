@@ -48,3 +48,43 @@ fn a_sweep_takes_only_what_ended_processes_left() {
     }
     drop(held);
 }
+
+/// A link to a folder, as a1pa makes one to share a CLI's folder: a junction under Windows (no
+/// rights needed), a symbolic link elsewhere.
+fn link(target: &Path, at: &Path) {
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(at)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
+
+/// A test's folder goes with what it holds, never with what a link in it points to: removed
+/// when the test drops it, or by a later sweep, the folder its link reaches stays whole (a
+/// link into the user's own CLI folder would otherwise empty it).
+#[test]
+fn a_tests_folder_goes_without_what_its_links_point_to() {
+    let kept = tempdir().unwrap();
+    std::fs::write(kept.path().join("precious"), "x").unwrap();
+
+    let dropped = tempdir().unwrap();
+    link(kept.path(), &dropped.path().join("projects"));
+    let at = dropped.path().to_path_buf();
+    drop(dropped);
+    assert!(!at.exists());
+    assert!(kept.path().join("precious").is_file());
+
+    let swept = named("swept-with-a-link").unwrap();
+    std::fs::create_dir_all(&swept).unwrap();
+    link(kept.path(), &swept.join("projects"));
+    assert!(remove(&swept));
+    assert!(!swept.exists());
+    assert!(kept.path().join("precious").is_file());
+}

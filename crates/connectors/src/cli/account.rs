@@ -1,10 +1,11 @@
 //! What every connector on one account shares, whichever conversation runs it: one config dir
-//! is one account, so its single flight of authentication, how many CLIs it runs at once, its
-//! last sign-in status and its plan windows are kept by that dir, for the whole process.
+//! is one account, so its single flight of authentication, how many summaries it runs at once,
+//! its last sign-in status and its plan windows are kept by that dir, for the whole process.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ const TRUSTED: Duration = gate::FRESH;
 const DOUBTED: Duration = Duration::from_secs(10);
 
 /// How many calls nobody waits on (compactions, titles: `Ask::foreground` false) an account runs
-/// at once: fewer than all its calls, so a call the user waits on always finds room beside them.
+/// at once: fewer than all its summaries, so one a turn waits on always finds room beside them.
 const BACKGROUND: usize = CLI_JOBS - 2;
 
 /// Admission only, separate from a summary's rejection and output semantics. Copied into
@@ -35,7 +36,12 @@ const BACKGROUND: usize = CLI_JOBS - 2;
 /// and while it waits for room.
 #[derive(Clone)]
 pub(super) enum Lane {
+    /// The user's own work (a turn, a side question, a commit message, an image): never queued
+    /// behind the account's other CLIs, only through its auth gate. A ceiling of ours on it made
+    /// a message wait half an hour behind other conversations' turns (AGENTS.md §3).
+    Work,
     Background,
+    /// A summary a turn waits on: the room kept for it among the summaries.
     Waiting,
     Summary(alpaa_core::Admission),
 }
@@ -43,7 +49,7 @@ pub(super) enum Lane {
 impl Lane {
     pub(super) fn waiting(&self) -> bool {
         match self {
-            Self::Waiting => true,
+            Self::Work | Self::Waiting => true,
             Self::Summary(admission) => admission.promoted(),
             Self::Background => false,
         }
@@ -51,7 +57,7 @@ impl Lane {
 
     pub(super) async fn promoted(&self) {
         match self {
-            Self::Waiting => {}
+            Self::Work | Self::Waiting => {}
             Self::Summary(admission) => admission.promotion().await,
             Self::Background => std::future::pending().await,
         }
@@ -61,13 +67,13 @@ impl Lane {
     fn admission(&self) -> Option<&alpaa_core::Admission> {
         match self {
             Self::Summary(admission) => Some(admission),
-            Self::Waiting | Self::Background => None,
+            Self::Work | Self::Waiting | Self::Background => None,
         }
     }
 
     pub(super) fn of(ask: &alpaa_core::Ask) -> Self {
         if ask.foreground {
-            Self::Waiting
+            Self::Work
         } else {
             Self::Background
         }
@@ -88,9 +94,11 @@ static ACCOUNTS: LazyLock<Mutex<HashMap<PathBuf, Arc<Account>>>> = LazyLock::new
 pub(crate) struct Account {
     id: u64,
     pub(crate) gate: Arc<AuthGate>,
-    /// Every CLI of the account: each is a process of a few hundred MB.
+    /// The account's summaries: each is a process of a few hundred MB, and nobody waits on most.
     all: Arc<Semaphore>,
     background: Arc<Semaphore>,
+    /// The user's own calls running now (they hold no place), for the latency lines.
+    work: Arc<AtomicUsize>,
     /// The last status read, and when; locked while it is read, so calls starting together
     /// share one check.
     status: tokio::sync::Mutex<Option<(Instant, AccountStatus)>>,
@@ -106,7 +114,15 @@ pub(crate) struct Account {
 pub(crate) struct Room {
     _all: Option<OwnedSemaphorePermit>,
     _background: Option<OwnedSemaphorePermit>,
+    _work: Option<timing::Running>,
     _timing: timing::Admission,
+}
+
+/// The plan windows of the account whose CLI config lives in `dir`: its read under way and its
+/// last, whoever asks (a Google account's `/usage`, `acp::quota`).
+pub(crate) fn windows_of(dir: &Path) -> Arc<Windows> {
+    // Shared: the account's own, which outlives this call.
+    Arc::clone(&Account::of(dir).windows)
 }
 
 impl Account {
@@ -121,6 +137,8 @@ impl Account {
                     gate: AuthGate::for_account(dir),
                     all: Arc::new(Semaphore::new(CLI_JOBS)),
                     background: Arc::new(Semaphore::new(BACKGROUND)),
+                    // Shared with each running call's room, which outlives a borrow of this.
+                    work: Arc::new(AtomicUsize::new(0)),
                     status: tokio::sync::Mutex::new(None),
                     windows: Arc::default(),
                     // Empty until a Codex thread is used; no session copies or persistent files.
@@ -171,19 +189,33 @@ impl Account {
         }
     }
 
-    /// Waits for room on the account (a compaction for its own share too), then through its
-    /// auth gate: what a call holds while its CLI runs.
+    /// A summary waits for room on the account (a compaction for its own share too); every call
+    /// then goes through its auth gate: what a call holds while its CLI runs.
     pub(super) async fn enter(&self, lane: Lane) -> (Room, Pass) {
         self.enter_traced(lane, None).await
     }
 
-    /// Whether a call someone waits on would find room now, beside the account's other CLIs.
+    /// Whether a summary a turn waits on would find room now, beside the account's other ones.
     pub(crate) fn has_room(&self) -> bool {
         self.all.available_permits() > 0
     }
 
     pub(super) async fn enter_traced(&self, lane: Lane, claude_call: Option<u64>) -> (Room, Pass) {
         let mut timing = timing::Admission::new(self, claude_call, lane.waiting());
+        if matches!(lane, Lane::Work) {
+            let pass = timing
+                .wait(self, timing::Stage::Authentication, self.gate.pass())
+                .await;
+            let running = timing::Running::new(&self.work);
+            timing.running(self, true);
+            let room = Room {
+                _all: None,
+                _background: None,
+                _work: Some(running),
+                _timing: timing,
+            };
+            return (room, pass);
+        }
         // A summary waiting for room holds no place among those a turn waits on (docs/MEMORY.md
         // §4.1): marked from the first place it lacks to its room, or to its drop. A semaphore
         // hands a freed permit to its oldest waiter, so taking a free one never jumps the queue.
@@ -235,6 +267,7 @@ impl Account {
         let room = Room {
             _all: all,
             _background: background,
+            _work: None,
             _timing: timing,
         };
         (room, pass)
@@ -350,10 +383,12 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_account_runs_so_many_clis_and_keeps_room_for_turns() {
+    async fn an_account_runs_so_many_summaries_and_never_queues_a_turn() {
         let account = Account::of(Path::new("acct-room-jobs"));
         // A fresh session: the gate lets every call through at once.
         account.gate.pass().await.begun();
+        // Held to the end: the summaries' places below are all still theirs beside it.
+        let _working = account.enter(Lane::Work).await;
         let mut held = Vec::new();
         for _ in 0..BACKGROUND {
             held.push(account.enter(Lane::Background).await);
@@ -388,18 +423,20 @@ mod tests {
             assert!(account.has_room());
             held.push(account.enter(Lane::Waiting).await);
         }
-        assert!(!account.has_room(), "every CLI of the account runs");
-        let turn = {
+        assert!(!account.has_room(), "every summary of the account runs");
+        let urgent = {
             let account = account.clone();
             tokio::spawn(async move { account.enter(Lane::Waiting).await.0 })
         };
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(
-            !turn.is_finished(),
-            "all calls of the account share CLI_JOBS"
+            !urgent.is_finished(),
+            "all summaries of the account share CLI_JOBS"
         );
+        let turn = tokio::time::timeout(Duration::from_secs(1), account.enter(Lane::Work)).await;
+        assert!(turn.is_ok(), "a turn starts beside them, never queued");
         held.pop();
-        assert!(turn.await.is_ok());
+        assert!(urgent.await.is_ok());
         held.clear();
         assert!(more.await.is_ok());
     }

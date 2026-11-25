@@ -3,6 +3,7 @@
 //! order (AGENTS.md §3: nothing moves under the cursor): a reply arriving changes what a row
 //! shows, never where it is; the new order comes once the pointer leaves.
 
+use alpaa_ui::autoscroll::MiddleClick;
 use alpaa_ui::{
     ActiveTheme, IconButton, IconName, Kbd, OneLine, StyledExt, TextSize, focus::focus_ring,
     focus_visible, radius, size, space,
@@ -13,9 +14,14 @@ use gpui::{
 };
 
 use super::Workspace;
+use super::side_grid as grid;
+use super::side_marks::Waits;
 use crate::strings as s;
 
 pub(super) use super::side_rows::SideRow;
+
+/// The deepest level of the tree set in from its parent (`side_grid`).
+const DEEPEST: usize = 4;
 
 impl Workspace {
     /// The pointer came over the list, or left it: held, it keeps its order; let go, it takes
@@ -80,25 +86,29 @@ impl Workspace {
             .members
             .iter()
             .any(|m| model.threads.get(m).is_some_and(|t| t.asks.waits()));
-        // A failure the user acts on (a sign-in to redo, a key): it waits for the user too.
         let failed = family
             .members
             .iter()
             .any(|m| model.threads.get(m).is_some_and(|t| t.failure.is_some()));
-        // A question first; else a goal blocked on the user's answer; else a failure to act on;
-        // else what calls the user in its track, risen here.
-        let waits = if asks || alpaa_engine::questions::waits_for_user(&family.latest) {
-            Some(s::mark_waiting())
-        } else if alpaa_engine::goal::waits_for_user(family.latest.goal.as_ref()) {
-            Some(alpaa_engine::goal::said::goal_waits_you())
-        } else if failed {
-            Some(s::mark_failure())
-        } else {
-            family
-                .members
-                .iter()
-                .any(|m| self.side_risen.contains(m))
-                .then(alpaa_engine::subchats::track::track_row_waits)
+        // How many things call the user here, the badge's rule (`attention`): its disc.
+        let calls = super::attention::of_family(model, &family, |m| self.side_risen.contains(m));
+        let waits = match calls {
+            // Nothing calls the user: a failure a1pa repairs or retries on its own, quiet.
+            0 => failed.then(|| Waits::Quiet(s::mark_trouble())),
+            // Its words: a question first; else a goal blocked on the user's answer; else a
+            // failure to act on; else what calls the user in its track, risen here.
+            n => Some(Waits::Calls(
+                n,
+                if asks || alpaa_engine::questions::waits_for_user(&family.latest) {
+                    s::mark_waiting()
+                } else if alpaa_engine::goal::waits_for_user(family.latest.goal.as_ref()) {
+                    alpaa_engine::goal::said::goal_waits_you()
+                } else if family.members.iter().any(|m| self.side_risen.contains(m)) {
+                    alpaa_engine::subchats::track::track_row_waits()
+                } else {
+                    s::mark_failure()
+                },
+            )),
         };
         // A turn that ended while the user looked elsewhere, a failure first, and its branch.
         let unseen = model.seen.worst(family.members.iter());
@@ -160,8 +170,8 @@ impl Workspace {
             theme.bg_sidebar
         };
         let group_name: SharedString = format!("row-{root}").into();
-        // Projects group rows without consuming title width. Only a shared working copy
-        // and actual delegated ancestry add indentation.
+        // On the list's grid (`side_grid`): a shared working copy and delegated ancestry each
+        // set the row in by a level.
         let head = self.side_rows[..ix]
             .iter()
             .enumerate()
@@ -181,17 +191,14 @@ impl Workspace {
         };
         let tree = self.side_tree.get(&family.root);
         let depth = tree.map_or(0, |n| n.depth);
-        let has_children = tree.is_some_and(|n| n.children);
-        // Keep the title readable in a narrow sidebar even for a very deep delegation chain.
-        let base_indent = if in_copy {
-            space::S3 + space::S4
-        } else {
-            space::S3
-        };
-        let indent = base_indent + space::S4 * depth.min(4) as f32;
-        let parent_axis =
-            base_indent + space::S4 * depth.saturating_sub(1).min(4) as f32 + size::CONTROL_SM / 2.;
-        let icon_axis = indent + size::CONTROL_SM / 2.;
+        // Keep the title readable in a narrow sidebar even for a very deep delegation chain:
+        // past `DEEPEST`, a child stays on its parent's level, and no line joins them (it would
+        // run straight down into the child's chevron).
+        let base = usize::from(in_copy);
+        let level = base + depth.min(DEEPEST);
+        let parent_axis = grid::axis_at(base + depth.saturating_sub(1).min(DEEPEST));
+        let icon_axis = grid::axis_at(level);
+        let joined = depth > 0 && depth <= DEEPEST;
         let disclosure = tree.filter(|n| n.children).map(|node| {
             // Owned: the click handler outlives the row's borrowed tree facts.
             let root = family.root.clone();
@@ -261,8 +268,10 @@ impl Workspace {
             id: id.clone(),
             title: SharedString::from(title.clone()),
         };
-        // Copied: the click's handler owns the id it opens beside, as the others own theirs.
-        let open_id = id.clone();
+        // Shared by the click's handler and the middle click's, which open it beside: one copy
+        // of the id for both (an `Rc`, where two `String`s would be two).
+        let open_id: std::rc::Rc<str> = std::rc::Rc::from(id.as_str());
+        let middle_id = std::rc::Rc::clone(&open_id);
         // Its state at the end (`side_marks`): waiting on the user first, then at work, then a
         // turn ended unseen. The actions stop short of it: it stays where it was, readable.
         let state = self.row_mark(&root, waits, busy, unseen, cx);
@@ -286,6 +295,9 @@ impl Workspace {
             .children(time);
         // Copied: the hover's handler owns the row it is for.
         let hover_root = root.clone();
+        // Allocated: the row's id, once per drawing; shared by its middle click (a count, no
+        // copy of its text).
+        let row_id = SharedString::from(format!("conv-{root}"));
         div()
             .px(space::S2)
             .pb(space::S1)
@@ -293,7 +305,7 @@ impl Workspace {
             .children(mark)
             .child(
                 div()
-                    .id(SharedString::from(format!("conv-{root}")))
+                    .id(row_id.clone())
                     .group(group_name.clone())
                     .relative()
                     .flex()
@@ -301,11 +313,7 @@ impl Workspace {
                     .gap(space::S2)
                     .min_h(size::SIDE_ROW)
                     .when(info.is_some(), |d| d.py(space::S1))
-                    // Within a tree, leaf titles use the same column as expandable siblings.
-                    .pl(indent)
-                    .when(depth > 0 && !has_children, |d| {
-                        d.pl(indent + size::CONTROL_SM)
-                    })
+                    .pl(grid::glyph_at(level))
                     .pr(space::S3)
                     .rounded(radius::MD)
                     .cursor_pointer()
@@ -318,18 +326,15 @@ impl Workspace {
                     .when(selected, |d| d.bg(theme.bg_active))
                     .hover(|d| d.bg(theme.bg_hover).text_color(theme.text))
                     .children(probe)
-                    // Continuing stems use the same axes through every visible descendant row.
+                    // Continuing stems use the same axes through every visible descendant row
+                    // (the stems of the rows joined to their parent).
                     .children(
-                        (0..5)
-                            .filter(|level| tree.is_some_and(|n| n.guides & (1 << level) != 0))
-                            .map(|level| {
+                        (0..DEEPEST)
+                            .filter(|guide| tree.is_some_and(|n| n.guides & (1 << guide) != 0))
+                            .map(|guide| {
                                 div()
                                     .absolute()
-                                    .left(
-                                        base_indent
-                                            + space::S4 * level as f32
-                                            + size::CONTROL_SM / 2.,
-                                    )
+                                    .left(grid::axis_at(base + guide))
                                     .top(-space::S1)
                                     .bottom(-space::S1)
                                     .w(size::HAIRLINE)
@@ -337,7 +342,7 @@ impl Workspace {
                             }),
                     )
                     // The elbow follows actual row height, including a secondary branch label.
-                    .when(depth > 0, |d| {
+                    .when(joined, |d| {
                         d.child(
                             div()
                                 .absolute()
@@ -369,22 +374,23 @@ impl Workspace {
                             )
                         })
                     })
-                    .when(tree.is_some_and(|n| n.children && n.open), |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(icon_axis)
-                                .top(gpui::relative(0.5))
-                                .mt(space::S2)
-                                .bottom(-space::S1)
-                                .w(size::HAIRLINE)
-                                .bg(theme.text_faint),
-                        )
-                    })
-                    // Keep the full click target while removing its trailing visual padding.
-                    .children(
-                        disclosure.map(|button| div().flex_none().mr(-space::S2).child(button)),
+                    .when(
+                        tree.is_some_and(|n| n.children && n.open) && depth < DEEPEST,
+                        |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(icon_axis)
+                                    .top(gpui::relative(0.5))
+                                    .mt(space::S2)
+                                    .bottom(-space::S1)
+                                    .w(size::HAIRLINE)
+                                    .bg(theme.text_faint),
+                            )
+                        },
                     )
+                    // Kept empty without children: every title starts on the same column.
+                    .child(grid::glyph(disclosure))
                     .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                         this.hover_row(&hover_root, *over, cx)
                     }))
@@ -555,7 +561,14 @@ impl Workspace {
                         } else {
                             this.select(&id, window, cx)
                         }
-                    })),
+                    }))
+                    // So does a middle click; a middle press dragged on it scrolls the list.
+                    .on_middle_click(
+                        row_id,
+                        cx.listener(move |this, _, window, cx| {
+                            this.open_beside(&middle_id, None, window, cx)
+                        }),
+                    ),
             )
             .into_any_element()
     }

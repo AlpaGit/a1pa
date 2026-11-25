@@ -25,7 +25,8 @@ impl<P: Port> App<P> {
                 owner,
                 tabs,
                 installing,
-            } => self.browser_came(owner, tabs, installing),
+                serving,
+            } => self.browser_came(owner, tabs, installing, serving),
             Msg::Term(ev) => self.input(ev),
             Msg::Engine(ev) => self.apply(*ev),
             Msg::Link(state) => self.linked(state),
@@ -205,8 +206,15 @@ impl<P: Port> App<P> {
                 // A turn at work that ends in a conversation not shown: marked in the list.
                 let ended = t.running() && idle;
                 let failed = t.failure.is_some();
+                // A turn that begins to wait for a usage limit's reset: the conversation can no
+                // longer work, which calls the user back as a decision does.
+                let out_of_usage =
+                    state.out_of_usage() && !t.turn.as_ref().is_some_and(TurnState::out_of_usage);
                 t.turn = Some(state);
                 t.mark_live();
+                if out_of_usage {
+                    self.call_back(&id, Moment::OutOfUsage, Instant::now());
+                }
                 if ended {
                     // The conversation shown, unless a dialog covers it.
                     let looking = match &self.overlay {

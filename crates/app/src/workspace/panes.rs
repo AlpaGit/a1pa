@@ -435,6 +435,8 @@ impl Workspace {
     /// Pane `k` closes (Ctrl+W, its button): never the last one; Undo brings it back.
     pub(super) fn close_pane(&mut self, k: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(closed) = self.shut_pane(k, window, cx) {
+            // Copied: the notice's Undo and Cmd/Ctrl+Shift+T each bring it back (a few ids).
+            self.pane_closed(closed.clone());
             self.notify(s::pane_closed(), Some(Undoable::Pane(closed)), cx);
         }
     }

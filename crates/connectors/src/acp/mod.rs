@@ -9,14 +9,19 @@
 //! server, when it takes one over HTTP. It works with its own tools; its permission requests go
 //! to the mode or the user (`ask`). Its process is one per call, guarded as the other CLIs' are.
 
+pub mod antigravity;
 pub(crate) mod ask;
 mod call;
 mod caps;
 mod close;
+mod kept;
+mod ledger;
 mod prompt;
+mod quota;
 mod read;
 mod run;
 mod sign;
+mod summaries;
 pub(crate) mod update;
 
 use std::path::PathBuf;
@@ -60,6 +65,9 @@ pub struct AcpConfig {
     pub env: Vec<(String, String)>,
     /// Whether it takes images, as it told when read.
     pub images: bool,
+    /// A Google account: Antigravity's CLI in a1pa's own Gemini folder, sharing the user's
+    /// setup (`antigravity`); None: an agent as the user set it up.
+    pub antigravity: Option<antigravity::Antigravity>,
 }
 
 impl AcpConfig {
@@ -83,13 +91,20 @@ impl AcpAgent {
 }
 
 impl Provider for AcpAgent {
-    fn caps(&self, _model: &str) -> Caps {
+    fn caps(&self, model: &str) -> Caps {
+        // A Google account's models are documented by their makers; an agent's are not told.
+        let context = self
+            .config
+            .antigravity
+            .as_ref()
+            .and_then(|_| antigravity::context(model))
+            .unwrap_or(CONTEXT);
         Caps {
             vision: self.config.images,
             // Our memory's tools, through the local MCP server.
             tools: true,
             reasoning: false,
-            context: CONTEXT,
+            context,
             cache: CacheCaps {
                 explicit: false,
                 marks: 0,

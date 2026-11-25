@@ -233,6 +233,7 @@ fn ended(
 /// pushed; the conversations in the repository are told, and Undo is offered.
 #[test]
 fn a_commit_is_synced_its_conflicts_settled_and_pushed() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let (data, repos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let Some(work) = apart(repos.path()) else {
@@ -299,6 +300,7 @@ fn a_commit_is_synced_its_conflicts_settled_and_pushed() {
 /// message, for its agent to fix and commit again.
 #[test]
 fn a_hook_that_says_no_goes_back_to_the_agent() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let (data, repos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let Some(work) = apart(repos.path()) else {
@@ -415,6 +417,7 @@ fn cut_short_at(rt: &tokio::runtime::Runtime, e: &Engine, work: &Path, root: &Pa
 /// stays as it is, said, with no Undo, and nothing tries again until the user gives it up.
 #[test]
 fn a_sync_cut_short_is_taken_up_again() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let (data, repos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let Some(work) = apart(repos.path()) else {
@@ -533,6 +536,7 @@ impl Provider for Staging {
 /// file kept as it was, staged, and the sync waits for a clean tree, said.
 #[test]
 fn work_staged_while_a_model_resolves_is_never_committed_into_the_merge() {
+    let _heavy = tempfile::heavy();
     let rt = rt();
     let (data, repos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let Some(work) = apart(repos.path()) else {

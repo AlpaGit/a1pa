@@ -145,13 +145,26 @@ impl Workspace {
             }),
         )
         // A file's lines page while they show, from the git panel too (its arrows change the file).
-        .on_action(cx.listener(|this, _: &PageUp, _, cx| match this.page {
+        // Elsewhere, the thread's, unless a list outside it has the focus (`pages_thread`).
+        .on_action(cx.listener(|this, _: &PageUp, window, cx| match this.page {
             Page::Diff => this.diff.update(cx, |d, cx| d.page(true, cx)),
-            _ => this.thread.update(cx, |t, cx| t.page(true, cx)),
+            _ if this.pages_thread(window, cx) => this.thread.update(cx, |t, cx| t.page(true, cx)),
+            _ => {}
         }))
-        .on_action(cx.listener(|this, _: &PageDown, _, cx| match this.page {
-            Page::Diff => this.diff.update(cx, |d, cx| d.page(false, cx)),
-            _ => this.thread.update(cx, |t, cx| t.page(false, cx)),
+        .on_action(
+            cx.listener(|this, _: &PageDown, window, cx| match this.page {
+                Page::Diff => this.diff.update(cx, |d, cx| d.page(false, cx)),
+                _ if this.pages_thread(window, cx) => {
+                    this.thread.update(cx, |t, cx| t.page(false, cx))
+                }
+                _ => {}
+            }),
+        )
+        .on_action(cx.listener(|this, _: &PreviousRequest, _, cx| {
+            this.thread.update(cx, |t, cx| t.step_request(true, cx))
+        }))
+        .on_action(cx.listener(|this, _: &NextRequest, _, cx| {
+            this.thread.update(cx, |t, cx| t.step_request(false, cx))
         }))
         .on_action(
             cx.listener(|this, _: &NewConversation, window, cx| this.new_conversation(window, cx)),
@@ -305,6 +318,12 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &ToggleBrowser, window, cx| this.toggle_browser(window, cx)),
         )
+        .on_action(cx.listener(|this, _: &BrowserUseYours, _, cx| {
+            this.browser.update(cx, |b, cx| b.choose(true, cx))
+        }))
+        .on_action(cx.listener(|this, _: &BrowserUseOwn, _, cx| {
+            this.browser.update(cx, |b, cx| b.choose(false, cx))
+        }))
         .on_action(cx.listener(|this, _: &ToggleBench, window, cx| this.toggle_bench(window, cx)))
         .on_action(cx.listener(|this, _: &OpenGit, _, cx| this.set_git(true, cx)))
         .on_action(
@@ -414,15 +433,7 @@ impl Workspace {
                 model.engine.set_auto_answers(id, Some(!on));
             }
         }))
-        .on_action(cx.listener(|this, _: &FindInThread, window, cx| {
-            // From another page, Escape brings the focus to the conversation, not to that page.
-            let back = (this.page == Page::Thread)
-                .then(|| window.focused(cx))
-                .flatten();
-            this.show(Page::Thread, window, cx);
-            this.thread
-                .update(cx, |t, cx| t.open_find(back, window, cx));
-        }))
+        .on_action(cx.listener(|this, _: &FindInThread, window, cx| this.open_find(window, cx)))
         .on_action(cx.listener(|this, _: &CycleTheme, _, cx| crate::cycle_theme(&this.model, cx)))
         .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
         .on_action(cx.listener(|this, _: &Stop, window, cx| this.escape(window, cx)))
@@ -470,6 +481,7 @@ impl Workspace {
         .map(|root| self.bind_git(root, cx))
         .map(|root| self.bind_model(root, cx))
         .map(|root| self.bind_agent(root, cx))
+        .map(|root| self.bind_gestures(root, cx))
         .on_mouse_down(MouseButton::Left, |_, _, _| {})
     }
 }

@@ -125,7 +125,7 @@ async fn children_start_with_execution_permissions() {
             if let Some(asked) = asked {
                 input["mode"] = serde_json::to_value(asked).unwrap();
             }
-            let (id, _, _, _) = e.inner.start_child(&parent, &input).await.unwrap();
+            let id = e.inner.start_child(&parent, &input).await.unwrap().id;
             let expected = Mode::Full;
             let meta = e.conversations().into_iter().find(|m| m.id == id).unwrap();
             assert_eq!(

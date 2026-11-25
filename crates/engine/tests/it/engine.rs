@@ -133,7 +133,12 @@ fn engine(
     for (id, kind, _) in &fakes {
         engine.add_connector(conn(id, *kind));
     }
-    engine.set_config(|c| c.default_pick = Some(pick(fakes[0].0)));
+    engine.set_config(|c| {
+        c.default_pick = Some(pick(fakes[0].0));
+        // a1pa's summaries and view, which these tests check, are off by default
+        // (docs/MEMORY.md §9 bis).
+        c.smart_compact = Some(true);
+    });
     (engine, rx)
 }
 

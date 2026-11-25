@@ -37,7 +37,7 @@ pub struct RowParts<'a> {
 fn icon(action: &Action) -> Option<IconName> {
     match action {
         Action::Install(_) | Action::InstallAgent(_) => Some(IconName::Download),
-        Action::SignIn(_) | Action::Reconnect(_) => Some(IconName::LogIn),
+        Action::SignIn(_) | Action::Reconnect(_) | Action::Apart(_) => Some(IconName::LogIn),
         Action::NewKey(_) => Some(IconName::Key),
         Action::Update(_) => Some(IconName::RefreshCw),
         _ => None,
@@ -67,12 +67,16 @@ pub fn draw_row(
     let action = row
         .action
         .as_ref()
-        // Opened, a row that only opens has nothing more to offer in its title.
-        .filter(|a| !(parts.open && **a == Action::Open))
+        // Opened, a row that only opens has nothing more to offer in its title, and an account
+        // to sign in apart has its button beside it in the card (one per context).
+        .filter(|a| !(parts.open && matches!(a, Action::Open | Action::Apart(_))))
         .zip(said::row_action(row))
         .map(|(a, label)| {
             let icon = icon(a);
             let quiet = !set_up && matches!(a, Action::Open | Action::AddAgent(_));
+            // A login apart under way keeps its button's place, at work and taking no click.
+            let busy = alpaa_engine::providers::signed::under_way(a, parts.views);
+            let label = if busy { said::signing_in_now() } else { label };
             // Shared: the button's handler keeps the page's runner; the action is copied into it.
             let (run, a) = (OnAction::clone(on_action), a.clone());
             // A row that only opens opens as its title does (its id copied for the handler).
@@ -86,6 +90,7 @@ pub fn draw_row(
                     ButtonVariant::Secondary
                 })
                 .small()
+                .busy(busy)
                 // A list of quiet rows shows one action at a time: the hovered row's.
                 .when(quiet, |b| b.reveal_on_hover(group.clone()))
                 .on_click(move |_, window, cx| {
@@ -221,7 +226,7 @@ pub fn draw_row(
             .filter_map(|&i| parts.views.get(i))
             .filter_map(|v| {
                 let signing_in = parts.found.signs_in(&v.config.id);
-                connector_line(v, &row_name, parts.now, signing_in, cx)
+                connector_line(v, parts.views, &row_name, parts.now, signing_in, cx)
             })
             .collect(),
     };

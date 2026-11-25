@@ -4,6 +4,9 @@
 //! server is added. A preset never decides anything on its own: what it fills is what the user
 //! could type.
 
+use alpaa_connectors::Model;
+use alpaa_connectors::google::{GEMINI, GOOGLE, RETIRED};
+
 use crate::config::Protocol;
 
 /// A service, as a preset fills its server's settings.
@@ -24,6 +27,12 @@ pub struct Preset {
     pub context: Option<u64>,
     /// Models its documentation describes, for what its list leaves out.
     pub models: &'static [PresetModel],
+    /// The models its documentation ranks, in the order its list shows them: the first is the
+    /// one a new conversation takes, then the light and middle tiers and each one's default
+    /// effort (docs/CONNECTORS.md §1.3). Empty: its list's order, no tier.
+    pub ranked: &'static [Model],
+    /// Models its documentation says are on their way out: left out of what a read adds.
+    pub retired: &'static [&'static str],
     /// Where a key is checked under its address, when its model list answers without one
     /// (docs/CONNECTORS.md §1.6). None: the model list.
     pub key_path: Option<&'static str>,
@@ -47,6 +56,33 @@ pub fn preset(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.id == id)
 }
 
+/// How a model list may name a model: as a path (`models/gemini-4-hydrogen`).
+const PATH: &str = "models/";
+
+/// A model's id without the path a list may give it.
+pub fn bare(id: &str) -> &str {
+    id.strip_prefix(PATH).unwrap_or(id)
+}
+
+impl Preset {
+    /// What its documentation says of model `id` (bare, or as a path).
+    pub fn documents(&self, id: &str) -> Option<&'static PresetModel> {
+        let id = bare(id);
+        self.models.iter().find(|m| m.id == id)
+    }
+
+    /// Where its documentation ranks model `id`; None: it does not.
+    pub fn rank(&self, id: &str) -> Option<usize> {
+        let id = bare(id);
+        self.ranked.iter().position(|m| m.id == id)
+    }
+
+    /// Whether its documentation says model `id` is on its way out.
+    pub fn retires(&self, id: &str) -> bool {
+        self.retired.contains(&bare(id))
+    }
+}
+
 const fn hosted(id: &'static str, name: &'static str, base_url: &'static str) -> Preset {
     Preset {
         id,
@@ -57,6 +93,8 @@ const fn hosted(id: &'static str, name: &'static str, base_url: &'static str) ->
         usage_option: true,
         context: None,
         models: &[],
+        ranked: &[],
+        retired: &[],
         key_path: None,
     }
 }
@@ -109,6 +147,36 @@ const ABLITERATION: &[PresetModel] = &[
     },
 ];
 
+/// Google's models as a server takes them, drawn from its written list when compiled
+/// (`alpaa_connectors::google`), so each fact is written once.
+const GOOGLE_MODELS: [PresetModel; GEMINI.len()] = {
+    const BLANK: PresetModel = PresetModel {
+        id: "",
+        context: None,
+        max_output: None,
+        vision: None,
+        tools: None,
+        reasoning: None,
+        efforts: &[],
+    };
+    let mut out = [BLANK; GEMINI.len()];
+    let mut k = 0;
+    while k < GEMINI.len() {
+        let g = &GEMINI[k];
+        out[k] = PresetModel {
+            id: g.model.id,
+            context: Some(g.model.context),
+            max_output: Some(g.max_output),
+            vision: Some(g.vision),
+            tools: Some(true),
+            reasoning: Some(!g.efforts.is_empty()),
+            efforts: g.efforts,
+        };
+        k += 1;
+    }
+    out
+};
+
 /// Hosted first, abliteration.ai at their head; then the servers that run on the machine.
 pub const PRESETS: &[Preset] = &[
     Preset {
@@ -147,12 +215,18 @@ pub const PRESETS: &[Preset] = &[
     },
     // Read in https://docs.x.ai/developers/rest-api-reference/inference/chat-completions
     hosted("xai", "xAI", "https://api.x.ai/v1"),
-    // Read in https://aistudio.google.com/docs/openai
-    hosted(
-        "google",
-        "Google Gemini",
-        "https://generativelanguage.googleapis.com/v1beta/openai",
-    ),
+    // Read in https://aistudio.google.com/docs/openai; its models in Google's own pages
+    // (`alpaa_connectors::google`). Its cache is implicit: nothing to mark.
+    Preset {
+        models: &GOOGLE_MODELS,
+        ranked: GOOGLE,
+        retired: RETIRED,
+        ..hosted(
+            "google",
+            "Google Gemini",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+        )
+    },
     // `stream_options` is not in its schema; the usage comes in the stream anyway.
     Preset {
         usage_option: false,

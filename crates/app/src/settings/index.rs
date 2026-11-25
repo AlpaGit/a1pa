@@ -3,6 +3,8 @@
 //! opens it. A click opens a section; it is a zone of F6, the arrows walk it and Enter opens
 //! the section under its cursor.
 
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::{Barred, Scrollbars};
 use std::sync::Arc;
 
 use alpaa_engine::setting_list::{SECTIONS, Section, section_name};
@@ -17,8 +19,21 @@ use gpui::{
 };
 
 use super::Settings;
-use crate::actions::{ConfirmItem, SelectNextItem, SelectPreviousItem};
+use crate::actions::{
+    ConfirmItem, PageDown, PageUp, ScrollToEnd, ScrollToStart, SelectNextItem, SelectPreviousItem,
+};
+use crate::list_moves::{self, Move};
 use crate::strings as s;
+
+/// The index's rows: each one's height, and the room from one to the next (`gap`), beside the
+/// page (`wide`) or a little taller on the narrow page's first screen.
+fn index_rows(wide: bool) -> (gpui::Pixels, gpui::Pixels) {
+    let row = match wide {
+        true => size::SIDE_ROW,
+        false => size::ROW,
+    };
+    (row, row + space::S1)
+}
 
 /// The index's state.
 pub(super) struct Index {
@@ -26,6 +41,13 @@ pub(super) struct Index {
     pub(super) focus: FocusHandle,
     /// The keyboard's cursor among the sections.
     cursor: usize,
+    /// The narrow page's list of sections, for the middle button's autoscroll.
+    /// Allocated once with the view (an `Rc` the area and autoscroll share): one made at each
+    /// drawing would be another each frame.
+    scroll: gpui::ScrollHandle,
+    /// The wide window's index, beside the page (`nav`), where the keys keep the cursor in
+    /// sight. Made once with the view, as `scroll`.
+    pub(super) nav_scroll: gpui::ScrollHandle,
 }
 
 impl Index {
@@ -34,6 +56,8 @@ impl Index {
             // A stop of Tab: the narrow page's first screen is reached without F6.
             focus: cx.focus_handle().tab_stop(true),
             cursor: 0,
+            scroll: gpui::ScrollHandle::new(),
+            nav_scroll: gpui::ScrollHandle::new(),
         }
     }
 
@@ -46,13 +70,58 @@ impl Index {
 }
 
 impl Settings {
-    fn index_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+    fn index_step(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
         let last = SECTIONS.len() - 1;
         self.index.cursor = match forward {
             true => (self.index.cursor + 1).min(last),
             false => self.index.cursor.saturating_sub(1),
         };
+        self.reveal_index(window);
         cx.notify();
+    }
+
+    /// Home and End, Page Up and Down: the first section or the last, or a page of the rows
+    /// the index shows (a short window shows fewer than all).
+    fn index_jump(&mut self, m: Move, window: &Window, cx: &mut Context<Self>) {
+        let (scroll, _) = self.index_scroll(window);
+        let shown = scroll.bounds().size.height;
+        let (_, pitch) = index_rows(super::page::wide(window));
+        let at = self.index.cursor;
+        if let Some(k) = list_moves::moved(at, SECTIONS.len(), shown, |_| pitch, m, |_| true) {
+            self.index.cursor = k;
+            self.reveal_index(window);
+            cx.notify();
+        }
+    }
+
+    /// What scrolls the index as drawn (beside the page, or the narrow page's first screen),
+    /// and the place of the index's rows among its children.
+    fn index_scroll(&self, window: &Window) -> (&gpui::ScrollHandle, usize) {
+        match super::page::wide(window) {
+            true => (&self.index.nav_scroll, 0),
+            // Under the narrow page's top row ("Back", the title).
+            false => (&self.index.scroll, 1),
+        }
+    }
+
+    /// The cursor's row scrolled into sight, the least it takes.
+    fn reveal_index(&self, window: &Window) {
+        let (scroll, child) = self.index_scroll(window);
+        // Not drawn yet: nothing out of sight.
+        let Some(rows) = scroll.bounds_for_item(child) else {
+            return;
+        };
+        let (row, pitch) = index_rows(super::page::wide(window));
+        // A dozen sections: the count is exact as a float.
+        let top = rows.top() + pitch * self.index.cursor as f32;
+        let view = scroll.bounds();
+        let mut offset = scroll.offset();
+        if top + offset.y < view.top() {
+            offset.y = view.top() - top;
+        } else if top + row + offset.y > view.bottom() {
+            offset.y = view.bottom() - top - row;
+        }
+        scroll.set_offset(offset);
     }
 
     fn index_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -97,7 +166,7 @@ impl Settings {
                 div()
                     .id(("settings-index", section as usize))
                     .relative()
-                    .h(if tall { size::ROW } else { size::SIDE_ROW })
+                    .h(index_rows(!tall).0)
                     .px(space::S3)
                     .flex()
                     .items_center()
@@ -138,11 +207,30 @@ impl Settings {
             .track_focus(&self.index.focus)
             .flex()
             .flex_col()
+            // The room `index_rows` counts.
             .gap(space::S1)
-            .on_action(cx.listener(|this, _: &SelectNextItem, _, cx| this.index_step(true, cx)))
             .on_action(
-                cx.listener(|this, _: &SelectPreviousItem, _, cx| this.index_step(false, cx)),
+                cx.listener(|this, _: &SelectNextItem, window, cx| {
+                    this.index_step(true, window, cx)
+                }),
             )
+            .on_action(cx.listener(|this, _: &SelectPreviousItem, window, cx| {
+                this.index_step(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ScrollToStart, window, cx| {
+                this.index_jump(Move::First, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &PageUp, window, cx| {
+                    this.index_jump(Move::PageUp, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ScrollToEnd, window, cx| {
+                this.index_jump(Move::Last, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PageDown, window, cx| {
+                this.index_jump(Move::PageDown, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &ConfirmItem, window, cx| this.index_confirm(window, cx)),
             )
@@ -155,7 +243,7 @@ impl Settings {
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<gpui::Div> {
+    ) -> Barred<Stateful<gpui::Div>, gpui::ScrollHandle> {
         // Shared: the theme (a count), read while `cx` is lent to the listeners.
         let theme = Arc::clone(cx.theme());
         let rows = self.render_index_rows(false, true, window, cx);
@@ -163,6 +251,9 @@ impl Settings {
             .id("settings-sections")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.index.scroll)
+            .autoscroll(&self.index.scroll)
+            .scrollbar("settings-sections-bar", &self.index.scroll)
             .px(space::S6)
             .py(space::S8)
             .flex()

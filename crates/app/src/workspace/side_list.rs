@@ -1,7 +1,8 @@
 //! The conversation list's frame: its top (hide, search, new), the rows (`sidebar`), its keys
 //! (`side_keys`) and its foot (`side_foot`).
 
-use alpaa_ui::{ActiveTheme, IconButton, IconName, StyledExt, TextSize, size, space};
+use alpaa_ui::scrollbar::Scrollbars;
+use alpaa_ui::{ActiveTheme, Autoscroll, IconButton, IconName, StyledExt, TextSize, size, space};
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     div, list, prelude::FluentBuilder,
@@ -10,8 +11,9 @@ use gpui::{
 use super::Workspace;
 use super::chrome::MovesWindow;
 use crate::actions::{
-    CollapseItem, ConfirmItem, ContextMenu, ExpandItem, NewConversation, RenameConversation,
-    SelectNextItem, SelectPreviousItem, TrashConversation,
+    CollapseItem, ConfirmItem, ContextMenu, ExpandItem, NewConversation, PageDown, PageUp,
+    RenameConversation, ScrollToEnd, ScrollToStart, SelectNextItem, SelectPreviousItem,
+    TrashConversation,
 };
 use crate::strings as s;
 
@@ -106,6 +108,16 @@ impl Workspace {
                     .key_context("SideList")
                     // A scroll moves the rows away from their card: it goes.
                     .on_scroll_wheel(cx.listener(|this, _, _, cx| this.close_card(cx)))
+                    // So does autoscroll, from its press on (heard before the list's own, which
+                    // keeps the press once it starts).
+                    .autoscroll(&self.side_list)
+                    .scrollbar("side-list-bar", &self.side_list)
+                    // The list's width handle lies over its right edge.
+                    .clear_of_handles()
+                    .on_mouse_down(
+                        gpui::MouseButton::Middle,
+                        cx.listener(|this, _, _, cx| this.close_card(cx)),
+                    )
                     .on_hover(
                         cx.listener(|this, hovered: &bool, _, cx| this.hold_list(*hovered, cx)),
                     )
@@ -113,6 +125,17 @@ impl Workspace {
                     .on_action(
                         cx.listener(|this, _: &SelectPreviousItem, _, cx| this.side_move(-1, cx)),
                     )
+                    // A page of rows (the window's Page Up and Down, here the list's), and its
+                    // first and last rows (a move as long as the list; a Vec's length always
+                    // fits an isize).
+                    .on_action(cx.listener(|this, _: &PageUp, _, cx| this.side_jump(-1, cx)))
+                    .on_action(cx.listener(|this, _: &PageDown, _, cx| this.side_jump(1, cx)))
+                    .on_action(cx.listener(|this, _: &ScrollToStart, _, cx| {
+                        this.side_move(-(this.side_rows.len() as isize), cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &ScrollToEnd, _, cx| {
+                        this.side_move(this.side_rows.len() as isize, cx)
+                    }))
                     .on_action(
                         cx.listener(|this, _: &crate::actions::OpenBeside, window, cx| {
                             if let Some(id) = this.side_cursor_id(cx) {
@@ -159,5 +182,15 @@ impl Workspace {
             .child(self.render_side_foot(cx))
             // Last: over the rows' ends, under nothing of the list.
             .child(self.list_split(cx))
+    }
+
+    /// Page Up (`dir` -1) or Page Down in the list: the cursor moves by the rows it shows less
+    /// one, staying in the list.
+    fn side_jump(&mut self, dir: isize, cx: &mut Context<Self>) {
+        let shown = self.side_list.viewport_bounds().size.height;
+        let rows = crate::list_moves::rows_in(shown, size::SIDE_ROW + space::S1);
+        // A handful of rows, far below isize's range.
+        let page = rows.saturating_sub(1).max(1) as isize;
+        self.side_move(dir * page, cx);
     }
 }

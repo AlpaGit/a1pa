@@ -13,6 +13,8 @@ mod reviews;
 mod time;
 mod usage;
 
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use std::time::Instant;
 
 use alpaa_ui::{ActiveTheme, IconButton, IconName, StyledExt, TextSize, size, space};
@@ -157,6 +159,8 @@ impl Render for Spend {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(self.scroll())
+            .autoscroll(self.scroll())
+            .scrollbar("spend-bar", self.scroll())
             .flex()
             .flex_col()
             .gap(space::S6)

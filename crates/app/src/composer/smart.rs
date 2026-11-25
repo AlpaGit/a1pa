@@ -3,6 +3,7 @@
 //! conversation's own choice wins over the setting; flipped back onto the setting's value, it
 //! follows the settings again. The palette does the same from the keyboard.
 
+use alpaa_engine::smart::Source;
 use alpaa_ui::{Button, IconName};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 
@@ -15,11 +16,11 @@ impl Composer {
     pub(super) fn render_smart_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let model = self.model.read(cx);
         let id = self.draft_of.as_deref()?;
-        let (on, chosen) = model.smart_of(id);
-        let state = if chosen {
-            s::smart_here_own()
-        } else {
-            s::smart_here_settings()
+        let (on, source) = model.smart_of(id);
+        let state = match source {
+            Source::Own => s::smart_here_own(),
+            Source::Settings => s::smart_here_settings(),
+            Source::Model => s::smart_here_model(),
         };
         // Allocated: the row's label, filled in once per drawing while the menu is open (the
         // texts keep their holes for both languages).

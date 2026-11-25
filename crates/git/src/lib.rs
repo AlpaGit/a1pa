@@ -45,7 +45,9 @@ pub use conflicts::{
 pub use diff::{Diff, DiffLine, DiffMark, DiffRow, diff_against, file_diff, first_changed_line};
 pub use give_up::{from_kept, restore_held, take_back};
 pub use grep::files_holding;
-pub use heavy::{Heavies, Heavy, HeavyKind, KIND_MIN, LARGE, expected, files_in, heavy};
+pub use heavy::{
+    Heavies, Heavy, HeavyKind, KIND_MIN, LARGE, Untracked, expected, files_in, untracked,
+};
 pub use input::{CommitInput, PrInput, commit_input, pr_input};
 pub use live::{Live, Phase, Progress};
 pub use quick::{in_conflict, under_way};
@@ -450,13 +452,14 @@ pub(crate) async fn find(folder: &Path) -> Result<Repo, GitError> {
 
 pub(crate) async fn status(repo: &Repo) -> Result<Status, GitError> {
     let root = repo.root.as_path();
-    // Five reads that need nothing of each other, all at once: a look costs the slowest of
+    // Four reads that need nothing of each other, all at once: a look costs the slowest of
     // them, not their sum (a git process costs tens of milliseconds, more on Windows). None
     // writes (no optional locks, `QUIET_ENV`), so they never step on each other.
-    let (porcelain, unstaged, staged, remotes, refs) = tokio::join!(
+    let (porcelain, counted, remotes, refs) = tokio::join!(
         git(root, &["status", "--porcelain=v2", "--branch", "-z"], LOCAL),
-        git(root, &["diff", "--numstat", "-z"], LOCAL),
-        git(root, &["diff", "--numstat", "-z", "--cached"], LOCAL),
+        // What a commit of everything would carry: the tree against HEAD, staged and unstaged
+        // changes in one read.
+        git(root, &["diff", "--numstat", "-z", "HEAD", "--"], LOCAL),
         git(root, &["remote"], LOCAL),
         git(
             root,
@@ -470,13 +473,24 @@ pub(crate) async fn status(repo: &Repo) -> Result<Status, GitError> {
         ),
     );
     let mut p = parse::status(&porcelain?);
-    // Staged and unstaged counts, summed: what a commit of everything would carry.
-    let mut counts = parse::numstat(&unstaged.unwrap_or_default());
-    for (path, (a, r)) in parse::numstat(&staged.unwrap_or_default()) {
-        let e = counts.entry(path).or_insert((0, 0));
-        e.0 += a;
-        e.1 += r;
-    }
+    let counts = match counted {
+        Ok(out) => parse::numstat(&out),
+        // No HEAD yet (a repository with no commit): the index against nothing and the tree
+        // against the index, summed.
+        Err(_) => {
+            let (unstaged, staged) = tokio::join!(
+                git(root, &["diff", "--numstat", "-z"], LOCAL),
+                git(root, &["diff", "--numstat", "-z", "--cached"], LOCAL),
+            );
+            let mut counts = parse::numstat(&unstaged.unwrap_or_default());
+            for (path, (a, r)) in parse::numstat(&staged.unwrap_or_default()) {
+                let e = counts.entry(path).or_insert((0, 0));
+                e.0 += a;
+                e.1 += r;
+            }
+            counts
+        }
+    };
     for c in &mut p.changes {
         if let Some(&(a, r)) = counts.get(&c.path) {
             c.added = Some(a);

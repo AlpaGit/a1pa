@@ -17,6 +17,8 @@ pub(super) use capture::capture;
 pub(super) use input::act;
 pub(super) use inventory::{has_windows, windowed};
 pub(super) use launch::launch;
+#[cfg(test)]
+pub(crate) use launch::tied;
 
 type Handle = *mut c_void;
 

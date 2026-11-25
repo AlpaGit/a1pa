@@ -42,6 +42,10 @@ crate::texts! {
     seen_palette { fr: "Diagnostic du programme : {name}", en: "Program diagnostic: {name}" }
     hint_anthropic { fr: "Compte Claude ou clé API", en: "Claude account or API key" }
     hint_openai { fr: "Compte ChatGPT ou clé API", en: "ChatGPT account or API key" }
+    hint_google {
+        fr: "Compte Google (Google AI Pro, Ultra ou gratuit), par Antigravity",
+        en: "Google account (Google AI Pro, Ultra or free), through Antigravity",
+    }
     hint_own_server {
         fr: "Une adresse qui parle Chat Completions, Responses ou Messages",
         en: "An address that speaks Chat Completions, Responses or Messages",
@@ -76,6 +80,8 @@ crate::texts! {
     /// The install's button while it runs.
     installing_now { fr: "Installation…", en: "Installing…" }
     reconnect { fr: "Se reconnecter", en: "Sign in again" }
+    /// The button of a login apart while it runs (`ConnectorView::apart`).
+    signing_in_now { fr: "Connexion…", en: "Signing in…" }
     new_key { fr: "Changer la clé", en: "Change the key" }
     update { fr: "Mettre à jour", en: "Update" }
     add { fr: "Ajouter", en: "Add" }
@@ -115,6 +121,7 @@ crate::texts! {
 pub fn cli_name(kind: ConnectorKind) -> &'static str {
     match kind {
         ConnectorKind::ChatgptAccount => "Codex",
+        ConnectorKind::GoogleAccount => "Antigravity",
         _ => "Claude Code",
     }
 }
@@ -157,6 +164,7 @@ pub fn hint(row: &Row) -> Cow<'static, str> {
         _ => Cow::Borrowed(match &row.id {
             ProviderId::Anthropic => hint_anthropic(),
             ProviderId::OpenAi => hint_openai(),
+            ProviderId::Google => hint_google(),
             ProviderId::OwnServer(_) => hint_own_server(),
             ProviderId::OwnAgent(_) => hint_own_agent(),
             _ => "",
@@ -170,7 +178,7 @@ pub fn action(action: &Action) -> &'static str {
         Action::Connect(_) | Action::AddLocal(_) | Action::AddAgent(_) => connect(),
         Action::SignIn(_) => sign_in(),
         Action::Install(_) | Action::InstallAgent(_) => install(),
-        Action::Reconnect(_) => reconnect(),
+        Action::Reconnect(_) | Action::Apart(_) => reconnect(),
         Action::NewKey(_) => new_key(),
         Action::Update(_) => update(),
         Action::Open => connect(),
@@ -206,7 +214,8 @@ pub fn standing(v: &ConnectorView, signing_in: bool) -> String {
         v.config.kind,
         ConnectorKind::AnthropicApi | ConnectorKind::OpenaiApi | ConnectorKind::Server
     );
-    if signing_in && v.link != Link::Connected {
+    // A login apart signs in though the account is signed in (`Engine::sign_in_apart`).
+    if (signing_in && v.link != Link::Connected) || v.apart {
         return self::signing_in().to_string();
     }
     // An agent whose read or fetch a1pa words (its program missing, being fetched, a sign-in

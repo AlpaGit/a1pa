@@ -69,10 +69,12 @@ impl FrontPort {
             // The request owns its identifier, the answer needs it for matching the dialog.
             let tabs = front.browser_state(owner.clone(), None, 0);
             let installing = front.browser_installing().flatten();
+            let serving = front.browser_serving().unwrap_or_default();
             let _ = tx.send(Msg::BrowserState {
                 owner,
                 tabs,
                 installing,
+                serving,
             });
         });
     }

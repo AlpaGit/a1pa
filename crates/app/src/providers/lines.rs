@@ -3,7 +3,7 @@
 //! right, and under it the gauge of its fullest window.
 
 use alpaa_engine::config::ConnectorKind;
-use alpaa_engine::providers::said;
+use alpaa_engine::providers::{said, signed};
 use alpaa_engine::servers::Listing;
 use alpaa_engine::{ConnectorView, Link};
 use alpaa_ui::{ActiveTheme, Gauge, OneLine, StyledExt, TextSize, space};
@@ -46,10 +46,12 @@ fn usage_of(v: &ConnectorView, now: i64) -> String {
 fn listing(v: &ConnectorView) -> Option<String> {
     let count = match v.config.kind {
         ConnectorKind::Server => v.config.server.as_ref().map_or(0, |s| s.models.len()),
-        ConnectorKind::Agent => v.config.agent.as_ref().map_or(0, |a| a.models.len()),
+        ConnectorKind::Agent | ConnectorKind::GoogleAccount => {
+            v.config.agent.as_ref().map_or(0, |a| a.models.len())
+        }
         _ => return None,
     };
-    let agent = v.config.kind == ConnectorKind::Agent;
+    let agent = v.config.kind.speaks_acp();
     Some(match &v.listing {
         Some(Listing::Reading) if agent => s::acp_reading().to_string(),
         Some(Listing::Reading) => s::server_reading().to_string(),
@@ -64,10 +66,12 @@ fn listing(v: &ConnectorView) -> Option<String> {
 }
 
 /// A connector in one line, its usage on the right, its gauge under it. Its name is left out
-/// when it is its row's (`row_name`): the row says it already. None: nothing to say of it (the
-/// demo's, a key not used yet named like its row).
+/// when it is its row's (`row_name`): the row says it already. Signed in as another account of
+/// `views`, it names it (an opened card passes none: it says so on a line of its own). None:
+/// nothing to say of it (the demo's, a key not used yet named like its row).
 pub fn connector_line(
     v: &ConnectorView,
+    views: &[ConnectorView],
     row_name: &str,
     now: i64,
     signing_in: bool,
@@ -77,11 +81,22 @@ pub fn connector_line(
     let plan = v.usage.plan.as_deref().map(s::plan_label);
     // The facts joined in one sentence, built for the frame: a few words.
     let name = (v.config.name != row_name).then(|| v.config.name.clone());
-    let facts: Vec<String> = [name, Some(said::standing(v, signing_in)), plan, listing(v)]
-        .into_iter()
-        .flatten()
-        .filter(|f| !f.is_empty())
-        .collect();
+    let twin = signed::twin(v, views);
+    // Built for the frame, like the other facts: a few words.
+    let same = twin
+        .as_ref()
+        .map(|t| signed::same_as_fact().replace("{name}", &t.other.config.name));
+    let facts: Vec<String> = [
+        name,
+        Some(said::standing(v, signing_in)),
+        same,
+        plan,
+        listing(v),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|f| !f.is_empty())
+    .collect();
     // Its program being fetched is under way, not a need.
     // What needs the user: a sign-in, a program missing or not fetched; one under way does not.
     let busy = matches!(
@@ -92,8 +107,13 @@ pub fn connector_line(
         v.listing,
         Some(Listing::Missing | Listing::Unfetched(_) | Listing::SignIn | Listing::NoTerminal)
     );
-    let needs =
-        (matches!(v.link, Link::Disconnected | Link::Missing) || failed) && !signing_in && !busy;
+    // The one of two accounts signed in as one that signs in again needs the user too.
+    let needs = (matches!(v.link, Link::Disconnected | Link::Missing)
+        || failed
+        || twin.is_some_and(|t| t.fix))
+        && !signing_in
+        && !busy
+        && !v.apart;
     let usage = usage_of(v, now);
     let gauge = v.usage.top_window(now).map(|(_, w)| w.used);
     if facts.is_empty() && usage.is_empty() && gauge.is_none() {

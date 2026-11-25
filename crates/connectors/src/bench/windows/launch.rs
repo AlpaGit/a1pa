@@ -56,8 +56,13 @@ unsafe extern "system" {
     fn GetStdHandle(which: u32) -> Handle;
     fn WaitForSingleObject(handle: Handle, ms: u32) -> u32;
     fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
+    fn ResumeThread(thread: Handle) -> u32;
+    fn TerminateProcess(process: Handle, code: u32) -> i32;
     fn CloseHandle(handle: Handle) -> i32;
 }
+
+/// `CREATE_NO_WINDOW | CREATE_SUSPENDED`: the second stage starts once it is tied to this one.
+const NO_WINDOW_SUSPENDED: u32 = 0x0800_0000 | 0x0000_0004;
 
 /// Quotes by the Windows C runtime's documented backslash rule, including empty arguments and
 /// trailing slashes. The CLI's arguments are never interpreted by a shell.
@@ -91,6 +96,20 @@ pub(in crate::bench) fn launch() -> i32 {
     }
 }
 
+/// The second stage: runs the program, tied to this stage, and gives its exit code. The program
+/// dies with this stage, as the stage dies with the first (`tie`): a1pa ending its child alone
+/// ends the program, never only its launchers. Only the program itself is tied: a script's
+/// interpreter, not what the script starts, and nothing the program starts. Untied, it runs as
+/// before: the standard handles are the program's, so a failure here has nowhere to be told.
+pub(crate) fn tied(mut command: std::process::Command) -> io::Result<i32> {
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000);
+    let mut child = command.spawn()?;
+    let _ = crate::platform::tie(child.as_raw_handle());
+    Ok(child.wait()?.code().unwrap_or(1))
+}
+
 fn run() -> io::Result<i32> {
     let mut args = std::env::args_os().skip(2);
     let desktop = args
@@ -104,9 +123,7 @@ fn run() -> io::Result<i32> {
         // launch semantics, including .cmd/.bat quoting, and its child inherits that desktop.
         let mut command = std::process::Command::new(program);
         command.args(args);
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-        return Ok(command.status()?.code().unwrap_or(1));
+        return tied(command);
     }
     // The helper only opens desktops that a1pa names. A caller cannot use it to switch input.
     if !desktop.to_string_lossy().starts_with("a1pa-bench-") {
@@ -157,7 +174,7 @@ fn run() -> io::Result<i32> {
             std::ptr::null(),
             std::ptr::null(),
             1,
-            0x0800_0000,
+            NO_WINDOW_SUSPENDED,
             std::ptr::null(),
             std::ptr::null(),
             &startup,
@@ -166,6 +183,20 @@ fn run() -> io::Result<i32> {
     } == 0
     {
         return Err(io::Error::last_os_error());
+    }
+    // Tied while still suspended, before it starts anything: the second stage, and with it the
+    // program, dies with this one, however a1pa ends it (`tie`). Untied, it runs as before.
+    let _ = crate::platform::tie(process.process);
+    // SAFETY: both handles were returned by CreateProcessW and are closed only below. A stage
+    // that cannot start is ended rather than left suspended.
+    if unsafe { ResumeThread(process.thread) } == u32::MAX {
+        let e = io::Error::last_os_error();
+        unsafe {
+            TerminateProcess(process.process, 1);
+            CloseHandle(process.thread);
+            CloseHandle(process.process);
+        }
+        return Err(e);
     }
     // SAFETY: both handles were returned by CreateProcessW. Waiting keeps the helper and its
     // existing process guard alive for the call. The child shares no helper memory.

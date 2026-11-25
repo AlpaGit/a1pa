@@ -1,6 +1,8 @@
 //! The fakes of a turn with Smart-Compact off: Claude Code on a saved session of its own (a new
-//! one under the id given, or one resumed), and Codex's app server on a kept thread. A session
-//! is a file in the account's `sessions` folder holding what it was sent, one message a line.
+//! one under the id given, or one resumed), and Codex's app server on a kept thread. A Claude
+//! session is where Claude Code keeps one, `projects/<project>/<id>.jsonl` in the account's
+//! folder (`<project>`: the working folder, each character but letters and digits a `-`),
+//! holding what it was sent, one message a line; a Codex thread, a file in its `threads` folder.
 
 use std::io::BufRead;
 use std::path::Path;
@@ -18,7 +20,7 @@ pub fn claude(args: &[String], dir: &Path) -> i32 {
     {
         return 4;
     }
-    let sessions = dir.join("sessions");
+    let sessions = dir.join("projects").join(project());
     let _ = std::fs::create_dir_all(&sessions);
     let id = match (after(args, "--resume"), after(args, "--session-id")) {
         (Some(id), None) => {
@@ -27,14 +29,14 @@ pub fn claude(args: &[String], dir: &Path) -> i32 {
                 eprintln!("Error: session {id} could not be loaded");
                 return 1;
             }
-            if !sessions.join(id).exists() {
+            if !sessions.join(format!("{id}.jsonl")).exists() {
                 println!("No conversation found with session ID: {id}");
                 return 1;
             }
             id.to_string()
         }
         (None, Some(id)) => {
-            let _ = std::fs::write(sessions.join(id), "");
+            let _ = std::fs::write(sessions.join(format!("{id}.jsonl")), "");
             id.to_string()
         }
         _ => return 5,
@@ -59,7 +61,7 @@ pub fn claude(args: &[String], dir: &Path) -> i32 {
                 .unwrap_or_default()
                 .to_string(),
         };
-        let path = sessions.join(&id);
+        let path = sessions.join(format!("{id}.jsonl"));
         let mut held = std::fs::read_to_string(&path).unwrap_or_default();
         held.push_str(&text);
         held.push('\n');
@@ -69,6 +71,15 @@ pub fn claude(args: &[String], dir: &Path) -> i32 {
         out(json!({"type": "result", "subtype": "success", "is_error": false, "result": answer}));
     }
     0
+}
+
+/// The working folder as Claude Code names its project folder.
+fn project() -> String {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    cwd.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
 }
 
 /// Codex's app server, opening a thread of the conversation's own: a new one kept by Codex

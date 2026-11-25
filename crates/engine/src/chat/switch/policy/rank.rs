@@ -1,5 +1,6 @@
 //! The switch's ranking (`super::choose`): the accounts the turn may land on, the bar on undoing
-//! the last move, and the user's order.
+//! the last move, and the user's order; and the account a conversation started by another one
+//! begins on (`start`), by the week that ends first or by that same order (`First`).
 
 use super::*;
 
@@ -179,6 +180,76 @@ fn rank(a: &Ask, trigger: Trigger, barred: Option<usize>) -> Vec<usize> {
 
 fn binding_over(c: &Candidate, lines: Lines) -> bool {
     c.binding(lines).is_some_and(|b| b.over())
+}
+
+/// Which of the accounts ready to take a conversation another one starts comes first (`start`).
+/// Copied: a tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum First {
+    /// The one whose week resets first, so a week about to end is spent before it is lost; the
+    /// most room breaks a tie.
+    WeekEnds,
+    /// The first as they are listed: the user's own order.
+    Listed,
+}
+
+/// Where a conversation another one starts begins, among `accounts`: one provider's, each
+/// weighed for the model asked, `named` the one it was asked on. The account ready to take it
+/// (under all its lines) that `first` says; the project's account `home` before any when it is
+/// ready. With none ready: the one with the most left before a limit; then one whose windows say
+/// nothing; then, all at their limit, the one back first. `named` keeps a tie and is the last
+/// resort (signed out, it is taken only when nothing else is); another account is taken only
+/// signed in and in rotation.
+pub fn start(
+    accounts: &[Candidate],
+    named: usize,
+    home: Option<usize>,
+    first: First,
+    lines: Lines,
+    now: i64,
+) -> usize {
+    let open = |k: usize| k == named || (accounts[k].reachable && accounts[k].in_rotation);
+    if let Some(h) = home.filter(|&h| open(h) && accounts[h].ready(lines)) {
+        return h;
+    }
+    // The user's order asks nothing of the weeks: its first ready account. With none ready, the
+    // classes below order what is left, as they do without an order.
+    if first == First::Listed
+        && let Some(k) = (0..accounts.len()).find(|&k| open(k) && accounts[k].ready(lines))
+    {
+        return k;
+    }
+    // Milliseconds since the epoch stay far under 2^53: exact as a float, as `rank` reads them.
+    let at = |t: Option<i64>| t.map_or(f64::INFINITY, |t| t as f64);
+    // Its class first (ready, room left over a line, nothing told, at its limit, signed out),
+    // then what orders it among its class.
+    let key = |k: usize| -> (u8, f64, f64) {
+        let c = &accounts[k];
+        if !c.reachable {
+            return (4, 0.0, 0.0);
+        }
+        let back = || at(c.recovers_at(None, now));
+        match c.raw() {
+            _ if !c.usable => (3, back(), 0.0),
+            Some(left) if left <= 0.0 => (3, back(), 0.0),
+            None => (2, 0.0, 0.0),
+            Some(left) => match c.binding(lines) {
+                Some(b) if !b.over() => (0, at(c.week_resets(now)), -f64::from(b.room)),
+                _ => (1, -f64::from(left), back()),
+            },
+        }
+    };
+    (0..accounts.len())
+        .filter(|&k| open(k))
+        .min_by(|&x, &y| {
+            let (a, b) = (key(x), key(y));
+            a.0.cmp(&b.0)
+                .then(a.1.total_cmp(&b.1))
+                .then(a.2.total_cmp(&b.2))
+                // A tie keeps the one named, then the first of the list.
+                .then((x != named).cmp(&(y != named)))
+        })
+        .unwrap_or(named)
 }
 
 /// The user's order: the first account of the list ready to land on (under all its lines),

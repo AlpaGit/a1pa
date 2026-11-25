@@ -370,6 +370,9 @@ impl Port for FakePort {
     fn smart_compact(&self) -> bool {
         true
     }
+    fn smart_defaults(&self) -> alpaa_engine::smart::Defaults {
+        alpaa_engine::smart::Defaults::new(true, self.pick.as_ref())
+    }
     fn set_smart_compact(&self, on: bool) {
         self.log(format!("smart compact {on}"));
     }
@@ -545,6 +548,9 @@ impl Port for FakePort {
     }
     fn update_cli(&self, connector: &str) {
         self.log(format!("update cli {connector}"));
+    }
+    fn sign_in_apart(&self, connector: &str) {
+        self.log(format!("sign in apart {connector}"));
     }
     fn install_agent(&self, connector: &str) {
         self.log(format!("install agent {connector}"));
@@ -747,6 +753,9 @@ pub fn connector(id: &str, kind: ConnectorKind, name: &str, used: Option<f32>) -
         commands: Vec::new(),
         in_folders: Vec::new(),
         images: false,
+        apart: false,
+        follows_cli: false,
+        usage_place: 0,
         cli: None,
     }
 }

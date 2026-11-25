@@ -1,4 +1,4 @@
-//! Smart-Compact, the setting (docs/MEMORY.md §9 bis): on unless the user turns it off, for the
+//! Smart-Compact, the setting (docs/MEMORY.md §9 bis): off unless the user turns it on, for the
 //! conversations that follow the settings (a conversation's own choice, in the composer's menu
 //! or the palette, wins). A row with its switch (`rows`).
 

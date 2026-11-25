@@ -404,6 +404,7 @@ pub fn choose(a: &Ask) -> Choice {
 
 mod rank;
 
+pub use rank::{First, start};
 use rank::{last_resort, my_order, ranked};
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 use alpaa_connectors::{Model, Offer, OfferedModel};
 use alpaa_core::Pick;
 
-use super::{catalog, model_label, range, server_models};
+use super::{catalog, documented, model_label, range, server_models};
 use crate::ConnectorView;
 use crate::config::{ConnectorConfig, ConnectorKind};
 
@@ -150,9 +150,16 @@ impl<'a> Offering<'a> {
     }
 
     /// Its light model (cheap and fast, as its catalog declares the tier), among those it offers
-    /// now; None if it offers none (a server's models declare no tier).
+    /// now; None if it offers none (a server's models declare no tier, but where its preset's
+    /// documentation ranks them).
     pub fn light_model(&self) -> Option<&'a str> {
-        self.tier(|m| m.light)
+        let light = self.tier(|m| m.light);
+        // A Google plan without Google's light model (Pro lists no Flash-Lite): its middle one,
+        // the cheapest it lists.
+        match (light, self.config.kind) {
+            (None, ConnectorKind::GoogleAccount) => self.middle_model(),
+            _ => light,
+        }
     }
 
     /// Its middle model, as the catalog declares the tier, among those it offers now.
@@ -167,9 +174,24 @@ impl<'a> Offering<'a> {
     /// whatever its own list names): the catalog's first of the tier, but a model only some keys
     /// have (`listed_only`) before a list names it.
     fn tier(&self, of: impl Fn(&Model) -> bool) -> Option<&'a str> {
-        let tier = || catalog(self.config.kind).iter().filter(|m| of(m));
+        let tier = || documented(self.config).iter().filter(|m| of(m));
+        // A Google account: the tier's documented model its sessions list (`google::tier`).
+        if self.config.kind == ConnectorKind::GoogleAccount {
+            let listed = self.models();
+            return tier().find(|m| listed.contains(&m.id)).map(|m| m.id);
+        }
         if self.config.kind.is_account() {
             return tier().next().map(|m| m.id);
+        }
+        // A server: the tier's model where its settings list it (as its list was read).
+        // The settings' own slice, searched in place: one held as a path (`models/…`) stands
+        // for the documented id (a tier is never a model its preset retires).
+        if let Some(held) = server_models(self.config) {
+            return tier().find_map(|m| {
+                held.iter()
+                    .map(|h| h.id.as_str())
+                    .find(|h| crate::servers::bare(h) == m.id)
+            });
         }
         if self.offered.is_empty() {
             return tier().find(|m| !m.listed_only).map(|m| m.id);
@@ -294,16 +316,17 @@ impl<'a> Offering<'a> {
     pub fn default_effort(&self, model: &str) -> Option<&'a str> {
         let levels = self.efforts(model);
         // The account's word, else the documentation's (the catalog, by the id it is chosen by).
-        let documented = || {
-            catalog(self.config.kind)
+        let written = || {
+            let id = crate::servers::bare(model);
+            documented(self.config)
                 .iter()
-                .find(|m| m.id == model)
+                .find(|m| m.id == id)
                 .and_then(|m| m.default_effort)
         };
         let declared = self
             .told(model)
             .and_then(|m| m.default_effort.as_deref())
-            .or_else(documented);
+            .or_else(written);
         match declared.and_then(|d| levels.iter().find(|l| **l == d)) {
             Some(level) => Some(level),
             None => super::efforts::middle_effort(&levels),
@@ -313,9 +336,10 @@ impl<'a> Offering<'a> {
     /// The least effort at which `model` looks into a conversation's memory on its own, as the
     /// catalog says it (`Model::recalls_from`), among the levels it takes; None: no such floor.
     pub fn recalls_from(&self, model: &str) -> Option<&'a str> {
-        let floor = catalog(self.config.kind)
+        let id = crate::servers::bare(model);
+        let floor = documented(self.config)
             .iter()
-            .find(|m| m.id == model)
+            .find(|m| m.id == id)
             .and_then(|m| m.recalls_from)?;
         self.efforts(model).into_iter().find(|l| *l == floor)
     }
@@ -447,7 +471,10 @@ impl<'a> Offering<'a> {
             return name.clone();
         }
         // An agent's model by the name it gave it, in plain words.
-        let agent_name = (self.config.kind == ConnectorKind::Agent)
+        let agent_name = self
+            .config
+            .kind
+            .speaks_acp()
             .then_some(self.config.agent.as_ref())
             .flatten()
             .and_then(|a| a.models.iter().find(|m| m.id == model))

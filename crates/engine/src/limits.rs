@@ -178,8 +178,9 @@ impl Inner {
         }
         self.emit_connectors();
         // An account tells its own windows' resets when asked: asked now, the reset shown and
-        // waited for is its own, not a guess or a window read a while ago. Its readers know
-        // only the windows of every model: a model's own limit learns nothing from them.
+        // waited for is its own, not a guess or a window read a while ago. Claude's and Codex's
+        // readers know only the windows of every model: a model's own limit learns nothing from
+        // them. A Google account's tells each group's, which binds the model refused.
         let account = self
             .config
             .read()
@@ -187,8 +188,8 @@ impl Inner {
             .iter()
             .find(|c| c.id == connector && c.kind.is_account())
             .cloned();
-        if scope == Scope::Account
-            && let Some(c) = account
+        if let Some(c) = account
+            && (scope == Scope::Account || c.kind == crate::config::ConnectorKind::GoogleAccount)
             && self.plans.get().is_some()
         {
             // Shared with the read, which outlives this call; at most one every three minutes,

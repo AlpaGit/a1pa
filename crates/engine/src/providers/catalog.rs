@@ -91,6 +91,16 @@ static CATALOG: LazyLock<Vec<Entry>> = LazyLock::new(|| {
             // OpenAI's own mark: Simple Icons no longer carries it (assets/brands/README.md).
             mark: Some("openai"),
         },
+        // A Google account through agy; a Gemini key is the Google Gemini service's row.
+        Entry {
+            id: ProviderId::Google,
+            name: "Google",
+            group: Group::Main,
+            account: Some(ConnectorKind::GoogleAccount),
+            key: None,
+            keys_at: None,
+            mark: Some("google"),
+        },
     ];
     let servers = crate::servers::PRESETS.iter().map(|p| Entry {
         id: ProviderId::Server(p.id),

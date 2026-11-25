@@ -121,6 +121,11 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
             Some(next) => pick = next,
             None if anyway => {}
             None => {
+                // Said as the refusal itself would say it: the list's marks go by the failure
+                // shown, and a turn that never reached the provider is out of usage all the same.
+                // Owned: the failure names its connector.
+                let connector = Some(pick.connector.clone());
+                failure(inner, &id, FailureKind::Limit, String::new(), connector);
                 return Next::Wait {
                     why: "usage limit".into(),
                     until: switch::free_at(inner, &pick, until),
@@ -140,9 +145,15 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
         return Next::Park;
     };
     let mut reader = Reader::of(inner, &id, provider.as_ref(), &pick);
+    // The pick may have moved since the mode was chosen (the switch just now, or the user while
+    // the turn waited for its summaries): Smart-Compact follows the model this call goes on
+    // (`smart::suits`). Back on, nothing written before waits (docs/MEMORY.md §9 bis).
+    inner.smart_check(&id);
+    let was = compacts;
+    let compacts = inner.compacts(&id);
     // Another model than the conversation's (the switch chose it) may measure the messages
     // otherwise: they start where it gets them whole (`settle::start`).
-    if compacts && reader.tools != likely.tools {
+    if compacts && (!was || reader.tools != likely.tools) {
         from = match settle(inner, chat, halt, reader).await {
             Ok(from) => from,
             Err(next) => return next,
@@ -166,6 +177,17 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
         .await;
     // Smart-Compact on: the view and the messages whole after it; off: the agent's own context
     // (docs/MEMORY.md §9 bis).
+    // The last turn ran on this same pick, Smart-Compact on, and this one's messages go whole
+    // from where it left the journal: a session its provider kept holds all the view's new
+    // lines stand for. A message whose start went into the view (too many waiting), or
+    // anything logged meanwhile, and the session starts anew.
+    let continues = {
+        let mut st = chat.st.lock();
+        let left = st.last_turn.take();
+        left.is_some_and(|(p, end)| {
+            p == pick && end == from && msgs.first().is_none_or(|r| r.0 == from)
+        })
+    };
     let (ask, spread, off) = if compacts {
         let (ask, spread) = ask::smart(
             inner,
@@ -176,6 +198,7 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
             from,
             &mut reader,
             skills,
+            continues,
         );
         (ask, spread, None)
     } else {
@@ -227,6 +250,8 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
     inner.waits.fly(&id, &inner.saver);
     inner.turn_state(&id, TurnState::Running);
     inner.promote_pending(&id, None);
+    // Answers to its agent's questions an earlier call did not take: this one takes them.
+    inner.offer_answers(&id);
     // A turn comes before a compaction at rest: its session changes.
     native::idle::disarm(&id);
     // A list a former call told belongs to that call: a new agent starts without one.
@@ -288,6 +313,11 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
         // Asked again at once even at a usage limit, as this call was.
         st.anyway = anyway;
         return Next::Go;
+    }
+    // Where this turn left the journal, its reply logged: the next one may go on from there.
+    if compacts {
+        // Copied: the state keeps the pick for the next turn (a few short ids).
+        chat.st.lock().last_turn = Some((pick.clone(), chat.mem.count()));
     }
     after(inner, chat, &pick, end, halt, &seen.told, anyway)
 }

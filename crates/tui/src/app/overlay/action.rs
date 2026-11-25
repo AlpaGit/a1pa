@@ -169,8 +169,8 @@ pub enum Action {
     Export,
     Plan,
     FoldSteps,
-    /// The account of a CLI found on the machine, while no connector is set up: signed in, it
-    /// works at once; else its login runs.
+    /// The account of a CLI found on the machine, while no connector is set up: its login runs
+    /// in the account's own folder (signed in on the machine, usually one click).
     UseAccount(alpaa_engine::config::ConnectorKind),
     /// The same, for a CLI installed and not signed in yet: its login runs.
     SignIn(alpaa_engine::config::ConnectorKind),

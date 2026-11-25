@@ -38,8 +38,31 @@ fn names(_: &str) -> Option<(String, bool)> {
     None
 }
 
-fn unpriced(_: &str, _: &str, _: Option<&str>, _: Tokens) -> u64 {
-    0
+struct NoPrices;
+
+impl PriceSource for NoPrices {
+    type Resolved = ();
+
+    fn resolve(&self, _: &str, _: &str) -> Option<()> {
+        None
+    }
+
+    fn price_day(&self, _: (), _: DayNo) -> alpaa_connectors::Day {
+        alpaa_connectors::Day::from_days(0)
+    }
+
+    fn unit_rate(
+        &self,
+        _: (),
+        _: Option<&str>,
+        _: alpaa_connectors::Day,
+    ) -> Option<alpaa_connectors::UnitRate> {
+        None
+    }
+
+    fn is_paid_connector(&self, _: &str) -> bool {
+        false
+    }
 }
 
 /// A day's calls add up by conversation, model and purpose, and come back whole from the disk
@@ -69,7 +92,7 @@ async fn a_days_calls_add_up_and_come_back_after_a_restart() {
     t.flush();
 
     let back = tally(dir.path());
-    let a = back.analytics_on(day, day, day, names, unpriced);
+    let a = back.analytics_on(day, day, day, names, &NoPrices);
     assert_eq!(a.total.tokens.total(), 15 + 3000 + 70 + 110);
     assert_eq!(a.total.micros, 700);
     assert_eq!(a.turns.tokens.cache_read, 3000);
@@ -106,7 +129,7 @@ async fn a_day_gone_by_is_sealed_once_in_its_year() {
     std::fs::write(dir.path().join("tally/day.bin"), &day_file).unwrap();
     let back = tally(dir.path());
     back.flush();
-    let a = back.analytics_on(d2, d1, d2, names, unpriced);
+    let a = back.analytics_on(d2, d1, d2, names, &NoPrices);
     let totals: Vec<(DayNo, u64)> = a
         .days
         .iter()
@@ -151,7 +174,7 @@ async fn a_damaged_year_loses_only_what_is_damaged() {
     back.add_on(20_406, &spent(Some("c"), "k", "m", usage(1, 0, 1)));
     back.flush();
     let days: Vec<DayNo> = back
-        .analytics_on(20_406, 20_400, 20_406, names, unpriced)
+        .analytics_on(20_406, 20_400, 20_406, names, &NoPrices)
         .days
         .iter()
         .map(|d| d.day)
@@ -179,7 +202,7 @@ async fn days_a_year_refuses_wait_in_the_days_file() {
     t.flush();
     let back = tally(dir.path());
     let days: Vec<DayNo> = back
-        .analytics_on(20_401, 20_400, 20_401, names, unpriced)
+        .analytics_on(20_401, 20_400, 20_401, names, &NoPrices)
         .days
         .iter()
         .map(|d| d.day)
@@ -233,7 +256,7 @@ async fn the_ranking_puts_the_heaviest_first() {
         "c10" => Some(("Old".to_string(), true)),
         _ => None,
     };
-    let a = t.analytics_on(day, day, day, title, unpriced);
+    let a = t.analytics_on(day, day, day, title, &NoPrices);
     let top: Vec<(&str, &str, bool)> = a
         .top
         .iter()
@@ -251,11 +274,15 @@ async fn the_ranking_puts_the_heaviest_first() {
     assert_eq!(a.top.len(), TOP);
 }
 
-/// What the cache saved, by model and for the period: each model's tokens priced at the speed
-/// they ran at, the days outside the period left out, a model that read nothing saving nothing,
-/// and a call that had no price when it ran (an account, since removed) never counted.
+/// What the cache saved, by model and for the period: both API-key calls and valued subscription
+/// calls count at the speed they ran at, days outside the period are left out, cache-write-only
+/// rows still deduct their write premium from the model's savings, a model with no cache reads
+/// saves nothing, and both `resolve` and `unit_rate` are cached once per unique key.
 #[tokio::test]
 async fn the_cache_savings_add_up_by_model_and_speed() {
+    use alpaa_connectors::{Day, UnitRate};
+    use std::cell::Cell;
+
     let dir = tempfile::tempdir().unwrap();
     let t = tally(dir.path());
     let day = 20_400;
@@ -264,34 +291,282 @@ async fn the_cache_savings_add_up_by_model_and_speed() {
         micros: 1,
         ..spent(Some(conv), "key", model, u)
     };
-    // The day before first: a day is written once it is over.
+    // The day before first: a day is written once it is over (billed, outside period -> skipped).
     t.add_on(day - 1, &priced("a", "opus", None, usage(0, 9_000, 0)));
     t.add_on(day, &priced("a", "opus", None, usage(10, 1_000, 5)));
     t.add_on(day, &priced("b", "opus", None, usage(10, 2_000, 5)));
     t.add_on(day, &priced("a", "opus", Some("fast"), usage(0, 500, 0)));
+    // Billed row with no cache tokens: skips resolve and unit_rate completely.
     t.add_on(day, &priced("a", "fresh", None, usage(90, 0, 5)));
+    // Account calls on the same model: valued at API rates, cache savings included.
     t.add_on(day, &spent(Some("a"), "plan", "opus", usage(0, 7_000, 0)));
-    // A micro-USD a token read, twice that at the fast speed; the model and the connector come
-    // through as recorded.
-    let saved = |connector: &str, model: &str, speed: Option<&str>, tokens: Tokens| {
-        assert_eq!((connector, model), ("key", "opus"));
-        tokens.cache_read * if speed == Some("fast") { 2 } else { 1 }
+    t.add_on(day, &spent(Some("b"), "plan", "opus", usage(0, 1_000, 0)));
+    // Cache-write-only first turn on another conversation: must still deduct write premium.
+    let mut seed = usage(0, 0, 0);
+    seed.cache_write = 1_000;
+    t.add_on(day, &spent(Some("c"), "plan", "opus", seed));
+    // An unpriced local model: saves nothing and stays unpriced.
+    t.add_on(day, &spent(Some("a"), "local", "qwen", usage(0, 4_000, 0)));
+
+    struct Fake {
+        resolves: Cell<usize>,
+        lookups: Cell<usize>,
+        base: UnitRate,
+        fast: UnitRate,
+    }
+    impl PriceSource for Fake {
+        type Resolved = bool;
+        fn resolve(&self, _connector: &str, model: &str) -> Option<bool> {
+            self.resolves.set(self.resolves.get() + 1);
+            match model {
+                "opus" => Some(true),
+                "fresh" => Some(false),
+                _ => None,
+            }
+        }
+        fn price_day(&self, _: bool, _: DayNo) -> Day {
+            Day::from_days(0)
+        }
+        fn unit_rate(&self, _: bool, speed: Option<&str>, _: Day) -> Option<UnitRate> {
+            self.lookups.set(self.lookups.get() + 1);
+            match speed {
+                Some("fast") => Some(self.fast),
+                _ => Some(self.base),
+            }
+        }
+        fn is_paid_connector(&self, connector: &str) -> bool {
+            connector == "key"
+        }
+    }
+    // Input $1.10/M, write $1.50/M (+$0.40/M premium), read $0.10/M (-$1.00/M saving); 2x fast.
+    let fake = Fake {
+        resolves: Cell::new(0),
+        lookups: Cell::new(0),
+        base: UnitRate::from_usd(1.10, 1.50, 0.10, 1.00),
+        fast: UnitRate::from_usd(2.20, 3.00, 0.20, 2.00),
     };
-    let a = t.analytics_on(day, day, day, names, saved);
-    assert_eq!(a.saved_micros, 3_000 + 1_000);
-    let by: Vec<(&str, &str, u64)> = a
+    let a = t.analytics_on(day, day, day, names, &fake);
+    // Key opus: 3000 * 1 + 500 * 2 = 4000; plan opus: 8000 * 1 - 1000 * 0.4 = 7600; fresh/qwen: 0.
+    assert_eq!(a.saved_micros, 11_600);
+    let by: Vec<(&str, &str, u64, bool)> = a
         .by_model
         .iter()
-        .map(|m| (m.connector.as_str(), m.model.as_str(), m.saved_micros))
+        .map(|m| {
+            (
+                m.connector.as_str(),
+                m.model.as_str(),
+                m.saved_micros,
+                m.unpriced,
+            )
+        })
         .collect();
     assert_eq!(
         by,
         [
-            ("plan", "opus", 0),
-            ("key", "opus", 4_000),
-            ("key", "fresh", 0)
+            ("plan", "opus", 7_600, false),
+            ("local", "qwen", 0, true),
+            ("key", "opus", 4_000, false),
+            ("key", "fresh", 0, false),
         ]
     );
+    // Only 3 (connector, model) pairs resolved: (key, opus), (plan, opus), (local, qwen).
+    // (key, fresh) is already billed with zero cache tokens, so it never resolves.
+    assert_eq!(fake.resolves.get(), 3);
+    // Only 3 unit_rate lookups: (key, opus, None), (key, opus, fast), (plan, opus, None).
+    assert_eq!(fake.lookups.get(), 3);
+}
+
+/// Read-time valuation prices subscription calls at public API list rates on the day of the call
+/// and at its speed, keeps API-key spend exact, counts retroactively priced paid-connector rows as
+/// paid, flags unpriced local models per purpose honestly, sets `year_cost_detail`, and never
+/// triggers per-request long-context tiers on daily token sums.
+#[tokio::test]
+async fn read_time_valuation_prices_accounts_by_day_and_speed_and_keeps_keys_exact() {
+    use alpaa_connectors::{Day, UnitRate, price_day, rate, resolve_model};
+    use chrono::NaiveDate;
+    use std::cell::Cell;
+
+    let day_of = |y: i32, m: u32, d: u32| -> DayNo {
+        let date = NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+        date.signed_duration_since(epoch).num_days() as DayNo
+    };
+    let nov30 = day_of(2026, 11, 30);
+    let dec01 = day_of(2026, 12, 1);
+
+    let dir = tempfile::tempdir().unwrap();
+    let t = tally(dir.path());
+    // Day 1 (Nov 30): billed API-key call, unbilled historical API-key call, Claude account normal
+    // speed + cache, and pre-change Gemini.
+    t.add_on(
+        nov30,
+        &Spent {
+            micros: 123_456,
+            ..spent(Some("c1"), "openai", "gpt-6.1-sol", usage(10_000, 0, 5_000))
+        },
+    );
+    // Historical unbilled row on a paid API-key connector: valued retroactively and counted as paid.
+    t.add_on(
+        nov30,
+        &spent(Some("c1"), "openai", "gpt-6-luna", usage(1_000_000, 0, 0)),
+    );
+    let mut u_norm = usage(1_000_000, 1_000_000, 100_000);
+    u_norm.cache_write = 1_000_000;
+    t.add_on(nov30, &spent(Some("c1"), "claude-acct", "opus[1m]", u_norm));
+    t.add_on(
+        nov30,
+        &Spent {
+            purpose: Purpose::Summary,
+            ..spent(
+                Some("c2"),
+                "google-acct",
+                "gemini-4-carbon",
+                usage(1_000_000, 0, 0),
+            )
+        },
+    );
+
+    // Day 2 (Dec 1): fast Claude account, post-change Gemini ($2 to $4/M), daily Haiku > 100k
+    // (must use base $0.10/M UnitRate, never the per-request LONG tier), and unpriced local model.
+    t.add_on(
+        dec01,
+        &Spent {
+            speed: Some("fast"),
+            ..spent(
+                Some("c2"),
+                "claude-acct",
+                "opus[1m]",
+                usage(1_000_000, 0, 0),
+            )
+        },
+    );
+    t.add_on(
+        dec01,
+        &Spent {
+            purpose: Purpose::Summary,
+            ..spent(
+                Some("c2"),
+                "google-acct",
+                "gemini-4-carbon",
+                usage(1_000_000, 0, 0),
+            )
+        },
+    );
+    t.add_on(
+        dec01,
+        &Spent {
+            purpose: Purpose::Other,
+            ..spent(Some("c3"), "claude-acct", "haiku", usage(200_000, 0, 0))
+        },
+    );
+    t.add_on(
+        dec01,
+        &spent(
+            Some("c3"),
+            "ollama",
+            "qwen3-30b-a3b",
+            usage(50_000, 0, 5_000),
+        ),
+    );
+
+    struct Builtin {
+        resolves: Cell<usize>,
+        lookups: Cell<usize>,
+    }
+    impl PriceSource for Builtin {
+        type Resolved = &'static str;
+        fn resolve(&self, connector: &str, model: &str) -> Option<&'static str> {
+            self.resolves.set(self.resolves.get() + 1);
+            resolve_model(model, connector == "claude-acct")
+        }
+        fn price_day(&self, canon: &'static str, d: DayNo) -> Day {
+            price_day(canon, Day::from_days(d))
+        }
+        fn unit_rate(&self, canon: &'static str, speed: Option<&str>, d: Day) -> Option<UnitRate> {
+            self.lookups.set(self.lookups.get() + 1);
+            rate(canon, d).map(|r| UnitRate::from_model_rate(canon, r, speed, d))
+        }
+        fn is_paid_connector(&self, connector: &str) -> bool {
+            connector == "openai"
+        }
+    }
+    let builtin = Builtin {
+        resolves: Cell::new(0),
+        lookups: Cell::new(0),
+    };
+
+    let a = t.analytics_on(dec01, nov30, dec01, names, &builtin);
+
+    // Expected costs in micro-USD (from built-in RATES / DATED in connectors::price):
+    // - openai gpt-6.1-sol: 123_456 (exact recorded, paid)
+    // - openai gpt-6-luna: $0.10 = 100_000 (retroactively valued on paid connector -> paid)
+    // - opus[1m] normal ($4/$5/$0.20/$20): $4 + $5 + $0.20 + $2 = $11.20 = 11_200_000
+    // - opus[1m] fast (2x): 2 * $4 = $8.00 = 8_000_000
+    // - gemini-4-carbon Nov 30: $2.00 = 2_000_000; Dec 1: $4.00 = 4_000_000
+    // - haiku 200k input at base $0.10/M (NOT $0.50/M LONG): $0.02 = 20_000
+    // - ollama qwen3-30b-a3b: 0 (unpriced, Purpose::Turn)
+    let expected_total =
+        123_456 + 100_000 + 11_200_000 + 8_000_000 + 2_000_000 + 4_000_000 + 20_000;
+    assert_eq!(a.total.micros, expected_total);
+    assert_eq!(a.paid_micros, 123_456 + 100_000);
+    assert!(a.unpriced);
+    assert!(a.year_cost_detail);
+    assert!(a.turns_unpriced);
+    assert!(!a.summaries_unpriced);
+    assert!(!a.other_unpriced);
+    assert_eq!(a.turns.micros, 123_456 + 100_000 + 11_200_000 + 8_000_000);
+    assert_eq!(a.summaries.micros, 6_000_000);
+    assert_eq!(a.other.micros, 20_000);
+
+    // Days in the grid carry the same valued costs.
+    assert_eq!(a.days.len(), 2);
+    assert_eq!(
+        a.days[0].share.micros,
+        123_456 + 100_000 + 11_200_000 + 2_000_000
+    );
+    assert_eq!(a.days[1].share.micros, 8_000_000 + 4_000_000 + 20_000);
+
+    // Per-model breakdown checks.
+    let find = |c: &str, m: &str| {
+        a.by_model
+            .iter()
+            .find(|x| x.connector == c && x.model == m)
+            .unwrap()
+    };
+    let opus = find("claude-acct", "opus[1m]");
+    assert_eq!(opus.share.micros, 19_200_000);
+    assert_eq!(opus.paid_micros, 0);
+    assert!(!opus.unpriced);
+    let gemini = find("google-acct", "gemini-4-carbon");
+    assert_eq!(gemini.share.micros, 6_000_000);
+    assert_eq!(gemini.paid_micros, 0);
+    assert!(!gemini.unpriced);
+    let key = find("openai", "gpt-6.1-sol");
+    assert_eq!(key.share.micros, 123_456);
+    assert_eq!(key.paid_micros, 123_456);
+    assert!(!key.unpriced);
+    let retro = find("openai", "gpt-6-luna");
+    assert_eq!(retro.share.micros, 100_000);
+    assert_eq!(retro.paid_micros, 100_000);
+    assert!(!retro.unpriced);
+    let local = find("ollama", "qwen3-30b-a3b");
+    assert_eq!(local.share.micros, 0);
+    assert_eq!(local.paid_micros, 0);
+    assert!(local.unpriced);
+
+    // Conversations in `top` also carry the valued cost.
+    let c1 = a.top.iter().find(|c| c.id == "c1").unwrap();
+    assert_eq!(c1.share.micros, 123_456 + 100_000 + 11_200_000);
+    let c2 = a.top.iter().find(|c| c.id == "c2").unwrap();
+    assert_eq!(c2.share.micros, 8_000_000 + 6_000_000);
+
+    // 5 resolved pairs (billed gpt-6.1-sol with no cache tokens is skipped completely):
+    // openai/gpt-6-luna, claude-acct/opus[1m], google-acct/gemini-4-carbon,
+    // claude-acct/haiku, ollama/qwen3-30b-a3b.
+    assert_eq!(builtin.resolves.get(), 5);
+    // 6 distinct (connector, model, speed, price_day) rate lookups (ollama returns None at resolve):
+    // gpt-6-luna, opus[1m]/None, opus[1m]/fast, gemini/Nov30, gemini/Dec1, haiku.
+    assert_eq!(builtin.lookups.get(), 6);
 }
 
 /// The grid's cells: a day each from the first Monday shown, a week each from Monday to Sunday,
@@ -307,7 +582,7 @@ async fn days_weeks_and_months_sum_their_days() {
     for d in [today - 9, today - 2, today - 1, today] {
         t.add_on(d, &spent(Some("c"), "k", "m", usage(1, 0, 0)));
     }
-    let a = t.analytics_on(today, 0, DayNo::MAX, names, unpriced);
+    let a = t.analytics_on(today, 0, DayNo::MAX, names, &NoPrices);
     assert_eq!(a.first, first_shown(today));
     assert_eq!((a.from, a.to), (a.first, today), "kept to the year shown");
     assert_eq!(weekday(a.first), 0, "the grid starts on a Monday");
@@ -373,7 +648,7 @@ async fn the_agents_time_adds_up_by_day_and_conversation_and_comes_back() {
     t.add_time_on(d2, Some("c4"), Part::Think, 300);
     t.flush();
     let back = tally(dir.path());
-    let both = back.analytics_on(d2, d1, d2, names, unpriced);
+    let both = back.analytics_on(d2, d1, d2, names, &NoPrices);
     assert_eq!(
         both.time,
         Times([151_000, 30_000, 4_000, 0, 2_000]),
@@ -382,11 +657,11 @@ async fn the_agents_time_adds_up_by_day_and_conversation_and_comes_back() {
     let own = |a: &Analytics, id: &str| a.top.iter().find(|c| c.id == id).map(|c| c.time);
     assert_eq!(own(&both, "c1"), Some(Times([61_000, 0, 0, 0, 0])));
     assert_eq!(own(&both, "c2"), Some(Times([0, 0, 0, 0, 2_000])));
-    let second = back.analytics_on(d2, d2, d2, names, unpriced);
+    let second = back.analytics_on(d2, d2, d2, names, &NoPrices);
     assert_eq!(second.time, Times([90_000, 30_000, 4_000, 0, 0]));
     assert!(second.top.is_empty(), "no tokens that day");
 
-    let built = back.analytics(d2, d1, d2, Rank::Build, names, unpriced);
+    let built = back.analytics(d2, d1, d2, Rank::Build, names, &NoPrices);
     assert_eq!(built.rank, Rank::Build);
     let ids: Vec<&str> = built.top.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["c3", "c1"], "the most building first, c2 never built");
@@ -496,7 +771,7 @@ async fn reviews_add_up_and_come_back() {
     t.add_time_on(d2, Some("c1"), Part::Code, 60_000);
     t.flush();
     let back = tally(dir.path());
-    let both = back.analytics_on(d2, d1, d2, names, unpriced);
+    let both = back.analytics_on(d2, d1, d2, names, &NoPrices);
     assert_eq!(
         both.reviews,
         Reviews {
@@ -506,7 +781,7 @@ async fn reviews_add_up_and_come_back() {
         }
     );
     assert_eq!(both.time.of(Part::Code), 60_000, "the time beside them");
-    let first = back.analytics_on(d2, d1, d1, names, unpriced);
+    let first = back.analytics_on(d2, d1, d1, names, &NoPrices);
     assert_eq!(first.reviews.findings, 3);
     assert_eq!(first.reviews.addressed, 0);
 }

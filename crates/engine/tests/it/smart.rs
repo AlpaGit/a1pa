@@ -12,7 +12,7 @@ use alpaa_core::{
     Ask, BoxFuture, CacheCaps, Caps, End, Event, Kind, Past, Provider, Stop, ToolSpec,
 };
 use alpaa_engine::config::{ConnectorKind, Paths};
-use alpaa_engine::{Engine, EngineEvent, Options};
+use alpaa_engine::{Engine, EngineEvent, Options, TurnState};
 use alpaa_memory::prompt::Features;
 use common::{conn, idle, pick, until};
 use futures::FutureExt;
@@ -45,6 +45,8 @@ struct Agent {
     context: u64,
     known: Mutex<HashSet<String>>,
     forget: AtomicBool,
+    /// Summaries never come while set: each one waits until it is stopped.
+    hold: AtomicBool,
     calls: AtomicUsize,
     seen: Mutex<Vec<Seen>>,
 }
@@ -56,6 +58,7 @@ impl Agent {
             context,
             known: Mutex::new(HashSet::new()),
             forget: AtomicBool::new(false),
+            hold: AtomicBool::new(false),
             calls: AtomicUsize::new(0),
             seen: Mutex::new(Vec::new()),
         })
@@ -98,7 +101,7 @@ impl Provider for Agent {
         ask: Ask,
         events: UnboundedSender<Event>,
         _inbox: UnboundedReceiver<alpaa_core::Input>,
-        _stop: CancellationToken,
+        stop: CancellationToken,
     ) -> BoxFuture<'static, End> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         let native = ask.tools.as_ref().and_then(|t| t.native());
@@ -122,6 +125,13 @@ impl Provider for Agent {
         };
         self.seen.lock().push(seen);
         if ask.tools.is_none() {
+            if self.hold.load(Ordering::SeqCst) {
+                return async move {
+                    stop.cancelled().await;
+                    End::failed(Stop::Lost, "stopped")
+                }
+                .boxed();
+            }
             // A summary (an API chat near its window) or a compaction.
             return async { End::ok("the summary of what came before") }.boxed();
         }
@@ -178,7 +188,11 @@ fn start(
     for (id, kind, _) in agents {
         engine.add_connector(conn(id, *kind));
     }
-    engine.set_config(|c| c.default_pick = Some(pick(agents[0].0, "m")));
+    // The settings' switch on, where these tests start from (off is the default).
+    engine.set_config(|c| {
+        c.default_pick = Some(pick(agents[0].0, "m"));
+        c.smart_compact = Some(true);
+    });
     (engine, rx)
 }
 
@@ -194,6 +208,48 @@ fn smart(engine: &Engine, id: &str) -> alpaa_engine::smart::Smart {
         .find(|m| m.id == id)
         .map(|m| m.smart)
         .expect("the conversation")
+}
+
+/// An engine on `dir` with its settings as they are, nothing added.
+fn settings_only(dir: &std::path::Path) -> (Engine, UnboundedReceiver<EngineEvent>) {
+    alpaa_engine::import::tests_home(&Paths::in_dir(dir).data, None);
+    alpaa_engine::tests_without_disk_flush();
+    let factory: alpaa_engine::Factory =
+        Arc::new(|_: &alpaa_engine::config::ConnectorConfig, _: &alpaa_engine::Build| None);
+    Engine::start_on(
+        tokio::runtime::Handle::current(),
+        Options {
+            paths: Paths::in_dir(dir),
+            factory,
+            pricer: Arc::new(|_, _| 0),
+            features: Features::default(),
+        },
+    )
+}
+
+/// Off by default; the `false` an earlier version wrote reads as off too; turned on, written so
+/// and read back on by the next engine; off again, nothing written for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_setting_is_off_by_default_and_written_only_on() {
+    let fresh = tempfile::tempdir().unwrap();
+    let (engine, _rx) = settings_only(fresh.path());
+    assert!(!engine.config().smart_compact(), "a fresh config");
+    common::shut_down(engine).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = Paths::in_dir(dir.path()).config;
+    std::fs::write(&file, "smart_compact = false\n").unwrap();
+    let (engine, _rx) = settings_only(dir.path());
+    assert!(!engine.config().smart_compact(), "an earlier version's off");
+    engine.set_smart_compact(true);
+    common::shut_down(engine).await;
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("smart_compact = true"), "{text}");
+    let (engine, _rx) = settings_only(dir.path());
+    assert!(engine.config().smart_compact(), "read back on");
+    engine.set_smart_compact(false);
+    common::shut_down(engine).await;
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("smart_compact"), "{text}");
 }
 
 /// Off, a conversation keeps its agent's session: the second turn resumes it and is sent only
@@ -418,6 +474,74 @@ async fn on_and_off_again_mid_conversation() {
     engine.set_compact(&id, Some(false));
     engine.set_compact(&id, None);
     assert_eq!(smart(&engine, &id).turned.len(), 2);
+}
+
+/// A GPT model manages its own context, the settings' switch on: picked mid-conversation, its
+/// turn goes to a session of the agent's own, and the change is kept where it fell; picked away
+/// from it, the view comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gpt_model_manages_its_own_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = Agent::new(true, 200_000);
+    let (engine, mut rx) = start(
+        dir.path(),
+        &[("cli", ConnectorKind::ChatgptAccount, cli.clone())],
+    );
+    let id = engine.create().id;
+    say(&engine, &mut rx, &id, "on first").await;
+    assert!(cli.turns()[0].system.contains("You are a1pa"));
+    engine.set_pick(&id, pick("cli", "gpt-6.1-sol"));
+    say(&engine, &mut rx, &id, "on gpt").await;
+    let gpt = &cli.turns()[1];
+    assert_eq!(gpt.resume, Some(None), "a session of its own");
+    assert!(
+        !gpt.system.contains("You are a1pa"),
+        "the agent's own prompt"
+    );
+    engine.set_pick(&id, pick("cli", "m"));
+    say(&engine, &mut rx, &id, "back").await;
+    let back = &cli.turns()[2];
+    assert!(back.system.contains("You are a1pa") && back.resume.is_none());
+    let s = smart(&engine, &id);
+    let turned: Vec<(u64, bool)> = s.turned.iter().map(|t| (t.at, t.on)).collect();
+    assert_eq!(turned, [(2, false), (4, true)]);
+    assert_eq!(
+        s.on, None,
+        "the model's default, no choice of the conversation"
+    );
+}
+
+/// Picked onto a GPT model while its turn waits for summaries, the turn goes at once, to a
+/// session of the agent's own: never with the view it was waiting for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_waiting_for_summaries_goes_native_once_a_gpt_model_is_picked() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = Agent::new(true, 200_000);
+    let (engine, mut rx) = start(
+        dir.path(),
+        &[("cli", ConnectorKind::ChatgptAccount, cli.clone())],
+    );
+    cli.hold.store(true, Ordering::SeqCst);
+    let id = engine.create().id;
+    let long = "a long question about the plan ".repeat(40);
+    say(&engine, &mut rx, &id, &long).await;
+    engine.send(&id, "and then?".into());
+    until(&mut rx, GUARD, |e| {
+        matches!(
+            e,
+            EngineEvent::Turn {
+                state: TurnState::Settling,
+                ..
+            }
+        )
+    })
+    .await;
+    engine.set_pick(&id, pick("cli", "gpt-6.1-sol"));
+    until(&mut rx, GUARD, idle).await;
+    let turns = cli.turns();
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert_eq!(turns[1].resume, Some(None), "a session of its own");
+    assert!(!turns[1].system.contains("You are a1pa"), "no view");
 }
 
 /// An API chat (no session of its own) goes as messages, the user's and the agent's.

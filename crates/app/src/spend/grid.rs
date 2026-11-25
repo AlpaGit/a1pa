@@ -180,7 +180,7 @@ pub(super) fn cell_line(from: DayNo, share: Share, grouping: Grouping) -> String
         (n, m) => said::cell_cost()
             .replace("{when}", &when)
             .replace("{n}", &said::tokens(n))
-            .replace("{cost}", &super::analytics::cost(m)),
+            .replace("{cost}", &said::cost(m)),
     }
 }
 

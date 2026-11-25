@@ -28,6 +28,9 @@ pub enum Act {
     Web(String),
     /// Has a1pa make an image (its description, `image_gen`).
     Image(String),
+    /// Shows the user images in the chat (`show_image`): the line said under them, and the names
+    /// of the files it shows (none when its input is cut short).
+    Show { caption: String, files: Vec<String> },
     /// Opens the conversation's memory (`zoom`, `date`).
     Memory,
     /// Keeps the agent's own task list (Claude Code's `TaskCreate`, `TaskUpdate`, `TodoWrite`):
@@ -56,6 +59,9 @@ pub fn act(call: &str) -> Act {
         Some(v) => v[k].as_str().unwrap_or_default().to_string(),
         None => head_field(raw, k).unwrap_or_default(),
     };
+    // An agent of the Agent Client Protocol logs a call under its kind (`acp::update`): one of
+    // a1pa's image tools is read by the name its input carries.
+    let name = json.as_ref().and_then(image_tool_named).unwrap_or(name);
     match name {
         "Read" => Act::Read(field("file_path")),
         "Write" | "Edit" | "MultiEdit" => Act::Change(vec![field("file_path")]),
@@ -78,6 +84,13 @@ pub fn act(call: &str) -> Act {
         ),
         "WebFetch" => Act::Web(field("url")),
         crate::image_gen::TOOL => Act::Image(field("prompt")),
+        crate::show_image::TOOL => Act::Show {
+            caption: field("caption"),
+            files: json
+                .as_ref()
+                .map(crate::show_image::files)
+                .unwrap_or_default(),
+        },
         "Task" | "Agent" => Act::Agent(field("description")),
         "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "TodoWrite" => Act::List,
         // Each file of the patch, as Codex lists them; a patch cut into pages names its files
@@ -121,6 +134,22 @@ pub fn act(call: &str) -> Act {
         // The name is kept to say which tool it was.
         _ => Act::Other(name.to_string()),
     }
+}
+
+/// The image tool of a1pa's (`generate_image`, `show_image`) a call's input names in its `tool`
+/// field (`other {"tool":"mcp__a1pa__show_image",…}`), past a server's prefix; None for any
+/// other: the steps read those images by the name the call was made by.
+fn image_tool_named(input: &Value) -> Option<&'static str> {
+    let named = input["tool"].as_str()?;
+    let bare = named
+        .rsplit(['/', ':', '.'])
+        .next()?
+        .rsplit("__")
+        .next()?
+        .trim();
+    [crate::image_gen::TOOL, crate::show_image::TOOL]
+        .into_iter()
+        .find(|tool| *tool == bare)
 }
 
 /// What a call does with other conversations. Copied: a tag.
@@ -228,6 +257,10 @@ pub struct Activity {
     pub made: Vec<crate::image_gen::Image>,
     /// Images asked for and not made (their result names none: an `error:`).
     pub unmade: usize,
+    /// The images shown to the user (`show_image`), call by call with their lines: the chat
+    /// shows them. And those named that could not be shown.
+    pub shown: Vec<crate::show_image::Shown>,
+    pub unshown: usize,
     pub memory: usize,
     pub agents: usize,
     /// Conversations started, and messages written to others (`subchats`).
@@ -287,12 +320,26 @@ impl Activity {
             Act::Search(_) => self.searches += 1,
             Act::Web(_) => self.web += 1,
             Act::Image(_) => {
-                let made = crate::image_gen::made_in(text);
+                let made = crate::image_gen::kept_in(text);
                 if made.is_empty() {
                     self.unmade += 1;
                 } else {
                     self.images += 1;
                     self.made.extend(made);
+                }
+            }
+            Act::Show { caption, files } => {
+                let images = crate::image_gen::kept_in(text);
+                // A call whose input was cut short still counts one image not shown.
+                let floor = usize::from(images.is_empty());
+                self.unshown += files.len().saturating_sub(images.len()).max(floor);
+                if !images.is_empty() {
+                    // The agent's words, shown in the interfaces' own lines: in plain words
+                    // (AGENTS.md section 4), once. Shared: every frame that draws it takes it as
+                    // it is.
+                    let caption = std::sync::Arc::from(crate::words::plain(caption.trim()));
+                    self.shown
+                        .push(crate::show_image::Shown { caption, images });
                 }
             }
             Act::Memory => self.memory += 1,
@@ -311,6 +358,11 @@ impl Activity {
 
     pub fn files_changed(&self) -> usize {
         self.changed.len()
+    }
+
+    /// The images shown to the user, every call's.
+    pub fn shown_images(&self) -> usize {
+        self.shown.iter().map(|s| s.images.len()).sum()
     }
 
     /// The calls still waiting for their result.
@@ -334,6 +386,8 @@ impl Activity {
                 + self.web
                 + self.images
                 + self.unmade
+                + self.shown_images()
+                + self.unshown
                 + self.agents
                 + self.started
                 + self.wrote

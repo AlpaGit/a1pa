@@ -65,6 +65,16 @@ pub enum TurnState {
     },
 }
 
+impl TurnState {
+    /// Out of usage: the turn waits for a usage limit's reset, with nowhere else to run (the
+    /// switch is off, or found no connector that can take it). The conversation can no longer
+    /// work, so it calls the user back as a decision does (`notify`): another account, another
+    /// model, or the wait.
+    pub fn out_of_usage(&self) -> bool {
+        matches!(self, TurnState::Waiting { limit: true, .. })
+    }
+}
+
 /// When a turn began, on the wall clock (ms since the epoch), and the message it opened with (its
 /// first page): the waiting line counts from there and draws its verb by it, the same in every
 /// interface whenever it joined (`EngineEvent::Turn`). A turn begins each time the engine starts
@@ -170,6 +180,12 @@ pub(crate) struct ChatState {
     pub moved: Option<switch::Moved>,
     /// Where the last turn's messages began: the reviewer reads from there.
     pub turn_from: Option<u64>,
+    /// The last turn with Smart-Compact on: its pick, and the journal's length when it ended
+    /// (its reply logged). A session its provider kept goes on only on the same pick, with the
+    /// next turn's messages whole from there: nothing logged between that no model got
+    /// (`alpaa_core::Thread::continues`). None: a turn with it off, one under way, or anything
+    /// logged for a later view (a quiet report). In memory: after a restart, a new session.
+    pub last_turn: Option<(alpaa_core::Pick, u64)>,
     /// The goal's rounds in a row without a tool call (a fact for the reviewer alone).
     pub idle: u32,
     /// The turns' parts this run, for their average (`context`).
@@ -233,6 +249,7 @@ impl ChatState {
             declared: None,
             moved: None,
             turn_from: None,
+            last_turn: None,
             idle: 0,
             sums: crate::context::Sums::default(),
             following: 0,
@@ -404,8 +421,10 @@ impl Inner {
     }
 
     /// A pick changed: what a model refused is asked again on the new one, what waited goes,
-    /// tried once even if that model is at its usage limit.
+    /// tried once even if that model is at its usage limit. Smart-Compact follows the model
+    /// now (`smart::suits`), not at the next turn: a GPT model's background summaries stop.
     pub(crate) fn picked(self: &Arc<Self>, id: &str) {
+        self.smart_check(id);
         let Some(chat) = self.chats.lock().get(id).cloned() else {
             return;
         };

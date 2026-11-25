@@ -164,11 +164,11 @@ fn installer(kind: ConnectorKind) -> Option<Update> {
     // Owned: the update outlives this call (it is run on the engine's runtime); a few words.
     let owned = |words: &[&str]| words.iter().map(|w| w.to_string()).collect();
     Some(match kind {
-        ConnectorKind::AnthropicAccount if cfg!(windows) => Update {
+        ConnectorKind::AnthropicAccount | ConnectorKind::GoogleAccount if cfg!(windows) => Update {
             program: PathBuf::from("powershell"),
             args: owned(&["-NoProfile", "-NonInteractive", "-Command", command]),
         },
-        ConnectorKind::AnthropicAccount => Update {
+        ConnectorKind::AnthropicAccount | ConnectorKind::GoogleAccount => Update {
             program: PathBuf::from("sh"),
             args: owned(&["-c", command]),
         },

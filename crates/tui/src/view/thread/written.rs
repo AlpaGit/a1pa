@@ -305,8 +305,9 @@ impl Written {
         }
         // The reply being written: its complete blocks for good, the rest in the foot.
         let (live, live_links) = cache.live(t, width);
+        // Its blocks are complete in what shows, at its pace: written for good once shown.
         let stable = match done == t.items.len() {
-            true => self.stable_lines(t, ready, &live, width),
+            true => self.stable_lines(t, cache.live_len(), &live, width),
             false => 0,
         };
         let stable = self.match_again(stable, &live, width, &mut plan.above);

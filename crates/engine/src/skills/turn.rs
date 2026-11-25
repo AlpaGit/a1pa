@@ -278,7 +278,7 @@ impl Inner {
                 .config
                 .read()
                 .connector(&pick.connector)
-                .is_some_and(|c| c.kind.is_account());
+                .is_some_and(|c| c.kind.loads_plugin());
         tokio::select! {
             skills = self.turn_skills(id, plugin) => skills,
             () = halt.cancelled() => ForTurn::default(),

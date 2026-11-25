@@ -1,6 +1,7 @@
 //! The simultaneous work controls, opened from the Agent menu or the palette.
 
 use alpaa_engine::subchats::limits::said;
+use alpaa_ui::Autoscroll;
 use alpaa_ui::{Popover, StyledExt, TextSize, size, space};
 use gpui::{
     AnyElement, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
@@ -95,6 +96,7 @@ impl Composer {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&scroll)
+                            .autoscroll(&scroll)
                             .p(space::S3)
                             .gap(space::S3)
                             .child(

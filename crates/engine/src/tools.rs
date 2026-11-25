@@ -41,6 +41,9 @@ pub struct MemoryTools {
     /// The provider's own web search beside them (`ToolHost::web_search`), read once as the call
     /// begins: a change of the setting takes the next call, never the middle of this one.
     pub(crate) web: bool,
+    /// A turn with Smart-Compact on: its conversation, for a provider that keeps a session from
+    /// turn to turn (`ToolHost::thread`). None: any other call.
+    pub(crate) thread: Option<alpaa_core::Thread>,
 }
 
 /// The tools of a turn: zoom and date with Smart-Compact on (`compacts`), recall with it off.
@@ -187,6 +190,7 @@ impl MemoryTools {
                 scripts: inner.script_tools_offered(id),
                 image: inner.image_tool_offered(id).then(|| inner.began(id)),
                 browser: inner.browser_tools_offered(id),
+                show: inner.show_tool_offered(id),
             }),
         })
     }
@@ -332,6 +336,14 @@ impl ToolHost for MemoryTools {
             return Box::pin(async move { inner.image_tool(&id, &input, seen).await });
         }
         if let Some((inner, id)) = &self.ours
+            && name == crate::show_image::TOOL
+            && inner.show_tool_offered(id)
+        {
+            // Shared with the answer, which keeps the images; the id copied for it.
+            let (inner, id) = (std::sync::Arc::clone(inner), id.clone());
+            return Box::pin(async move { inner.show_tool(&id, &input).await });
+        }
+        if let Some((inner, id)) = &self.ours
             && crate::scripts::prompt::is_ours(&name)
             && inner.script_tools_offered(id)
         {
@@ -420,6 +432,11 @@ impl ToolHost for MemoryTools {
 
     fn conversation(&self) -> Option<String> {
         self.coding.as_ref().map(|c| c.key.clone())
+    }
+
+    fn thread(&self) -> Option<alpaa_core::Thread> {
+        // Cloned: the connector owns what it is handed (an id and two numbers, once a call).
+        self.thread.clone()
     }
 
     fn native(&self) -> Option<Native> {

@@ -14,7 +14,7 @@ use alpaa_connectors::{ApiConfig, ListedModel, ServerConfig, ServerModel};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-pub use presets::{PRESETS, Preset, PresetModel, preset};
+pub use presets::{PRESETS, Preset, PresetModel, bare, preset};
 
 use crate::config::{ConnectorConfig, ConnectorKind, ServerModelSettings, ServerSettings};
 use crate::{Engine, Inner};
@@ -121,6 +121,27 @@ fn loopback(url: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// The preset server connector `c` was set up from; None: not a server, or set up from nothing.
+pub(crate) fn preset_of(c: &ConnectorConfig) -> Option<&'static Preset> {
+    if c.kind != ConnectorKind::Server {
+        return None;
+    }
+    c.server.as_ref()?.preset.as_deref().and_then(preset)
+}
+
+/// The id under which server `c`'s settings hold model `id`: itself, else the id its preset
+/// documents when `id` names it as a path (a pick made before the list was read under the
+/// documented ids). None: not one of its models.
+pub(crate) fn held_as<'a>(c: &'a ConnectorConfig, id: &str) -> Option<&'a str> {
+    let models = &c.server.as_ref()?.models;
+    let held = |want: &str| models.iter().find(|m| m.id == want).map(|m| m.id.as_str());
+    held(id).or_else(|| {
+        preset_of(c)
+            .and_then(|p| p.documents(id))
+            .and_then(|d| held(d.id))
+    })
+}
+
 /// What the connector needs of a server connector's settings.
 pub(crate) fn config(c: &ConnectorConfig) -> ServerConfig {
     // The settings stay the engine's; the connector gets its own copy, built once per change.
@@ -146,24 +167,36 @@ pub(crate) fn config(c: &ConnectorConfig) -> ServerConfig {
             .timeout
             .filter(|&t| t > 0)
             .map(|t| Duration::from_secs(t.into())),
-        models: s.models.iter().map(model).collect(),
+        models: s
+            .models
+            .iter()
+            .map(|m| model(m, preset.and_then(|p| p.documents(&m.id))))
+            .collect(),
         usage_option,
         jobs,
     }
 }
 
-/// A model as the connector takes it: what nobody told takes safe values (tools on, the rest
-/// off; a model that lists efforts reasons).
-fn model(m: &ServerModelSettings) -> ServerModel {
+/// A model as the connector takes it: what its settings leave unset, its preset's documentation
+/// (`doc`) says, even before its list is read again; what nobody told takes safe values (tools
+/// on, the rest off; a model that lists efforts reasons).
+fn model(m: &ServerModelSettings, doc: Option<&PresetModel>) -> ServerModel {
     // The connector owns its copy of the names (built once per change of the settings).
+    let efforts: Vec<String> = match doc {
+        Some(d) if m.efforts.is_empty() => d.efforts.iter().map(|e| e.to_string()).collect(),
+        _ => m.efforts.clone(),
+    };
     ServerModel {
         id: m.id.clone(),
-        context: m.context,
-        max_output: m.max_output,
-        vision: m.vision.unwrap_or(false),
-        tools: m.tools.unwrap_or(true),
-        reasoning: m.reasoning.unwrap_or(!m.efforts.is_empty()),
-        efforts: m.efforts.clone(),
+        context: m.context.or(doc.and_then(|d| d.context)),
+        max_output: m.max_output.or(doc.and_then(|d| d.max_output)),
+        vision: m.vision.or(doc.and_then(|d| d.vision)).unwrap_or(false),
+        tools: m.tools.or(doc.and_then(|d| d.tools)).unwrap_or(true),
+        reasoning: m
+            .reasoning
+            .or(doc.and_then(|d| d.reasoning))
+            .unwrap_or(!efforts.is_empty()),
+        efforts,
         speeds: m.speeds.clone(),
         cache: m.cache.unwrap_or_default(),
     }
@@ -220,18 +253,34 @@ fn host_of(url: &str) -> Option<&str> {
     rest.split(['/', ':']).next().filter(|h| !h.is_empty())
 }
 
-/// A fresh list merged into a server's models: the server's order; a model already there keeps
-/// what it had and learns only what it did not know (from the list, else from the preset's
-/// docs); a model the list no longer has stays, after the others (one typed by hand, or one a
-/// conversation still runs on), until the user removes it.
+/// A fresh list merged into a server's models: the models the preset's documentation ranks
+/// first, in its order, then the others in the server's order; none it says retired, among the
+/// old ones too (`settle`). A model already there keeps what it had and learns only what it did
+/// not know (from the list, else from the preset's docs); a model the list no longer has stays,
+/// after the others (one typed by hand, or one a conversation still runs on), until the user
+/// removes it.
 pub(crate) fn merge(
     models: &mut Vec<ServerModelSettings>,
     listed: Vec<ListedModel>,
     preset: Option<&Preset>,
 ) {
     let mut old = std::mem::take(models);
+    if let Some(p) = preset {
+        settle(&mut old, p);
+    }
+    let documented = |id: &str| preset.and_then(|p| p.documents(id));
     for mut l in listed {
-        let doc = preset.and_then(|p| p.models.iter().find(|pm| pm.id == l.id));
+        if preset.is_some_and(|p| p.retires(&l.id)) {
+            continue;
+        }
+        // A list that names its models as paths (`models/gemini-4-hydrogen`) is read under the
+        // id the documentation gives, which the service takes as well.
+        let doc = documented(&l.id);
+        if let Some(d) = doc {
+            let path = l.id.len() - d.id.len();
+            // In place: the list's own buffer, without its path.
+            l.id.replace_range(..path, "");
+        }
         let mut m = match old.iter().position(|o| o.id == l.id) {
             Some(at) => old.remove(at),
             None => ServerModelSettings {
@@ -276,7 +325,56 @@ pub(crate) fn merge(
         }
         models.push(m);
     }
+    if let Some(p) = preset.filter(|p| !p.ranked.is_empty()) {
+        // Stable: the models it does not rank keep the server's order, after.
+        models.sort_by_key(|m| p.rank(&m.id).unwrap_or(usize::MAX));
+    }
     models.append(&mut old);
+}
+
+/// A server's models as held before a read, under the ids its preset documents: a model held
+/// as a path (`models/gemini-4-hydrogen`) takes the documented id, and joins the entry already
+/// under that id, what the user set on it winning (the entry the user had); a model the preset
+/// says retired leaves (a conversation that runs on it keeps it).
+fn settle(old: &mut Vec<ServerModelSettings>, p: &Preset) {
+    old.retain(|m| !p.retires(&m.id));
+    let mut k = 0;
+    while k < old.len() {
+        let Some(doc) = p.documents(&old[k].id).filter(|d| d.id != old[k].id) else {
+            k += 1;
+            continue;
+        };
+        match old.iter().position(|m| m.id == doc.id) {
+            Some(at) => {
+                let from = old.remove(k);
+                let at = if at > k { at - 1 } else { at };
+                join(&mut old[at], from);
+            }
+            None => {
+                let path = old[k].id.len() - doc.id.len();
+                // In place: the held id's own buffer, without its path.
+                old[k].id.replace_range(..path, "");
+                k += 1;
+            }
+        }
+    }
+}
+
+/// `from`'s settings over `into`'s, where `from` set them.
+fn join(into: &mut ServerModelSettings, from: ServerModelSettings) {
+    into.context = from.context.or(into.context);
+    into.max_output = from.max_output.or(into.max_output);
+    into.vision = from.vision.or(into.vision);
+    into.tools = from.tools.or(into.tools);
+    into.reasoning = from.reasoning.or(into.reasoning);
+    into.cache = from.cache.or(into.cache);
+    // Moved: `from` is dropped here.
+    if !from.efforts.is_empty() {
+        into.efforts = from.efforts;
+    }
+    if !from.speeds.is_empty() {
+        into.speeds = from.speeds;
+    }
 }
 
 impl Engine {
@@ -331,7 +429,7 @@ impl Inner {
         let Some(c) = self.config.read().connector(connector).cloned() else {
             return;
         };
-        if !matches!(c.kind, ConnectorKind::Server | ConnectorKind::Agent) {
+        if !matches!(c.kind, ConnectorKind::Server) && !c.kind.speaks_acp() {
             return;
         }
         let n = next_read();
@@ -343,6 +441,11 @@ impl Inner {
         // An agent tells what it offers by opening a session (`agents`).
         if c.kind == ConnectorKind::Agent {
             self.read_agent(c, n);
+            return;
+        }
+        // A Google account: the same, with its sign-in and its plan (`google`).
+        if c.kind == ConnectorKind::GoogleAccount {
+            self.read_google(c, n);
             return;
         }
         let inner = Arc::clone(self);

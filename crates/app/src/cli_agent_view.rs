@@ -5,6 +5,8 @@
 //! subagent. Escape or a press beside closes it; one at work in the background can be stopped
 //! from its head (its background work, `stop_jobs`).
 
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use std::sync::Arc;
 
 use alpaa_core::Kind;
@@ -223,6 +225,8 @@ impl Render for CliAgentView {
         let body = div()
             .id("agent-body")
             .track_scroll(&self.scroll)
+            .autoscroll(&self.scroll)
+            .scrollbar("agent-body-bar", &self.scroll)
             .overflow_y_scroll()
             .flex_shrink()
             .min_h_0()

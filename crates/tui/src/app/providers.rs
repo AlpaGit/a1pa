@@ -142,6 +142,7 @@ impl<P: Port> App<P> {
                     self.port.login(cfg);
                 }
             }
+            Action::Apart(id) => self.port.sign_in_apart(id),
             Action::Update(id) => self.port.update_cli(id),
             Action::InstallAgent(id) => self.port.install_agent(id),
             Action::AddLocal(id) => {

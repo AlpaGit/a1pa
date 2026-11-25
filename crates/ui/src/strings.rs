@@ -12,10 +12,14 @@ pub enum Word {
     Copied,
     Dismiss,
     /// A text field's context menu.
+    Undo,
+    Redo,
     Cut,
     Copy,
     Paste,
     PastePlain,
+    /// Deletes the selection (the key's own name is `Delete`).
+    DeleteText,
     /// Unfolds a folded paste in a field.
     Unfold,
     SelectAll,
@@ -38,6 +42,9 @@ pub enum Word {
     End,
     Insert,
     Menu,
+    /// The keyboard's own Back and Forward keys (a browser's).
+    Back,
+    Forward,
 }
 
 /// How the app says the words.
@@ -59,10 +66,13 @@ fn english(w: Word) -> &'static str {
         Word::CopyCode => "Copy code",
         Word::Copied => "Copied",
         Word::Dismiss => "Dismiss",
+        Word::Undo => "Undo",
+        Word::Redo => "Redo",
         Word::Cut => "Cut",
         Word::Copy => "Copy",
         Word::Paste => "Paste",
         Word::PastePlain => "Paste as plain text",
+        Word::DeleteText => "Delete",
         Word::Unfold => "Unfold pasted text",
         Word::SelectAll => "Select all",
         Word::Quote => "Quote",
@@ -82,6 +92,8 @@ fn english(w: Word) -> &'static str {
         Word::End => "End",
         Word::Insert => "Ins",
         Word::Menu => "Menu",
+        Word::Back => "Back",
+        Word::Forward => "Forward",
     }
 }
 
@@ -170,6 +182,8 @@ pub mod keys {
             "end" => Word::End,
             "insert" => Word::Insert,
             "menu" => Word::Menu,
+            "back" => Word::Back,
+            "forward" => Word::Forward,
             _ => return None,
         };
         Some(word(w))

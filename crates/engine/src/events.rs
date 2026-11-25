@@ -120,6 +120,18 @@ pub struct ConnectorView {
     /// is sent no key).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub images: bool,
+    /// Its login apart runs (`Engine::sign_in_apart`): its button says so, takes no click.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apart: bool,
+    /// Its folder is its CLI's own: it follows the CLI's sign-in on this computer
+    /// (`connect::follows_cli`, worked out by the engine, which knows the home folder).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows_cli: bool,
+    /// Its place on the Usage page, from 0 (`usage::order`): worked out by the engine with each
+    /// list it sends, so every interface lists the accounts in one order, which moves only when
+    /// a new list comes.
+    #[serde(default)]
+    pub usage_place: usize,
 }
 
 impl ConnectorView {

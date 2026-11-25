@@ -22,7 +22,7 @@ use crate::usage::{ConnectorUsage, Window};
 use crate::{ConnectorView, Failure, FailureKind, Link, Root};
 
 /// The print of the protocol's shape as `protocol!()` stands for it.
-const SHAPE: u64 = 0xf34e_3a8b_64b4_f656;
+const SHAPE: u64 = 0xf3ea_42df_4b46_9d4a;
 
 fn traffic() -> alpaa_core::Traffic {
     alpaa_core::Traffic {
@@ -289,6 +289,7 @@ fn kinds() -> Vec<ConnectorKind> {
         ConnectorKind::AnthropicApi,
         ConnectorKind::Server,
         ConnectorKind::Agent,
+        ConnectorKind::GoogleAccount,
         ConnectorKind::Demo,
     ];
     for k in &all {
@@ -299,6 +300,7 @@ fn kinds() -> Vec<ConnectorKind> {
             | ConnectorKind::AnthropicApi
             | ConnectorKind::Server
             | ConnectorKind::Agent
+            | ConnectorKind::GoogleAccount
             | ConnectorKind::Demo => {}
         }
     }
@@ -610,6 +612,9 @@ fn views() -> Vec<ConnectorView> {
                 commands: Vec::new(),
             }],
             images: true,
+            apart: true,
+            follows_cli: true,
+            usage_place: 1,
         })
         .collect()
 }
@@ -1010,6 +1015,7 @@ fn commands() -> Vec<Command> {
             serial: 2,
         },
         Command::browser_installing {},
+        Command::browser_serving {},
         Command::browser_profiles {},
         Command::browser_import_profile {
             owner: s(),
@@ -1063,6 +1069,10 @@ fn commands() -> Vec<Command> {
         Command::browser_action {
             owner: s(),
             command: crate::browser::interface::Command::CycleAppearance { page: 1 },
+        },
+        Command::browser_action {
+            owner: s(),
+            command: crate::browser::interface::Command::Use { user: false },
         },
         Command::room_open { id: s() },
         Command::room_new {
@@ -1294,6 +1304,7 @@ fn commands() -> Vec<Command> {
         },
         Command::prepare_copy { id: s() },
         Command::update_cli { connector: s() },
+        Command::sign_in_apart { connector: s() },
         Command::install_agent { connector: s() },
         Command::found_clis {},
         Command::look_for_worked {},
@@ -1542,6 +1553,7 @@ fn commands() -> Vec<Command> {
             | Command::continue_with_python { .. }
             | Command::browser_state { .. }
             | Command::browser_installing {}
+            | Command::browser_serving {}
             | Command::browser_profiles {}
             | Command::browser_import_profile { .. }
             | Command::browser_action { .. }
@@ -1606,6 +1618,7 @@ fn commands() -> Vec<Command> {
             | Command::work_in_copy { .. }
             | Command::prepare_copy { .. }
             | Command::update_cli { .. }
+            | Command::sign_in_apart { .. }
             | Command::install_agent { .. }
             | Command::found_clis {}
             | Command::look_for_worked {}
@@ -2198,11 +2211,16 @@ fn analytics() -> crate::tally::Analytics {
         from: 1,
         to: 2,
         total: share,
+        paid_micros: 3,
+        unpriced: true,
+        year_cost_detail: true,
         saved_micros: 6,
         by_model: vec![ModelShare {
             connector: s(),
             model: s(),
             share,
+            paid_micros: 3,
+            unpriced: true,
             saved_micros: 6,
         }],
         top: vec![ConversationShare {
@@ -2216,6 +2234,9 @@ fn analytics() -> crate::tally::Analytics {
         turns: share,
         summaries: share,
         other: share,
+        turns_unpriced: true,
+        summaries_unpriced: true,
+        other_unpriced: true,
         time: crate::timing::Times([6, 7, 8, 9, 10]),
         reviews: crate::tally::Reviews {
             started: 1,
@@ -2593,6 +2614,25 @@ fn lines() -> Vec<String> {
             value: serde_json::to_value(Err::<crate::browser::profiles::ImportReport, _>(
                 crate::browser::profiles::ImportError::Stopped,
             ))
+            .expect("serializes"),
+        },
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value(Err::<crate::browser::profiles::ImportReport, _>(
+                crate::browser::profiles::ImportError::UserBrowser,
+            ))
+            .expect("serializes"),
+        },
+        // Which browser serves: the user's asks, serves, or a1pa's with the user's to offer.
+        Out::Reply {
+            n: 1,
+            value: serde_json::to_value([
+                crate::browser::Serving::Idle,
+                crate::browser::Serving::Asking(crate::browser::Installed::Brave),
+                crate::browser::Serving::User(crate::browser::Installed::Chrome),
+                crate::browser::Serving::Own(Some(crate::browser::Installed::Edge)),
+                crate::browser::Serving::Own(None),
+            ])
             .expect("serializes"),
         },
         // The browser's installation progresses before any tab exists.

@@ -217,7 +217,15 @@ fn a_light_model_judges_once_which_rules_the_shared_file_lacks() {
             own_models: None,
         });
     }
+    // At its start, the engine moves the Claude accounts' own sessions into the machine's Claude
+    // Code folder and links them there (`join_claude_sessions`), in a test too: its pass ends
+    // before this account's memories are written, so none of them is ever moved there.
+    rt.block_on(engine.inner.sessions_joined());
     let folder = dir.path().join("app");
+    // A repository of its own: Claude Code keys the memory on it. Without one, the key went up to
+    // the first repository above the temporary folder (a home folder kept in git), and the
+    // machine's own Claude Code memories of that project joined the rules judged.
+    std::fs::create_dir_all(folder.join(".git")).unwrap();
     write(
         &folder.join(SHARED),
         "# Rules\n\nUse a comma, never a middle dot.\n",

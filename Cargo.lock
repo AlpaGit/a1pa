@@ -1115,6 +1115,7 @@ dependencies = [
  "iana-time-zone",
  "image",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "testdir",

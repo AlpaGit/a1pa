@@ -22,7 +22,7 @@ use unix_tree::{below, kill_group};
 /// The watchdog of the CLIs (Windows): what has a window outlives the app.
 pub use guard::{ARG as GUARD_ARG, serve as serve_guard, watchdog as guard_watchdog};
 #[cfg(windows)]
-pub(crate) use guard::{BenchProcesses, bench_processes};
+pub(crate) use guard::{BenchProcesses, bench_processes, tie};
 pub(crate) use guard::{guard, guard_for};
 pub use guard::{guard_process, guard_process_for, release_process};
 

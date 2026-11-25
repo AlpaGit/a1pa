@@ -16,7 +16,8 @@ pub(super) fn watch(tab: &Arc<Tab>, cdp: Arc<Cdp>) -> tokio::task::JoinHandle<()
         loop {
             ticks.tick().await;
             let Some(tab) = tab.upgrade() else { return };
-            if !cdp.is_alive() {
+            // Closed by its browser: an agent waiting for the user's control wakes now.
+            if !cdp.is_alive() || tab.presentation.lock().closed {
                 tab.controlled
                     .store(false, std::sync::atomic::Ordering::Release);
                 tab.released.notify_waiters();

@@ -3,6 +3,8 @@
 //! list that scrolls sideways for a long line, each line's comments under it; at the foot, the
 //! field of a comment being written and the bar that sends the comments.
 
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use alpaa_ui::{ActiveTheme, IconButton, IconName, OneLine, StyledExt, TextSize, size, space};
 use gpui::{
     Context, IntoElement, ListHorizontalSizingBehavior, ParentElement, Render, Styled, Window, div,
@@ -191,6 +193,8 @@ impl DiffView {
                 .with_width_from_item(widest)
                 // Shared: the keys and the wheel scroll the same list (a handle).
                 .track_scroll(self.scroll.clone())
+                .autoscroll(&self.scroll)
+                .scrollbar("git-diff-bar", &self.scroll)
                 .size_full()
                 // The sides' room is each row's own: a list that scrolls sideways counts its
                 // own padding twice (S3 at its foot is S6 drawn).

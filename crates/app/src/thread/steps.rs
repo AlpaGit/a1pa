@@ -87,8 +87,10 @@ impl ThreadView {
             .child(div().min_w_0().child(s::activity_line(activity, live)))
             .when(ring, |d| d.child(focus_ring(radius::SM, cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_steps(first, cx)));
-        // The images its calls made show whether the steps are folded or not, as the agent's own.
+        // The images its calls made or showed show whether the steps are folded or not, as the
+        // agent's own.
         let made = self.render_made(first, &activity.made, cx);
+        let shown = self.render_shown(first, &activity.shown, cx);
         if !open {
             return div()
                 .flex()
@@ -96,6 +98,7 @@ impl ThreadView {
                 .gap(space::S2)
                 .child(div().flex().w_full().child(line))
                 .children(made)
+                .children(shown)
                 .into_any_element();
         }
         div()
@@ -104,6 +107,7 @@ impl ThreadView {
             .gap(space::S1)
             .child(div().flex().w_full().child(line))
             .children(made)
+            .children(shown)
             .child({
                 let steps = self.step_lines(first, last, live, cx);
                 div()

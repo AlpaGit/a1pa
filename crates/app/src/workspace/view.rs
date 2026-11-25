@@ -121,6 +121,11 @@ impl Render for Workspace {
             .bg(theme.bg_app)
             .text_color(theme.text)
             .font_family(theme.font_ui.clone())
+            // First of all: the middle button's autoscroll hears the pointer before anything
+            // else while it runs, and draws its marker over everything.
+            .child(alpaa_ui::autoscroll::layer(window, cx))
+            // Then the wheel with Cmd/Ctrl held, before anything that scrolls: the text size.
+            .child(self.text_wheel(cx))
             // First laid down: what the notice reads is the last frame's (`crate::clear`).
             .child(crate::clear::begin())
             .when(self.types_into_composer(), |d| {

@@ -149,6 +149,11 @@ alpaa_engine::texts! {
         en: "Editing: sending makes a branch. Escape to cancel.",
     }
     jump_to_bottom { fr: "Aller en bas", en: "Jump to bottom" }
+    /// The user's requests, from the thread's top line and the keys (`thread::request`).
+    request_up { fr: "Remonter à ma demande", en: "Up to my request" }
+    request_down { fr: "Descendre à ma demande suivante", en: "Down to my next request" }
+    /// A request of images or files alone, on the line at the top.
+    request_untitled { fr: "Ma demande", en: "My request" }
     undo_last { fr: "Annuler la dernière action", en: "Undo the last action" }
     edit_last_message { fr: "Modifier le dernier message", en: "Edit the last message" }
     regenerate_last { fr: "Relancer la dernière réponse", en: "Regenerate the last reply" }
@@ -360,6 +365,7 @@ alpaa_engine::texts! {
     add { fr: "Ajouter", en: "Add" }
     account_claude { fr: "Compte Claude", en: "Claude account" }
     account_chatgpt { fr: "Compte ChatGPT", en: "ChatGPT account" }
+    account_google { fr: "Compte Google", en: "Google account" }
     api_anthropic { fr: "API Anthropic", en: "Anthropic API" }
     api_openai { fr: "API OpenAI", en: "OpenAI API" }
     demo { fr: "Démo", en: "Demo" }
@@ -650,6 +656,8 @@ alpaa_engine::texts! {
     list_wider { fr: "Élargir la liste des conversations", en: "Widen the conversation list" }
     list_narrower { fr: "Rétrécir la liste des conversations", en: "Narrow the conversation list" }
     browser_narrower { fr: "Rétrécir le navigateur", en: "Narrow browser" }
+    browser_use_yours { fr: "Ouvrir les pages des agents dans ton navigateur", en: "Open the agents' pages in your own browser" }
+    browser_use_own { fr: "Ouvrir les pages des agents dans le navigateur d'a1pa", en: "Open the agents' pages in a1pa's own browser" }
     import_tools { fr: "Étapes d'outils", en: "Tool steps" }
     import_tools_include { fr: "Inclure", en: "Include" }
     import_tools_body {

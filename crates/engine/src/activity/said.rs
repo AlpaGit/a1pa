@@ -25,6 +25,11 @@ crate::texts! {
     images_many { fr: "{n} images", en: "{n} images" }
     unmade_one { fr: "1 image non faite", en: "1 image not made" }
     unmade_many { fr: "{n} images non faites", en: "{n} images not made" }
+    /// Images an agent showed the user (`show_image`), and those it could not show.
+    shown_one { fr: "1 image montrée", en: "1 image shown" }
+    shown_many { fr: "{n} images montrées", en: "{n} images shown" }
+    unshown_one { fr: "1 image non montrée", en: "1 image not shown" }
+    unshown_many { fr: "{n} images non montrées", en: "{n} images not shown" }
     agents_one { fr: "1 sous-agent", en: "1 subagent" }
     agents_many { fr: "{n} sous-agents", en: "{n} subagents" }
     started_one { fr: "1 conversation lancée", en: "1 chat started" }
@@ -50,6 +55,8 @@ crate::texts! {
     act_search { fr: "Recherche", en: "Search" }
     act_web { fr: "Web", en: "Web" }
     act_image { fr: "Image", en: "Image" }
+    act_shown_one { fr: "Image montrée", en: "Image shown" }
+    act_shown_many { fr: "Images montrées", en: "Images shown" }
     /// Before the path of an image a call made, under the steps' line.
     image_kept { fr: "Image : ", en: "Image: " }
     act_memory { fr: "Mémoire", en: "Memory" }
@@ -119,6 +126,8 @@ pub fn activity_line(a: &Activity, live: bool) -> String {
         count(a.web, web_one, web_many),
         count(a.images, images_one, images_many),
         count(a.unmade, unmade_one, unmade_many),
+        count(a.shown_images(), shown_one, shown_many),
+        count(a.unshown, unshown_one, unshown_many),
         count(a.agents, agents_one, agents_many),
         count(a.started, started_one, started_many),
         count(a.wrote, wrote_one, wrote_many),
@@ -147,6 +156,11 @@ pub fn act_line(act: &Act) -> String {
         Act::Search(pattern) => (act_search(), pattern.clone()),
         Act::Web(query) => (act_web(), query.clone()),
         Act::Image(prompt) => (act_image(), prompt.clone()),
+        // Its files, by name: its line shows under its images already.
+        Act::Show { files, .. } => match files.len() {
+            1 => (act_shown_one(), files.join(", ")),
+            _ => (act_shown_many(), files.join(", ")),
+        },
         Act::Memory => return act_memory().to_string(),
         Act::List => return act_list().to_string(),
         Act::Agent(task) => (act_agent(), task.clone()),

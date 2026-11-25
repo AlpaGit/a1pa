@@ -478,26 +478,13 @@ alpaa_engine::texts! {
     }
 }
 
-/// A number with the language's decimals: `1,5` in French, `1.5` in English.
-fn decimal_in(l: Lang, x: f64, digits: usize) -> String {
-    let text = format!("{x:.digits$}");
-    match l {
-        Lang::Fr => text.replace('.', ","),
-        Lang::En => text,
-    }
-}
-
-/// A cost in micro-dollars.
+/// A cost in micro-dollars, formatted by the engine (`tally::said::dollars_in`).
 pub fn dollars(micros: u64) -> String {
     dollars_in(lang::current(), micros)
 }
 
 fn dollars_in(l: Lang, micros: u64) -> String {
-    let amount = decimal_in(l, micros as f64 / 1e6, 2);
-    match l {
-        Lang::Fr => format!("{amount} $"),
-        Lang::En => format!("${amount}"),
-    }
+    alpaa_engine::tally::said::dollars_in(l, micros)
 }
 
 /// The messages past a window around a far message, said in a line. Allocated: the line's words.
@@ -550,7 +537,7 @@ mod tests {
 
     #[test]
     fn numbers_read_in_each_language() {
-        assert_eq!(dollars_in(Lang::Fr, 1_230_000), "1,23 $");
+        assert_eq!(dollars_in(Lang::Fr, 1_230_000), "1,23\u{a0}$");
         assert_eq!(dollars_in(Lang::En, 1_230_000), "$1.23");
         assert_eq!(duration_in(Lang::Fr, 30_000), "1 min");
         assert_eq!(duration_in(Lang::Fr, 130 * 60_000), "2 h 10");

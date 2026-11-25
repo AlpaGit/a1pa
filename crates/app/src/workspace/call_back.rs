@@ -1,6 +1,7 @@
 //! The system's notifications (`alpaa_engine::notify`, `crate::notify`): only what waits on the
 //! user (a question or an approval, a failure only the user repairs, a reply cut at its length
-//! limit, a goal blocked on the user's answer), while the window is not in front and the
+//! limit, a goal blocked on the user's answer, a turn out of usage), while the window is not in
+//! front and the
 //! settings let it (`Config::notifications`), for the conversations this window sent to in this
 //! run (`Model::sent_here`: a turn driven from the terminal or the phone is theirs, nor does a
 //! turn the engine resumes at start call anyone back). A click on one brings the window forward
@@ -38,9 +39,11 @@ impl Workspace {
     ) {
         let model = self.model.read(cx);
         // A conversation started by one the user drives here calls back too when it asks the
-        // user; its turn's end goes to its parent, which tells it in its own.
+        // user or runs out of usage (its parent is told nothing of either); its turn's end goes
+        // to its parent, which tells it in its own.
         let here = model.sent_here.contains(id)
-            || (moment == Moment::Asks && started_from_here(model, id));
+            || (matches!(moment, Moment::Asks | Moment::OutOfUsage)
+                && started_from_here(model, id));
         if self.window_active || !here || !model.engine.notifications() {
             return;
         }
@@ -74,6 +77,7 @@ impl Workspace {
                 };
                 let now = Now {
                     running: t.running(),
+                    out_of_usage: notify::turn_calls_user(t.turn.as_ref()),
                     failure: t.failure.as_ref().map(|f| f.kind),
                     // An approval, or a question waiting for the user's answer, its agent
                     // waiting on it or not (`questions`).

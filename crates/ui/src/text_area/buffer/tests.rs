@@ -364,6 +364,73 @@ fn the_history_stays_under_its_bound_in_bytes() {
         "one step of a text this long is all the bound holds"
     );
 }
+
+/// Dragged and dropped, the selection moves (copied with Ctrl) in one undo step and ends selected
+/// where it landed; dropped on itself, it does nothing.
+#[test]
+fn a_dragged_selection_moves_or_copies_in_one_step() {
+    let mut b = EditBuffer::new("one two three");
+    b.set_selection(0, 4);
+    assert_eq!(b.drop_selection(8, false), Some(4..8));
+    assert_eq!(b.text(), "two one three");
+    assert_eq!(b.selection(), 4..8);
+    assert!(b.undo());
+    assert_eq!(b.text(), "one two three");
+    assert_eq!(b.selection(), 0..4, "undone, the selection is back");
+    assert!(!b.undo(), "one step");
+    b.set_selection(8, 13);
+    assert_eq!(b.drop_selection(0, false), Some(0..5));
+    assert_eq!(b.text(), "threeone two ");
+
+    let mut b = EditBuffer::new("one two");
+    b.set_selection(0, 3);
+    assert_eq!(b.drop_selection(7, true), Some(7..10));
+    assert_eq!(b.text(), "one twoone");
+
+    let mut b = EditBuffer::new("one two");
+    b.set_selection(0, 3);
+    assert_eq!(b.drop_selection(2, false), None);
+    assert_eq!(b.drop_selection(3, false), None, "a move to its own edge");
+    assert_eq!(b.text(), "one two");
+    assert!(!b.can_undo());
+    assert_eq!(b.drop_selection(3, true), Some(3..6), "a copy at its edge");
+    assert_eq!(b.text(), "oneone two");
+    assert_eq!(b.drop_selection(4, true), None, "a copy inside itself");
+}
+
+/// While an input method composes, nothing drops: the range it writes would move under it.
+#[test]
+fn nothing_drops_while_an_input_method_composes() {
+    let mut b = EditBuffer::new("one two");
+    b.set_selection(7, 7);
+    b.replace_and_mark(None, "ni", None);
+    b.set_selection(0, 3);
+    assert_eq!(b.drop_selection(6, false), None);
+    assert_eq!(b.text(), "one twoni");
+    assert_eq!(b.marked(), Some(7..9));
+}
+
+/// A dropped selection takes its folded pastes along; a copy shares their texts.
+#[test]
+fn a_dropped_selection_takes_its_pieces() {
+    let mut b = with_piece();
+    b.set_selection(0, 15);
+    assert_eq!(b.drop_selection(22, false), Some(7..22));
+    assert_eq!(b.text(), " thanksLook: [3 lines]");
+    assert_eq!(b.pieces()[0].range, 13..22);
+    assert_eq!(b.full_text(), " thanksLook: one\ntwo\nthree");
+
+    let mut b = with_piece();
+    b.set_selection(6, 15);
+    assert_eq!(b.drop_selection(0, true), Some(0..9));
+    assert_eq!(b.text(), "[3 lines]Look: [3 lines] thanks");
+    let ranges: Vec<_> = b.pieces().iter().map(|p| p.range.clone()).collect();
+    assert_eq!(ranges, vec![0..9, 15..24]);
+    assert!(std::rc::Rc::ptr_eq(
+        &b.pieces()[0].text,
+        &b.pieces()[1].text
+    ));
+}
 #[test]
 fn utf16_round_trip() {
     let text = "a\u{1F600}é";

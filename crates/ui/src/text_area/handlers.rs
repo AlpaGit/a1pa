@@ -1,17 +1,15 @@
-//! Keyboard actions and pointer gestures of the `TextArea`.
+//! Keyboard actions of the `TextArea`, and its wheel (its other pointer gestures: `pointer`).
 
 use gpui::{
-    ClipboardItem, Context, Div, InteractiveElement, MouseDownEvent, Pixels, Point,
-    ScrollWheelEvent, Window, px,
+    ClipboardItem, Context, Div, InteractiveElement, Pixels, Point, ScrollWheelEvent, Window, px,
 };
 
 use std::time::Instant;
 
 use super::buffer::EditKind;
 use super::keymap::*;
-use super::layout::row_for_offset;
-use super::{LastEdit, Selecting, TextArea, TextAreaEvent};
-use crate::focus::note_pointer;
+use super::layout::{Landing, land, page_rows, row_for_offset};
+use super::{LastEdit, TextArea, TextAreaEvent};
 
 /// Wires every action of the keymap to its handler.
 pub(super) fn bind_actions(div: Div, cx: &mut Context<TextArea>) -> Div {
@@ -39,6 +37,10 @@ pub(super) fn bind_actions(div: Div, cx: &mut Context<TextArea>) -> Div {
         .on_action(cx.listener(TextArea::select_end))
         .on_action(cx.listener(TextArea::select_doc_start))
         .on_action(cx.listener(TextArea::select_doc_end))
+        .on_action(cx.listener(TextArea::page_up))
+        .on_action(cx.listener(TextArea::page_down))
+        .on_action(cx.listener(TextArea::select_page_up))
+        .on_action(cx.listener(TextArea::select_page_down))
         .on_action(cx.listener(TextArea::select_all))
         .on_action(cx.listener(TextArea::copy))
         .on_action(cx.listener(TextArea::cut))
@@ -67,7 +69,7 @@ impl TextArea {
     }
 
     /// After a caret or selection move.
-    fn moved(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn moved(&mut self, cx: &mut Context<Self>) {
         self.autoscroll = true;
         self.pause_blink(cx);
         cx.notify();
@@ -231,13 +233,10 @@ impl TextArea {
             return;
         };
         let x = self.goal_x.unwrap_or_else(|| layout.caret_position(head).x);
-        let row = row_for_offset(&layout.rows, head) as isize + rows;
-        let target = if row < 0 {
-            0
-        } else if row as usize >= layout.rows.len() {
-            self.buffer.len()
-        } else {
-            layout.offset_in_row(row as usize, x, true)
+        let target = match land(row_for_offset(&layout.rows, head), rows, layout.rows.len()) {
+            Landing::Start => 0,
+            Landing::End => self.buffer.len(),
+            Landing::Row(row) => layout.offset_in_row(row, x, true),
         };
         if select {
             self.buffer.select_to(target);
@@ -266,6 +265,60 @@ impl TextArea {
             self.buffer.move_to(selection.end);
         }
         self.vertical(1, false, cx);
+    }
+
+    /// A page up (`down` false) or down in a draft taller than the field: the view and the caret
+    /// move by the rows it shows, so the caret keeps its place on screen until an end of the
+    /// text. False when the draft fits: the key goes on to what holds the field.
+    fn page(&mut self, down: bool, select: bool, cx: &mut Context<Self>) -> bool {
+        let (Some(layout), Some(bounds)) = (self.last_layout.as_ref(), self.last_bounds) else {
+            return false;
+        };
+        let Some(rows) = page_rows(
+            layout.content_height(),
+            bounds.size.height,
+            layout.line_height,
+        ) else {
+            return false;
+        };
+        let step = layout.line_height * rows as f32;
+        // Kept in range by the next layout, which then brings the caret into view if needed.
+        self.scroll_y = if down {
+            self.scroll_y + step
+        } else {
+            self.scroll_y - step
+        };
+        let selection = self.buffer.selection();
+        if !select && !selection.is_empty() {
+            self.buffer
+                .move_to(if down { selection.end } else { selection.start });
+        }
+        self.vertical(if down { rows } else { -rows }, select, cx);
+        true
+    }
+
+    fn page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.page(false, false, cx) {
+            cx.propagate();
+        }
+    }
+
+    fn page_down(&mut self, _: &PageDown, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.page(true, false, cx) {
+            cx.propagate();
+        }
+    }
+
+    fn select_page_up(&mut self, _: &SelectPageUp, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.page(false, true, cx) {
+            cx.propagate();
+        }
+    }
+
+    fn select_page_down(&mut self, _: &SelectPageDown, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.page(true, true, cx) {
+            cx.propagate();
+        }
     }
 
     fn select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
@@ -355,7 +408,9 @@ impl TextArea {
     }
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(TextAreaEvent::Cancel);
+        if !self.drop_drag(cx) {
+            cx.emit(TextAreaEvent::Cancel);
+        }
     }
 
     fn show_character_palette(
@@ -376,88 +431,6 @@ impl TextArea {
             position.x - bounds.left(),
             position.y - bounds.top() + self.scroll_y,
         ))
-    }
-
-    pub(super) fn mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        window.focus(&self.focus_handle);
-        note_pointer(window, cx);
-        let (Some(point), Some(layout)) =
-            (self.content_point(event.position), self.last_layout.clone())
-        else {
-            return;
-        };
-        match event.click_count {
-            // A plain click on a chip unfolds it.
-            0 | 1 if !event.modifiers.shift && self.unfold_clicked(point, &layout, cx) => {
-                self.selecting = None;
-            }
-            0 | 1 => {
-                let offset = layout.offset_for_position(point, true);
-                if event.modifiers.shift {
-                    self.buffer.select_to(offset);
-                } else {
-                    self.buffer.move_to(offset);
-                }
-                self.selecting = Some(Selecting::Chars);
-            }
-            2 => {
-                let offset = layout.offset_for_position(point, false);
-                let word = self.buffer.word_range_at(offset);
-                self.buffer.set_selection(word.start, word.end);
-                self.selecting = Some(Selecting::Words(word));
-            }
-            _ => {
-                let offset = layout.offset_for_position(point, false);
-                let line = self.buffer.line_range_at(offset);
-                self.buffer.set_selection(line.start, line.end);
-                self.selecting = Some(Selecting::Lines(line));
-            }
-        }
-        self.goal_x = None;
-        self.pause_blink(cx);
-        cx.notify();
-    }
-
-    pub(super) fn mouse_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let (Some(point), Some(layout), Some(mode)) = (
-            self.content_point(position),
-            self.last_layout.clone(),
-            self.selecting.clone(),
-        ) else {
-            return;
-        };
-        match mode {
-            Selecting::Chars => {
-                let offset = layout.offset_for_position(point, true);
-                self.buffer.select_to(offset);
-            }
-            Selecting::Words(origin) | Selecting::Lines(origin) => {
-                let offset = layout.offset_for_position(point, false);
-                let unit = match self.selecting {
-                    Some(Selecting::Lines(_)) => self.buffer.line_range_at(offset),
-                    _ => self.buffer.word_range_at(offset),
-                };
-                // Extend by whole words or lines, always keeping the one first clicked.
-                if unit.start < origin.start {
-                    self.buffer.set_selection(origin.end, unit.start);
-                } else {
-                    self.buffer
-                        .set_selection(origin.start, unit.end.max(origin.end));
-                }
-            }
-        }
-        self.autoscroll = true;
-        self.pause_blink(cx);
-        cx.notify();
-    }
-
-    pub(super) fn mouse_up(&mut self) {
-        self.selecting = None;
     }
 
     /// Scrolls the content; returns false when it cannot move, so the parent scrolls instead.

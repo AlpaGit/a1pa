@@ -13,6 +13,7 @@ use super::*;
 pub(super) mod endpoint;
 pub(super) mod lifecycle;
 mod presentation;
+mod user;
 use endpoint::endpoint;
 
 #[test]
@@ -25,7 +26,7 @@ fn the_panel_sees_the_agents_tab_and_holds_its_actions_until_control_is_returned
         let asked = Arc::new(Mutex::new(Vec::new()));
         let port = endpoint(Arc::clone(&asked)).await;
         let dir = tempfile::tempdir().unwrap();
-        let browser = Browser::new(dir.path());
+        let browser = Browser::new(dir.path(), Vec::new());
         browser.attach(port, "/devtools/browser/x").await.unwrap();
         let tabs = answer::Tabs::default();
         browser
@@ -413,18 +414,12 @@ fn a_page_is_opened_read_clicked_captured_and_closed() {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let port = endpoint(Arc::clone(&asked)).await;
         let dir = tempfile::tempdir().unwrap();
-        let browser = Browser::new(dir.path());
+        let browser = Browser::new(dir.path(), Vec::new());
         browser.attach(port, "/devtools/browser/x").await.unwrap();
         let mut events = browser.cdp().await.unwrap().events();
 
         let page = browser.open("http://127.0.0.1:5173/").await.unwrap();
-        assert_eq!(
-            page,
-            Page {
-                target: "T1".into(),
-                session: "S1".into()
-            }
-        );
+        assert_eq!((page.target.as_str(), page.session.as_str()), ("T1", "S1"));
         let heard = events.recv().await.unwrap();
         assert_eq!(
             (heard.session.as_deref(), heard.method.as_str()),
@@ -480,7 +475,7 @@ fn an_agent_opens_reads_and_acts_on_its_own_pages() {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let port = endpoint(Arc::clone(&asked)).await;
         let dir = tempfile::tempdir().unwrap();
-        let browser = Browser::new(dir.path());
+        let browser = Browser::new(dir.path(), Vec::new());
         browser.attach(port, "/devtools/browser/x").await.unwrap();
         let tabs = answer::Tabs::default();
         let say = |who: &'static str, name: &'static str, input: Value| {

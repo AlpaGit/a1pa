@@ -111,6 +111,7 @@ pub async fn read_opencode(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure>
             .or(profiles.first())
             .map(|p| p.id.clone());
         Ok(AgentFacts {
+            plan: None,
             models,
             current,
             profiles,

@@ -120,6 +120,8 @@ pub(super) async fn ask(
         .map(|w| w.cwd().display().to_string())
         .unwrap_or_default();
     let (off, text) = if provider.sessions() {
+        // The accounts' own sessions in the store they share, before any session is kept.
+        inner.sessions_joined().await;
         let session = resumable(inner, &chat.id, pick, &folder);
         let budget = inner.config.read().handoff();
         let (resume, from) = match session {
@@ -174,7 +176,7 @@ pub(super) async fn ask(
         .config
         .read()
         .connector(&pick.connector)
-        .is_some_and(|c| c.kind.is_account());
+        .is_some_and(|c| c.kind.loads_plugin());
     let plugin = lister
         && coding
             .as_ref()
@@ -200,6 +202,7 @@ pub(super) async fn ask(
         // Shared with the call's tools; the id copied for them.
         ours: goal_tool.then(|| (Arc::clone(inner), chat.id.clone())),
         web: goal_tool && inner.web_search_offered(&chat.id),
+        thread: None,
     });
     let ask = Ask {
         // Cloned: the call owns its pick.
@@ -249,7 +252,8 @@ pub(crate) fn session_system(
 }
 
 /// The conversation's session, if the turn can go on with it: the same connector (or another
-/// that keeps its sessions in the same store: two ChatGPT accounts), the same folder.
+/// that keeps its sessions in the same store: two ChatGPT accounts, two Claude accounts), the
+/// same folder.
 fn resumable(inner: &Inner, id: &str, pick: &Pick, folder: &str) -> Option<Session> {
     let convs = inner.convs.lock();
     let session = convs.get(id)?.smart.session.as_ref()?;

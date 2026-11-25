@@ -2,6 +2,7 @@
 //! English (AGENTS.md §9).
 
 alpaa_engine::texts! {
+    menu_redo { fr: "Rétablir", en: "Redo" }
     menu_cut { fr: "Couper", en: "Cut" }
     menu_paste { fr: "Coller", en: "Paste" }
     menu_paste_plain { fr: "Coller comme texte brut", en: "Paste as plain text" }

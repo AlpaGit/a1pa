@@ -29,8 +29,8 @@ impl Engine {
             .as_ref()
             .map(|p| p.connector.clone())
     }
-    pub fn smart_compact_setting(&self) -> bool {
-        self.inner.config.read().smart_compact()
+    pub fn smart_defaults(&self) -> crate::smart::Defaults {
+        self.inner.smart_defaults()
     }
 
     /// Whether the agents' questions take their recommended choice on their own, as the
@@ -108,15 +108,20 @@ impl Engine {
         // An agent not read yet tells what it offers at once too.
         let unlisted = match c.kind {
             ConnectorKind::Server => c.server.as_ref().is_none_or(|s| s.models.is_empty()),
-            ConnectorKind::Agent => c.agent.as_ref().is_none_or(|a| a.images.is_none()),
+            ConnectorKind::Agent | ConnectorKind::GoogleAccount => {
+                c.agent.as_ref().is_none_or(|a| a.images.is_none())
+            }
             _ => false,
         };
         // Kept to read its list once it is in the settings.
         let id = c.id.clone();
-        self.set_config(|cfg| {
-            cfg.connectors.retain(|x| x.id != c.id);
-            cfg.connectors.push(c);
-        });
+        // One changed keeps its place among its provider's; a new one goes after them.
+        self.set_config(
+            |cfg| match cfg.connectors.iter_mut().find(|x| x.id == c.id) {
+                Some(old) => *old = c,
+                None => cfg.connectors.push(c),
+            },
+        );
         if unlisted {
             self.refresh_models(&id);
         }
@@ -138,6 +143,8 @@ impl Engine {
     }
 
     pub fn remove_connector(&self, id: &str) {
+        // Its login apart under way takes nothing now (its id may be given again).
+        self.inner.aparts.forget(id);
         self.set_config(|cfg| {
             cfg.connectors.retain(|x| x.id != id);
             // Its id may be given again to a new connector: nothing the user chose for this one
@@ -154,12 +161,15 @@ impl Engine {
         // Nor a project tied to it.
         self.untie_projects(id);
         // A program being fetched for it stops.
-        crate::agents::fetched::stop(id);
+        crate::agents::fetched::stop(&self.inner, id);
         // A model list read for it says nothing of a later connector of its id.
         self.inner.servers.lock().remove(id);
         // Its id may be given again to a new connector: who it was and what it offered go
         // (what it spent stays counted).
         self.inner.usage.lock().forget_account(id);
+        // Written now: a quit before the next read would leave who it was on disk, back for a
+        // later connector of its id.
+        self.inner.save_usage();
         self.inner.key_lists.set(id, None);
         self.inner.account_lists.set(id, None);
     }
@@ -172,19 +182,27 @@ impl Engine {
 
 impl Inner {
     pub(crate) fn set_config(self: &Arc<Self>, f: impl FnOnce(&mut Config)) {
-        let (before, phone, mode, long, after) = {
+        let (before, phone, mode, long, smart, after) = {
             let mut c = self.config.write();
             let before = c.connectors.clone();
             // Compared after the change: the phones' routes follow their settings.
             let phone = c.phone.clone();
             let mode = c.default_mode;
             let long = c.long_cache;
+            let smart = crate::smart::Defaults::of(&c);
             f(&mut c);
             c.default_mode = Mode::Full;
+            // A connector added or changed takes its place among its provider's.
+            crate::providers::group(&mut c.connectors);
             // Queued under the lock: never after a write from a newer RAM (`Merge::written`).
             self.save_config(&c);
-            (before, phone, mode, long, c.clone())
+            (before, phone, mode, long, smart, c.clone())
         };
+        // Its switch, or the model of its pick: the conversations that follow it follow, out of
+        // its lock (`smart_check` reads it).
+        if smart != crate::smart::Defaults::of(&after) {
+            self.smart_check_all();
+        }
         // The keys keep their cache as long as the settings now say (`Config::long_cache`).
         if long != after.long_cache && before == after.connectors {
             self.rebuild_providers();
@@ -241,15 +259,26 @@ impl Inner {
         }
     }
 
-    /// Changes the settings without telling the app (what it changed, it knows).
+    /// Changes the settings without telling the app (what it changed, it knows). The caller
+    /// tells the list after it: the host's front ends take the settings with that event
+    /// (`host::hub`), and with none after it, they would keep the older ones.
     pub(crate) fn set_config_quiet(&self, f: impl FnOnce(&mut Config)) {
         let mut c = self.config.write();
         f(&mut c);
+        crate::providers::group(&mut c.connectors);
         // Queued under the lock: never after a write from a newer RAM (`Merge::written`).
         self.save_config(&c);
     }
 
+    /// The connectors as the interfaces are sent them, in the settings' order, each with its
+    /// place on the Usage page as of now.
     pub(crate) fn connector_views(&self) -> Vec<ConnectorView> {
+        let mut views = self.views_in_settings_order();
+        crate::usage::order::place(&mut views, crate::limits::now_ms());
+        views
+    }
+
+    fn views_in_settings_order(&self) -> Vec<ConnectorView> {
         // Taken apart from the other locks.
         let providers = self.providers.read().clone();
         let cfg = self.config.read();
@@ -290,6 +319,10 @@ impl Inner {
                     .unwrap_or_default(),
                 in_folders: folders.of(&c.id),
                 images: crate::image_gen::makes(c, &usage),
+                apart: self.aparts.runs(&c.id),
+                follows_cli: crate::connect::follows_cli(c, &self.paths),
+                // Numbered by `connector_views` once every view is there.
+                usage_place: 0,
             })
             .collect()
     }

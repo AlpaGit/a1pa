@@ -1,17 +1,22 @@
-//! A text field's context menu: Cut, Copy, Paste (and Paste as plain text where a paste takes
-//! more than text, the composer joining a picture or a file), Unfold where the field holds a
-//! folded paste, Select all. At the pointer on a
-//! right click, under the caret on Shift+F10 or the Menu key. Each item runs the field's own
-//! action, as its key does, so what catches a key's action (the composer's paste) catches the
-//! item's too. The clipboard is not read to open it (reading a picture's bytes on the UI thread
-//! would stall a frame): a paste of nothing does nothing, as Ctrl+V.
+//! A text field's context menu, in the order of the system's own fields: Undo, Redo; Cut, Copy,
+//! Paste (and Paste as plain text where a paste takes more than text, the composer joining a
+//! picture or a file), Delete, Unfold where the field holds a folded paste; Select all. At the
+//! pointer on a right click, under the caret on Shift+F10 or the Menu key. Each item runs the
+//! field's own action, as its key does, so what catches a key's action (the composer's paste)
+//! catches the item's too. The clipboard is not read to open it (reading a picture's bytes on the
+//! UI thread would stall a frame): only the forms it names are asked (`probe_clipboard`, which
+//! opens nothing), so a paste that would take nothing is dimmed, as in the system's fields.
 
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use gpui::{Action, Context, MouseDownEvent, Pixels, Point, Window, point};
 
 use super::TextArea;
-use super::keymap::{Copy, Cut, Paste, PastePlain, SelectAll, ShowContextMenu, UnfoldPiece};
+use super::keymap::{
+    Copy, Cut, Delete, Paste, PastePlain, REDO_KEYS, Redo, SelectAll, ShowContextMenu, Undo,
+    UnfoldPiece,
+};
 use crate::components::menu::{MenuEntry, MenuItem};
 use crate::components::pointer_menu::PointerMenu;
 use crate::focus::note_pointer;
@@ -20,10 +25,14 @@ use crate::strings::{Word, word};
 /// An item of a text field's menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldAction {
+    Undo,
+    Redo,
     Cut,
     Copy,
     Paste,
     PastePlain,
+    /// Deletes the selection.
+    Delete,
     /// Unfolds the folded paste beside the caret (or every one).
     Unfold,
     SelectAll,
@@ -32,6 +41,9 @@ pub enum FieldAction {
 /// What a field's menu offers, given the field.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FieldState {
+    /// An edit can be undone, or redone.
+    pub undo: bool,
+    pub redo: bool,
     /// Some text is selected.
     pub selected: bool,
     /// The field holds no text.
@@ -40,20 +52,43 @@ pub struct FieldState {
     pub rich: bool,
     /// The field holds a folded paste (a piece).
     pub pieces: bool,
+    /// What the clipboard names.
+    pub clip: Pastable,
+}
+
+/// What the system's clipboard names, asked as a field's menu opens, without reading it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pastable {
+    /// Text.
+    pub text: bool,
+    /// Something a paste joins rather than writes (a file, an image, a page).
+    pub more: bool,
+}
+
+static PROBE: OnceLock<fn() -> Pastable> = OnceLock::new();
+
+/// Who tells what the clipboard names (the app, from the system's forms). Without it, a paste is
+/// always offered. Set once; what is set after is left.
+pub fn probe_clipboard(probe: fn() -> Pastable) {
+    let _ = PROBE.set(probe);
 }
 
 /// The items of a field's menu, in their order, each with whether it can run now (an item that
 /// cannot is shown dimmed, so the menu keeps its shape).
 pub fn field_actions(s: FieldState) -> Vec<(FieldAction, bool)> {
-    // Built once per opening: six items at most.
-    let mut items = vec![
+    // Built once per opening: nine items at most.
+    let mut items = Vec::with_capacity(9);
+    items.extend([
+        (FieldAction::Undo, s.undo),
+        (FieldAction::Redo, s.redo),
         (FieldAction::Cut, s.selected),
         (FieldAction::Copy, s.selected),
-        (FieldAction::Paste, true),
-    ];
+        (FieldAction::Paste, s.clip.text || (s.rich && s.clip.more)),
+    ]);
     if s.rich {
-        items.push((FieldAction::PastePlain, true));
+        items.push((FieldAction::PastePlain, s.clip.text));
     }
+    items.push((FieldAction::Delete, s.selected));
     if s.pieces {
         items.push((FieldAction::Unfold, true));
     }
@@ -64,23 +99,39 @@ pub fn field_actions(s: FieldState) -> Vec<(FieldAction, bool)> {
 impl FieldAction {
     fn label(self) -> &'static str {
         word(match self {
+            FieldAction::Undo => Word::Undo,
+            FieldAction::Redo => Word::Redo,
             FieldAction::Cut => Word::Cut,
             FieldAction::Copy => Word::Copy,
             FieldAction::Paste => Word::Paste,
             FieldAction::PastePlain => Word::PastePlain,
+            FieldAction::Delete => Word::DeleteText,
             FieldAction::Unfold => Word::Unfold,
             FieldAction::SelectAll => Word::SelectAll,
         })
     }
 
+    /// The items a line divides from the next ones, as the system's menus group them: what
+    /// undoes, what edits, what selects.
+    fn group(self) -> u8 {
+        match self {
+            FieldAction::Undo | FieldAction::Redo => 0,
+            FieldAction::SelectAll => 2,
+            _ => 1,
+        }
+    }
+
     /// The keys of the same action, as the keymap binds them.
     fn keys(self) -> Option<&'static str> {
         match self {
+            FieldAction::Undo => Some("secondary-z"),
+            FieldAction::Redo => Some(REDO_KEYS),
             FieldAction::Cut => Some("secondary-x"),
             FieldAction::Copy => Some("secondary-c"),
             FieldAction::Paste => Some("secondary-v"),
             // Bound to Cmd/Ctrl+Shift+V, but three keys do not fit beside its words in a menu.
             FieldAction::PastePlain => None,
+            FieldAction::Delete => Some("delete"),
             FieldAction::Unfold => None,
             FieldAction::SelectAll => Some("secondary-a"),
         }
@@ -88,10 +139,13 @@ impl FieldAction {
 
     fn action(self) -> Box<dyn Action> {
         match self {
+            FieldAction::Undo => Box::new(Undo),
+            FieldAction::Redo => Box::new(Redo),
             FieldAction::Cut => Box::new(Cut),
             FieldAction::Copy => Box::new(Copy),
             FieldAction::Paste => Box::new(Paste),
             FieldAction::PastePlain => Box::new(PastePlain),
+            FieldAction::Delete => Box::new(Delete),
             FieldAction::Unfold => Box::new(UnfoldPiece),
             FieldAction::SelectAll => Box::new(SelectAll),
         }
@@ -165,30 +219,42 @@ impl TextArea {
             open.close(window, cx);
         }
         let state = FieldState {
+            undo: self.buffer.can_undo(),
+            redo: self.buffer.can_redo(),
             selected: !self.buffer.selection().is_empty(),
             empty: self.buffer.is_empty(),
             rich: self.rich_paste,
             pieces: !self.buffer.pieces().is_empty(),
+            clip: PROBE.get().map_or(
+                Pastable {
+                    text: true,
+                    more: true,
+                },
+                |probe| probe(),
+            ),
         };
-        // The menu owns its items.
-        let entries: Vec<MenuEntry> = field_actions(state)
-            .into_iter()
-            .map(|(action, can)| {
-                // Cloned: each item gives the focus back to the field before its action runs.
-                let focus = self.focus_handle.clone();
-                let item =
-                    MenuItem::new(action.label())
-                        .disabled(!can)
-                        .on_select(move |window, cx| {
-                            window.focus(&focus);
-                            window.dispatch_action(action.action(), cx);
-                        });
-                match action.keys() {
-                    Some(keys) => item.shortcut(keys).into(),
-                    None => item.into(),
-                }
-            })
-            .collect();
+        let items = field_actions(state);
+        // The menu owns its entries: the items and a line between two groups.
+        let mut entries: Vec<MenuEntry> = Vec::with_capacity(items.len() + 2);
+        let mut group = None;
+        for (action, can) in items {
+            if group.is_some_and(|g| g != action.group()) {
+                entries.push(MenuEntry::Separator);
+            }
+            group = Some(action.group());
+            // Cloned: each item gives the focus back to the field before its action runs.
+            let focus = self.focus_handle.clone();
+            let item = MenuItem::new(action.label())
+                .disabled(!can)
+                .on_select(move |window, cx| {
+                    window.focus(&focus);
+                    window.dispatch_action(action.action(), cx);
+                });
+            entries.push(match action.keys() {
+                Some(keys) => item.shortcut(keys).into(),
+                None => item.into(),
+            });
+        }
         self.menu = Some(PointerMenu::open(
             entries,
             at,
@@ -227,8 +293,9 @@ mod tests {
     use super::*;
     use FieldAction as A;
 
-    /// Cut and Copy need a selection, Select all some text; Paste as plain text shows only where
-    /// a paste would take more than text.
+    /// Undo and Redo need a step to take, Cut, Copy and Delete a selection, Select all some
+    /// text, Paste something the field takes; Paste as plain text shows only where a paste would
+    /// take more than text, and needs text.
     #[test]
     fn a_fields_menu_offers_what_can_run() {
         let empty = FieldState {
@@ -238,47 +305,89 @@ mod tests {
         assert_eq!(
             field_actions(empty),
             vec![
+                (A::Undo, false),
+                (A::Redo, false),
                 (A::Cut, false),
                 (A::Copy, false),
-                (A::Paste, true),
+                (A::Paste, false),
+                (A::Delete, false),
                 (A::SelectAll, false)
             ]
         );
+        let text = Pastable {
+            text: true,
+            more: false,
+        };
+        let image = Pastable {
+            text: false,
+            more: true,
+        };
         let typed = FieldState {
+            undo: true,
             selected: true,
+            clip: text,
             ..FieldState::default()
         };
         assert_eq!(
             field_actions(typed),
             vec![
+                (A::Undo, true),
+                (A::Redo, false),
                 (A::Cut, true),
                 (A::Copy, true),
                 (A::Paste, true),
+                (A::Delete, true),
                 (A::SelectAll, true)
             ]
+        );
+        let undone = FieldState {
+            undo: false,
+            redo: true,
+            ..typed
+        };
+        assert_eq!(
+            field_actions(undone)[..2],
+            [(A::Undo, false), (A::Redo, true)]
         );
         let composer = FieldState {
             rich: true,
             ..typed
         };
+        assert_eq!(
+            field_actions(composer)[2..],
+            [
+                (A::Cut, true),
+                (A::Copy, true),
+                (A::Paste, true),
+                (A::PastePlain, true),
+                (A::Delete, true),
+                (A::SelectAll, true)
+            ]
+        );
+        assert_eq!(
+            field_actions(FieldState {
+                clip: image,
+                ..composer
+            })[4..6],
+            [(A::Paste, true), (A::PastePlain, false)],
+            "the composer joins an image, which has no text"
+        );
+        assert_eq!(
+            field_actions(FieldState {
+                clip: image,
+                ..typed
+            })[4],
+            (A::Paste, false),
+            "a field of text alone takes no image"
+        );
         let folded = FieldState {
             pieces: true,
             ..composer
         };
         assert_eq!(
-            field_actions(folded)[4],
-            (A::Unfold, true),
-            "a folded paste unfolds from the menu"
-        );
-        assert_eq!(
-            field_actions(composer),
-            vec![
-                (A::Cut, true),
-                (A::Copy, true),
-                (A::Paste, true),
-                (A::PastePlain, true),
-                (A::SelectAll, true)
-            ]
+            field_actions(folded)[7..],
+            [(A::Unfold, true), (A::SelectAll, true)],
+            "a folded paste unfolds from the menu, just before Select all"
         );
     }
 }

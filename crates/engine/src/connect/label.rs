@@ -5,7 +5,7 @@ use super::catalog;
 use crate::config::ConnectorKind;
 
 /// A model's name as people say it, short: `claude-opus-5-5` is "Opus 5.5", `gpt-6.1-sol`
-/// "GPT-6.1 Sol", `opus` "Opus", a larger window of it (`opus[1m]`) "Opus 1M". `demo`: the demo
+/// "GPT-6.1 Sol", `gemini-4-hydrogen` "Gemini 4 Hydrogen", `opus` "Opus", a larger window of it (`opus[1m]`) "Opus 1M". `demo`: the demo
 /// model's name, in the interface's language. Allocated: a short name, made where it is drawn.
 pub fn model_label(id: &str, demo: &str) -> String {
     // A variant of a model Claude Code names after its window (`sonnet[1m]`): the model's name,
@@ -27,6 +27,11 @@ pub fn model_label(id: &str, demo: &str) -> String {
         };
         return format!("{demo} ({what})");
     }
+    // A Gemini model held as a path (`models/gemini-4-hydrogen`) is named as its id.
+    let id = match alpaa_connectors::google::gemini_model(id) {
+        Some(g) => g.model.id,
+        None => id,
+    };
     // Only the names of the built-in catalogs (and Anthropic's dated snapshots of them) read
     // better spelled out; any other (a server's `qwen3-30b-a3b`, `gpt-oss:20b`) is the name its
     // owner knows, shown as is.
@@ -38,7 +43,8 @@ pub fn model_label(id: &str, demo: &str) -> String {
         ConnectorKind::Demo,
     ]
     .into_iter()
-    .any(|k| catalog(k).iter().any(|m| m.id == id));
+    .any(|k| catalog(k).iter().any(|m| m.id == id))
+        || alpaa_connectors::google::gemini_model(id).is_some();
     if !catalogued && !id.starts_with("claude-") && !id.starts_with("gpt-") && id != "demo" {
         return id.to_string();
     }

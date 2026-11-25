@@ -331,23 +331,35 @@ impl Store {
             std::thread::current().id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
+        // The scratch written, then flushed only when its content is not kept already (a file
+        // kept again by its path): that one stays as it is, and the links to it (`link`) with
+        // it. Renamed over, it would leave a link holding a second copy.
         let written = (|| {
             let mut out = std::fs::File::create(&tmp)?;
             let mut hash = Sha256::new();
             fill(&mut out, &mut hash)?;
-            out.sync_data()?;
             let mut id = [0; 16];
             id.copy_from_slice(&hash.finalize()[..16]);
-            Ok::<_, io::Error>(hex(&id))
+            let id = hex(&id);
+            let len = out.metadata()?.len();
+            let kept = self.path(&id).metadata().is_ok_and(|m| m.len() == len);
+            if !kept {
+                out.sync_data()?;
+            }
+            Ok::<_, io::Error>((id, kept))
         })();
-        let id = match written {
-            Ok(id) => id,
+        let (id, kept) = match written {
+            Ok(written) => written,
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(e);
             }
         };
         let path = self.path(&id);
+        if kept {
+            let _ = std::fs::remove_file(&tmp);
+            return Ok(id);
+        }
         match std::fs::rename(&tmp, &path) {
             Ok(()) => Ok(id),
             // Another writer kept it first: the same bytes.
@@ -501,6 +513,30 @@ mod tests {
         assert!(store.get(&a).is_none());
         store.put(b"same bytes").unwrap();
         assert_eq!(&store.get(&a).unwrap()[..], b"same bytes");
+    }
+
+    /// A file kept again by its path leaves the one kept as it is: its link (`files/<id>.png`)
+    /// still names the same bytes on the disk, never a second copy.
+    #[test]
+    fn a_file_kept_again_by_its_path_stays_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let src = dir.path().join("shot.png");
+        std::fs::write(&src, b"\x89PNG\r\n\x1a\nsome pixels").unwrap();
+        let id = store.put_path(&src).unwrap();
+        store.link(&id, Some("png"));
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(store.path(&id))
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        assert_eq!(store.put_path(&src).unwrap(), id);
+        let kept = std::fs::metadata(store.path(&id)).unwrap();
+        assert_eq!(kept.modified().unwrap(), long_ago, "not written again");
+        let files = std::fs::read_dir(store.dir()).unwrap().count();
+        assert_eq!(files, 2, "the file and its link, no scratch left");
     }
 
     #[test]

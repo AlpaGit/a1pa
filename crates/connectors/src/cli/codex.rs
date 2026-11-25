@@ -123,14 +123,18 @@ impl Codex {
     }
 
     /// Brings the user's Codex setup into the account's home, when it has a folder of its own
-    /// (`codex_home`). A part that could not be shared is logged; the call goes on.
+    /// (`home`). A part that could not be shared is logged; the call goes on.
     pub(super) async fn share_setup(&self) {
         let Some(from) = &self.config.shared else {
             return;
         };
         // Owned: the copy runs on a blocking thread (files, and once per folder a junction).
         let (from, home) = (from.clone(), self.config.config_dir.clone());
-        match tokio::task::spawn_blocking(move || super::codex_home::share(&from, &home)).await {
+        match tokio::task::spawn_blocking(move || {
+            super::home::share(&from, &home, &super::home::CODEX)
+        })
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::warn!("codex: the user's setup was not all shared: {e}"),
             Err(e) => tracing::warn!("codex: sharing the user's setup stopped: {e}"),

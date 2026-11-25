@@ -35,18 +35,27 @@ pub struct Cache {
     pub(super) items: HashMap<u64, (Drawn, Vec<Line<'static>>, Links)>,
     /// The reply being written: its run, the length shown, its lines and their links.
     live: Option<(u64, usize, Vec<Line<'static>>, Links)>,
+    /// The pace it shows at (`stream::Pace`), its source's rhythm learned for the conversation,
+    /// and the run it paces (`Thread::stream_gen`).
+    pace: (u64, stream::Pace),
 }
 
 impl Cache {
     pub(super) fn reset_for(&mut self, id: &str, width: usize, window: u64) {
         let theme = crate::theme::generation();
         let lang = Some(alpaa_engine::lang::current());
-        if self.id.as_deref() != Some(id)
+        let same = self.id.as_deref() == Some(id);
+        if !same
             || self.width != width
             || self.window != window
             || self.theme != theme
             || self.lang != lang
         {
+            // Drawn again, the same conversation keeps its pace: no word shown goes.
+            let pace = match same {
+                true => std::mem::take(&mut self.pace),
+                false => Default::default(),
+            };
             *self = Cache {
                 // The conversation's id, kept to tell when another is shown.
                 id: Some(id.to_string()),
@@ -54,9 +63,21 @@ impl Cache {
                 window,
                 theme,
                 lang,
+                pace,
                 ..Cache::default()
             };
         }
+    }
+
+    /// Some of what the reply being written may show is still held back by its pace: the
+    /// screen is drawn again a frame from now, though nothing new arrives.
+    pub fn next_frame(&self) -> Option<std::time::Duration> {
+        self.pace.1.next_frame(std::time::Instant::now())
+    }
+
+    /// How much of the reply being written shows, as of the last frame.
+    pub(super) fn live_len(&self) -> usize {
+        self.live.as_ref().map_or(0, |l| l.1)
     }
 
     pub(super) fn item(&mut self, item: &Item, around: &Around<'_>, width: usize) {
@@ -102,10 +123,15 @@ impl Cache {
         self.items.insert(first, ((len, took, edge), lines, links));
     }
 
-    /// The reply being written, rendered again only when more of it can show. Cloned: the
-    /// frame draws its copy while the cache keeps its own for the next frame.
+    /// The reply being written, rendered again only when more of it can show, at its source's
+    /// pace. Cloned: the frame draws its copy while the cache keeps its own for the next frame.
     pub(super) fn live(&mut self, t: &Thread, width: usize) -> (Vec<Line<'static>>, Links) {
-        let ready = stream::ready_len(&t.streaming);
+        let (paced, pace) = &mut self.pace;
+        if *paced != t.stream_gen {
+            pace.restart();
+            *paced = t.stream_gen;
+        }
+        let ready = pace.show(&t.streaming, std::time::Instant::now());
         if let Some((generation, len, lines, links)) = &self.live
             && *generation == t.stream_gen
             && *len == ready
@@ -214,6 +240,38 @@ fn item_lines(item: &Item, around: &Around<'_>, width: usize) -> (Vec<Line<'stat
                 );
                 links.put_below(linked, lines.len(), 0);
                 lines.extend(more);
+            }
+            // The images its calls showed (`show_image`), each a link of its own as above, the
+            // line said under them muted after them.
+            for group in &activity.shown {
+                for image in &group.images {
+                    // Allocated: as above, a few spaces a line and the image's place.
+                    let pad = || Span::raw(" ".repeat(crate::view::INSET + 2));
+                    let path = alpaa_engine::files::on_machine(around.data, &image.path);
+                    let path = path.to_string_lossy();
+                    let (more, linked) = crate::markdown::labeled_link(
+                        alpaa_engine::activity::said::image_kept(),
+                        &path,
+                        &crate::markdown::file_url(&path),
+                        crate::theme::faint(),
+                        width,
+                        (&[pad()], &[pad()]),
+                    );
+                    links.put_below(linked, lines.len(), 0);
+                    lines.extend(more);
+                }
+                let caption = group.caption.trim();
+                if !caption.is_empty() {
+                    // Allocated: the lines' lead, at the images' indent.
+                    let pad = [Span::raw(" ".repeat(crate::view::INSET + 2))];
+                    lines.extend(crate::wrap::wrap_plain(
+                        caption,
+                        crate::theme::faint(),
+                        width,
+                        &pad,
+                        &pad,
+                    ));
+                }
             }
             if around.unfolded {
                 let (more, linked) =

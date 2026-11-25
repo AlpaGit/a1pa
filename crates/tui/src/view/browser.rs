@@ -17,6 +17,16 @@ pub fn render(f: &mut Frame, area: Rect, state: &BrowserDialog) -> Shown {
         &[],
         &[],
     ));
+    // Which browser serves, as the window's panel says it.
+    if let Some(serving) = &state.serving {
+        lines.extend(wrap::wrap_plain(
+            serving,
+            theme::faint(),
+            usize::from(area.width.saturating_sub(8).min(72)),
+            &[],
+            &[],
+        ));
+    }
     if let Some(profiles) = &state.profiles {
         for (at, profile) in profiles.iter().enumerate() {
             // The line keeps this borrowed label only for the current draw.

@@ -19,6 +19,8 @@ const ANSWER: Duration = Duration::from_secs(30);
 /// Metadata events kept for a listener that lags (never page images): past them, it
 /// skips the oldest.
 const EVENTS: usize = 256;
+/// How long a peer has to answer the closing frame before the socket ends anyway.
+const CLOSING: Duration = Duration::from_secs(1);
 
 /// What went wrong with the browser.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -76,6 +78,20 @@ pub struct Cdp {
     events: broadcast::Sender<Arc<CdpEvent>>,
     alive: Arc<AtomicBool>,
     frames: Frames,
+    /// The socket's two tasks: ended with the connection, so that no socket outlives it.
+    tasks: [tokio::task::AbortHandle; 2],
+}
+
+impl Drop for Cdp {
+    fn drop(&mut self) {
+        // A connection let go without `close` (a browser a1pa started ends with its process)
+        // ends its socket now; a closed one ends it within `CLOSING`.
+        if self.is_alive() {
+            for task in &self.tasks {
+                task.abort();
+            }
+        }
+    }
 }
 
 impl Cdp {
@@ -85,11 +101,28 @@ impl Cdp {
         let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .map_err(|e| CdpError::Gone(e.to_string()))?;
+        Self::over(stream, port, path).await
+    }
+
+    /// The WebSocket opened on `stream`, already connected to the endpoint at `port` and
+    /// `path`: a browser of the user's asks them before it answers.
+    pub(super) async fn over(
+        stream: tokio::net::TcpStream,
+        port: u16,
+        path: &str,
+    ) -> Result<Cdp, CdpError> {
         // Allocated: the endpoint's address, once a connection.
         let url = format!("ws://127.0.0.1:{port}{path}");
         let (ws, _) = tokio_tungstenite::client_async(url, stream)
             .await
-            .map_err(|e| CdpError::Gone(e.to_string()))?;
+            .map_err(|e| match e {
+                // The browser answered and said no (Chromium: 403 when its user refuses).
+                tokio_tungstenite::tungstenite::Error::Http(answer) => {
+                    // Allocated: the refusal's words, once.
+                    CdpError::Said(format!("the browser refused ({})", answer.status()))
+                }
+                e => CdpError::Gone(e.to_string()),
+            })?;
         let (mut sink, mut source) = ws.split();
         let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
         // Shared with the reader, which answers the calls as their answers come.
@@ -102,7 +135,7 @@ impl Cdp {
         // Writer failure must wake pending calls even if the read half has not ended yet.
         let writer_alive = Arc::clone(&alive);
         let writer_waiting = Arc::clone(&waiting);
-        tokio::spawn(async move {
+        let writer = tokio::spawn(async move {
             while let Some(m) = outgoing.recv().await {
                 if sink.send(m).await.is_err() {
                     break;
@@ -118,7 +151,7 @@ impl Cdp {
         // Both ordinary calls and fire-and-forget frame acknowledgements need unique wire ids.
         let next = Arc::new(AtomicU64::new(1));
         let acknowledged = Arc::clone(&next);
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             while let Some(Ok(m)) = source.next().await {
                 let Message::Text(text) = m else { continue };
                 let Ok(v) = serde_json::from_str::<Value>(&text) else {
@@ -144,6 +177,15 @@ impl Cdp {
                     }
                     continue;
                 }
+                if v.get("sessionId").is_none()
+                    && v.get("method").and_then(Value::as_str) == Some("Target.detachedFromTarget")
+                    && let Some(session) = v.pointer("/params/sessionId").and_then(Value::as_str)
+                    && let Some(shown) = destinations.lock().get(session).and_then(Weak::upgrade)
+                {
+                    // Closed by its browser (the user closed a1pa's tab in their own): marked
+                    // here, where no lagging listener can miss it; the lists drop it next.
+                    shown.lock().closed = true;
+                }
                 landed(&answers, &told, v);
             }
             disconnected(&reader_alive, &answers);
@@ -155,6 +197,7 @@ impl Cdp {
             events,
             alive,
             frames,
+            tasks: [writer.abort_handle(), reader.abort_handle()],
         })
     }
 
@@ -201,6 +244,22 @@ impl Cdp {
 
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
+    }
+
+    /// Ends the connection, the browser left as it is: its closing frame goes out, and every
+    /// call and tab of the connection sees it gone at once.
+    pub(super) fn close(&self) {
+        let _ = self.out.send(Message::Close(None));
+        disconnected(&self.alive, &self.waiting);
+        // A peer that never answers the closing frame does not keep the socket open.
+        // Copied: two task handles, for the task that ends them.
+        let tasks = self.tasks.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(CLOSING).await;
+            for task in tasks {
+                task.abort();
+            }
+        });
     }
 
     pub(super) fn frames(

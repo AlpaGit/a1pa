@@ -41,7 +41,12 @@ fn heavy_leftovers_are_found() {
         git(&root, &["mv", "a.txt", "b.txt"], LOCAL)
             .await
             .expect("mv");
-        let found = heavy(&root).await.expect("looked");
+        let found = untracked(&root)
+            .await
+            .expect("listed")
+            .weigh()
+            .await
+            .expect("looked");
         let rows: Vec<(&str, HeavyKind, bool)> = found
             .rows
             .iter()

@@ -18,17 +18,33 @@
 //!   (`system`), which then opens the window's menu;
 //! - `close:` asks the window to close as its close button does, and `reopen:` shows it again as
 //!   the sign of a1pa working in the background does (`background`);
+//! - `activate:`, the window told it is active, as when the user brings it forward (nothing comes
+//!   to the front): GPUI sends no focus event to an inactive window, and a capture's is one;
 //! - `wheel:x,y,n`, the wheel turned `n` notches at (x, y), up (toward older messages) when
 //!   positive; a fraction of a notch is what a precise touchpad sends, a little at a time;
+//! - `mclick:x,y`, a quick click of the middle button (autoscroll then lasts until the next
+//!   press, key or turn of the wheel), and `mpress:x,y`, `mrelease:x,y`, the middle button held
+//!   down and let go (`move:` in between drags it);
+//! - `back:x,y` and `forward:x,y`, a click of the mouse's side buttons (the fourth and fifth);
+//!   the wheel with Ctrl held is `keystate:ctrl`, then `wheel:`;
+//! - `altcode:0233`, an Alt code typed on the keypad as the system hands it (Alt held, the
+//!   digits, Alt let go: é); `keystate:ctrl` (`keystate:` alone lets go), modifiers held as the
+//!   system's keyboard state says, which is what a pointer's gesture reads (a Ctrl+drag); `caret:`
+//!   writes where the system's caret is to the log (`system`);
 //! - `paste:C:/big.txt`, the file's words pasted into the composer as a paste brings them (a long
 //!   one folds), and `paste_plain:C:/big.txt` as Cmd/Ctrl+Shift+V keeps them, in line: never
 //!   through the system's clipboard.
 //!
-//! When the steps are done, the file named by `A1PA_SCRIPT_DONE` is written, if set.
+//! When the steps are done, what they changed is written to the disk (the engine's pending
+//! writes), then the file named by `A1PA_SCRIPT_DONE` is written, if set.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use alpaa_engine::Engine;
 use gpui::{AnyWindowHandle, App, AppContext, Keystroke, Modifiers};
+
+mod system;
 
 #[derive(Debug, PartialEq)]
 enum Step {
@@ -51,10 +67,25 @@ enum Step {
     SysKey(String),
     /// The wheel turned at (x, y), in notches (up when positive).
     Wheel(f32, f32, f32),
+    /// A quick click of the middle button, and the middle button held down or let go.
+    MiddleClick(f32, f32),
+    MiddlePress(f32, f32),
+    MiddleRelease(f32, f32),
+    /// A click of the mouse's side button at (x, y): back, or forward (true).
+    SideClick(f32, f32, bool),
     /// The window asked to close as its close button asks it, and shown again as the sign's Open
     /// shows it (`background`).
     Close,
     Reopen,
+    /// The window told it is active, as when the user brings it forward: GPUI sends no focus
+    /// event to an inactive window, and a capture's window never is one otherwise.
+    Activate,
+    /// An Alt code typed on the keypad, as the system hands it.
+    AltCode(String),
+    /// Modifiers held as the system's keyboard state says.
+    KeyState(Modifiers),
+    /// Where the system's caret is, written to the log.
+    Caret,
     /// A file's words pasted into the composer: folded when long, or kept in line (plain).
     Paste {
         path: std::path::PathBuf,
@@ -100,6 +131,11 @@ fn parse(script: &str) -> Vec<Step> {
                 "move" => xy().map(|(x, y)| Step::Move(x, y)),
                 "click" => xy().map(|(x, y)| Step::Click(x, y)),
                 "rclick" => xy().map(|(x, y)| Step::RightClick(x, y)),
+                "mclick" => xy().map(|(x, y)| Step::MiddleClick(x, y)),
+                "back" => xy().map(|(x, y)| Step::SideClick(x, y, false)),
+                "forward" => xy().map(|(x, y)| Step::SideClick(x, y, true)),
+                "mpress" => xy().map(|(x, y)| Step::MiddlePress(x, y)),
+                "mrelease" => xy().map(|(x, y)| Step::MiddleRelease(x, y)),
                 "press" => xy().map(|(x, y)| Step::Press(x, y)),
                 "drag" => xy().map(|(x, y)| Step::Drag(x, y)),
                 "release" => xy().map(|(x, y)| Step::Release(x, y)),
@@ -110,6 +146,10 @@ fn parse(script: &str) -> Vec<Step> {
                 "syskey" => Some(Step::SysKey(arg.trim().to_string())),
                 "close" => Some(Step::Close),
                 "reopen" => Some(Step::Reopen),
+                "activate" => Some(Step::Activate),
+                "altcode" => Some(Step::AltCode(arg.trim().to_string())),
+                "keystate" => Some(Step::KeyState(held(arg))),
+                "caret" => Some(Step::Caret),
                 "paste" | "paste_plain" => Some(Step::Paste {
                     path: arg.trim().into(),
                     plain: kind.trim() == "paste_plain",
@@ -128,13 +168,15 @@ fn parse(script: &str) -> Vec<Step> {
 }
 
 /// Plays `A1PA_SCRIPT` in the window, if set.
-pub fn start(window: AnyWindowHandle, cx: &mut App) {
+pub fn start(window: AnyWindowHandle, engine: &Arc<Engine>, cx: &mut App) {
     let Ok(script) = std::env::var("A1PA_SCRIPT") else {
         return;
     };
     let done = std::env::var("A1PA_SCRIPT_DONE").ok();
     let log = std::env::var("A1PA_SCRIPT_LOG").ok();
     let steps = parse(&script);
+    // Shared: the run's task outlives this call.
+    let engine = Arc::clone(engine);
     cx.spawn(async move |cx| {
         let mut left = false;
         for step in steps {
@@ -148,6 +190,17 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                 if !left {
                     left = true;
                     pointer::post(-1., -1., None);
+                }
+                continue;
+            }
+            // Each key read by the window before the next is posted: the keys held change
+            // between them.
+            if let Step::AltCode(digits) = &step {
+                for press in system::alt_code(digits) {
+                    system::post(&press);
+                    cx.background_executor()
+                        .timer(Duration::from_millis(40))
+                        .await;
                 }
                 continue;
             }
@@ -201,6 +254,24 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                     *y * window.scale_factor(),
                     Some(pointer::Button::Right),
                 ),
+                Step::MiddleClick(x, y) => pointer::post(
+                    *x * window.scale_factor(),
+                    *y * window.scale_factor(),
+                    Some(pointer::Button::Middle),
+                ),
+                Step::SideClick(x, y, forward) => pointer::post(
+                    *x * window.scale_factor(),
+                    *y * window.scale_factor(),
+                    Some(match forward {
+                        true => pointer::Button::Forward,
+                        false => pointer::Button::Back,
+                    }),
+                ),
+                Step::MiddlePress(x, y) | Step::MiddleRelease(x, y) => pointer::middle(
+                    *x * window.scale_factor(),
+                    *y * window.scale_factor(),
+                    matches!(step, Step::MiddlePress(..)),
+                ),
                 Step::Press(x, y) | Step::Drag(x, y) | Step::Release(x, y) => {
                     let held = match step {
                         Step::Press(..) => pointer::Held::Down,
@@ -234,6 +305,9 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                 }
                 Step::Close => crate::background::ask_close(window, cx),
                 Step::Reopen => crate::background::reopen(window, cx),
+                Step::Activate => pointer::activate(),
+                Step::KeyState(held) => system::hold(*held),
+                Step::Caret => told(&log, &system::caret()),
                 Step::Wheel(x, y, n) => {
                     pointer::wheel(*x * window.scale_factor(), *y * window.scale_factor(), *n)
                 }
@@ -248,7 +322,7 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
                     }
                     Some(Err(e)) => told(&log, &format!("paste {}: {e}", path.display())),
                 },
-                Step::Wait(_) => {}
+                Step::Wait(_) | Step::AltCode(_) => {}
             });
             if played.is_err() {
                 break;
@@ -260,6 +334,11 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
         }
         // The frames timed while the steps played (`A1PA_FRAMES`), before the window goes.
         crate::frames::write();
+        // What the steps changed (a setting, a draft, a meta) on the disk before the run says
+        // it is over: the tool that ran it stops the process right after its capture
+        // (`tools/screenshot.ps1`). Off the UI thread, a write batch: a few milliseconds.
+        cx.background_spawn(async move { engine.write_pending() })
+            .await;
         if let Some(path) = done {
             let _ = std::fs::write(path, b"done");
         }
@@ -328,7 +407,7 @@ mod pointer {
     }
 
     /// The largest visible window of this thread: the app's main window (GPUI runs on it).
-    fn main_window() -> Option<Hwnd> {
+    pub(super) fn main_window() -> Option<Hwnd> {
         unsafe extern "system" fn each(h: Hwnd, data: isize) -> i32 {
             // SAFETY: `data` is the address of the `(Hwnd, i64)` that `main_window` keeps alive
             // for the whole enumeration, which runs synchronously on this thread; `h` is a window
@@ -357,6 +436,10 @@ mod pointer {
     pub(crate) enum Button {
         Left,
         Right,
+        Middle,
+        /// The mouse's side buttons: back (the fourth) and forward (the fifth).
+        Back,
+        Forward,
     }
 
     /// A move to (x, y), in device pixels of the client area, and a click there if asked.
@@ -365,6 +448,12 @@ mod pointer {
         // WM_LBUTTONDOWN, WM_LBUTTONUP and MK_LBUTTON; then the right button's.
         const LEFT: (u32, u32, usize) = (0x0201, 0x0202, 0x0001);
         const RIGHT: (u32, u32, usize) = (0x0204, 0x0205, 0x0002);
+        // WM_MBUTTONDOWN, WM_MBUTTONUP and MK_MBUTTON.
+        const MIDDLE: (u32, u32, usize) = (0x0207, 0x0208, 0x0010);
+        // WM_XBUTTONDOWN, WM_XBUTTONUP, and which side button (XBUTTON1, XBUTTON2) in the high
+        // word with MK_XBUTTON1 or MK_XBUTTON2 held in the low one.
+        const BACK: (u32, u32, usize) = (0x020B, 0x020C, 0x0001_0020);
+        const FORWARD: (u32, u32, usize) = (0x020B, 0x020C, 0x0002_0040);
         let Some(h) = main_window() else { return };
         let at = ((y as i32 & 0xffff) << 16 | (x as i32 & 0xffff)) as isize;
         // SAFETY: `h` is a live window of this thread; posting only queues the messages.
@@ -374,6 +463,9 @@ mod pointer {
                 let (down, up, held) = match button {
                     Button::Left => LEFT,
                     Button::Right => RIGHT,
+                    Button::Middle => MIDDLE,
+                    Button::Back => BACK,
+                    Button::Forward => FORWARD,
                 };
                 PostMessageW(h, down, held, at);
                 PostMessageW(h, up, 0, at);
@@ -387,6 +479,25 @@ mod pointer {
         Down,
         Moved,
         Up,
+    }
+
+    /// The middle button pressed (`down`) or let go at (x, y), device pixels of the client area.
+    pub(super) fn middle(x: f32, y: f32, down: bool) {
+        const MOUSE_MOVE: u32 = 0x0200;
+        const DOWN: u32 = 0x0207;
+        const UP: u32 = 0x0208;
+        const MK_MBUTTON: usize = 0x0010;
+        let Some(h) = main_window() else { return };
+        let at = ((y as i32 & 0xffff) << 16 | (x as i32 & 0xffff)) as isize;
+        // SAFETY: `h` is a live window of this thread; posting only queues the messages.
+        unsafe {
+            if down {
+                PostMessageW(h, MOUSE_MOVE, 0, at);
+                PostMessageW(h, DOWN, MK_MBUTTON, at);
+            } else {
+                PostMessageW(h, UP, 0, at);
+            }
+        }
     }
 
     /// The left button pressed, moved while held or let go at (x, y), device pixels of the
@@ -436,6 +547,18 @@ mod pointer {
             PostMessageW(h, MOUSE_WHEEL, delta << 16, at);
         }
     }
+
+    /// The window told it became active (`WA_ACTIVE`), as the system tells it when the user
+    /// brings it forward. Only the window hears it: nothing comes to the front.
+    pub(super) fn activate() {
+        const ACTIVATE: u32 = 0x0006;
+        const WA_ACTIVE: usize = 1;
+        let Some(h) = main_window() else { return };
+        // SAFETY: `h` is a live window of this thread; posting only queues the message.
+        unsafe {
+            PostMessageW(h, ACTIVATE, WA_ACTIVE, 0);
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -445,6 +568,10 @@ mod pointer {
     pub(crate) enum Button {
         Left,
         Right,
+        Middle,
+        /// The mouse's side buttons: back (the fourth) and forward (the fifth).
+        Back,
+        Forward,
     }
 
     /// The left button in a drag: pressed, moved while held, let go.
@@ -458,9 +585,13 @@ mod pointer {
     /// Elsewhere the scripted pointer is not played yet; keys still are.
     pub(super) fn post(_x: f32, _y: f32, _click: Option<Button>) {}
 
+    pub(super) fn middle(_x: f32, _y: f32, _down: bool) {}
+
     pub(super) fn hold(_x: f32, _y: f32, _held: Held) {}
 
     pub(super) fn wheel(_x: f32, _y: f32, _notches: f32) {}
+
+    pub(super) fn activate() {}
 }
 
 #[cfg(test)]
@@ -471,7 +602,7 @@ mod tests {
     fn steps() {
         assert_eq!(
             parse(
-                "wait:500|keys:ctrl-k enter|type:hello world|click:10,20.5|bogus|move:1,2|rclick:3,4|syskey:alt-space|press:1,1|drag:5,1|release:5,1|wheel:600,400,-0.25|wheel:1,2|paste:C:/a.txt|paste_plain: b.txt"
+                "wait:500|keys:ctrl-k enter|type:hello world|click:10,20.5|bogus|move:1,2|rclick:3,4|syskey:alt-space|press:1,1|drag:5,1|release:5,1|wheel:600,400,-0.25|wheel:1,2|mclick:7,8|mpress:7,8|mrelease:7,9|paste:C:/a.txt|paste_plain: b.txt"
             ),
             vec![
                 Step::Wait(500),
@@ -485,6 +616,9 @@ mod tests {
                 Step::Drag(5., 1.),
                 Step::Release(5., 1.),
                 Step::Wheel(600., 400., -0.25),
+                Step::MiddleClick(7., 8.),
+                Step::MiddlePress(7., 8.),
+                Step::MiddleRelease(7., 9.),
                 Step::Paste {
                     path: "C:/a.txt".into(),
                     plain: false

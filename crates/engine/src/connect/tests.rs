@@ -194,14 +194,50 @@ fn every_connector_has_a_light_model() {
         Some("gpt-6.1-terra")
     );
     // The light one is the cheapest where prices are known.
+    let on = alpaa_connectors::Day::ymd(2026, 11, 21);
     for kind in [AnthropicApi, OpenaiApi] {
-        let light = alpaa_connectors::rate(&light_model(kind).unwrap()).unwrap();
+        let light = alpaa_connectors::rate(&light_model(kind).unwrap(), on).unwrap();
         for m in models(&of(kind)) {
-            if let Some(r) = alpaa_connectors::rate(m) {
+            if let Some(r) = alpaa_connectors::rate(m, on) {
                 assert!(light.output <= r.output, "{m}");
             }
         }
     }
+}
+
+/// An account added after another provider's joins its own provider's, and one changed (renamed)
+/// keeps its place: the interfaces list them as the settings hold them.
+#[tokio::test]
+async fn an_account_added_or_changed_stands_among_its_providers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, _rx) = crate::Engine::start_on(
+        tokio::runtime::Handle::current(),
+        crate::Options {
+            paths: Paths::in_dir(dir.path()),
+            factory: std::sync::Arc::new(|_, _| None),
+            pricer: std::sync::Arc::new(|_, _| 0),
+            features: Default::default(),
+        },
+    );
+    for (id, name, kind) in [
+        ("perso", "Perso", AnthropicAccount),
+        ("chatgpt", "ChatGPT", ChatgptAccount),
+        ("work", "Work", AnthropicAccount),
+        ("perso", "Home", AnthropicAccount),
+    ] {
+        engine.add_connector(ConnectorConfig {
+            id: id.into(),
+            name: name.into(),
+            ..of(kind)
+        });
+    }
+    let names: Vec<String> = engine
+        .connectors()
+        .into_iter()
+        .map(|v| v.config.name)
+        .collect();
+    assert_eq!(names, ["Home", "Work", "ChatGPT"]);
+    engine.shutdown();
 }
 
 /// An account whose CLI is not on this machine says so once checked, never "connecting" for
@@ -259,10 +295,10 @@ async fn an_account_whose_cli_is_missing_is_said_not_installed() {
     engine.shutdown();
 }
 
-/// Two ChatGPT accounts keep their sessions in one store (a session goes on in either); a
-/// Claude account and a ChatGPT one do not.
+/// Two ChatGPT accounts, or two Claude accounts, reach each other's sessions (a session goes on
+/// in either); a Claude account and a ChatGPT one do not, nor two keys.
 #[test]
-fn two_chatgpt_accounts_share_their_sessions() {
+fn two_accounts_of_one_cli_share_their_sessions() {
     let with = |id: &str, kind| ConnectorConfig {
         id: id.into(),
         ..of(kind)
@@ -272,12 +308,17 @@ fn two_chatgpt_accounts_share_their_sessions() {
             with("a", ConnectorKind::ChatgptAccount),
             with("b", ConnectorKind::ChatgptAccount),
             with("c", ConnectorKind::AnthropicAccount),
+            with("d", ConnectorKind::AnthropicAccount),
+            with("k", ConnectorKind::AnthropicApi),
+            with("l", ConnectorKind::AnthropicApi),
         ],
         ..Default::default()
     };
     assert!(super::share_sessions(&config, "a", "b"));
-    assert!(super::share_sessions(&config, "c", "c"));
+    assert!(super::share_sessions(&config, "c", "d"));
+    assert!(super::share_sessions(&config, "k", "k"));
     assert!(!super::share_sessions(&config, "a", "c"));
+    assert!(!super::share_sessions(&config, "k", "l"));
 }
 
 /// What a key's provider listed decides, once read: the default, light and middle models are

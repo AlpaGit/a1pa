@@ -161,9 +161,10 @@ pub fn panel<P: Port>(
     ];
     // From which effort the model searches its memory on its own, when the catalog knows: said
     // whatever the level, so stepping it never moves the panel's lines.
-    let compacts = app
-        .smart()
-        .map_or_else(|| app.port.smart_compact(), |(on, _)| on);
+    let compacts = app.smart().map_or_else(
+        || app.port.smart_compact() && alpaa_engine::smart::suits(&pick.model),
+        |(on, _)| on,
+    );
     if let Some(note) = o.and_then(|o| recall_note(&o, &pick.model, compacts)) {
         lines.push(Line::default());
         for line in wrap::wrap_plain(&note, theme::faint(), w, &[], &[]) {

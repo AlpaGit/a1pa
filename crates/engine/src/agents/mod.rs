@@ -34,6 +34,7 @@ pub(crate) fn config(c: &ConnectorConfig) -> AcpConfig {
         args: s.args,
         env: s.env.into_iter().collect(),
         images: s.images.unwrap_or(false),
+        antigravity: None,
     }
 }
 

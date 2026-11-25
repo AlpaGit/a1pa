@@ -148,8 +148,17 @@ pub struct Heavies {
     pub past: usize,
 }
 
-/// What `folder`'s repository holds that git does not follow and that weighs.
-pub async fn heavy(folder: &Path) -> Result<Heavies, GitError> {
+/// What git does not follow in a repository, as git listed it (`untracked`); what of it weighs
+/// comes from the disk alone (`Untracked::weigh`).
+pub struct Untracked {
+    root: PathBuf,
+    entries: Vec<(String, bool)>,
+    live: Option<Vec<PathBuf>>,
+}
+
+/// What `folder`'s repository holds that git does not follow, listed by git: what an action at
+/// work in the repository must not overlap.
+pub async fn untracked(folder: &Path) -> Result<Untracked, GitError> {
     let repo = find(folder).await?;
     let out = git(
         &repo.root,
@@ -171,14 +180,29 @@ pub async fn heavy(folder: &Path) -> Result<Heavies, GitError> {
         .await
         .ok()
         .map(|out| worktrees(&out));
-    let root = repo.root;
-    // The walk reads the disk: off the runtime's workers.
-    tokio::task::spawn_blocking(move || {
-        let (rows, past) = weigh(&root, entries, live.as_deref());
-        Heavies { root, rows, past }
+    Ok(Untracked {
+        root: repo.root,
+        entries,
+        live,
     })
-    .await
-    .map_err(|e| GitError::Failed(e.to_string()))
+}
+
+impl Untracked {
+    /// What of it weighs, the heaviest first: the walk reads the disk only, no git, off the
+    /// runtime's workers.
+    pub async fn weigh(self) -> Result<Heavies, GitError> {
+        let Untracked {
+            root,
+            entries,
+            live,
+        } = self;
+        tokio::task::spawn_blocking(move || {
+            let (rows, past) = weigh(&root, entries, live.as_deref());
+            Heavies { root, rows, past }
+        })
+        .await
+        .map_err(|e| GitError::Failed(e.to_string()))
+    }
 }
 
 /// The worktrees `git worktree list --porcelain` names (the main one with them).

@@ -5,6 +5,8 @@
 use alpaa_engine::git::{Head, Next, Op, Operation, Phase, Probe, Status};
 use alpaa_engine::git_sync::{Syncing, said};
 use alpaa_engine::resolve::Resolving;
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use alpaa_ui::{
     ActiveTheme, Button, ButtonVariant, Icon, IconButton, IconName, IconSize, MenuEntry, MenuItem,
     OneLine, StyledExt, TextSize, floating, floating_above, radius, space,
@@ -165,6 +167,9 @@ impl GitPanel {
                     div()
                         .id("git-error")
                         .overflow_y_scroll()
+                        .track_scroll(&self.error_scroll)
+                        .autoscroll(&self.error_scroll)
+                        .scrollbar("git-error-bar", &self.error_scroll)
                         .flex()
                         .items_start()
                         .gap(space::S2)
@@ -267,6 +272,8 @@ impl GitPanel {
                         )
                         // Shared: the list and the cursor's keys scroll the same list (a handle).
                         .track_scroll(self.changes_scroll.clone())
+                        .autoscroll(&self.changes_scroll)
+                        .scrollbar("git-changes-bar", &self.changes_scroll)
                         .flex_1()
                         .min_h_0()
                         .into_any_element();

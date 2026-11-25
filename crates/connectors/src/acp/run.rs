@@ -12,7 +12,9 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::AcpConfig;
+use super::antigravity::{self, Role};
 use super::call::{Call, Outcome, Tag};
+use super::kept;
 use crate::agent::send::fail;
 use crate::agent::wire::Halt;
 use crate::classify::{self, Class};
@@ -42,6 +44,102 @@ fn log_cut(
 ) {
     for (kind, text) in fail(why, seen, halt).entries {
         let _ = events.send(Event::Entry { kind, text });
+    }
+}
+
+/// Which of a1pa's agents a Google account's call runs; None: the conversation keeps agy's own
+/// session (Smart-Compact off), on agy's own agent.
+fn role(ask: &Ask) -> Option<Role> {
+    let Some(tools) = &ask.tools else {
+        return Some(Role::Bare);
+    };
+    if tools.native().is_some() {
+        return None;
+    }
+    Some(match tools.mcp_url() {
+        Some(_) => Role::Turn,
+        None => Role::Solo,
+    })
+}
+
+/// The sessions a Google account's call holds, forgotten if the call is dropped before its end
+/// (the engine lets go of a compaction's attempt so): `settle` takes over from it.
+struct Held {
+    dir: Option<std::path::PathBuf>,
+    ids: [Option<String>; 2],
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let Some(dir) = self.dir.take() else {
+            return;
+        };
+        let ids = std::mem::take(&mut self.ids);
+        if ids.iter().all(Option::is_none) {
+            return;
+        }
+        // Never blocks: the files go on a task of their own, on the runtime the call ran on.
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                for id in ids.into_iter().flatten() {
+                    antigravity::forget(&dir, &id).await;
+                }
+            });
+        }
+    }
+}
+
+/// Once a Google account's call ended: its conversation's session kept for the next turn
+/// when the call answered or was stopped (`kept`); every other session of a1pa's agents
+/// forgotten, a1pa's journal keeping the conversation (one agy keeps for Smart-Compact off
+/// stays agy's). Waited on unless `stop` comes: a Stop answers at once and the files go on their
+/// own while agy lets them go.
+async fn settle(
+    agent: &AcpConfig,
+    role: Option<Role>,
+    ask: &Ask,
+    call: &mut Call<'_>,
+    thread: Option<&alpaa_core::Thread>,
+    kept_ok: bool,
+    stop: &CancellationToken,
+) {
+    let (Some(agy), Some(role)) = (&agent.antigravity, role) else {
+        return;
+    };
+    let keeping = call.keeping.take();
+    let session = call.session();
+    // Owned: the sessions to forget outlive the call (two at most: the call's own, and a kept
+    // one that did not go on).
+    let mut gone: [Option<String>; 2] = [None, None];
+    match (thread, keeping) {
+        (Some(thread), Some(keeping)) => {
+            gone[0] = match &keeping.stale {
+                Some(stale) => Some(stale.clone()),
+                None if !keeping.resumed => keeping.resume.clone(),
+                None => None,
+            };
+            gone[1] = match session {
+                Some(id) if kept_ok => {
+                    kept::keep(&agy.dir, thread, ask, role, id.to_string(), &keeping)
+                }
+                other => other.map(str::to_string),
+            };
+        }
+        _ => gone[1] = session.map(str::to_string),
+    }
+    if gone.iter().all(Option::is_none) {
+        return;
+    }
+    // Owned: the task may outlive the call.
+    let dir = agy.dir.clone();
+    let forgotten = tokio::spawn(async move {
+        for id in gone.into_iter().flatten() {
+            antigravity::forget(&dir, &id).await;
+        }
+    });
+    tokio::select! {
+        _ = forgotten => {}
+        () = stop.cancelled() => {}
     }
 }
 
@@ -81,6 +179,15 @@ pub(super) async fn turn(
             );
         }
     };
+    // A Google account: agy in a1pa's Gemini folder, running a1pa's agent for the call.
+    let role = agent.antigravity.as_ref().and_then(|_| role(ask));
+    if let Some(agy) = &agent.antigravity {
+        if let Err(e) = antigravity::prepare(agy).await {
+            // Allocated: the words of a failure, once.
+            return End::failed(Stop::Down, format!("Could not prepare Antigravity: {e}"));
+        }
+        cmd.args(antigravity::args(&agy.dir, role));
+    }
     cmd.args(&agent.args)
         .envs(agent.env.iter().map(|(k, v)| (k, v)))
         // Git takes long paths in a working copy deep in the data folder.
@@ -112,6 +219,31 @@ pub(super) async fn turn(
     let errors = Errors::read(stderr);
     let (input, mut writing) = writer(stdin);
     let mut call = Call::new(ask, cwd, input, events);
+    call.antigravity = agent.antigravity.is_some();
+    // A Google account's turn: its conversation's session goes on, or a new one opens and the
+    // one that can no longer go on is forgotten (`kept`).
+    let thread = ask
+        .tools
+        .as_ref()
+        .and_then(|t| t.thread())
+        .filter(|_| matches!(role, Some(Role::Turn | Role::Solo)));
+    if let (Some(agy), Some(thread), Some(role)) = (&agent.antigravity, &thread, role) {
+        call.keeping = Some(kept::take(&agy.dir, thread, ask, role));
+    }
+    // Owned: the folder and the ids, for a drop that outlives the call's borrows.
+    let mut held = Held {
+        dir: agent
+            .antigravity
+            .as_ref()
+            .filter(|_| role.is_some())
+            .map(|a| a.dir.clone()),
+        ids: [
+            call.keeping
+                .as_ref()
+                .and_then(|k| k.stale.clone().or_else(|| k.resume.clone())),
+            None,
+        ],
+    };
     call.start();
     let mut lines = BufReader::new(stdout).lines();
     let mut broken: Option<String> = None;
@@ -173,6 +305,16 @@ pub(super) async fn turn(
             continue;
         };
         call.on(&msg);
+        if held.ids[1].is_none()
+            && let Some(id) = call.session()
+        {
+            // Owned: once, when the session is named. Listed at once: a crash from now on
+            // leaves it for the next process to remove (`ledger`).
+            held.ids[1] = Some(id.to_string());
+            if let Some(dir) = &held.dir {
+                super::ledger::opened(dir, id);
+            }
+        }
         call.flush_pending(stop).await;
     }
     if stray > 0 {
@@ -221,6 +363,10 @@ pub(super) async fn turn(
         platform::kill(&mut child).await;
     }
     if stopped {
+        // Never waited on: a stop answers at once; what the reply had stays in a kept session,
+        // as it stays in the thread.
+        held.dir = None;
+        settle(agent, role, ask, &mut call, thread.as_ref(), true, stop).await;
         log_cut(events, call.updates.seen(), "stopped", Halt::Lost);
         let mut end = lost();
         end.left = call.left();
@@ -236,6 +382,10 @@ pub(super) async fn turn(
     // dev server) lives on, as with the other coding agents.
     let answered = matches!(call.outcome, Some(Outcome::Done(_))) && broken.is_none();
     let (code, errors) = finish(&mut child, errors, stop, answered).await;
+    let kept_ok =
+        matches!(call.outcome, Some(Outcome::Done(_) | Outcome::Lost)) && broken.is_none();
+    held.dir = None;
+    settle(agent, role, ask, &mut call, thread.as_ref(), kept_ok, stop).await;
     let mut end = match (call.outcome.take(), broken) {
         (Some(Outcome::Done(text)), None) => End::ok(text),
         (Some(Outcome::Lost), None) => lost(),
@@ -259,6 +409,14 @@ pub(super) async fn turn(
                 .or_else(|| classify::words(&said))
                 .or(class)
                 .unwrap_or(Class::Unknown);
+            // When a plan's limit lifts, as the agent's own words say it ("Your limit will reset
+            // in 5 days, 6 hours."): a used-up window, as the accounts' CLIs tell it.
+            let words = if told.trim().is_empty() { &said } else { &told };
+            if class == Class::Limit
+                && let Some(window) = crate::reset::window(words)
+            {
+                let _ = events.send(window);
+            }
             log_cut(events, call.updates.seen(), &why, Halt::Down);
             End::failed(classify::stop(class, ask), why)
         }

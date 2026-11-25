@@ -101,7 +101,8 @@ impl Inner {
         if self.convs.lock().get(id).is_some_and(|m| m.ended) {
             return;
         }
-        // The answers to the agent's questions given meanwhile go too (`questions`).
+        // The answers to the agent's questions given meanwhile that no call took go too
+        // (`questions`).
         if self
             .convs
             .lock()

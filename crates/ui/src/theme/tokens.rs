@@ -71,8 +71,9 @@ pub mod size {
     pub const RING_GAP: Pixels = px(1.);
     /// Height of a usage gauge bar.
     pub const GAUGE: Pixels = px(4.);
-    /// Width of a scrollbar thumb.
+    /// Width of a scrollbar thumb, and its width under the pointer.
     pub const SCROLLBAR: Pixels = px(4.);
+    pub const SCROLLBAR_WIDE: Pixels = px(8.);
     /// Height of a keyboard shortcut chip.
     pub const KBD: Pixels = px(20.);
     /// Maximum width of the reading column (AGENTS.md §4: ~720 to 760 px).
@@ -133,6 +134,12 @@ pub mod size {
     pub const CHIP_FILE: Pixels = px(200.);
     /// An image of a sent message, in the thread: its square.
     pub const PICTURE: Pixels = px(160.);
+    /// An image an agent showed (`show_image`), alone: the widest and the tallest it is drawn,
+    /// its proportions kept.
+    pub const SHOWN_WIDE: Pixels = px(480.);
+    pub const SHOWN_HIGH: Pixels = px(360.);
+    /// Several shown together: each this tall, in a row that wraps.
+    pub const SHOWN_ROW: Pixels = px(120.);
     /// The signature's mark beside the open conversation: this tall, `RING` wide.
     pub const ROW_MARK: Pixels = px(16.);
     /// A panel beside the conversation: the git panel.
@@ -166,6 +173,10 @@ pub mod size {
     pub const BAR_MAX: Pixels = px(24.);
     /// The column of a conversation's agents' time in the Analytics' ranking: its longest bar.
     pub const TIME_BAR: Pixels = px(96.);
+    /// Columns of right-aligned figures on Analytics at 100% text scale: token counts (`12,4 M`)
+    /// and costs (`1 234,56 $`, `< 0,01 $`, `sans prix`), scaled with `text_scale()`.
+    pub const TOKENS_COL: Pixels = px(68.);
+    pub const FIGURE_COL: Pixels = px(92.);
     /// The dictation's level meter: each bar's width, and the loudest bar's height.
     pub const METER_BAR: Pixels = px(2.);
     pub const METER: Pixels = px(12.);

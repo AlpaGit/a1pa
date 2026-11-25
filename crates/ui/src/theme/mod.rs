@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use gpui::{App, Global, Hsla, SharedString, WindowAppearance};
 
-pub use scale::{TEXT_SCALES, TextScale, set_text_scale, text_scale};
+pub use scale::{TEXT_SCALES, TextScale, set_text_scale, step_text_scale, text_scale};
 pub use signature::{SignatureColors, set_signature};
 pub use tokens::{StyledExt, TextSize, animation_duration, motion, opacity, radius, size, space};
 
@@ -185,8 +185,15 @@ impl Theme {
 
     /// The shadow under every floating surface (popover, menu, toast, tooltip).
     pub fn floating_shadow(&self) -> Vec<gpui::BoxShadow> {
+        // Allocated: an element's style holds its shadows in a `Vec`; what paints them itself
+        // takes the array (`floating_shadows`).
+        self.floating_shadows().to_vec()
+    }
+
+    /// The same shadow, for what paints it itself (`Window::paint_shadows` takes a slice).
+    pub fn floating_shadows(&self) -> [gpui::BoxShadow; 2] {
         use gpui::{BoxShadow, point, px};
-        vec![
+        [
             BoxShadow {
                 color: self.shadow,
                 offset: point(px(0.), px(8.)),

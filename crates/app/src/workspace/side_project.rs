@@ -272,9 +272,19 @@ impl Workspace {
         // Shared by the row's click, its right click and its button's: the project they act on
         // (a short path, copied once per row drawn).
         let (fold_key, menu_key, new_key) = (key.clone(), key.clone(), key);
+        // After another project's conversations, a little more room: each project reads as a
+        // group with its own, by space rather than a line (AGENTS.md §3).
+        let top = match ix
+            .checked_sub(1)
+            .and_then(|above| self.side_rows.get(above))
+        {
+            None => space::S2,
+            Some(SideRow::Section { .. }) => space::S1,
+            Some(_) => space::S3,
+        };
         div()
             .px(space::S2)
-            .pt(if ix == 0 { space::S2 } else { space::S1 })
+            .pt(top)
             .pb(space::S1)
             .child(
                 div()
@@ -285,7 +295,8 @@ impl Workspace {
                     .items_center()
                     .gap(space::S2)
                     .h(size::SIDE_ROW)
-                    .pl(space::S3)
+                    // Its icon in the list's glyph column, its name on its conversations' column.
+                    .pl(super::side_grid::glyph_at(0))
                     .pr(space::S1)
                     .rounded(radius::MD)
                     .cursor_pointer()

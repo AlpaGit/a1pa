@@ -19,6 +19,22 @@
 #   "rclick:x,y"          a click of the right button
 #   "wheel:x,y,n"         the wheel turned n notches at (x, y), up when positive; a fraction of a
 #                         notch is a precise touchpad's small step
+#   "mclick:x,y"          a quick click of the middle button: autoscroll, until the next press,
+#                         key or turn of the wheel ("move:" then drives it)
+#   "mpress:x,y", "mrelease:x,y"  the middle button held down and let go ("move:" drags it);
+#                         a click on a link of a reply needs "mpress:|wait:150|mrelease:" (a
+#                         quick click's release comes before the link hears its press), and a
+#                         selection "press:|wait:150|drag:|wait:150|..." likewise
+#   "back:x,y", "forward:x,y"  a click of the mouse's side buttons (the fourth and fifth)
+#   "keystate:ctrl"       modifiers held as the system's keyboard state says ("keystate:" lets
+#                         go): "keystate:ctrl|wheel:x,y,1|keystate:" is the wheel with Ctrl held
+#   "altcode:0233"        an Alt code typed on the keypad as the system hands it (Alt held, the
+#                         digits, Alt let go): é in the focused field
+#   "caret:"              where the system's caret is (what Win+. and input methods look for),
+#                         written to the log printed at the end
+#   "activate:"           the window told it is active, as when the user brings it forward
+#                         (nothing comes to the front): GPUI sends no focus event to an inactive
+#                         window, and a capture's window is one otherwise
 #   "syskey:alt-space"    a key as the system hands it: the log printed at the end says
 #                         whether the app kept it ("app") or left it to the system
 #   "wait:ms"
@@ -28,11 +44,17 @@
 # answers WM_NCHITTEST, as for a real pointer, and the answer is printed ("caption" moves the
 # window, "close", "max", "min" are its buttons, "client" is the app's own).
 #
+# -KeepData: the run starts from the data folder an earlier run of the same name kept, and keeps
+# its own at the end; without it, the folder is made fresh and removed once the capture is done.
+# A run that a later one carries on passes it too.
+#
 # -First: the very first image the window shows, captured as soon as it is on (off-screen) and
 # not cloaked, without waiting for the app to settle or play a script.
 #
 # The app reads A1PA_DATA (a throwaway data dir), A1PA_THEME, A1PA_SCENARIO, A1PA_WINDOW ("WxH"),
 # A1PA_FOLDER (from -Folder), A1PA_SCRIPT and A1PA_CAPTURE (its window never meets the user).
+# Once its steps are played, it writes what they changed (settings, metas, drafts) before its done
+# file: the process is stopped right after the capture, and a -KeepData run carries all of it.
 # Captures land in target/screenshots/: read them before delivering.
 
 param(
@@ -63,14 +85,81 @@ New-Item -ItemType Directory -Force $outDir | Out-Null
 if (-not $Name) { $Name = "$Scenario-$Theme-${Width}x${Height}" }
 $out = Join-Path $outDir "$Name.png"
 $data = Join-Path $outDir "data-$Name"
-if ((Test-Path $data) -and -not $KeepData) {
-    $resolvedData = [System.IO.Path]::GetFullPath($data)
-    $screenshotsRoot = [System.IO.Path]::GetFullPath($outDir).TrimEnd('\') + '\'
-    if (-not $resolvedData.StartsWith($screenshotsRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "The capture data directory must stay in target/screenshots"
-    }
-    Remove-Item -LiteralPath $resolvedData -Recurse -Force
+$resolvedData = [System.IO.Path]::GetFullPath($data)
+$screenshotsRoot = [System.IO.Path]::GetFullPath($outDir).TrimEnd('\') + '\'
+if (-not $resolvedData.StartsWith($screenshotsRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw "The capture data directory must stay in target/screenshots"
 }
+
+# The processes that work in this capture's data folder: the browser a1pa started for it (its
+# profile lives there) and its helpers. Found by that folder in their command line, never by a
+# program's name, so no other Edge of the machine is touched; each pinned by its handle at once
+# and checked against its creation time, so a reused pid is never taken.
+$dataNeedle = $resolvedData.TrimEnd('\') + '\'
+function Get-DataProcesses {
+    # WQL narrows on the folder's name (its wildcards escaped); the exact path is checked after.
+    $leaf = ("data-$Name" -replace '([\[_%])', '[$1]') -replace "'", "\'"
+    Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%$leaf%'" -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.ProcessId -ne $PID -and $_.CommandLine -and
+            $_.CommandLine.IndexOf($dataNeedle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        } |
+        ForEach-Object {
+            $record = $_
+            $candidate = Get-Process -Id $record.ProcessId -ErrorAction SilentlyContinue
+            if ($candidate) {
+                try {
+                    $pinned = $candidate.Handle
+                    if ([Math]::Abs(($candidate.StartTime - $record.CreationDate).TotalMilliseconds) -lt 1) {
+                        $candidate
+                    } else { $candidate.Dispose() }
+                } catch { $candidate.Dispose() }
+            }
+        }
+}
+
+# Removes the data folder once nothing works in it any more. The browser a1pa started ends a
+# moment after the app (a1pa's guard finishes it), and its files hold the folder until then:
+# its processes are waited for by their handles (no polling), `Wait` in all; then those that
+# can be finished are (the browser itself: they belong to this capture alone), and the rest
+# get `Wait` more. Its sandboxed helpers refuse to be finished from outside ("Access is
+# denied") and end only once their browser is gone. Windows lets go of a dead process's files
+# a moment later too, so the removal is tried a few times, looking again only after a failure.
+function Wait-Exits([object[]]$Processes, [int]$Wait) {
+    $until = [DateTime]::UtcNow.AddMilliseconds($Wait)
+    foreach ($p in $Processes) {
+        $ms = [Math]::Max(0, [int]($until - [DateTime]::UtcNow).TotalMilliseconds)
+        try { $p.WaitForExit($ms) | Out-Null } catch { }
+    }
+}
+function Remove-CaptureData([int]$Wait = 5000) {
+    for ($try = 1; $try -le 5; $try++) {
+        $left = @(Get-DataProcesses)
+        if ($left.Count) {
+            $from = [DateTime]::UtcNow
+            Wait-Exits $left $Wait
+            $finished = 0
+            foreach ($p in $left) {
+                try { if (-not $p.HasExited) { $p.Kill(); $finished++ } } catch { }
+            }
+            Wait-Exits $left $Wait
+            $stayed = @($left | Where-Object { -not $_.HasExited }).Count
+            $names = ($left | ForEach-Object { "$($_.ProcessName) $($_.Id)" }) -join ", "
+            $took = [int]([DateTime]::UtcNow - $from).TotalMilliseconds
+            Write-Output "capture: waited $took ms for what worked in its data folder ($names): $finished finished, $stayed still there"
+            foreach ($p in $left) { $p.Dispose() }
+        }
+        try {
+            Remove-Item -LiteralPath $resolvedData -Recurse -Force -ErrorAction Stop
+            return
+        } catch {
+            if ($try -eq 5) { Write-Warning "Could not remove the capture data folder: $_"; return }
+            Start-Sleep -Milliseconds (100 * $try)
+        }
+    }
+}
+
+if ((Test-Path $data) -and -not $KeepData) { Remove-CaptureData }
 $done = Join-Path $outDir "done-$Name"
 if (Test-Path $done) { Remove-Item -Force $done }
 
@@ -396,4 +485,7 @@ try {
     foreach ($child in $owned) { $child.Dispose() }
     [Win]::Finish()
     if (Test-Path $done) { Remove-Item -Force $done }
+    # The data folder goes with its run (left behind, they fill gigabytes): kept only with
+    # -KeepData, for a later run that carries it on.
+    if (-not $KeepData -and (Test-Path $data)) { Remove-CaptureData }
 }

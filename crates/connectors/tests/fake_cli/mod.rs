@@ -4,6 +4,7 @@
 //! (Claude Code asking through its control protocol, Codex's app server): `work`.
 
 pub mod acp;
+pub mod agy;
 pub mod image;
 mod monitor;
 pub mod native;
@@ -36,6 +37,8 @@ pub fn run(args: &[String]) -> i32 {
             hold(args.get(1).map(PathBuf::from).unwrap_or_default());
             0
         }
+        Some("acp") if args.iter().any(|a| a == "--gemini-dir") => agy::run(args),
+        Some("--gemini-dir") => agy::usage(args),
         Some("acp") => acp::run(args.get(1).is_some_and(|a| a == "modern")),
         Some("--mode") => pi::run(args),
         Some("login" | "app-server") => codex(args),

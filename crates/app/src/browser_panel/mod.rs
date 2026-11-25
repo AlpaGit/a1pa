@@ -47,8 +47,17 @@ pub struct BrowserPanel {
     active: bool,
     /// Shared on this UI thread with the canvas's layout callback, never across threads.
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The page's hitbox in the frame drawn last, shared as `bounds`: whether the pointer is
+    /// on the page itself, nothing drawn over it (a palette, a menu).
+    page_hit: Rc<Cell<Option<gpui::HitboxId>>>,
     busy: usize,
     installation: Option<gpui::SharedString>,
+    /// Which browser serves, and its words made when it changes, never at each draw: the
+    /// user's browser by name ("Ton Brave"), and the sentence while it asks them.
+    serving: alpaa_engine::browser::Serving,
+    serving_lang: alpaa_engine::lang::Lang,
+    yours: Option<gpui::SharedString>,
+    asking: Option<gpui::SharedString>,
     error: Option<String>,
     _tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -112,8 +121,13 @@ impl BrowserPanel {
             active: window.is_window_active() || crate::screen::capture(),
             // Shared only with layout callbacks on this thread; a borrow cannot outlive render.
             bounds: Rc::new(Cell::new(Bounds::default())),
+            page_hit: Rc::new(Cell::new(None)),
             busy: 0,
             installation: None,
+            serving: alpaa_engine::browser::Serving::Idle,
+            serving_lang: alpaa_engine::lang::current(),
+            yours: None,
+            asking: None,
             error: None,
             _tick: Some(cx.spawn(async move |this, cx| {
                 loop {
@@ -174,9 +188,17 @@ impl BrowserPanel {
         }
     }
 
+    /// The user's choice of browser for the agents' pages: their own, or a1pa's.
+    pub fn choose(&mut self, user: bool, cx: &mut Context<Self>) {
+        self.send(Command::Use { user }, cx);
+    }
+
     fn send(&mut self, command: Command, cx: &mut Context<Self>) {
-        let Some(owner) = self.owner.as_deref() else {
-            return;
+        // The choice of browser belongs to no conversation: it is sent without one too.
+        let owner = match (self.owner.as_deref(), &command) {
+            (Some(owner), _) => owner,
+            (None, Command::Use { .. }) => "",
+            (None, _) => return,
         };
         let opening = matches!(command, Command::Open { .. });
         let annotating = matches!(command, Command::Annotate { .. });
@@ -236,6 +258,17 @@ impl BrowserPanel {
                 cx,
             );
         }
+    }
+
+    /// Whether `position` is over the page shown, with nothing drawn over it there (the wheel
+    /// with Cmd/Ctrl held zooms it there).
+    pub(crate) fn over_page(&self, position: gpui::Point<Pixels>, window: &Window) -> bool {
+        self.open
+            && self
+                .page_hit
+                .get()
+                .is_some_and(|hit| hit.is_hovered(window))
+            && self.page_point(position).is_some()
     }
 
     fn page_point(&self, position: gpui::Point<Pixels>) -> Option<(u32, f64, f64)> {

@@ -14,7 +14,8 @@
 //
 // Control (for the screenshot driver): GET /__mock?theme=light&lang=french&refuse=1&nows=1&stall=1
 // sets how the next connections go (noready=1: no connector can run the agents, stallready=1: what
-// they run on is never answered); GET /__mock/pairing answers the pairing fragment.
+// they run on is never answered, serving=user|asking|own: which browser the shared tabs live in);
+// GET /__mock/pairing answers the pairing fragment.
 
 import http from "node:http";
 import crypto from "node:crypto";
@@ -45,7 +46,7 @@ const PC_SECRET = new Uint8Array(32).fill(0x2a);
 const PC_PUBLIC = new C.PcHandshake({ pcSecret: PC_SECRET }).SPc;
 const TOKEN = new Uint8Array(16).fill(0x05);
 
-const flags = { theme: "dark", lang: "french", refuse: false, nows: false, stall: false, noready: false, stallready: false };
+const flags = { theme: "dark", lang: "french", refuse: false, nows: false, stall: false, noready: false, stallready: false, serving: "user" };
 
 // The two files the engine writes itself, made from its sources when the bundle lacks them.
 
@@ -104,7 +105,8 @@ function bootJs() {
   }
   // The settings' Usage and Analytics, their windows' names, the months and weekdays of the year,
   // under their module's name (`web::boot_js`).
-  const tuple = new RegExp(`\\("(\\w+)", ${str}, ${str}\\)`, "g");
+  // A tuple on one line or, too long for one, on several (as rustfmt writes it).
+  const tuple = new RegExp(`\\(\\s*"(\\w+)",\\s*${str},\\s*${str},?\\s*\\)`, "g");
   for (const [file, prefix, words, names] of [
     ["usage/said.rs", "usage.", true, false],
     ["usage/said.rs", "window.", false, true],
@@ -655,6 +657,20 @@ conv("c-image", "Logo du site", now - 54 * MIN, {
     root(3, "a1pa", "Voici une première version : une montagne en dégradé doux. Je peux varier les couleurs si tu veux.", now - 54 * MIN),
   ],
 });
+// Images an agent showed the user (`show_image`): one alone with its line, then three in a row.
+const SHOWN = ["6a2d1f0e9c8b7a6d5e4f3a2b1c0d9e8f", "7b3e2a1f0d9c8b7a6e5d4c3b2a1f0e9d", "8c4f3b2a1e0d9c8b7f6e5d4c3b2a1f0e", "9d5a4c3b2f1e0d9c8a7f6e5d4c3b2a1f"];
+const shownAt = (k, w, h) => `kept at D:\\a1pa\\files\\${SHOWN[k]}.png (${w}x${h})`;
+conv("c-shown", "Vérifier la page d'accueil", now - 53 * MIN, {
+  meta: { pick: { connector: "claude", model: "opus" } },
+  roots: [
+    root(0, "user", "Vérifie la page d'accueil en clair et en sombre, sur les trois largeurs, et montre-moi.", now - 54 * MIN),
+    root(1, "tool", 'show_image {"images":[".a1pa/screenshots/home-light.png"],"caption":"La page d\'accueil en thème clair, à 1280 px."}', now - 54 * MIN),
+    root(2, "echo", `Shown to the user in the chat: the image ${shownAt(0, 640, 400)}.`, now - 54 * MIN),
+    root(3, "tool", 'show_image {"images":["home-dark.png","home-tablet.png","home-phone.png"],"caption":"En thème sombre : bureau, tablette et téléphone."}', now - 54 * MIN),
+    root(4, "echo", `Shown to the user in the chat: 3 images, ${shownAt(1, 640, 400)}, ${shownAt(2, 410, 590)}, ${shownAt(3, 195, 422)}.`, now - 53 * MIN),
+    root(5, "a1pa", "Tout tient sur les trois largeurs. Sur téléphone, le menu passe sous le titre ; rien ne déborde.", now - 53 * MIN),
+  ],
+});
 conv("c-approval", "Nettoyage des branches git", now - 50 * MIN, {
   meta: { pick: { connector: "claude", model: "opus" }, folders: ["D:\\work\\shop"], mode: "supervised" },
   roots: [
@@ -770,10 +786,13 @@ conv("c-held", "Revue de la PR 7", now - 75 * MIN, {
 });
 conv("c-trash", "Brouillon jeté", now - 2 * DAY, { meta: { trashed: now - DAY } });
 
+// Each with the place the PC numbers it on the Usage page (`usage::order`): grouped by provider,
+// a provider's accounts by their week's reset.
 const views = () => [
   {
     config: { id: "claude", kind: "anthropic-account", name: "Perso" },
     link: "Connected",
+    usage_place: 0,
     usage: { day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, today_compaction_micros: 0, windows: { five_hour: { used: 0.42, resets_at: now + 130 * MIN, seen_at: now }, seven_day_opus: { used: 0.2, resets_at: now + 4 * DAY, seen_at: now } }, plan: "max" },
     limited: null,
     limited_models: {},
@@ -786,6 +805,7 @@ const views = () => [
   {
     config: { id: "chatgpt", kind: "chatgpt-account", name: "Boulot" },
     link: "Connected",
+    usage_place: 2,
     usage: { day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, today_compaction_micros: 0, windows: { five_hour: { used: 0.86, resets_at: now + 40 * MIN, seen_at: now }, seven_day: { used: 0.35, resets_at: now + 5 * DAY, seen_at: now } }, plan: "pro", resets: 2 },
     limited: null,
     limited_models: { "gpt-6.1-terra": now + 3 * 60 * MIN },
@@ -794,6 +814,7 @@ const views = () => [
   {
     config: { id: "api", kind: "anthropic-api", name: "Clé API" },
     link: "Connected",
+    usage_place: 1,
     usage: { day: "", today: {}, today_micros: 1230000, total: {}, total_micros: 9100000, today_compaction_micros: 0, windows: {}, month: { micros: 38500000, speeds: { fast: 4200000 } } },
     limited: null,
     limited_models: {},
@@ -818,8 +839,38 @@ const views = () => [
       },
     },
     link: "Connected",
+    usage_place: 4,
     usage: { day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, today_compaction_micros: 0, windows: {} },
     limited: null,
+    limited_models: {},
+    modes: ["plan", "supervised", "edits", "full"],
+  },
+  // A Google account's groups, as agy's `/usage` tells them (Claude and GPT not begun).
+  {
+    config: { id: "google", kind: "google-account", name: "Google" },
+    link: "Connected",
+    usage_place: 3,
+    usage: {
+      day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, today_compaction_micros: 0,
+      windows: {
+        five_hour_3p: { used: 0, seen_at: now },
+        five_hour_gemini: { used: 0.03, resets_at: now + 198 * MIN, seen_at: now },
+        seven_day_3p: { used: 0, seen_at: now },
+        seven_day_gemini: { used: 0.41, resets_at: now + 6 * DAY + 22 * 60 * MIN, seen_at: now },
+      },
+      plan: "Google AI Pro",
+    },
+    limited: null,
+    limited_models: {},
+    modes: ["plan", "supervised", "edits", "full"],
+  },
+  // The Antigravity agent at the limit its reply said: on Usage while it lasts.
+  {
+    config: { id: "antigravity", kind: "agent", name: "Antigravity", agent: { command: "agy_acp_server", args: [], models: [{ id: "gemini-4-neon", name: "Gemini 4 Neon" }] } },
+    link: "Connected",
+    usage_place: 5,
+    usage: { day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, today_compaction_micros: 0, windows: { limit: { used: 1, resets_at: now + 5 * DAY + 6 * 60 * MIN, seen_at: now } } },
+    limited: now + 5 * DAY + 6 * 60 * MIN,
     limited_models: {},
     modes: ["plan", "supervised", "edits", "full"],
   },
@@ -1318,6 +1369,13 @@ function session(ws) {
         // One project with its own icon (a1pa's, for the screenshots); the others show their initial.
         if (a.key === "C:\\work\\app") return reply({ format: "Svg", data: fs.readFileSync(path.join(web, "icon.svg")).toString("base64") });
         return reply(null);
+      // The shared browser: one page of an agent's, in the user's Brave (or as `serving` says).
+      case "browser_state":
+        return reply([{ number: 1, title: flags.lang === "en" ? "Test page" : "Page d'essai", url: "http://127.0.0.1:5173/", loading: false, controlled: false, recording: false, zoom: 1, appearance: 0, serial: 0, width: 0, height: 0, jpeg: null }]);
+      case "browser_installing":
+        return reply(null);
+      case "browser_serving":
+        return reply(flags.serving === "asking" ? { Asking: "Brave" } : flags.serving === "own" ? { Own: "Brave" } : { User: "Brave" });
       default:
         return reply();
     }
@@ -1379,6 +1437,7 @@ function gradientPng(w, h) {
   return Buffer.concat([sig, chunk("IHDR", head), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 files.set(MADE_IMAGE, gradientPng(256, 256).toString("base64"));
+for (const [k, [w, h]] of [[320, 200], [320, 200], [205, 295], [98, 211]].entries()) files.set(SHOWN[k], gradientPng(w, h).toString("base64"));
 
 const server = http.createServer(serve);
 server.on("upgrade", (req, sock) => {

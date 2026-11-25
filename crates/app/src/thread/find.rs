@@ -2,9 +2,9 @@
 //! in the thread moves when it opens; once it shows a message found, the list keeps room under
 //! it, so a message brought to the top is never beneath the bar. It looks in the whole
 //! conversation, loaded or not (the engine's index, `Engine::search_in`), and goes from message
-//! to message: Enter or Up to the
-//! one before (older), Shift+Enter or Down to the next. The message reached comes into view, the
-//! words marked on it while the bar is open. Escape closes it and gives the focus back.
+//! to message: Enter, Up or F3 to the one before (older), Shift+Enter, Down or Shift+F3 to the
+//! next; F3 from anywhere while the bar is open. The message reached comes into view, the words
+//! marked on it while the bar is open. Escape closes it and gives the focus back.
 //!
 //! Folded tool steps are not looked in (their calls are not indexed: they are the model's, not
 //! the conversation's words).
@@ -136,6 +136,16 @@ impl ThreadView {
 
     pub fn finding(&self) -> bool {
         self.find.is_some()
+    }
+
+    /// F3 (older, as Enter) or Shift+F3 where the bar's field has no focus: the next message
+    /// found, the focus left where it is. Whether the bar was open to step.
+    pub fn find_again(&mut self, older: bool, cx: &mut Context<Self>) -> bool {
+        if self.find.is_none() {
+            return false;
+        }
+        self.find_step(older, cx);
+        true
     }
 
     /// Another conversation shows: the bar stays, and looks in it.

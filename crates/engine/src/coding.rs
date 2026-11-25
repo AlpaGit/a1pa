@@ -95,17 +95,15 @@ impl Inner {
                 return None;
             }
             // Owned working directory, never added to the conversation's project metadata.
-            // Scenarios use their isolated data folder instead of the user's real home.
-            let home = if self.pretend.get().is_some() {
+            // Scenarios and tests use their isolated data folder instead of the user's real home.
+            let home = if self.pretend.get().is_some() || !self.paths.real_home() {
                 self.paths.data.clone()
             } else {
-                directories::BaseDirs::new()
-                    .map(|b| b.home_dir().to_path_buf())
-                    .unwrap_or_else(|| {
-                        tracing::warn!("agent has no personal directory; using its data directory");
-                        // Owned by the call, as above; the data directory already exists.
-                        self.paths.data.clone()
-                    })
+                self.paths.home().unwrap_or_else(|| {
+                    tracing::warn!("agent has no personal directory; using its data directory");
+                    // Owned by the call, as above; the data directory already exists.
+                    self.paths.data.clone()
+                })
             };
             folders.push(home);
         }

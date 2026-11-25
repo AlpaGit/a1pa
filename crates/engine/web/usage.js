@@ -6,7 +6,7 @@
 // longest, each with its agents' time as a small bar (a tap opens one). Read from the PC's
 // engine: nothing is computed here but the drawing.
 
-import { el, fill, t, count, duration, dollars, language, modelLabel, tokens } from "./ui.js";
+import { el, fill, t, count, cost, duration, dollars, language, modelLabel, tokens } from "./ui.js";
 import { S, call } from "./state.js";
 import { openSheet, closeSheet, toast } from "./sheet.js";
 import { readyBlock } from "./ready.js";
@@ -38,23 +38,62 @@ function planName(plan) {
   return plan ? plan.charAt(0).toUpperCase() + plan.slice(1) : plan;
 }
 
-/** A cost: a cent at least, else under a cent. */
-function cost(micros) {
-  return micros < 10000 ? "< " + dollars(10000) : dollars(micros);
+/** The period's headline cost, mirroring `tally::said::period_cost`. */
+function periodCost(a) {
+  const total = (a.total && a.total.micros) || 0;
+  const paid = a.paid_micros || 0;
+  if (total > 0) {
+    const amount = cost(total);
+    return paid < total ? t("analytics.at_api_prices", { cost: amount }) : amount;
+  }
+  return a.unpriced ? t("analytics.unpriced") : null;
 }
 
-/** An account's or a key's lines. */
+/** The calm secondary line under the period's cost, mirroring `tally::said::period_cost_detail`. */
+function periodCostDetail(a) {
+  const total = (a.total && a.total.micros) || 0;
+  const paid = a.paid_micros || 0;
+  const accounts = total > 0 && paid < total;
+  const partial = total > 0 && Boolean(a.unpriced);
+  if (!accounts && !partial) return null;
+  let out = accounts ? (paid > 0 ? t("analytics.paid_by_key", { cost: cost(paid) }) : t("analytics.none_paid_by_key")) : "";
+  if (partial) out += (out ? ", " : "") + t("analytics.excluding_unpriced");
+  return out;
+}
+
+/** The groups of models a plan meters apart (a Google account's, `usage::rank`). */
+const GROUPS = ["gemini", "3p"];
+
+/** Where window `name` comes among an account's, as every front end lists them
+ *  (`usage::rank`): the account's own first, then each group's in its plan's order, then a
+ *  family's or a model's; the shorter first within each. */
+function windowRank(name) {
+  const tail = name.slice(name.lastIndexOf("_") + 1);
+  const group = name.includes(":") ? -1 : GROUPS.indexOf(tail);
+  const own = /^(five_hour|seven_day|overage|\d+_minutes)$/.test(name);
+  const kind = own ? 0 : group >= 0 ? 1 : 2;
+  const mins = name.match(/^(\d+)_minutes$/);
+  const length = name.startsWith("five_hour") ? 300 : name.startsWith("seven_day") ? 10080 : mins ? Number(mins[1]) : 0;
+  return [kind, Math.max(group, 0), length];
+}
+
+function byRank([a], [b]) {
+  const [x, y] = [windowRank(a), windowRank(b)];
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || a.localeCompare(b);
+}
+
+/** An account's, a key's, or an agent's at its limit lines. */
 function connectorBlock(v, now) {
   const u = v.usage || {};
   const facts = [u.identity, planName(u.plan)].filter(Boolean).join(", ");
   const head = el("div.usage-head", null, el("span.strong", { text: v.config.name }), facts ? el("span.faint", { text: facts }) : null);
   const kids = [head];
   if (v.limited && v.limited > now) kids.push(el("p.usage-warn", { text: t("limited_until", { in: duration(v.limited - now) }) }));
-  const account = v.config.kind === "anthropic-account" || v.config.kind === "chatgpt-account";
+  const account = ["anthropic-account", "chatgpt-account", "google-account"].includes(v.config.kind);
   if (account) {
     const windows = Object.entries(u.windows || {})
       .filter(([n, w]) => n !== "limit" && !n.startsWith("limit:") && (!w.resets_at || w.resets_at > now))
-      .sort(([a], [b]) => (a.length - b.length) || a.localeCompare(b));
+      .sort(byRank);
     if (!windows.length) kids.push(el("p.faint", { text: t("usage.unread") }));
     for (const [name, w] of windows) {
       const used = Math.max(0, Math.min(1, w.used));
@@ -82,7 +121,8 @@ function connectorBlock(v, now) {
         ),
       );
     }
-  } else {
+  } else if (v.config.kind !== "agent") {
+    // An agent shows only its limit: it spends nothing a1pa counts.
     const fast = (m) => Object.values(m || {}).reduce((a, b) => a + b, 0);
     const line = (what, micros, speeds) => {
       const quick = fast(speeds) > 0 ? ", " + t("usage.fast_share", { fast: dollars(fast(speeds)) }) : "";
@@ -140,6 +180,7 @@ function dayName(d) {
  *  first), four shades by quartile, each month named above its first week. A tap tells the day
  *  in the line under them, which says the year's total until then. */
 function yearGrid(a) {
+  const byDay = new Map(a.days.map((d) => [d.day, d.share]));
   const totals = new Map(a.days.map((d) => [d.day, sum(d.share)]));
   const used = [...totals.values()].filter((n) => n > 0).sort((x, y) => x - y);
   const q = (k) => (used.length ? used[Math.min(used.length - 1, Math.floor((used.length * k) / 4))] : 1);
@@ -175,9 +216,17 @@ function yearGrid(a) {
     if (chosen) chosen.classList.remove("chosen");
     chosen = e.target;
     chosen.classList.add("chosen");
-    const n = totals.get(Number(d)) || 0;
-    const when = dayName(Number(d));
-    caption.textContent = n > 0 ? t("analytics.cell_tokens", { when, n: tokens(n) }) : t("analytics.cell_none", { when });
+    const day = Number(d);
+    const n = totals.get(day) || 0;
+    const share = byDay.get(day);
+    const when = dayName(day);
+    if (n > 0 && share && share.micros > 0) {
+      caption.textContent = t("analytics.cell_cost", { when, n: tokens(n), cost: cost(share.micros) });
+    } else if (n > 0) {
+      caption.textContent = t("analytics.cell_tokens", { when, n: tokens(n) });
+    } else {
+      caption.textContent = t("analytics.cell_none", { when });
+    }
   };
   return el("div.year", { onclick: tap }, band(0, half), band(half, weeks), caption);
 }
@@ -287,7 +336,11 @@ function ranking(a, onOpen) {
  *  ready-made agents (back from one of theirs). */
 export function openUsage(onOpen, atAgents = false) {
   const now = Date.now();
-  const views = (S.connectors || []).filter((v) => v.config.kind !== "demo" && v.config.kind !== "agent");
+  // An agent only while at a limit its words said (Antigravity's), with when it is back; in the
+  // PC's order (`usage::order`), the same on every interface.
+  const views = (S.connectors || [])
+    .filter((v) => v.config.kind !== "demo" && (v.config.kind !== "agent" || (v.limited && v.limited > now)))
+    .sort((a, b) => a.usage_place - b.usage_place);
   const usage = views.length ? views.map((v) => connectorBlock(v, now)) : [el("p.faint", { text: t("usage.empty") })];
   const analytics = el("div.analytics", null, el("p.faint", { text: t("analytics.reading") }));
   const agents = readyBlock(() => openUsage(onOpen, true));
@@ -302,7 +355,10 @@ export function openUsage(onOpen, atAgents = false) {
     call("analytics", { from: today - 29, to: today, rank }, (a) => {
       if (!a || mine !== asked) return;
       if (!a.days.length) return fill(analytics, el("p.faint", { text: t("analytics.empty") }));
-      const period = tokens(sum(a.total)) + (a.total.micros > 0 ? ", " + cost(a.total.micros) : "");
+      const headline = periodCost(a);
+      const period = tokens(sum(a.total)) + (headline ? ", " + headline : "");
+      const detailText = periodCostDetail(a);
+      const detail = detailText ? el("p.faint", { text: detailText }) : null;
       // Said from a cent on, as the engine's `tally::said::SAVED_FROM`.
       const saved = a.saved_micros >= 10000 ? el("p.faint", { text: t("analytics.saved_by_cache", { cost: cost(a.saved_micros) }) }) : null;
       // The ranking's two orders, the one in force pressed.
@@ -321,7 +377,7 @@ export function openUsage(onOpen, atAgents = false) {
       fill(
         analytics,
         yearGrid(a),
-        el("div.usage-period", null, el("p.usage-line", null, el("span", { text: t("analytics.last_30") }), el("span.strong", { text: period })), saved),
+        el("div.usage-period", null, el("p.usage-line", null, el("span", { text: t("analytics.last_30") }), el("span.strong", { text: period })), detail, saved),
         periodTime(a),
         head,
         ranking(a, onOpen),

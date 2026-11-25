@@ -53,7 +53,7 @@ impl UsageBook {
             by,
             offers: BTreeMap::new(),
             restored: BTreeMap::new(),
-            removed: BTreeMap::new(),
+            eras: BTreeMap::new(),
         };
         (book, read)
     }

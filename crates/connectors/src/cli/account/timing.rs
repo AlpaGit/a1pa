@@ -18,7 +18,7 @@ const PULSE: Duration = Duration::from_secs(5);
 pub(super) enum Stage {
     /// The places of calls nobody waits on.
     Background = 0,
-    /// The places of all the account's CLIs.
+    /// The places of all the account's summaries.
     Slots = 1,
     Authentication = 2,
 }
@@ -64,8 +64,26 @@ impl Queue {
             waiting_authentication = authentication,
             occupied = CLI_JOBS.saturating_sub(account.all.available_permits()),
             background_occupied = BACKGROUND.saturating_sub(account.background.available_permits()),
+            work_running = account.work.load(Ordering::Relaxed),
             "account latency: queue"
         );
+    }
+}
+
+/// One call of the user's own work counted while its CLI runs: it holds no place, so no permit
+/// says it runs. Shared with the account's count: the room outlives the borrow of its account.
+pub(super) struct Running(Arc<AtomicUsize>);
+
+impl Running {
+    pub(super) fn new(count: &Arc<AtomicUsize>) -> Running {
+        count.fetch_add(1, Ordering::Relaxed);
+        Running(Arc::clone(count))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -132,6 +150,7 @@ impl Admission {
             phase_ms = self.phase_started.elapsed().as_millis(),
             occupied = CLI_JOBS.saturating_sub(account.all.available_permits()),
             background_occupied = BACKGROUND.saturating_sub(account.background.available_permits()),
+            work_running = account.work.load(Ordering::Relaxed),
             auth_fresh = account.gate.fresh(), "account latency: admission");
     }
 

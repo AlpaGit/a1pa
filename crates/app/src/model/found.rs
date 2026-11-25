@@ -176,29 +176,22 @@ impl Model {
         cx.notify();
     }
 
-    /// Adds an account of `kind` (`connect::add_account`): one signed in on the machine works at
-    /// once, else its login runs and its row says so until it is signed in.
+    /// Adds an account of `kind` (`connect::add_account`): its login runs in its own folder,
+    /// and its row says so until it is signed in.
     pub fn add_account(&mut self, kind: ConnectorKind, cx: &mut Context<Model>) {
-        let ready = self
-            .found
-            .clis
-            .iter()
-            .any(|c| c.kind == kind && c.found == alpaa_engine::detect::Found::SignedIn);
         crate::connect::add_account(kind, &self.engine);
-        if !ready {
-            // The connector just added: the last of its kind in the settings.
-            let added = self
-                .engine
-                .config()
-                .connectors
-                .iter()
-                .rev()
-                .find(|c| c.kind == kind)
-                .map(|c| c.id.clone());
-            self.found
-                .signing_in
-                .extend(added.map(|id| (id, Instant::now())));
-        }
+        // The connector just added: the last of its kind in the settings.
+        let added = self
+            .engine
+            .config()
+            .connectors
+            .iter()
+            .rev()
+            .find(|c| c.kind == kind)
+            .map(|c| c.id.clone());
+        self.found
+            .signing_in
+            .extend(added.map(|id| (id, Instant::now())));
         cx.emit(Change::Connectors);
         cx.notify();
     }

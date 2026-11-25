@@ -122,6 +122,7 @@ impl Markdown {
             return;
         };
         held.dragging = None;
+        select::forget_drag();
         let held = *held;
         // Only words are worth quoting: a run of spaces selected offers nothing.
         let worth = self.selected_text().is_some_and(|t| !t.trim().is_empty());
@@ -189,7 +190,7 @@ impl Markdown {
                         drawn.set(Some(bounds));
                         window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     },
-                    move |_, hitbox, window, _| listen(entity, pieces, hitbox, held, window),
+                    move |_, hitbox, window, cx| listen(entity, pieces, hitbox, held, window, cx),
                 )
                 .absolute()
                 .top_0()
@@ -208,7 +209,11 @@ fn listen(
     hitbox: gpui::Hitbox,
     held: bool,
     window: &mut Window,
+    cx: &App,
 ) {
+    if dragging(&entity, cx) {
+        select::note_drag(&entity, &pieces);
+    }
     // Shared by the drag's two listeners and the press elsewhere's.
     let (moved, moved_on) = (pieces.clone(), entity.clone());
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
@@ -249,6 +254,27 @@ fn listen(
             }
         });
     }
+}
+
+/// The thread moved under a pointer at rest (a drag past its edge): the selection being dragged
+/// goes on to what is under the pointer now, as a move there would take it.
+pub fn drag_on(position: Point<Pixels>, _: &mut Window, cx: &mut App) {
+    let Some((md, pieces)) = select::in_drag() else {
+        return;
+    };
+    if let Some(spot) = select::spot_at(&pieces, position) {
+        md.update(cx, |md, cx| md.drag(&pieces, spot, cx)).ok();
+    }
+}
+
+/// The left button let go anywhere in the window, heard first by its root: the selection being
+/// dragged ends there too, its offer to quote shown, even when its reply is no longer drawn (a
+/// drag past the thread's edge moved it out of view, its listeners with it).
+pub(crate) fn let_go_drag(window: &Window, cx: &mut App) {
+    let Some((md, pieces)) = select::take_drag() else {
+        return;
+    };
+    md.update(cx, |md, cx| md.release(&pieces, window, cx)).ok();
 }
 
 fn dragging(entity: &gpui::WeakEntity<Markdown>, cx: &App) -> bool {

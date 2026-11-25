@@ -28,10 +28,7 @@ impl Model {
         let Some(meta) = self.meta(id) else {
             return slash::Cli::NONE;
         };
-        let smart = meta
-            .smart
-            .on
-            .unwrap_or_else(|| self.engine.smart_compact_setting());
+        let smart = alpaa_engine::smart::compacts(meta, self.engine.smart_defaults());
         let connector = match &meta.pick {
             Some(p) => std::borrow::Cow::Borrowed(p.connector.as_str()),
             None => match self.engine.default_connector() {

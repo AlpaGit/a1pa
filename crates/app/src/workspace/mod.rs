@@ -3,6 +3,7 @@
 //! composer).
 
 mod agent_open;
+mod attention;
 mod bindings;
 mod browser_size;
 mod call_back;
@@ -11,6 +12,7 @@ mod create;
 mod diff_page;
 mod export_open;
 mod fresh_open;
+mod gestures;
 mod list_size;
 pub(crate) use chrome::{MovesWindow, decorations_asked, frame, window_buttons};
 mod hints;
@@ -35,6 +37,8 @@ mod press;
 mod preview;
 mod preview_text;
 mod project_menu;
+mod redo;
+mod redo_guard;
 mod removals;
 mod rename;
 mod reset;
@@ -46,6 +50,7 @@ mod settings_side;
 mod shortcuts;
 mod side_card;
 mod side_foot;
+mod side_grid;
 mod side_keys;
 mod side_list;
 mod side_marks;
@@ -200,8 +205,9 @@ pub struct Workspace {
     side_list: ListState,
     /// The list is under the pointer: it holds its order until the pointer leaves.
     side_held: bool,
-    /// The conversations of the list under which something calls the user in a track
-    /// (`side_rows::risen`): their row's mark says so. Made again when the list or a turn changes.
+    /// The conversations of the list under which something calls the user in a track, by the
+    /// badge's rule (`attention::risen`): their row's disc counts it. Made again when the list or
+    /// a turn changes.
     side_risen: std::collections::HashSet<String>,
     /// Each conversation that lives in a track, and the conversation of the list it shows under
     /// (`Tracks::top`): a child shown marks that row. Made with `side_risen`.
@@ -235,6 +241,8 @@ pub struct Workspace {
     undo_armed: bool,
     /// Cmd/Ctrl+Z undoes once per press.
     undo_key: notice::OncePerPress,
+    /// What Redo does again, the panes Cmd/Ctrl+Shift+T reopens (`gestures`).
+    gestures: gestures::Gestures,
     /// How many times what the user's keys file leaves out changed, as last followed
     /// (`follow_keys`).
     keys_told: u64,
@@ -667,6 +675,7 @@ impl Workspace {
                 this.follow_badge(window, cx);
                 // A key held while the window went away may never be seen let go.
                 this.undo_key.release();
+                this.gestures.redo_key.release();
                 if !active {
                     this.hints_off(window, cx);
                     this.composer.update(cx, |c, cx| c.set_inverted(false, cx));
@@ -805,6 +814,7 @@ impl Workspace {
             notice_place: Default::default(),
             undo_armed: false,
             undo_key: notice::OncePerPress::default(),
+            gestures: gestures::Gestures::default(),
             keys_told: 0,
             history: nav::History::default(),
             from_analytics: None,

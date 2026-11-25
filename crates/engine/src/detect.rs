@@ -15,9 +15,10 @@ use crate::connect::default_account_dir;
 use crate::demo::machine::Machine;
 
 /// The kinds of account that run through a CLI, in the order they are offered.
-pub const KINDS: [ConnectorKind; 2] = [
+pub const KINDS: [ConnectorKind; 3] = [
     ConnectorKind::AnthropicAccount,
     ConnectorKind::ChatgptAccount,
+    ConnectorKind::GoogleAccount,
 ];
 
 /// What was found of a kind's CLI (a tag: copied freely; sent to a terminal by the host).
@@ -51,6 +52,8 @@ pub fn install_command(kind: ConnectorKind) -> Option<&'static str> {
         }
         ConnectorKind::AnthropicAccount => Some("curl -fsSL https://claude.ai/install.sh | bash"),
         ConnectorKind::ChatgptAccount => Some("npm install -g @openai/codex"),
+        // Google's own installer for agy (`alpaa_connectors::antigravity::INSTALL`).
+        ConnectorKind::GoogleAccount => Some(alpaa_connectors::antigravity::INSTALL),
         _ => None,
     }
 }
@@ -70,6 +73,9 @@ impl Engine {
             .map(|c| c.kind)
             .collect();
         let pretend = self.inner.pretend.get().copied();
+        // Owned: the read runs on the engine's runtime (a Google account's opens a session in
+        // a1pa's folder).
+        let paths = self.inner.paths.clone();
         self.inner.rt.spawn(async move {
             // The CLIs are looked for on the PATH of the user's login shell.
             crate::login_env::ready().await;
@@ -78,7 +84,7 @@ impl Engine {
                 Some(machine) => {
                     found(&set_up, |kind| std::future::ready(machine.status(kind))).await
                 }
-                None => found(&set_up, status).await,
+                None => found(&set_up, |kind| status(kind, &paths)).await,
             };
             let _ = tx.send(list);
         });
@@ -104,9 +110,13 @@ impl Engine {
     }
 }
 
-/// A kind's CLI in its own folder, through its status command.
-async fn status(kind: ConnectorKind) -> AccountStatus {
-    let Some(dir) = default_account_dir(kind) else {
+/// A kind's CLI in its own folder, through its status command; agy (a Google account), through
+/// a session opened in a1pa's folder, no prompt sent: it has no status command.
+async fn status(kind: ConnectorKind, paths: &crate::config::Paths) -> AccountStatus {
+    if kind == ConnectorKind::GoogleAccount {
+        return crate::google::found(paths).await;
+    }
+    let Some(dir) = default_account_dir(kind, paths) else {
         return AccountStatus::Unknown("no home folder".into());
     };
     match kind {
@@ -171,6 +181,11 @@ mod tests {
                     kind: ConnectorKind::ChatgptAccount,
                     found: Found::Missing
                 },
+                // Read as Codex is, by this fake reader.
+                Cli {
+                    kind: ConnectorKind::GoogleAccount,
+                    found: Found::Missing
+                },
             ]
         );
         let api_key = found(&[], read(AccountStatus::ApiKey, AccountStatus::SignedOut)).await;
@@ -215,6 +230,11 @@ mod tests {
                     kind: ConnectorKind::ChatgptAccount,
                     found: Found::Missing
                 },
+                // Not named by the scenario: installed, signed out.
+                Cli {
+                    kind: ConnectorKind::GoogleAccount,
+                    found: Found::SignedOut
+                },
             ]
         );
         assert!(engine.local_servers().await.is_empty());
@@ -234,10 +254,17 @@ mod tests {
         .await;
         assert_eq!(
             got,
-            [Cli {
-                kind: ConnectorKind::ChatgptAccount,
-                found: Found::SignedOut
-            }]
+            [
+                Cli {
+                    kind: ConnectorKind::ChatgptAccount,
+                    found: Found::SignedOut
+                },
+                // Read as Codex is, by this fake reader.
+                Cli {
+                    kind: ConnectorKind::GoogleAccount,
+                    found: Found::SignedOut
+                },
+            ]
         );
     }
 }

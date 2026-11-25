@@ -11,7 +11,7 @@ fn tab_choices_start_from_preferences_and_relative_actions_share_the_current_val
         let asked = Arc::new(Mutex::new(Vec::new()));
         let port = endpoint(Arc::clone(&asked)).await;
         let dir = tempfile::tempdir().unwrap();
-        let browser = Browser::new(dir.path());
+        let browser = Browser::new(dir.path(), Vec::new());
         browser
             .attach(port, "/devtools/browser/test")
             .await

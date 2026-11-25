@@ -356,32 +356,40 @@ impl Spend {
         let total = data.total;
         let figure = div()
             .flex()
+            .flex_wrap()
             .items_baseline()
-            .gap(space::S3)
+            .gap_x(space::S3)
+            .gap_y(space::S1)
             .child(
                 div()
+                    .whitespace_nowrap()
                     .text_scale(TextSize::Xl)
                     .text_color(theme.text)
                     .child(said::tokens_n().replace("{n}", &said::tokens(total.tokens.total()))),
             )
-            .when(total.micros > 0, |d| {
-                // Part of the tokens had no price (an account, a server): the cost says it is
-                // for the rest only.
-                let unpriced = data
-                    .by_model
-                    .iter()
-                    .any(|m| m.share.micros == 0 && m.share.tokens.total() > 0);
-                let said = match unpriced {
-                    true => said::some_unpriced().replace("{cost}", &cost(total.micros)),
-                    false => cost(total.micros),
-                };
+            .when_some(said::period_cost(data), |d, amount| {
                 d.child(
                     div()
+                        .whitespace_nowrap()
                         .text_scale(TextSize::Md)
                         .text_color(theme.text_muted)
-                        .child(said),
+                        .child(amount),
                 )
             });
+        // Detail under the total (what was paid by key, or what has no price): kept as a line of
+        // steady height whenever any day in the year shown has one, so going from one period to
+        // the next does not shift the chart under it.
+        let detail_text = said::period_cost_detail(data);
+        let cost_detail = (data.year_cost_detail || detail_text.is_some()).then(|| {
+            let line = div()
+                .min_h(size::STATUS_LINE)
+                .text_scale(TextSize::Sm)
+                .text_color(theme.text_muted);
+            match detail_text {
+                Some(text) => crate::settings::wrapping(line.child(text)),
+                None => line,
+            }
+        });
         // What the cache saved, under the cost it lowered (its words built for the frame). Its
         // line is kept whenever the year shown cost anything: going from one period to the next,
         // the chart under it does not move.
@@ -392,7 +400,9 @@ impl Spend {
                 .text_scale(TextSize::Sm)
                 .text_color(theme.text_faint)
                 .when(data.saved_micros >= said::SAVED_FROM, |d| {
-                    d.child(said::saved_by_cache().replace("{cost}", &cost(data.saved_micros)))
+                    d.child(
+                        said::saved_by_cache().replace("{cost}", &said::cost(data.saved_micros)),
+                    )
                 })
         });
         let mut out = div().pt(space::S4).flex().flex_col().gap(space::S4).child(
@@ -402,6 +412,7 @@ impl Spend {
                 .gap(space::S1)
                 .child(title)
                 .child(figure)
+                .children(cost_detail)
                 .children(saved),
         );
         // Whether the period has its agents' time, conversations or reviews to show without
@@ -431,16 +442,5 @@ impl Spend {
             .child(self.render_top(window, cx))
             .children(self.render_reviews(cx))
             .into_any_element()
-    }
-}
-
-/// A cost as the Analytics say it: a cent at least, else "under a cent" (a few tokens of a cheap
-/// model would read as nothing spent).
-pub(super) fn cost(micros: u64) -> String {
-    const CENT: u64 = 10_000;
-    if micros < CENT {
-        format!("< {}", crate::strings::dollars(CENT))
-    } else {
-        crate::strings::dollars(micros)
     }
 }

@@ -76,6 +76,10 @@ fn the_panel_says_from_which_effort_a_model_searches_its_memory() {
             ));
             a.list[0].pick = Some(pick("codex", "gpt-6-luna"));
             a.input(ctrl('p'));
+            // A GPT model manages its own context by default: no memory to search, nothing said.
+            let (lines, _) = draw(&mut a, 120, 40);
+            assert!(row_of(&lines, said).is_none(), "Smart-Compact off");
+            a.list[0].smart.on = Some(true);
             for (w, h) in [(120, 40), (80, 24)] {
                 let (lines, _) = draw(&mut a, w, h);
                 show(&format!("{l:?} {w}x{h} model panel recall"), &lines);

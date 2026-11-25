@@ -193,6 +193,8 @@ fn missed(owner: Option<&str>) {
 
 #[cfg(windows)]
 pub(crate) use imp::BenchProcesses;
+#[cfg(windows)]
+pub(crate) use imp::tie;
 
 #[cfg(windows)]
 pub(crate) fn bench_processes(owner: &str) -> std::io::Result<BenchProcesses> {

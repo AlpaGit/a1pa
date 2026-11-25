@@ -30,20 +30,30 @@ const SIDE: u32 = 480;
 const PREVIEW_SIDE: u32 = 2560;
 /// Pictures kept decoded: those shown recently.
 const KEPT: usize = 96;
+/// A picture asked for this recently is kept past `KEPT`: those in view at once all stay, however
+/// many (a call that shows a hundred images), never decoded again frame after frame.
+const IN_VIEW: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The decoded pictures, by file id, the least recent first.
+/// The decoded pictures, by file id, the least recent first, each with when it was last asked
+/// for.
 #[derive(Default)]
 pub struct Pics {
     pics: HashMap<String, Pic>,
-    order: VecDeque<String>,
+    order: VecDeque<(String, std::time::Instant)>,
     /// The image opened whole, and its picture.
     pub preview: Option<(String, Pic)>,
-    /// The images the preview goes through with the arrows (those of its message), in order.
+    /// The images the preview goes through with the arrows (those of its message), in order,
+    /// and the place of the one it shows: by its place, never by its id (the same image may be
+    /// among them twice).
     among: Vec<String>,
+    at: usize,
     /// The text file opened whole, if any.
     text: Option<TextPreview>,
     /// Counts the previews asked for: a draft's file read after another was asked for is left.
     asked: u64,
+    /// The key of a picture looked for (`Model::pic_filling`), written here each time: a picture
+    /// already decoded is found without allocating, frame after frame.
+    key: String,
 }
 
 /// A text file opened whole (a file of the draft, a file of a sent message): its name and its
@@ -259,23 +269,57 @@ impl Model {
         self.joining.get(id).copied().unwrap_or(0)
     }
 
-    /// A file's picture: decoded once, off the UI thread; `Loading` meanwhile.
+    /// A file's picture, its middle square: decoded once, off the UI thread; `Loading`
+    /// meanwhile.
     pub fn pic(&mut self, file: &str, cx: &mut Context<Model>) -> Pic {
-        if let Some(p) = self.pics.pics.get(file) {
+        self.pic_keyed(file, file, Bound::Fill(SIDE, SIDE), cx)
+    }
+
+    /// A file's picture for a box of `width` by `height` pixels (the box it is drawn in, twice
+    /// over for a sharp screen): its middle at the box's proportions, so it fills the box and
+    /// never paints past it. Decoded once, off the UI thread; `Loading` meanwhile.
+    pub fn pic_filling(
+        &mut self,
+        file: &str,
+        (width, height): (u32, u32),
+        cx: &mut Context<Model>,
+    ) -> Pic {
+        use std::fmt::Write;
+        // Taken and given back: the buffer keeps its room from one look to the next.
+        let mut key = std::mem::take(&mut self.pics.key);
+        key.clear();
+        let _ = write!(key, "{file}@{width}x{height}");
+        let pic = self.pic_keyed(&key, file, Bound::Fill(width, height), cx);
+        self.pics.key = key;
+        pic
+    }
+
+    /// The picture cached under `key`, decoded from `file` within `bound` the first time.
+    fn pic_keyed(&mut self, key: &str, file: &str, bound: Bound, cx: &mut Context<Model>) -> Pic {
+        let now = std::time::Instant::now();
+        if let Some(p) = self.pics.pics.get(key) {
             // Seen again: the most recent (a few dozen keys, looked through in place).
-            if let Some(k) = self.pics.order.iter().position(|o| o == file)
-                && let Some(o) = self.pics.order.remove(k)
+            if let Some(k) = self.pics.order.iter().position(|(o, _)| o == key)
+                && let Some((o, _)) = self.pics.order.remove(k)
             {
-                self.pics.order.push_back(o);
+                self.pics.order.push_back((o, now));
             }
             return p.clone();
         }
-        // Allocated: the cache's key, and the task's copy of it.
-        let key = file.to_string();
+        // Allocated: the cache's key, the task's copy of it, and the file it reads.
+        let key = key.to_string();
+        let read = file.to_string();
         self.pics.pics.insert(key.clone(), Pic::Loading);
-        self.pics.order.push_back(key.clone());
-        while self.pics.order.len() > KEPT {
-            if let Some(old) = self.pics.order.pop_front()
+        self.pics.order.push_back((key.clone(), now));
+        // The least recent go past `KEPT`, never one asked for just now (all those in view).
+        while self.pics.order.len() > KEPT
+            && self
+                .pics
+                .order
+                .front()
+                .is_some_and(|(_, seen)| now.duration_since(*seen) >= IN_VIEW)
+        {
+            if let Some((old, _)) = self.pics.order.pop_front()
                 && let Some(Pic::Ready(pic)) = self.pics.pics.remove(&old)
             {
                 forget(pic, cx);
@@ -284,9 +328,8 @@ impl Model {
         // Shared with the task that reads the file.
         let engine = Arc::clone(&self.engine);
         cx.spawn(async move |this, cx| {
-            let read = key.clone();
             let pic = cx
-                .background_spawn(async move { decode(&engine, &read, SIDE, true) })
+                .background_spawn(async move { decode(&engine, &read, bound) })
                 .await;
             this.update(cx, |m, cx| {
                 if let Some(p) = m.pics.pics.get_mut(&key) {
@@ -319,7 +362,9 @@ impl Model {
         cx.spawn(async move |this, cx| {
             let read = file.clone();
             let pic = cx
-                .background_spawn(async move { decode(&engine, &read, PREVIEW_SIDE, false) })
+                .background_spawn(async move {
+                    decode(&engine, &read, Bound::Within(PREVIEW_SIDE, PREVIEW_SIDE))
+                })
                 .await;
             this.update(cx, |m, cx| {
                 if let Some((shown, p)) = m.pics.preview.as_mut()
@@ -337,6 +382,13 @@ impl Model {
 
     pub fn previewed(&self) -> Option<&(String, Pic)> {
         self.pics.preview.as_ref()
+    }
+
+    /// Where the image opened whole is among those it goes through (`preview_among`): its
+    /// place and their count; None when it goes through no other.
+    pub fn preview_place(&self) -> Option<(usize, usize)> {
+        let count = self.pics.among.len();
+        (self.pics.preview.is_some() && count >= 2).then_some((self.pics.at, count))
     }
 
     /// The text file opened whole, if any.
@@ -408,18 +460,18 @@ impl Model {
         };
         self.preview(Some(id), cx);
         self.pics.among = ids;
+        self.pics.at = at;
     }
 
     /// The image `by` places from the one opened whole, among those of its message; nothing
     /// past the first or the last.
     pub fn preview_step(&mut self, by: isize, cx: &mut Context<Model>) {
-        let Some((shown, _)) = &self.pics.preview else {
+        if self.pics.preview.is_none() || self.pics.among.is_empty() {
             return;
-        };
-        let Some(at) = self.pics.among.iter().position(|i| i == shown) else {
-            return;
-        };
-        let Some(to) = at
+        }
+        let Some(to) = self
+            .pics
+            .at
             .checked_add_signed(by)
             .filter(|k| *k < self.pics.among.len())
         else {
@@ -437,9 +489,18 @@ fn forget(pic: Arc<RenderImage>, cx: &mut Context<Model>) {
     cx.defer(move |cx| cx.drop_image(pic, None));
 }
 
-/// A kept file decoded as a picture, its longest side `side` at most (`square`: its middle
-/// square), in the BGRA order GPUI draws.
-fn decode(engine: &Engine, file: &str, side: u32, square: bool) -> Pic {
+/// How large a picture is decoded. Copied: a few numbers.
+#[derive(Clone, Copy)]
+enum Bound {
+    /// Its middle at the proportions of this width and height, within them (a square for a
+    /// chip or a sent message's image).
+    Fill(u32, u32),
+    /// The whole image, within this width and height.
+    Within(u32, u32),
+}
+
+/// A kept file decoded as a picture within `bound`, in the BGRA order GPUI draws.
+fn decode(engine: &Engine, file: &str, bound: Bound) -> Pic {
     // An archive or a PDF is not read whole to learn it draws nothing.
     if !engine.is_image(file) {
         return if engine.is_text(file) {
@@ -451,24 +512,70 @@ fn decode(engine: &Engine, file: &str, side: u32, square: bool) -> Pic {
     let Some(bytes) = engine.file(file) else {
         return Pic::None;
     };
-    let Ok(mut pic) = image::load_from_memory(&bytes) else {
+    use image::GenericImageView;
+    let Ok(pic) = image::load_from_memory(&bytes) else {
         return Pic::None;
     };
-    // A chip and a sent message's image are squares: their picture is the image's middle.
-    if square {
-        let (w, h) = (pic.width(), pic.height());
-        let s = w.min(h);
-        pic = pic.crop_imm((w - s) / 2, (h - s) / 2, s, s);
+    let (w, h) = (pic.width(), pic.height());
+    if w == 0 || h == 0 {
+        return Pic::None;
     }
-    let pic = if pic.width().max(pic.height()) > side {
-        pic.thumbnail(side, side)
-    } else {
-        pic
+    // The part drawn: for a box of other proportions (a chip's square, a thumbnail of a row),
+    // the image's middle at the box's, so it fills the box and paints nothing past it; else all
+    // of it. A view: no pixel is copied to cut it.
+    let ((cw, ch), (bw, bh)) = match bound {
+        Bound::Fill(bw, bh) => (fit_in((w, h), (bw, bh), true), (bw, bh)),
+        Bound::Within(bw, bh) => ((w, h), (bw, bh)),
     };
-    let mut rgba = pic.into_rgba8();
+    let part = pic.view((w - cw) / 2, (h - ch) / 2, cw, ch);
+    // The size drawn: the part within the box, its proportions kept, never past its own pixels.
+    let (tw, th) = fit_in((cw, ch), (bw, bh), false);
+    // Allocated: the picture's pixels, once, at the size drawn.
+    let mut rgba = match (tw, th) == (cw, ch) {
+        true => part.to_image(),
+        false => image::imageops::thumbnail(&*part, tw, th),
+    };
     for px in rgba.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
     // Allocated: the one frame of the picture, handed to GPUI.
     Pic::Ready(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
+}
+
+/// `size` (width, height) fitted to `bound`, in whole pixels, at least one each way: `cover`, the
+/// largest part of it at the bound's proportions (what fills the bound); else the whole of it
+/// within the bound, never larger than it is.
+fn fit_in((w, h): (u32, u32), (bw, bh): (u32, u32), cover: bool) -> (u32, u32) {
+    let (w, h, bw, bh) = (
+        u64::from(w.max(1)),
+        u64::from(h.max(1)),
+        u64::from(bw.max(1)),
+        u64::from(bh.max(1)),
+    );
+    let wider = w * bh > h * bw;
+    let (fw, fh) = match (cover, wider) {
+        // The bound's proportions, as wide or as tall as the size.
+        (true, true) => (h * bw / bh, h),
+        (true, false) => (w, w * bh / bw),
+        (false, _) if w <= bw && h <= bh => (w, h),
+        (false, true) => (bw, h * bw / w),
+        (false, false) => (w * bh / h, bh),
+    };
+    // INVARIANT: each is at most `w`, `h` or a bound's side, all u32 values.
+    (fw.max(1) as u32, fh.max(1) as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A thumbnail's part fills its box at the box's proportions, and a picture fits its box,
+    /// its proportions kept, never drawn larger than it is.
+    #[test]
+    fn a_picture_fits_its_box() {
+        // A wide capture in a square box: its middle square; in a tall box: a tall middle.
+        assert_eq!(super::fit_in((1280, 720), (240, 240), true), (720, 720));
+        assert_eq!(super::fit_in((1280, 720), (120, 240), true), (360, 720));
+        // Within a box: the longer side meets it; a small picture stays as it is.
+        assert_eq!(super::fit_in((1280, 720), (960, 720), false), (960, 540));
+        assert_eq!(super::fit_in((195, 422), (960, 720), false), (195, 422));
+    }
 }

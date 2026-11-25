@@ -35,6 +35,13 @@ impl Preferences {
             .and_then(toml::Value::as_bool)
             .unwrap_or(true)
     }
+    /// Whether the user's own browser serves when it lets a1pa in (`user_browser = false`: the
+    /// user set it aside, from the browser panel).
+    pub fn user_browser(&self) -> bool {
+        self.get("user_browser")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(true)
+    }
     pub fn integrated_links(&self) -> bool {
         self.get("integrated_links")
             .and_then(toml::Value::as_bool)

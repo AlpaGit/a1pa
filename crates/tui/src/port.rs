@@ -47,6 +47,7 @@ pub enum Msg {
         owner: String,
         tabs: Option<Vec<alpaa_engine::browser::interface::WireTab>>,
         installing: Option<alpaa_engine::browser::download::Progress>,
+        serving: alpaa_engine::browser::Serving,
     },
     SubagentLimits {
         n: u64,
@@ -390,6 +391,9 @@ pub trait Port {
     /// Smart-Compact in the settings, for the conversations that follow them.
     fn smart_compact(&self) -> bool;
     fn set_smart_compact(&self, on: bool);
+    /// What the settings say of Smart-Compact for a conversation that follows them: their
+    /// switch, and whether it suits the model of their pick (`alpaa_engine::smart::Defaults`).
+    fn smart_defaults(&self) -> alpaa_engine::smart::Defaults;
     /// The adversarial review in the settings, for the conversations that follow them.
     fn review(&self) -> bool;
     fn set_review_everywhere(&self, on: bool);
@@ -519,6 +523,8 @@ pub trait Port {
     fn add_account(&self, kind: ConnectorKind);
     /// Updates connector `connector`'s CLI, at a version a1pa cannot work with.
     fn update_cli(&self, connector: &str);
+    /// Signs account `connector` in again in a folder of its own, though it is signed in.
+    fn sign_in_apart(&self, connector: &str);
     /// Fetches an agent's program, which a1pa can.
     fn install_agent(&self, connector: &str);
     /// The side chat of `id` (`alpaa_engine::side`): told as kept, asked, stopped, brought back

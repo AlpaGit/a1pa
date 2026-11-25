@@ -475,6 +475,15 @@ impl Inner {
                 .map(|p| self.offered_pick(&cfg, p.clone()))
         };
         let pick = pick.or_else(|| self.pick_in(&s.folders));
+        // An agent's run is a child: which of the user's accounts of that provider runs it is
+        // a1pa's choice, made as the run starts (`chat::switch::started`).
+        let pick = match (pick, s.by.as_deref()) {
+            (Some(p), Some(_)) => {
+                let first = s.folders.first().map(std::path::PathBuf::as_path);
+                Some(crate::chat::switch::started::account(self, &p, first).unwrap_or(p))
+            }
+            (pick, _) => pick,
+        };
         // Agent-owned runs are children: execution permissions, bounded by the parent now.
         let mode = match s.by.as_deref() {
             Some(by) => Some(crate::subchats::launch_mode(

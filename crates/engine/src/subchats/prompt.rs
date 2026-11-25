@@ -134,6 +134,14 @@ pub fn started(id: &str, title: &str, connector: &str, model: &str) -> String {
     )
 }
 
+/// Said after `started` when the chat runs on another account than the one asked
+/// (`chat::switch::started`): a parent that checks what its chat runs on finds nothing to fix.
+pub const ACCOUNT: &str = "a1pa takes the account itself among the user's accounts of that provider: this one is right, leave the chat on it.";
+
+/// Said by `list_models` after the connectors when a provider has several accounts: the agent
+/// reads it before it names one, and can tell a user who asks for a precise account how.
+pub const ACCOUNTS: &str = "Several accounts of one provider run the same models: name any of them, and a1pa takes the account itself for a chat you start or schedule. A precise account is the user's to set, by hand in that chat.\n";
+
 pub fn sent(id: &str, title: &str) -> String {
     let t = name(title);
     // Allocated: the answer, once per call.

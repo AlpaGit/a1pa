@@ -13,6 +13,9 @@ pub struct BrowserDialog {
     pub asked: Instant,
     pub waiting: bool,
     pub installing: Option<alpaa_engine::browser::download::Progress>,
+    /// Which browser serves the shared tabs, as the PC says, in words: the user's browser
+    /// asking them first.
+    pub serving: Option<String>,
     pub profiles: Option<Vec<alpaa_engine::browser::profiles::Profile>>,
     pub profile_at: usize,
     pub import_waiting: bool,
@@ -33,6 +36,7 @@ impl<P: Port> App<P> {
             asked: self.now,
             waiting: true,
             installing: None,
+            serving: None,
             profiles: None,
             profile_at: 0,
             import_waiting: false,
@@ -45,6 +49,7 @@ impl<P: Port> App<P> {
         owner: String,
         tabs: Option<Vec<WireTab>>,
         installing: Option<alpaa_engine::browser::download::Progress>,
+        serving: alpaa_engine::browser::Serving,
     ) {
         if let Some(Overlay::Browser(dialog)) = &mut self.overlay
             && dialog.owner == owner
@@ -52,6 +57,13 @@ impl<P: Port> App<P> {
             dialog.tabs = tabs;
             dialog.waiting = false;
             dialog.installing = installing;
+            // Owned words, made once a state from the PC (each second), never at each draw.
+            dialog.serving = match serving {
+                alpaa_engine::browser::Serving::Asking(browser) => {
+                    Some(alpaa_engine::browser::said::asking(browser))
+                }
+                serving => alpaa_engine::browser::said::serving(serving),
+            };
         }
     }
 

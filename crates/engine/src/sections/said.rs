@@ -80,6 +80,8 @@ words! {
     mark_working { fr: "Réponse en cours", en: "Answering" }
     mark_waiting { fr: "L'agent attend ta réponse", en: "The agent waits for your answer" }
     mark_failure { fr: "Échec : à toi d'agir", en: "Failed: needs you" }
+    /// At a row's end: a failure a1pa repairs or retries on its own; nothing calls the user.
+    mark_trouble { fr: "Échec passager, a1pa s'en occupe", en: "Passing failure, a1pa handles it" }
     /// A conversation's card: what its repository changed. `{n}` files, `{add}` lines added,
     /// `{del}` removed.
     card_files_one { fr: "1 fichier modifié, +{add} −{del}", en: "1 file changed, +{add} −{del}" }

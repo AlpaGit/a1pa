@@ -229,7 +229,11 @@ fn a_conversation_that_cannot_open_is_told_to_who_asked() {
     host.quit();
 }
 
-/// A client knows the settings as they change, without asking.
+/// A client knows the settings as they change, without asking: told of the list that shows a
+/// new pick, it already holds the settings that pick went into (the model of new
+/// conversations), never older ones until some later event. The settings hold it already the
+/// instant that list is told, so a host that reads them for its clients at once still sends
+/// the new ones, however its threads run.
 #[test]
 fn a_client_follows_the_settings_without_asking() {
     let dir = tempfile::tempdir().unwrap();
@@ -243,12 +247,41 @@ fn a_client_follows_the_settings_without_asking() {
         effort: None,
         speed: None,
     };
-    host.set_pick(id, picked.clone());
-    let start = Instant::now();
-    while b.settings().default_pick.as_ref() != Some(&picked) {
-        assert!(start.elapsed() < WAIT, "the settings never followed");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // The settings as they stand when the list that shows the pick is told: what the host's
+    // clients get if it reads them before the caller goes on. Weak: the tap lives in the engine.
+    let engine = host.engine().expect("hosting");
+    let (inner, (told, at_list)) = (Arc::downgrade(&engine.inner), mpsc::channel());
+    let (want_id, want) = (id.clone(), picked.clone());
+    engine.inner.events.tap(Box::new(move |ev, _| {
+        let EngineEvent::Conversations(list) = ev else {
+            return true;
+        };
+        let shown = list
+            .iter()
+            .any(|m| m.id == want_id && m.pick.as_ref() == Some(&want));
+        if shown && let Some(inner) = inner.upgrade() {
+            let _ = told.send(inner.config.read().default_pick.clone());
+        }
+        !shown
+    }));
+    host.set_pick(id.clone(), picked.clone());
+    assert_eq!(
+        at_list.recv_timeout(WAIT).expect("the list told"),
+        Some(picked.clone()),
+        "the settings written before the list is told"
+    );
+    bev.engine("the pick in the list", |e| match e {
+        EngineEvent::Conversations(list) => list
+            .iter()
+            .any(|m| m.id == id && m.pick.as_ref() == Some(&picked))
+            .then_some(()),
+        _ => None,
+    });
+    assert_eq!(
+        b.settings().default_pick,
+        Some(picked),
+        "the settings came with the list"
+    );
     b.quit();
     host.quit();
 }

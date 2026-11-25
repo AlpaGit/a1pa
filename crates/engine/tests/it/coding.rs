@@ -45,10 +45,8 @@ async fn an_agent_without_a_project_always_uses_full_access() {
         vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
     );
     let meta = engine.create();
-    let home = directories::BaseDirs::new()
-        .unwrap()
-        .home_dir()
-        .to_path_buf();
+    // Its home folder: in a test, never the user's; the engine's own data folder.
+    let home = engine.paths().data.clone();
     for mode in [Mode::Full, Mode::Supervised, Mode::Plan] {
         engine.set_mode(&meta.id, Some(mode));
         engine.send(&meta.id, "hi".into());

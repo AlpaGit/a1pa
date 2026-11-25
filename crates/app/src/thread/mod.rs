@@ -8,6 +8,8 @@
 //! read back to its first message, while pages far from what is read are given back.
 
 mod asks;
+mod autoscroll;
+mod bar;
 mod cache;
 mod changes;
 mod commands;
@@ -27,10 +29,13 @@ mod marks;
 mod menu;
 mod pictures;
 mod reports;
+mod request;
+pub(crate) use request::{REQUEST_DOWN_KEYS, REQUEST_UP_KEYS};
 mod rows;
 mod scroll;
 mod sent_files;
 mod shape;
+mod shown;
 mod steps;
 mod sync;
 mod timeline;
@@ -46,9 +51,11 @@ mod worked;
 pub(crate) use wheel::{Glide, TOUCHPAD_GAP, wheel_step};
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::time::Duration;
 
 use alpaa_engine::reading::ReadAt;
+use alpaa_ui::scrollbar::Scrollbars;
 use alpaa_ui::{
     ActiveTheme, Icon, IconName, IconSize, Markdown, StyledExt, TextSize, radius, size, space,
 };
@@ -65,8 +72,9 @@ use crate::strings as s;
 use cache::Cache;
 use shape::{Row, Rows};
 
-/// The reply being written is drawn at most this often: smooth to read, cheap to lay out.
-const STREAM_FRAME: Duration = Duration::from_millis(50);
+/// The reply being written is drawn at most this often: smooth to read, cheap to lay out (the
+/// frame its pace counts in, `stream::Pace`).
+const STREAM_FRAME: Duration = alpaa_engine::stream::FRAME;
 /// "Jump to bottom" shows only once the user has really left the end: no flash on a switch.
 const PILL_DELAY: Duration = Duration::from_millis(150);
 /// Conversations whose reading position is remembered.
@@ -84,6 +92,14 @@ pub struct ThreadView {
     rows: Rows,
     timeline_focus: gpui::FocusHandle,
     timeline_at: Option<u64>,
+    /// The scrollbar's thumb length, in positions, and the view's height it was taken at: kept
+    /// while the view follows the end (a reply being written leaves it as it was); read while
+    /// drawing, hence a cell.
+    bar_size: std::cell::Cell<Option<(f32, gpui::Pixels)>>,
+    /// Counts the conversations shown: a press held on the bar acts on the one it began on.
+    bar_gen: u64,
+    /// The place the thumb asked for past the pages held while one was on its way.
+    bar_goal: Option<u64>,
     timeline_preview: Option<alpaa_engine::timeline::Preview>,
     _timeline: Option<Task<()>>,
     list: ListState,
@@ -109,6 +125,9 @@ pub struct ThreadView {
     live_len: usize,
     live_gen: u64,
     thinking_len: usize,
+    /// The pace the reply being written shows at, its source's rhythm learned for the
+    /// conversation shown.
+    pace: alpaa_engine::stream::Pace,
     _stream_frame: Option<Task<()>>,
     /// The list sticks to its end; only the user's move up lets go.
     following: bool,
@@ -121,6 +140,12 @@ pub struct ThreadView {
     pill: bool,
     pill_drawn: bool,
     _pill_timer: Option<Task<()>>,
+    /// Where the rows were drawn in the last frame, noted by each row's probe (shared with
+    /// them, on this thread), the request shown at the top for it, and that request's words
+    /// (`request`).
+    drawn: Rc<request::Drawn>,
+    request_drawn: Option<u64>,
+    request: request::Words,
     /// The wait's end the count-down is drawn for, and what draws it again when its text changes.
     count_down_to: Option<i64>,
     _count_down: Option<Task<()>>,
@@ -234,6 +259,9 @@ impl ThreadView {
             rows: Rows::default(),
             timeline_focus,
             timeline_at: None,
+            bar_size: std::cell::Cell::new(None),
+            bar_gen: 0,
+            bar_goal: None,
             timeline_preview: None,
             _timeline: None,
             list,
@@ -251,6 +279,7 @@ impl ThreadView {
             live_len: 0,
             live_gen: 0,
             thinking_len: 0,
+            pace: Default::default(),
             _stream_frame: None,
             following: true,
             glide: None,
@@ -258,6 +287,9 @@ impl ThreadView {
             pill: false,
             pill_drawn: false,
             _pill_timer: None,
+            drawn: Rc::default(),
+            request_drawn: None,
+            request: request::Words::default(),
             count_down_to: None,
             _count_down: None,
             pulse: 0,
@@ -336,6 +368,7 @@ impl ThreadView {
                     self.pointed_image = None;
                 }
                 self.reveal(cx);
+                self.bar_resume(cx);
                 self.restore_place(cx);
                 self.show_flash(cx);
                 self.unload_far(cx);
@@ -415,12 +448,11 @@ impl ThreadView {
     /// would redo what they asked, the conversations they had started included.
     fn asked_before(&self, first: u64, cx: &App) -> Option<(u64, SharedString)> {
         let items = &self.model.read(cx).thread_of(self.id.as_deref())?.items;
-        let at = items.partition_point(|i| i.first() < first);
-        items[..at].iter().rev().find_map(|i| match i {
-            Item::User { first, text, .. } => Some(Some((*first, text.clone()))),
-            Item::Other { kind, .. } if kind.starts_turn() => Some(None),
+        match &items[request::request_index(items, first.checked_sub(1)?)?] {
+            // Shared (a reference count): the caller keeps the words past the borrow.
+            Item::User { first, text, .. } => Some((*first, text.clone())),
             _ => None,
-        })?
+        }
     }
 
     /// Opening: the messages are on their way, and an empty state would flash before them.
@@ -451,10 +483,30 @@ impl Render for ThreadView {
         self.land(window, cx);
         let pill = self.pill && !self.at_end(cx);
         self.pill_drawn = pill;
+        // The request to keep at the top, from where the rows were drawn last; they note
+        // themselves again in this frame.
+        let request = self.request_in_sight(cx);
+        self.request_drawn = request;
+        self.drawn.clear();
+        let request = request.map(|first| self.render_request(first, cx));
         let this = cx.entity().downgrade();
+        // A weak handle for the middle press, apart from the one the canvas below takes.
+        let pressed = cx.entity().downgrade();
+        let bar = bar::ThreadBar {
+            // A weak handle for the scrollbar, apart from the others.
+            view: cx.entity().downgrade(),
+            shown: self.bar_gen,
+        };
         div()
             .relative()
             .size_full()
+            // The middle button's autoscroll, from anywhere on the thread that does not keep the
+            // press (a link opens).
+            .on_mouse_down(gpui::MouseButton::Middle, move |event, window, cx| {
+                if ThreadView::autoscroll_press(&pressed, event, window, cx) {
+                    cx.stop_propagation();
+                }
+            })
             // A menu opened at the pointer: here, not in its row, which the list stops drawing
             // once it scrolls out of view.
             .children(
@@ -472,7 +524,11 @@ impl Render for ThreadView {
                     }),
                 )
                 .size_full()
-                .pt(self.list_top()),
+                .pt(self.list_top())
+                // Over the rows, under what floats over them (the search, the request line, "Jump
+                // to bottom"); clear of a pane's split or the browser's handle at its right edge.
+                .scrollbar("thread-bar", &bar)
+                .clear_of_handles(),
             )
             .child(self.wheel_taker(cx))
             // Once the list is laid out: "Jump to bottom" decided from where it stood before
@@ -482,7 +538,10 @@ impl Render for ThreadView {
                     move |_, window, cx| {
                         let Some(this) = this.upgrade() else { return };
                         let this = this.read(cx);
-                        if this.pill && this.pill_drawn == this.at_end(cx) {
+                        // So is the request at the top, from where the rows were drawn now.
+                        if (this.pill && this.pill_drawn == this.at_end(cx))
+                            || this.request_drawn != this.request_in_sight(cx)
+                        {
                             window.request_animation_frame();
                         }
                     },
@@ -493,6 +552,7 @@ impl Render for ThreadView {
                 .left_0()
                 .size_full(),
             )
+            .children(request)
             .children(self.render_timeline(window, cx))
             .children(self.render_find(cx))
             .when(pill, |d| {

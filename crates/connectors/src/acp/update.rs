@@ -27,6 +27,12 @@ pub(crate) struct Updates {
     live: Live,
     /// The reply being written: logged once it ends.
     reply: String,
+    /// How much of `reply` streamed out.
+    shown: usize,
+    /// The agent words some failures and its plan's limit as a whole reply (Antigravity:
+    /// `antigravity::may_fail`): a reply that may still be one is held, unshown, until it cannot
+    /// or it ends.
+    pub screen: bool,
     /// The last reply logged: the turn's answer.
     pub last: String,
     steps: HashMap<String, Step>,
@@ -42,6 +48,8 @@ impl Updates {
         Updates {
             live,
             reply: String::new(),
+            shown: 0,
+            screen: false,
             last: String::new(),
             steps: HashMap::new(),
             denied: HashMap::new(),
@@ -64,7 +72,9 @@ impl Updates {
             "agent_message_chunk" => {
                 if let Some(text) = text_of(&u["content"]).filter(|t| !t.is_empty()) {
                     self.reply.push_str(text);
-                    self.live.text(text);
+                    if !(self.screen && super::antigravity::may_fail(&self.reply)) {
+                        self.show();
+                    }
                 }
             }
             "agent_thought_chunk" => {
@@ -121,6 +131,7 @@ impl Updates {
     /// The agent asks again on its own: what streamed of the failed attempt goes, unlogged.
     pub(crate) fn retry(&mut self, why: &str, wait_ms: u64) {
         self.reply.clear();
+        self.shown = 0;
         self.live.seen.clear();
         self.live.send(Event::Retry {
             // Owned: the event outlives the line it was read from.
@@ -129,11 +140,40 @@ impl Updates {
         });
     }
 
+    /// What of the reply was held streams out now.
+    fn show(&mut self) {
+        if let Some(rest) = self.reply.get(self.shown..).filter(|r| !r.is_empty()) {
+            self.live.text(rest);
+            self.shown = self.reply.len();
+        }
+    }
+
+    /// The reply written so far, not ended yet.
+    pub(crate) fn writing(&self) -> &str {
+        &self.reply
+    }
+
+    /// Whether a tool call of the turn is under way: told (forming its input, waiting for a
+    /// permission or running), not ended.
+    pub(crate) fn tool_running(&self) -> bool {
+        self.steps.values().any(|s| !s.done)
+    }
+
+    /// The reply written so far is no reply of the model's (`antigravity::limit`): it goes, never
+    /// shown (it was held) nor logged.
+    pub(crate) fn drop_reply(&mut self) {
+        self.reply.clear();
+        self.shown = 0;
+    }
+
     pub(crate) fn end_reply(&mut self) {
         if self.reply.trim().is_empty() {
             self.reply.clear();
+            self.shown = 0;
             return;
         }
+        self.show();
+        self.shown = 0;
         let text = std::mem::take(&mut self.reply);
         self.live.send(Event::Entry {
             kind: Kind::Agent,

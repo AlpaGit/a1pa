@@ -84,6 +84,34 @@ words! {
     browser_zoom_hint { fr: "De 0,25 à 5. Entrée applique la valeur.", en: "From 0.25 to 5. Enter applies the value." }
     browser_custom_search { fr: "Adresse de recherche personnalisée", en: "Custom search address" }
     browser_search_hint { fr: "L'adresse contient %s à la place de la recherche. Entrée l'applique.", en: "Use %s for the search query. Enter applies the address." }
+    browser_yours { fr: "Ton {browser}", en: "Your {browser}" }
+    browser_yours_detail { fr: "Tes connexions", en: "Your sign-ins" }
+    browser_own { fr: "Celui d'a1pa", en: "a1pa's own" }
+    browser_own_detail { fr: "Un profil à part", en: "A separate profile" }
+    browser_asking { fr: "{browser} demande ton accord : autorise a1pa dans sa fenêtre.", en: "{browser} asks for your approval: allow a1pa in its window." }
+    browser_import_user { fr: "Ton navigateur sert déjà aux agents, avec tes connexions : rien à importer.", en: "Your own browser already serves the agents, with your sign-ins: nothing to import." }
+}
+
+/// Which browser serves, in a few words ("Ton Brave", "Celui d'a1pa"); None: none has yet.
+pub fn serving(serving: super::Serving) -> Option<String> {
+    // Owned by the front end, made when what serves changes, never at each draw.
+    match serving {
+        super::Serving::Idle => None,
+        super::Serving::Asking(browser) | super::Serving::User(browser) => Some(yours(browser)),
+        super::Serving::Own(_) => Some(browser_own().to_owned()),
+    }
+}
+
+/// The user's own browser, by its name: "Ton Brave".
+pub fn yours(browser: super::Installed) -> String {
+    // Owned label, as `serving`.
+    browser_yours().replace("{browser}", browser.name())
+}
+
+/// What the user's browser waits for, while it asks them to let a1pa in.
+pub fn asking(browser: super::Installed) -> String {
+    // Owned sentence, as `serving`.
+    browser_asking().replace("{browser}", browser.name())
 }
 
 pub fn installation(progress: super::download::Progress) -> String {

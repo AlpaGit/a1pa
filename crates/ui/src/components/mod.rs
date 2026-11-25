@@ -18,3 +18,4 @@ pub mod swatch;
 pub mod switch;
 pub mod toast;
 pub mod tooltip;
+pub mod type_ahead;

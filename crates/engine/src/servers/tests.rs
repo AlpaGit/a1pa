@@ -93,6 +93,161 @@ fn a_server_connector_from_a_preset_or_from_nothing() {
     assert_eq!(own.server.unwrap().protocol, Protocol::Chat);
 }
 
+/// A Gemini key's list, as Google's endpoint may name its models (as paths): Google's models
+/// come first in its written order, with their window, images, efforts and price, the deprecated
+/// ones left out, and its tiers resolve among them.
+#[test]
+fn a_gemini_keys_models_take_googles_facts_and_tiers() {
+    use alpaa_core::{Provider, Usage};
+
+    let mut c = new_server(preset("google"), |_| false, Some("k".into()), None);
+    let fresh = [
+        "models/gemini-2.5-pro",
+        "models/gemma-4-27b",
+        "models/gemini-3.5-flash-lite",
+        "models/gemini-4-hydrogen",
+        "gemini-3.8-flash",
+    ]
+    .map(listed)
+    .to_vec();
+    let settings = c.server.as_mut().unwrap();
+    merge(&mut settings.models, fresh, preset("google"));
+    let ids: Vec<&str> = settings.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+            "models/gemma-4-27b"
+        ]
+    );
+
+    let o = crate::connect::Offering::settings(&c);
+    assert_eq!(o.default_model(), Some("gemini-4-hydrogen"));
+    assert_eq!(o.light_model(), Some("gemini-3.5-flash-lite"));
+    assert_eq!(o.middle_model(), Some("gemini-3.8-flash"));
+    assert_eq!(
+        o.efforts("gemini-4-hydrogen"),
+        ["low", "medium", "high", "xhigh"]
+    );
+    assert_eq!(o.default_effort("gemini-4-hydrogen"), Some("high"));
+    assert_eq!(o.default_effort("gemini-3.5-flash-lite"), Some("minimal"));
+
+    let caps = alpaa_connectors::ServerApi::new(config(&c)).caps("gemini-4-hydrogen");
+    assert_eq!(caps.context, 1_048_576);
+    assert!(caps.vision && caps.reasoning && caps.tools);
+    assert!(!caps.cache.explicit, "Google's cache is implicit");
+
+    let pick = alpaa_core::Pick {
+        connector: c.id.clone(),
+        model: "gemini-4-hydrogen".into(),
+        effort: None,
+        speed: None,
+    };
+    let usage = Usage {
+        input: 1_000_000,
+        ..Usage::default()
+    };
+    assert_eq!(crate::connect::pricer()(&pick, &usage), 1_500_000, "$1.50");
+}
+
+/// A server read before Google's ids were documented: a model it holds as a path, set by the
+/// user, keeps what was set under the documented id, once; the retired ones it held leave.
+#[test]
+fn a_reread_gemini_key_keeps_its_settings_under_the_documented_ids() {
+    let held = |id: &str| ServerModelSettings {
+        id: id.into(),
+        ..ServerModelSettings::default()
+    };
+    let mut models = vec![
+        ServerModelSettings {
+            context: Some(500_000),
+            ..held("models/gemini-4-hydrogen")
+        },
+        held("gemini-2.5-pro"),
+        held("models/gemini-2.5-flash"),
+        ServerModelSettings {
+            vision: Some(false),
+            ..held("models/gemini-3.8-flash")
+        },
+        held("gemini-3.8-flash"),
+    ];
+    let fresh = vec![listed("models/gemini-4-hydrogen")];
+    merge(&mut models, fresh, preset("google"));
+    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["gemini-4-hydrogen", "gemini-3.8-flash"]);
+    assert_eq!(models[0].context, Some(500_000), "the user's value stays");
+    assert_eq!(
+        models[0].vision,
+        Some(true),
+        "the docs', where nothing was set"
+    );
+    assert_eq!(
+        models[1].vision,
+        Some(false),
+        "the held entry's setting wins"
+    );
+}
+
+/// A Gemini server whose list was read before this version, its settings without Google's
+/// facts: what it offers and what a call takes hold them at once, without a new read.
+#[test]
+fn a_gemini_key_read_before_takes_googles_facts_at_once() {
+    use alpaa_core::Provider;
+
+    let mut c = new_server(preset("google"), |_| false, Some("k".into()), None);
+    c.server.as_mut().unwrap().models = [
+        "models/gemini-3.8-flash",
+        "gemini-2.5-pro",
+        "gemini-4-hydrogen",
+    ]
+    .map(|id| ServerModelSettings {
+        id: id.into(),
+        ..ServerModelSettings::default()
+    })
+    .to_vec();
+    let o = crate::connect::Offering::settings(&c);
+    assert_eq!(o.models(), ["gemini-4-hydrogen", "models/gemini-3.8-flash"]);
+    assert_eq!(o.default_model(), Some("gemini-4-hydrogen"));
+    assert_eq!(o.middle_model(), Some("models/gemini-3.8-flash"));
+    assert_eq!(
+        o.efforts("gemini-4-hydrogen"),
+        ["low", "medium", "high", "xhigh"]
+    );
+    assert_eq!(o.default_effort("gemini-4-hydrogen"), Some("high"));
+    assert_eq!(o.default_effort("models/gemini-3.8-flash"), Some("medium"));
+    assert_eq!(
+        crate::connect::model_label("models/gemini-3.8-flash", ""),
+        "Gemini 3.8 Flash"
+    );
+
+    let api = alpaa_connectors::ServerApi::new(config(&c));
+    let caps = api.caps("gemini-4-hydrogen");
+    assert_eq!(caps.context, 1_048_576);
+    assert!(caps.vision && caps.reasoning);
+    assert_eq!(api.caps("models/gemini-3.8-flash").context, 1_048_576);
+
+    // A pick made under the path while the settings hold the documented id runs as it, at its
+    // price.
+    assert_eq!(
+        held_as(&c, "models/gemini-4-hydrogen"),
+        Some("gemini-4-hydrogen")
+    );
+    assert_eq!(held_as(&c, "elsewhere"), None);
+    let pick = alpaa_core::Pick {
+        connector: c.id.clone(),
+        model: "models/gemini-3.8-flash".into(),
+        effort: None,
+        speed: None,
+    };
+    let usage = alpaa_core::Usage {
+        output: 1_000_000,
+        ..alpaa_core::Usage::default()
+    };
+    assert!(crate::connect::pricer()(&pick, &usage) > 0, "priced");
+}
+
 #[test]
 fn what_nobody_told_takes_safe_values_for_a_request() {
     let mut c = new_server(preset("mistral"), |_| false, Some("k".into()), None);

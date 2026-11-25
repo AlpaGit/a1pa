@@ -64,6 +64,8 @@ fn resumed_and_following_prompts_do_not_mislabel_cumulative_usage_as_a_new_turn(
         let mut call = Call::new(&ask, PathBuf::from("."), tx, &events);
         let first = open(&mut call, &mut lines, Value::Null);
         call.hand(Say::text("more"));
+        // Sent now: the prompt is cancelled for it (an agent may end it normally all the same).
+        assert_eq!(next(&mut lines)["method"], "session/cancel");
         let usage = json!({"inputTokens": 50, "outputTokens": 3, "totalTokens": 53});
         call.on(&json!({"id": first["id"], "result": {"stopReason": "end_turn", "usage": usage}}));
         let second = next(&mut lines);
@@ -160,4 +162,69 @@ fn usage_only_emits_a_breakdown_when_the_total_identifies_the_categories() {
             None => assert!(usages.is_empty(), "ambiguous counts are unmeasured"),
         }
     }
+}
+
+fn update(u: Value) -> Value {
+    json!({"method": "session/update", "params": {"sessionId": "s", "update": u}})
+}
+
+/// A message sent now waits for the tool call under way (forming, then running), then the
+/// prompt is cancelled for it, and it goes in the next prompt of the session.
+#[test]
+fn a_message_sent_now_waits_for_the_tool_call_then_cancels_the_prompt() {
+    let ask = ask("default");
+    let (tx, mut lines) = unbounded_channel();
+    let (events, _rx) = unbounded_channel();
+    let mut call = Call::new(&ask, PathBuf::from("."), tx, &events);
+    let first = open(&mut call, &mut lines, Value::Null);
+    call.on(&update(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "t",
+        "kind": "read", "status": "pending"}),
+    ));
+    call.hand(Say::text("publish it"));
+    call.on(&update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t",
+        "status": "in_progress"}),
+    ));
+    assert!(lines.try_recv().is_err(), "never during a tool call");
+    call.on(&update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t",
+        "status": "completed"}),
+    ));
+    assert_eq!(next(&mut lines)["method"], "session/cancel");
+    call.on(&json!({"id": first["id"], "result": {"stopReason": "cancelled"}}));
+    let second = next(&mut lines);
+    assert_eq!(second["method"], "session/prompt");
+    assert!(second.to_string().contains("publish it"), "{second}");
+}
+
+/// A queued message the user took back before the turn reached a step's end.
+#[derive(Debug)]
+struct TakenBack;
+
+impl alpaa_core::PendingInput for TakenBack {
+    fn pending(&self) -> bool {
+        false
+    }
+    fn claim(&self) -> alpaa_core::BoxFuture<'_, Option<Say>> {
+        Box::pin(async { None })
+    }
+}
+
+#[test]
+fn a_message_taken_back_cancels_nothing() {
+    let ask = ask("default");
+    let (tx, mut lines) = unbounded_channel();
+    let (events, _rx) = unbounded_channel();
+    let mut call = Call::new(&ask, PathBuf::from("."), tx, &events);
+    let first = open(&mut call, &mut lines, Value::Null);
+    call.hand(alpaa_core::Input::Pending(Arc::new(TakenBack)));
+    call.on(&update(json!({"sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "Done."}})));
+    assert!(
+        lines.try_recv().is_err(),
+        "no cancel for a message taken back"
+    );
+    call.on(&json!({"id": first["id"], "result": {"stopReason": "end_turn"}}));
+    assert!(matches!(&call.outcome, Some(Outcome::Done(t)) if t == "Done."));
 }

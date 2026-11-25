@@ -215,6 +215,7 @@ commands! {
     fn subagent_status(id: String) -> crate::subchats::limits::Status;
     fn browser_state(owner: String, page: Option<u32>, serial: u64) -> Vec<crate::browser::interface::WireTab>;
     fn browser_installing() -> Option<crate::browser::download::Progress>;
+    fn browser_serving() -> crate::browser::Serving;
     fn browser_profiles() -> Vec<crate::browser::profiles::Profile>;
     fn browser_import_profile(owner: String, profile: String) -> Result<crate::browser::profiles::ImportReport, crate::browser::profiles::ImportError>;
     fn browser_action(owner: String, command: crate::browser::interface::Command) -> Result<(), String>;
@@ -343,6 +344,9 @@ commands! {
     fn prepare_copy(id: String) -> Result<Vec<crate::copies::StepFailed>, crate::copies::CopyFailed>;
     /// Updates a connector's CLI, at a version a1pa cannot work with, by its manager.
     fn update_cli(connector: String);
+    /// Signs an account in again in a folder of its own, though it is signed in
+    /// (`connect::apart`).
+    fn sign_in_apart(connector: String);
     /// Fetches an agent's program, which a1pa can (Antigravity's, one from the registry).
     fn install_agent(connector: String);
     /// The account CLIs on the machine, for each kind no connector has yet.
@@ -434,6 +438,7 @@ impl Command {
                     ..
                 }
                 | Command::browser_installing {}
+                | Command::browser_serving {}
                 | Command::browser_profiles {}
                 | Command::forge_item { .. }
                 | Command::check_accounts {}
@@ -507,6 +512,7 @@ impl Command {
                 | Command::browser_action { .. }
                 | Command::bench { .. }
                 | Command::browser_installing {}
+                | Command::browser_serving {}
                 | Command::browser_profiles {}
                 | Command::browser_import_profile { .. }
         )

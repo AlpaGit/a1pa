@@ -54,6 +54,7 @@ impl Spend {
                 // Built for the frame: a few bytes per row.
                 Some(tsaid::percent().replace("{n}", &format!("{pct:.0}"))),
                 0,
+                false,
                 cx,
             )
         });

@@ -97,6 +97,7 @@ fn interrupted_copy(
 /// Each contract gets an independent repository so git's sequential phases do not serialize
 /// unrelated scenarios. The cached copy fixture also avoids serializing worktree creation.
 fn in_copy(
+    base: fixture::Base,
     test: impl FnOnce(
         &tokio::runtime::Runtime,
         &Engine,
@@ -106,10 +107,11 @@ fn in_copy(
         &crate::copies::WorkCopy,
     ),
 ) {
+    let _heavy = tempfile::heavy();
     crate::tests_without_disk_flush();
     let rt = rt();
     let (data, repos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let Some((work, id, copy)) = fixture::copy_in(data.path(), repos.path(), false) else {
+    let Some((work, id, copy)) = fixture::copy_in(data.path(), repos.path(), base) else {
         return;
     };
     let (e, mut rx) = engine(&rt, data.path());
@@ -126,7 +128,7 @@ fn in_copy(
 }
 
 fn completed_copy(ff: bool, amend: bool) {
-    in_copy(|rt, e, rx, work, id, copy| {
+    in_copy(fixture::Base::Local, |rt, e, rx, work, id, copy| {
         let head = git(&copy.path, &["rev-parse", "HEAD"])
             .unwrap()
             .trim()
@@ -217,22 +219,37 @@ fn a_completed_copy_merge_never_adopts_a_users_amend() {
     completed_copy(false, true);
 }
 
+/// What only a copy's integration does with conflicts: they are resolved in the main repository
+/// (the outcome names it), the requested revision alone goes in though the copy gains a commit
+/// while the model resolves, the copy stays for that work, and Undo from the copy's panel puts the
+/// main repository back. The resolution itself, then its push, is a commit's sync
+/// (`a_commit_is_synced_its_conflicts_settled_and_pushed`), and a copy's push is
+/// `a_copys_success_survives_a_remote_rebase_that_rewrites_its_commit`: the sync is off here,
+/// nothing goes to the remote.
 #[test]
-fn a_copys_conflicts_are_resolved_pushed_and_undone_from_its_panel() {
+fn a_copys_conflicts_are_resolved_in_its_repository_and_undone_from_its_panel() {
+    let _heavy = tempfile::heavy();
     crate::tests_without_disk_flush();
     let rt = rt();
     let (data, repos) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let Some((work, id, copy)) = fixture::copy_in(data.path(), repos.path(), true) else {
+    let Some((work, id, copy)) = fixture::copy_in(data.path(), repos.path(), fixture::Base::Remote)
+    else {
         return;
     };
     let writer = Arc::new(WritingCopy(parking_lot::Mutex::new(None)));
     let (e, mut rx) = engine_with(&rt, data.path(), Arc::clone(&writer) as Arc<dyn Provider>);
     e.tests_without_search_index();
+    e.set_project(
+        &copy.repo,
+        crate::projects::ProjectState {
+            sync_off: true,
+            ..Default::default()
+        },
+    );
     let main = e.create_in(vec![work.clone()]);
     *writer.0.lock() = Some(copy.path.clone());
     e.apply_setting(crate::setting_list::Change::TidyCopies(true));
-    let remote = repos.path().join("remote.git");
-    let before = git(&remote, &["rev-parse", "main^{tree}"]);
+    let before = git(&work, &["rev-parse", "HEAD"]);
     e.git_by(copy.path.clone(), Some(Op::Integrate), Some(id.clone()));
     let (end, _) = ended(&rt, &mut rx);
     action_ended(&rt, &mut rx, &Op::Integrate);
@@ -260,10 +277,6 @@ fn a_copys_conflicts_are_resolved_pushed_and_undone_from_its_panel() {
         [("logo.png".into(), Some("logo.copy.png".into()))]
     );
     assert_eq!(
-        git(&remote, &["rev-parse", "main"]),
-        git(&work, &["rev-parse", "HEAD"])
-    );
-    assert_eq!(
         std::fs::read_to_string(work.join("a.txt")).unwrap(),
         "top\nours\ncopy\nbottom\n"
     );
@@ -280,8 +293,9 @@ fn a_copys_conflicts_are_resolved_pushed_and_undone_from_its_panel() {
         copy.path.clone(),
     );
     action_ended(&rt, &mut rx, &undo);
-    assert_eq!(git(&remote, &["rev-parse", "main^{tree}"]), before);
-    assert_eq!(std::fs::read(work.join("logo.png")).unwrap(), b"\0theirs");
+    assert_eq!(git(&work, &["rev-parse", "HEAD"]), before);
+    assert_eq!(std::fs::read(work.join("logo.png")).unwrap(), b"\0ours");
+    assert!(!work.join("logo.copy.png").exists());
     settled(&rt, &e, &id);
     settled(&rt, &e, &main.id);
 }
@@ -304,7 +318,7 @@ fn main_changes(work: &Path) {
 
 #[test]
 fn a_copys_conflicted_merge_recovers_from_its_probe_and_undo_preserves_later_work() {
-    in_copy(|rt, e, rx, work, id, copy| {
+    in_copy(fixture::Base::Local, |rt, e, rx, work, id, copy| {
         main_changes(work);
         let before = git(work, &["rev-parse", "HEAD"]);
         let remote = work.parent().unwrap().join("remote.git");
@@ -351,7 +365,7 @@ fn a_copys_conflicted_merge_recovers_from_its_probe_and_undo_preserves_later_wor
 
 #[test]
 fn a_copys_recovery_rejects_work_committed_after_the_interrupted_request() {
-    in_copy(|rt, e, rx, work, id, copy| {
+    in_copy(fixture::Base::Local, |rt, e, rx, work, id, copy| {
         main_changes(work);
         let before = git(work, &["rev-parse", "HEAD"]);
         std::fs::write(work.join("later.txt"), "user work after recovery").unwrap();
@@ -383,25 +397,56 @@ fn a_copys_recovery_rejects_work_committed_after_the_interrupted_request() {
     });
 }
 
+/// The remote's divergent commit and the copied commit are already in the fixture, on files of
+/// their own (resolving is covered by the conflicted copy above). A rebase must rewrite the
+/// copied commit, yet the requested action succeeds; the merge fetched nothing, so the sync
+/// fetches before it pushes: the user's pre-push hook runs once, never for a push the remote
+/// would refuse.
 #[test]
 fn a_copys_success_survives_a_remote_rebase_that_rewrites_its_commit() {
-    in_copy(|rt, e, rx, work, id, copy| {
-        // The remote's divergent commit and the copied commit are already in the fixture.
-        // A rebase must rewrite the copied commit, yet the requested action succeeds.
-        git(work, &["config", "pull.rebase", "true"]).unwrap();
+    in_copy(fixture::Base::Clean, |rt, e, rx, work, id, copy| {
+        // Fixture configuration is a file, without another git process (the last value wins).
+        let mut config = std::fs::OpenOptions::new()
+            .append(true)
+            .open(work.join(".git/config"))
+            .unwrap();
+        std::io::Write::write_all(&mut config, b"[pull]\n\trebase = true\n").unwrap();
+        // Git runs a hook from the top of the working tree: a path of its own there, which no
+        // character of the temporary folder's name can break.
+        let pushes = work.join(".git/pushes");
+        let hooks = work.join(".git/no-hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(
+            hooks.join("pre-push"),
+            "#!/bin/sh\necho pushed >> .git/pushes\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                hooks.join("pre-push"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
         e.set_project(&copy.repo, crate::projects::ProjectState::default());
         e.git_by(copy.path.clone(), Some(Op::Integrate), Some(id.to_owned()));
         action_ended(rt, rx, &Op::Integrate);
+        assert_eq!(
+            std::fs::read_to_string(&pushes).unwrap(),
+            "pushed\n",
+            "one push, after the fetch"
+        );
         let remote = work.parent().unwrap().join("remote.git");
         assert_eq!(
             git(&remote, &["rev-parse", "main"]),
             git(work, &["rev-parse", "HEAD"])
         );
         assert!(git(work, &["merge-base", "--is-ancestor", &copy.branch, "HEAD"]).is_none());
-        assert!(
-            std::fs::read_to_string(work.join("a.txt"))
-                .unwrap()
-                .contains("copy")
+        assert_eq!(
+            std::fs::read_to_string(work.join("c.txt")).unwrap(),
+            "copy\n"
         );
     });
 }

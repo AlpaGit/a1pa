@@ -544,6 +544,7 @@ fn merge_connector_usage(
     }
     m.plan = pick(base.map(|b| &b.plan), &ours.plan, &disk.plan);
     m.identity = pick(base.map(|b| &b.identity), &ours.identity, &disk.identity);
+    m.was = pick(base.map(|b| &b.was), &ours.was, &disk.was);
     m.resets = pick(base.map(|b| &b.resets), &ours.resets, &disk.resets);
     m
 }
@@ -640,7 +641,9 @@ impl Inner {
     pub(crate) fn take_config_from(self: &Arc<Self>, f: impl FnOnce(&Config) -> Config) {
         let (before, new) = {
             let mut c = self.config.write();
-            let new = f(&c);
+            let mut new = f(&c);
+            // Merged in the other file's order: each connector back among its provider's.
+            crate::providers::group(&mut new.connectors);
             self.save_config(&new);
             if *c == new {
                 return;

@@ -1,6 +1,8 @@
 //! The badge on a1pa's button in the taskbar: what waits for the user, seen without opening the
-//! window. It counts the conversations of the list that wait for the user (a question, an
-//! approval, a failure only the user can fix, a blocked goal), never the sub-agents in their
+//! window. It counts the conversations of the list that wait for the user (a question its agent
+//! waits on, an approval, a failure only the user can fix, a blocked goal, a turn out of usage
+//! that waits for its limit's reset), each one a row the list marks and keeps in sight, never
+//! the sub-agents in their
 //! tracks (what waits for the user in a child rises to its parent, as in the list), and shows
 //! that count on a disc in the warning's color. A conversation at work, finished or failed
 //! unseen brings nothing: only what asks for the user's attention calls them back (the user's

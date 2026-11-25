@@ -7,6 +7,8 @@
 //! engine's (`side::said`), the same in every interface. Holding an exchange, the dialog keeps
 //! its height: what streams never moves its field or its buttons.
 
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use std::collections::HashMap;
 
 use alpaa_engine::side::{SideChat, said as w};
@@ -30,8 +32,9 @@ pub enum SideChatEvent {
     Settings,
     /// Words selected in an answer, searched for in the conversations (its menu).
     Search(String),
-    /// A reply's link follows the browser chosen in the window's settings.
-    OpenLink(String),
+    /// A reply's link follows the browser chosen in the window's settings, or the other one when
+    /// its click asks for the other way.
+    OpenLink(String, alpaa_ui::markdown::LinkWay),
 }
 
 pub struct SideChatView {
@@ -287,6 +290,8 @@ impl Render for SideChatView {
         let body = div()
             .id("side-body")
             .track_scroll(&self.scroll)
+            .autoscroll(&self.scroll)
+            .scrollbar("side-body-bar", &self.scroll)
             .overflow_y_scroll()
             .flex_1()
             .min_h_0()

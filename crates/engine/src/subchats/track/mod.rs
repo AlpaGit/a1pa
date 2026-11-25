@@ -470,6 +470,18 @@ impl Engine {
     /// The children of `id` at rest leave its track for the list's settled ones (tidied): still
     /// its children, reporting to it should they work again. Those it tidied, for Undo.
     pub fn tidy(&self, id: &str) -> Vec<String> {
+        self.tidy_only(id, None)
+    }
+
+    /// Redo of `tidy`: of the children `ids`, those still at rest leave `id`'s track again, the
+    /// same way (nothing else of them changes); a child come to rest since was not in the group
+    /// and stays, as one at work again. Those it tidied, for the next Undo.
+    pub fn retidy(&self, id: &str, ids: &[String]) -> Vec<String> {
+        self.tidy_only(id, Some(ids))
+    }
+
+    /// `tidy`, among the children `only` names when it does.
+    fn tidy_only(&self, id: &str, only: Option<&[String]>) -> Vec<String> {
         let inner = &self.inner;
         // Owned: each child's root and members outlive the list's lock (a few children), each
         // member with what its meta says (mail on its way, a blocked goal); the rest of their
@@ -479,6 +491,7 @@ impl Engine {
             let convs = inner.convs.lock();
             children(convs.iter(), id)
                 .into_iter()
+                .filter(|c| only.is_none_or(|o| o.contains(&c.root.id)))
                 .map(|c| {
                     let members = c
                         .members

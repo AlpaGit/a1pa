@@ -57,7 +57,7 @@ impl crate::Engine {
         // Shared with the read, which outlives this call.
         let inner = std::sync::Arc::clone(&self.inner);
         self.inner.rt.spawn_blocking(move || {
-            let found = inner.outside_all(worked_here());
+            let found = inner.outside_all(worked_here(&inner.paths));
             let changed = {
                 let mut seen = inner.worked.lock();
                 // A demo fixed its own meanwhile: they stay.
@@ -90,11 +90,12 @@ impl crate::Inner {
     }
 }
 
-/// `worked_in` for the user of this machine, `OFFERED` at most, a1pa's own scratch folders (under
-/// the system's temporary folder) left out; nothing without a home folder.
-pub fn worked_here() -> Vec<PathBuf> {
-    directories::BaseDirs::new().map_or_else(Vec::new, |b| {
-        worked_in(b.home_dir(), &std::env::temp_dir(), OFFERED)
+/// `worked_in` for the home folder `paths` reach (the user's, never in a test), `OFFERED` at
+/// most, a1pa's own scratch folders (under the system's temporary folder) left out; nothing
+/// without a home folder.
+pub fn worked_here(paths: &crate::config::Paths) -> Vec<PathBuf> {
+    paths.home().map_or_else(Vec::new, |home| {
+        worked_in(&home, &std::env::temp_dir(), OFFERED)
     })
 }
 

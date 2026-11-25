@@ -392,11 +392,16 @@ pub struct Meta {
 /// (`ToolHost::web_search`), 9, `generate_image` where a connector makes images (`image_gen`),
 /// 10, the scoped words of the work lists' tools and of `generate_image` (`SCOPED_TOOLS`), and
 /// 11, `generate_image` from an image (`IMAGE_FROM`), 12, `start_chat`'s `agent`
-/// (`AGENT_PARAM`), 13, the browser's three tools (`BROWSER_TOOLS`), and 14, an explicit
-/// durable end of a child (`END_CHILD`).
-pub const PROMPT: u8 = 16;
+/// (`AGENT_PARAM`), 13, the browser's three tools (`BROWSER_TOOLS`), 14, an explicit
+/// durable end of a child (`END_CHILD`), 16, the bench's (`BENCH_TOOLS`), and 17, `show_image`
+/// (`SHOW_IMAGE`).
+pub const PROMPT: u8 = 17;
 /// First fixed local MCP kit offering the private application desktop's tools.
 pub const BENCH_TOOLS: u8 = 16;
+/// The first `Meta::prompt` whose tools take `show_image` (`show_image`: images shown to the user
+/// in the chat), wherever they are served (a1pa's own loop and the local MCP server): one that
+/// began before keeps the tools it began with, its cache whole.
+pub const SHOW_IMAGE: u8 = 17;
 /// The Python-only surface, selected by a separate flag rather than a permission mode.
 pub const PYTHON: u8 = 15;
 

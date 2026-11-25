@@ -58,6 +58,11 @@ pub fn refusal_scope(model: &str, told: &[Told], text: &str) -> Scope {
 /// The model or family a limit's message names, if it is `model`'s.
 fn said(model: &str, text: &str) -> Option<String> {
     let lower = text.to_lowercase();
+    // agy (a Google account): "You have exhausted your quota on this model.": the model asked.
+    if lower.contains("quota on this model") {
+        // Owned: the scope keeps the model's id.
+        return Some(model.to_string());
+    }
     let model_lower = model.to_lowercase();
     // "You've hit your usage limit for gpt-6.1-sol. Switch to another model now": that
     // model's own limit. The name runs to the end of its sentence ("6.1" holds a dot).
@@ -149,6 +154,15 @@ mod tests {
 
     #[test]
     fn the_words_name_the_model_when_no_window_does() {
+        // agy's words: the other models of the Google account still answer.
+        assert_eq!(
+            refusal_scope(
+                "gemini-4-neon",
+                &[],
+                "You have exhausted your quota on this model."
+            ),
+            Scope::Model("gemini-4-neon".into())
+        );
         let codex = "You've hit your usage limit for gpt-6.1-sol. Switch to another model now, or try again at 8:30 PM.";
         assert_eq!(
             refusal_scope("gpt-6.1-sol", &told(&[("limit", 1.0)]), codex),

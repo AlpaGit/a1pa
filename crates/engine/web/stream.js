@@ -4,7 +4,7 @@
 // the line being written shows its whole words, as long as each mark it opens (bold, code, a
 // link) is closed there. A line that may still turn into a title, a table row, a code fence or a
 // rule shows once it ends. Short lines of text may be a title underlined on the next line: they
-// show once a line shows they are not.
+// show once a line shows they are not. A reply that comes in bursts shows at its pace (`Pace`).
 //
 // Lengths compared with TITLE_LEN are UTF-8 bytes, as in the engine; every index returned is a
 // JavaScript string index (every boundary found is an ASCII character or a line's end).
@@ -30,6 +30,16 @@
 
   /** The length of the part of `text` that can be shown now. It only grows as `text` grows. */
   function readyLen(text) {
+    return readyUpto(text, text.length);
+  }
+
+  /**
+   * What of `known.slice(0, upto)` can be shown, `known` being what arrived of the reply: as
+   * `readyLen` would say had the stream stopped at `upto`, except that the line being cut is
+   * judged on all of it that is known (the engine's `ready_upto`).
+   */
+  function readyUpto(known, upto) {
+    const text = known.slice(0, upto);
     let ready = 0;
     let held = false;
     let fence = null;
@@ -90,10 +100,13 @@
       start = end;
     }
     const rest = text.slice(start);
-    if (pending !== null && !mayUnderline(rest) && !(!fence && mayGoOn(rest, inBlock))) {
+    // The line being written, as far as it is known.
+    const nl = known.indexOf("\n", start);
+    const line = known.slice(start, nl < 0 ? known.length : nl);
+    if (pending !== null && !mayUnderline(line) && !(!fence && mayGoOn(line, inBlock))) {
       ready = pending;
     }
-    const shortText = !fence && !inBlock && isShortText(rest);
+    const shortText = !fence && !inBlock && isShortText(line);
     const n = words(rest, fence);
     if (n !== null && !shortText) ready = Math.max(ready, start + n);
     return formula === null ? ready : Math.min(ready, formula);
@@ -304,5 +317,110 @@
     return line.trimStart().startsWith("|");
   }
 
-  return { readyLen, TITLE_LEN };
+  /** How often a reply being written is drawn, in ms (the engine's `stream::FRAME`). */
+  const FRAME = 50;
+  /** Gaps up to two frames are a steady stream's: its words show as they come. */
+  const STEADY = 100;
+  /** What is spread over a gap, in UTF-8 bytes: a burst, more than a few words at once. */
+  const BURST = 32;
+  /** The longest gap learned: a longer silence is the model's own, not its stream's rhythm. */
+  const SPREAD_MAX = 1000;
+
+  /** Where a reveal is due at `t`, toward `to`; null once all of it is. */
+  function goalOf(burst, to, t) {
+    const into = Math.max(0, t - burst.at);
+    return into < burst.over ? burst.from + Math.floor(((to - burst.from) * into) / burst.over) : null;
+  }
+
+  /**
+   * What of a reply being written shows, frame after frame: a burst is revealed over the gap seen
+   * between bursts and half as much again, as much as `readyUpto` shows of what arrived. The
+   * engine's `stream::Pace`, line for line; times in ms.
+   */
+  class Pace {
+    constructor() {
+      this.gap = null;
+      this.restart();
+    }
+
+    /** Another reply of the same source begins: it shows from its start, at the rhythm learned. */
+    restart() {
+      this.seen = 0;
+      this.ready = 0;
+      this.came = null;
+      this.size = 0;
+      this.shown = 0;
+      this.burst = null;
+    }
+
+    /** How much of `text` shows at `now`: a length `readyLen` would give for a start of it. */
+    show(text, now) {
+      if (text.length < this.seen) this.restart();
+      if (text.length > this.seen) {
+        this.arrived(now, blen(text.slice(this.seen)));
+        this.seen = text.length;
+        const ready = readyLen(text);
+        // Less than before: another text, of the same length or longer.
+        if (ready < this.ready) {
+          this.restart();
+          this.seen = text.length;
+        }
+        if (ready > this.ready) this.plan(ready, now);
+      }
+      // What should show by the next frame.
+      if (!this.burst) return this.shown;
+      let goal = goalOf(this.burst, this.ready, now + FRAME);
+      if (goal === null) {
+        this.shown = this.ready;
+        this.burst = null;
+      } else {
+        // Never half a character: a pair of UTF-16 units stays whole.
+        const unit = text.charCodeAt(goal - 1);
+        if (unit >= 0xd800 && unit <= 0xdbff) goal -= 1;
+        this.shown = Math.min(Math.max(readyUpto(text, goal), this.shown), this.ready);
+      }
+      return this.shown;
+    }
+
+    /** `grew` bytes arrived at `now`: pieces less than a frame apart are one burst. */
+    arrived(now, grew) {
+      const since = this.came === null ? null : Math.max(0, now - this.came);
+      if (since !== null && since < FRAME) {
+        this.size += grew;
+        return;
+      }
+      if (since !== null && since <= SPREAD_MAX) {
+        this.gap = this.gap === null ? since : (this.gap * 3 + since) / 4;
+      }
+      this.came = now;
+      this.size = grew;
+    }
+
+    /** More may show, up to `ready`: over the gap and a half for a burst, at once otherwise. */
+    plan(ready, now) {
+      const ahead = now + FRAME;
+      // The reveal under way goes on from where it is due by the next frame, never slower.
+      const old = this.burst;
+      const goal = old ? goalOf(old, this.ready, ahead) : null;
+      const going = goal === null ? null : { goal: Math.max(goal, this.shown), end: Math.max(0, old.at + old.over - ahead) };
+      let over = this.gap !== null && this.gap > STEADY && this.size >= BURST ? this.gap + this.gap / 2 : 0;
+      if (going && this.ready > going.goal) {
+        over = Math.min(over, (going.end * (ready - going.goal)) / (this.ready - going.goal));
+      }
+      // None under way, or done by the next frame: all it held shows then.
+      this.burst = going ? { from: going.goal, at: ahead, over } : { from: this.ready, at: now, over };
+      this.ready = ready;
+    }
+
+    /**
+     * In how many ms the next frame should come though nothing new arrives, or null: while some
+     * of what may show is held back, never past the burst's planned end.
+     */
+    nextFrame(now) {
+      const burst = this.burst;
+      return burst && this.shown < this.ready && now < burst.at + burst.over ? FRAME : null;
+    }
+  }
+
+  return { readyLen, TITLE_LEN, Pace, FRAME };
 });

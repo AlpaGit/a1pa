@@ -1,6 +1,8 @@
 //! The Analytics and Usage pages with something to show, for the screenshots: a Claude
 //! account (its 5 hours, its week, Opus's week used faster than it goes), a ChatGPT account at
-//! its limit with two banked resets, an OpenAI key that spent today and this month, and eleven
+//! its limit with two banked resets, an OpenAI key that spent today and this month, a second
+//! Claude account added after the key (the settings keep it with the first one), a Google
+//! account with its groups' windows, the Antigravity agent at the limit its reply said, and eleven
 //! months of calls over a few conversations (weekdays busier than weekends, use growing over the
 //! year), and their agents' time (`worked`). A conversation on the ChatGPT account shows its
 //! limit's card. Nothing is called: the tally and the usage book are filled as calls would fill
@@ -60,11 +62,28 @@ pub(super) fn usage(engine: &Engine) {
         ..connector("openai", ConnectorKind::OpenaiApi, "Clé OpenAI")
     };
     engine.set_config(|c| c.connectors.push(key));
+    engine.add_connector(connector(
+        "claude-travail",
+        ConnectorKind::AnthropicAccount,
+        "Claude travail",
+    ));
+    let local = ConnectorConfig {
+        base_url: Some("http://127.0.0.1:11434/v1".into()),
+        ..connector("ollama", ConnectorKind::Server, "Ollama")
+    };
+    engine.add_connector(local);
+    engine.add_connector(connector("google", ConnectorKind::GoogleAccount, "Google"));
+    engine.add_connector(connector(
+        "antigravity",
+        ConnectorKind::Agent,
+        "Antigravity",
+    ));
     {
         let mut usage = engine.inner.usage.lock();
         for (id, who, plan) in [
             ("claude-perso", "moi@exemple.fr", "max"),
             ("chatgpt-travail", "travail@exemple.fr", "pro"),
+            ("claude-travail", "travail@exemple.fr", "pro"),
         ] {
             usage.offer(
                 id,
@@ -82,7 +101,35 @@ pub(super) fn usage(engine: &Engine) {
         usage.window_read("chatgpt-travail", "five_hour", 1.0, Some(H + 1_500));
         usage.window_read("chatgpt-travail", "seven_day", 0.35, Some(5 * 24 * H));
         usage.resets("chatgpt-travail", 2);
+        usage.window_read("claude-travail", "five_hour", 0.18, Some(4 * H));
+        // Its week resets before Claude perso's: listed first on the Usage page.
+        usage.window_read("claude-travail", "seven_day", 0.27, Some(2 * 24 * H));
+        // A Google account's groups, as agy's `/usage` tells them: Claude and GPT not begun.
+        usage.plan("google", "Google AI Pro".into());
+        usage.window_read("google", "five_hour_gemini", 0.03, Some(3 * H + 1_080));
+        usage.window_read(
+            "google",
+            "seven_day_gemini",
+            0.41,
+            Some(6 * 24 * H + 22 * H),
+        );
+        usage.window_read("google", "five_hour_3p", 0.0, None);
+        usage.window_read("google", "seven_day_3p", 0.0, None);
     }
+    // The Antigravity agent at the limit its reply said ("Your limit will reset in 5 days, 6
+    // hours."), as a call tells it.
+    let at_limit = Pick {
+        connector: "antigravity".into(),
+        model: "gemini-4-neon".into(),
+        effort: None,
+        speed: None,
+    };
+    let mut told = Vec::new();
+    let resets = (5 * 24 + 6) * 3_600;
+    engine
+        .inner
+        .told_window(&at_limit, crate::usage::LIMIT, 1.0, Some(resets), &mut told);
+    let _back = engine.inner.limit(&at_limit, Scope::Account, &told);
     // The conversations the calls went to, oldest first.
     let titles = [
         "Plan de migration vers Postgres",
@@ -169,10 +216,12 @@ pub(super) fn usage(engine: &Engine) {
         }
         for _ in 0..calls {
             let conv = &ids[(dice.next() * ids.len() as f64) as usize % ids.len()];
-            let (connector, model) = match dice.next() {
-                r if r < 0.6 => ("claude-perso", "claude-opus-5-5"),
-                r if r < 0.8 => ("chatgpt-travail", "gpt-6-astra"),
-                _ => ("openai", "gpt-6.1-sol"),
+            let (connector, model, speed) = match dice.next() {
+                r if r < 0.50 => ("claude-perso", "opus[1m]", None),
+                r if r < 0.65 => ("chatgpt-travail", "gpt-6-astra", None),
+                r if r < 0.75 => ("chatgpt-travail", "gpt-6-astra", Some(alpaa_core::FAST)),
+                r if r < 0.90 => ("openai", "gpt-6.1-sol", None),
+                _ => ("ollama", "qwen3-30b-a3b", None),
             };
             let scale = |n: f64, noise: f64| (n * busy * (0.5 + noise)) as u64;
             let u = Usage {
@@ -183,7 +232,17 @@ pub(super) fn usage(engine: &Engine) {
                 web_searches: 0,
                 cache_write_long: 0,
             };
-            spend(engine, day, today, conv, connector, model, Purpose::Turn, u);
+            spend(
+                engine,
+                day,
+                today,
+                conv,
+                connector,
+                model,
+                speed,
+                Purpose::Turn,
+                u,
+            );
             // The memory's summaries, on a cheaper model, now and then.
             if dice.next() < 0.5 {
                 let s = Usage {
@@ -201,6 +260,7 @@ pub(super) fn usage(engine: &Engine) {
                     conv,
                     "claude-perso",
                     "claude-haiku-5-5",
+                    None,
                     Purpose::Summary,
                     s,
                 );
@@ -219,6 +279,7 @@ pub(super) fn usage(engine: &Engine) {
                 &ids[0],
                 "openai",
                 "gpt-6-luna",
+                None,
                 Purpose::Other,
                 t,
             );
@@ -258,12 +319,14 @@ fn spend(
     conv: &str,
     connector: &str,
     model: &str,
+    speed: Option<&str>,
     purpose: Purpose,
     usage: Usage,
 ) {
-    // An API key has a price; an account has a plan.
+    // An API key has a price; an account has a plan, and a local server has none.
     let micros = if connector == "openai" {
-        alpaa_connectors::cost(model, None, &usage).unwrap_or(0)
+        alpaa_connectors::cost(model, speed, &usage, alpaa_connectors::Day::from_days(day))
+            .unwrap_or(0)
     } else {
         0
     };
@@ -272,13 +335,13 @@ fn spend(
             connector: connector.into(),
             model: model.into(),
             effort: None,
-            speed: None,
+            speed: speed.map(str::to_string),
         };
         let about = About {
             conversation: Some(conv),
             purpose,
         };
-        engine.inner.count(&pick, None, usage, micros, about);
+        engine.inner.count(&pick, speed, usage, micros, about);
     } else {
         engine.inner.tally.add_on(
             day,
@@ -286,7 +349,7 @@ fn spend(
                 conversation: Some(conv),
                 connector,
                 model,
-                speed: None,
+                speed,
                 purpose,
                 usage,
                 micros,

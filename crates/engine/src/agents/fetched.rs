@@ -20,16 +20,22 @@ use crate::servers::{Listing, Unfetched, next_read};
 /// How long a scenario's machine pretends to fetch before it says it fetches nothing.
 const PRETENDED: Duration = Duration::from_secs(60);
 
-/// The fetches under way, by connector: a new one, or the connector removed, stops the one
-/// before.
-fn running() -> &'static Mutex<HashMap<String, tokio::task::AbortHandle>> {
-    static RUNNING: OnceLock<Mutex<HashMap<String, tokio::task::AbortHandle>>> = OnceLock::new();
+/// A fetch's key: its engine's data folder, then its connector. Two engines of one process (the
+/// tests) each have their own connectors, whatever their ids.
+type Key = (std::path::PathBuf, String);
+
+/// The fetches under way, by engine and connector: a new one, or the connector removed, stops
+/// the one before.
+fn running() -> &'static Mutex<HashMap<Key, tokio::task::AbortHandle>> {
+    static RUNNING: OnceLock<Mutex<HashMap<Key, tokio::task::AbortHandle>>> = OnceLock::new();
     RUNNING.get_or_init(Mutex::default)
 }
 
 /// Stops connector `id`'s fetch, if one runs (the connector is removed).
-pub(crate) fn stop(id: &str) {
-    if let Some(task) = running().lock().remove(id) {
+pub(crate) fn stop(inner: &Inner, id: &str) {
+    // Allocated: the key's folder and id, once per removal.
+    let key = (inner.paths.data.clone(), id.to_string());
+    if let Some(task) = running().lock().remove(&key) {
         task.abort();
     }
 }
@@ -84,7 +90,9 @@ pub(crate) fn fetch(inner: &Arc<Inner>, id: String, listed: Option<Listed>) {
     // Owned: the task keeps where the data is, and the engine to tell.
     let data = inner.paths.data.clone();
     let me = Arc::clone(inner);
-    let key = id.clone();
+    // Owned: the fetch's key, kept by the list of fetches and by the task that leaves it.
+    let key = (data.clone(), id.clone());
+    let mine = key.clone();
     let task = inner.rt.spawn(async move {
         let inner = me;
         if pretended {
@@ -118,7 +126,7 @@ pub(crate) fn fetch(inner: &Arc<Inner>, id: String, listed: Option<Listed>) {
             Ok(l)
         }
         .await;
-        running().lock().remove(&id);
+        running().lock().remove(&mine);
         let latest = inner
             .servers
             .lock()
@@ -193,11 +201,19 @@ pub(crate) fn tidy(inner: &Arc<Inner>) {
         (used, missing)
     };
     for id in missing {
-        if !running().lock().contains_key(&id) {
+        // Allocated: a key per connector whose program is missing, a few.
+        if !running()
+            .lock()
+            .contains_key(&(inner.paths.data.clone(), id.clone()))
+        {
             inner.listing_failed(&id, Listing::Missing);
         }
     }
-    let busy = running().lock().len();
+    let busy = running()
+        .lock()
+        .keys()
+        .filter(|(data, _)| *data == inner.paths.data)
+        .count();
     std::thread::spawn(move || {
         let Ok(dirs) = std::fs::read_dir(&root) else {
             return;
@@ -307,6 +323,20 @@ mod tests {
         assert_eq!(row.action, Some(Action::InstallAgent("antigravity".into())));
 
         engine.install_agent("antigravity");
+        // Another engine of this process drops its own connector of that id meanwhile: this
+        // engine's fetch goes on.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let (other, _other_rx) = crate::Engine::start_on(
+            tokio::runtime::Handle::current(),
+            crate::Options {
+                paths: crate::config::Paths::in_dir(elsewhere.path()),
+                factory: Arc::new(|_, _| None),
+                pricer: Arc::new(|_, _| 0),
+                features: Default::default(),
+            },
+        );
+        other.add_connector(super::super::new_agent(Some(preset), |_| false, None).unwrap());
+        other.remove_connector("antigravity");
         until("the program fetched", &|| {
             view().config.agent.unwrap().registry.is_some()
         })

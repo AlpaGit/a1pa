@@ -181,6 +181,11 @@ pub(super) fn run(rx: Receiver<Hub>, engine: &Engine) {
                         ev,
                         EngineEvent::Conversations(_) | EngineEvent::Connectors(_)
                     );
+                // The settings before the event they come with: a client takes them in silently
+                // (`Out::Config`), so its front end, told of the list, draws it with them.
+                if settings && let Some(out) = clients.config(engine) {
+                    clients.send(&out, None);
+                }
                 let out = match ev {
                     EngineEvent::Conversations(list) if to.is_none() => clients.changed(&list),
                     EngineEvent::Connectors(views) => {
@@ -190,9 +195,6 @@ pub(super) fn run(rx: Receiver<Hub>, engine: &Engine) {
                 };
                 if let Some(out) = out {
                     clients.send(&out, to);
-                }
-                if settings && let Some(out) = clients.config(engine) {
-                    clients.send(&out, None);
                 }
             }
             Hub::Join {

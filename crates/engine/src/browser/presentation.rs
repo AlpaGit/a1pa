@@ -18,6 +18,8 @@ pub(super) struct Presentation {
     pub viewers: std::collections::HashMap<String, tokio::time::Instant>,
     pub recording: Option<super::recording::Capture>,
     pub saving_recording: bool,
+    /// The browser closed the page without a1pa: the user closed it in their own browser.
+    pub closed: bool,
 }
 
 impl Default for Presentation {
@@ -32,6 +34,7 @@ impl Default for Presentation {
             viewers: std::collections::HashMap::new(),
             recording: None,
             saving_recording: false,
+            closed: false,
         }
     }
 }

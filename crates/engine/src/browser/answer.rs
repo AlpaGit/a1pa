@@ -85,7 +85,8 @@ pub struct Tabs {
 impl Tabs {
     pub(super) fn prune(open: &mut Vec<Arc<Tab>>) {
         open.retain(|tab| {
-            let alive = tab.connection.upgrade().is_some_and(|cdp| cdp.is_alive());
+            let alive = !tab.presentation.lock().closed
+                && tab.connection.upgrade().is_some_and(|cdp| cdp.is_alive());
             if !alive {
                 // An agent waiting for a vanished user's tab must wake and observe Gone.
                 tab.controlled.store(false, Ordering::Release);
@@ -134,6 +135,19 @@ impl Browser {
         url: &str,
         page: Option<u32>,
     ) -> Result<Say, CdpError> {
+        self.open_for_in(tabs, owner, url, page, super::Join::Any)
+            .await
+    }
+
+    /// As `open_for`, a new page opening only where `join` allows.
+    pub(super) async fn open_for_in(
+        &self,
+        tabs: &Tabs,
+        owner: &str,
+        url: &str,
+        page: Option<u32>,
+        join: super::Join,
+    ) -> Result<Say, CdpError> {
         if url.is_empty() {
             return Ok(Say::text("browser_open takes an address."));
         }
@@ -151,7 +165,7 @@ impl Browser {
             None => {
                 // A blank page first, listened to before it goes anywhere: its console and its
                 // requests are heard from their first line on.
-                let page = self.open("about:blank").await?;
+                let page = self.open_in("about:blank", join).await?;
                 // Shared with the task that listens to it.
                 let heard = Arc::default();
                 // Shared with the CDP reader and snapshots across runtime and window threads.

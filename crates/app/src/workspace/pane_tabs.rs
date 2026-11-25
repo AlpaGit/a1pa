@@ -2,6 +2,7 @@
 //! state the list shows of its conversation, the active one marked, a click on another makes it
 //! the active one; none is closed by the lack of room.
 
+use alpaa_ui::autoscroll::MiddleClick;
 use alpaa_ui::{
     ActiveTheme, IconButton, IconName, OneLine, StyledExt, TextSize, radius, size, space,
 };
@@ -53,18 +54,21 @@ impl Workspace {
                 (
                     pane_title(model, key),
                     k == model.panes.active(),
-                    // An approval, or a question the agent waits on (`questions`).
-                    if thread.is_some_and(|t| t.asks.waits())
-                        || conv
-                            .and_then(|id| model.meta(id))
-                            .is_some_and(alpaa_engine::questions::waits_for_user)
-                    {
-                        Some(s::mark_waiting())
-                    } else {
-                        let goal = conv.and_then(|id| model.meta(id)?.goal.as_ref());
-                        alpaa_engine::goal::waits_for_user(goal)
-                            .then(alpaa_engine::goal::said::goal_waits_you)
-                    },
+                    // What calls the user there, counted as on its row (`attention`): an
+                    // approval or a question first, else a goal, else a failure to act on.
+                    conv.and_then(|id| model.meta(id)).and_then(|m| {
+                        let n = super::attention::of_conversation(model, m);
+                        let said = if thread.is_some_and(|t| t.asks.waits())
+                            || alpaa_engine::questions::waits_for_user(m)
+                        {
+                            s::mark_waiting()
+                        } else if alpaa_engine::goal::waits_for_user(m.goal.as_ref()) {
+                            alpaa_engine::goal::said::goal_waits_you()
+                        } else {
+                            s::mark_failure()
+                        };
+                        (n > 0).then_some(super::side_marks::Waits::Calls(n, said))
+                    }),
                     thread.is_some_and(|t| t.at_work()),
                     conv.and_then(|id| model.seen.worst(std::iter::once(id)))
                         .map(|(_, how)| how),
@@ -110,7 +114,14 @@ impl Workspace {
                         if let Some(k) = this.model.read(cx).panes.index_of(key) {
                             this.focus_pane(k, window, cx)
                         }
-                    })),
+                    }))
+                    // A middle click closes it, as a tab does.
+                    .on_middle_click(
+                        ("pane-tab", key),
+                        cx.listener(move |this, _, window, cx| {
+                            this.close_pane_key(key, window, cx)
+                        }),
+                    ),
             );
         }
         row

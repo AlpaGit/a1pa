@@ -29,6 +29,7 @@ mod cli;
 mod fetch;
 mod flight;
 mod gate;
+pub mod google;
 pub mod image_gen;
 mod images;
 pub mod latency;
@@ -45,6 +46,7 @@ mod reset;
 mod server;
 mod sse;
 
+pub use acp::antigravity;
 pub use acp::{
     AcpAgent, AcpConfig, AgentFacts, AgentModel, AgentProfile, DEFAULT as AGENT_DEFAULT_MODEL,
     ReadFailure, read_agent, sign_in as sign_in_agent,
@@ -63,6 +65,7 @@ pub use cli::{
     AccountStatus, CliConfig, HOOK_ARG, HOOK_DIR, INSIDE, LoginCommand, OUTSIDE, Shell as CliShell,
     plain_output, scratch_settled, tidy_scratch,
 };
+pub use cli::{Joined, join_claude_sessions};
 pub use fetch::{fetch, fetch_each};
 pub use flight::{Flight, Flights, Prefix, WAIT as FLIGHT_WAIT};
 pub use gate::AuthGate;
@@ -78,7 +81,10 @@ pub use platform::{
     env_var, guard_process, guard_process_for, guard_watchdog, login_env, release_process,
     serve_guard, set_login_env, vars_os as env_vars,
 };
-pub use price::{Rate, cost, rate, searches_cost, speed_times};
+pub use price::{
+    Day, Rate, UnitRate, cost, price_day, rate, resolve_model, searches_cost, speed_times,
+    speed_times_for,
+};
 pub use server::{
     CacheStyle, KeyCheck, ListedModel, Protocol, ServerApi, ServerConfig, ServerModel,
     UNKNOWN_CONTEXT, check_key, list_models,

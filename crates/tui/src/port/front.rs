@@ -271,6 +271,9 @@ impl Port for FrontPort {
     fn set_smart_compact(&self, on: bool) {
         self.front.set_smart_compact(on);
     }
+    fn smart_defaults(&self) -> alpaa_engine::smart::Defaults {
+        alpaa_engine::smart::Defaults::of(&self.front.settings())
+    }
     fn review(&self) -> bool {
         self.front.settings().review()
     }
@@ -510,6 +513,10 @@ impl Port for FrontPort {
     }
     fn update_cli(&self, connector: &str) {
         self.front.update_cli(connector.to_string());
+    }
+    fn sign_in_apart(&self, connector: &str) {
+        // Owned: the command carries the id to the host.
+        self.front.sign_in_apart(connector.to_string());
     }
 
     fn install_agent(&self, connector: &str) {

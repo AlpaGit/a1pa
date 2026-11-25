@@ -77,8 +77,18 @@ words! {
         fr: "Les tokens de chaque appel s'afficheront ici, jour par jour.",
         en: "Each call's tokens will show here, day by day.",
     }
-    /// Only some of a period's tokens have a price (accounts and servers have none).
+    /// Only some of a conversation's tokens have a price (`Used`: accounts and servers have none).
     some_unpriced { fr: "{cost} pour ce qui a un prix", en: "{cost} for what has a price" }
+    /// Total period cost when subscription accounts contributed, valued at API list prices.
+    at_api_prices { fr: "{cost} au prix de l'API", en: "{cost} at API prices" }
+    /// What was actually paid by API key alongside the API-equivalent total.
+    paid_by_key { fr: "dont {cost} par clé", en: "{cost} paid by key" }
+    /// When accounts alone ran and nothing was paid by API key.
+    none_paid_by_key { fr: "rien payé par clé", en: "nothing paid by key" }
+    /// Appended when some models in the period have no known price.
+    excluding_unpriced { fr: "hors modèles sans prix", en: "excluding unpriced models" }
+    /// A model (or period) with tokens but no known price.
+    unpriced { fr: "sans prix", en: "unpriced" }
     /// What the cache saved in the period: under its cost.
     saved_by_cache {
         fr: "{cost} d'économie grâce au cache",
@@ -332,15 +342,16 @@ pub fn tokens(n: u64) -> String {
     }
 }
 
-/// A count as people read it, its thousands apart: `1 043` in French, `1,043` in English.
-pub fn count(n: u64) -> String {
-    let sep = match current() {
-        Lang::Fr => ' ',
+/// A count as people read it, its thousands apart, in `lang`: `1\u{a0}043` in French (a space
+/// that never breaks), `1,043` in English.
+fn count_in(lang: Lang, n: u64) -> String {
+    let sep = match lang {
+        Lang::Fr => '\u{a0}',
         Lang::En => ',',
     };
-    // Allocated: a few characters, once per count drawn.
+    // Allocated: a few characters, once per count drawn (2 bytes per `\u{a0}` in UTF-8).
     let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 * 2);
     for (k, c) in digits.chars().enumerate() {
         if k > 0 && (digits.len() - k).is_multiple_of(3) {
             out.push(sep);
@@ -348,6 +359,98 @@ pub fn count(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+/// A count as people read it, its thousands apart: `1\u{a0}043` in French, `1,043` in English.
+pub fn count(n: u64) -> String {
+    count_in(current(), n)
+}
+
+/// Micro-USD as dollars and cents in `lang`, rounded to the nearest cent with thousands grouped:
+/// `1\u{a0}234,56\u{a0}$` in French (spaces that never break), `$1,234.56` in English.
+pub fn dollars_in(lang: Lang, micros: u64) -> String {
+    let cents = (u128::from(micros) + 5_000) / 10_000;
+    let whole = (cents / 100) as u64;
+    let frac = (cents % 100) as u64;
+    let whole = count_in(lang, whole);
+    // Allocated: one formatted amount, at display time.
+    match lang {
+        Lang::Fr => format!("{whole},{frac:02}\u{a0}$"),
+        Lang::En => format!("${whole}.{frac:02}"),
+    }
+}
+
+/// Micro-USD as dollars and cents in the current language (`dollars_in`).
+pub fn dollars(micros: u64) -> String {
+    dollars_in(current(), micros)
+}
+
+/// A spend amount in `lang`: a positive spend under one cent reads `<\u{a0}0,01\u{a0}$` or
+/// `<\u{a0}$0.01` so it never rounds down to zero or breaks across lines; zero itself stays
+/// `0,00\u{a0}$` or `$0.00`.
+pub fn cost_in(lang: Lang, micros: u64) -> String {
+    if micros > 0 && micros < 10_000 {
+        // Allocated: matches the owned return type of `dollars_in` for display callers.
+        match lang {
+            Lang::Fr => "<\u{a0}0,01\u{a0}$".to_string(),
+            Lang::En => "<\u{a0}$0.01".to_string(),
+        }
+    } else {
+        dollars_in(lang, micros)
+    }
+}
+
+/// A spend amount in the current language (`cost_in`).
+pub fn cost(micros: u64) -> String {
+    cost_in(current(), micros)
+}
+
+/// The period's headline cost on Analytics: the API-equivalent total (qualified when subscription
+/// accounts contributed), the plain total when only API keys ran, `unpriced` when every call lacked
+/// a known price, or `None` when nothing was used.
+pub fn period_cost(a: &super::Analytics) -> Option<String> {
+    if a.total.micros > 0 {
+        let amount = cost(a.total.micros);
+        if a.paid_micros < a.total.micros {
+            // Allocated: one headline line, built when the Analytics view draws.
+            Some(at_api_prices().replace("{cost}", &amount))
+        } else {
+            Some(amount)
+        }
+    } else if a.unpriced {
+        // Allocated: matches the owned headline return type.
+        Some(unpriced().to_string())
+    } else {
+        None
+    }
+}
+
+/// The calm secondary line under the period's cost: what was actually paid by API key when
+/// accounts contributed, and whether unpriced models are left out of the total. `None` when the
+/// headline already tells the whole story.
+pub fn period_cost_detail(a: &super::Analytics) -> Option<String> {
+    let accounts = a.total.micros > 0 && a.paid_micros < a.total.micros;
+    let partial = a.total.micros > 0 && a.unpriced;
+    if !accounts && !partial {
+        return None;
+    }
+    // Allocated: one short detail line, built when the Analytics view draws.
+    let mut out = if accounts {
+        if a.paid_micros > 0 {
+            paid_by_key().replace("{cost}", &cost(a.paid_micros))
+        } else {
+            none_paid_by_key().to_string()
+        }
+    } else {
+        String::new()
+    };
+    if partial {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(excluding_unpriced());
+    }
+    Some(out)
 }
 
 /// A size in bytes as people read it: `512 o`, `1,5 Ko` in French, `1.5 KB` in English.
@@ -381,6 +484,8 @@ pub fn grouping(g: Grouping) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// Each text and name exists in both languages, with the same placeholders.
     #[test]
     fn both_languages_carry_the_same_placeholders() {
@@ -397,5 +502,119 @@ mod tests {
             assert!(!fr.is_empty() && !en.is_empty(), "{name}");
             assert_eq!(holes(fr), holes(en), "{name}");
         }
+    }
+
+    /// Dollars and sub-cent amounts format cleanly in both languages, with non-breaking grouped
+    /// thousands and exact integer cent rounding.
+    #[test]
+    fn currency_formats_small_and_large_amounts_in_both_languages() {
+        assert_eq!(dollars_in(Lang::Fr, 0), "0,00\u{a0}$");
+        assert_eq!(dollars_in(Lang::En, 0), "$0.00");
+        assert_eq!(dollars_in(Lang::Fr, 1_230_000), "1,23\u{a0}$");
+        assert_eq!(dollars_in(Lang::En, 1_230_000), "$1.23");
+        assert_eq!(dollars_in(Lang::Fr, 134_860_000), "134,86\u{a0}$");
+        assert_eq!(dollars_in(Lang::En, 134_860_000), "$134.86");
+        assert_eq!(dollars_in(Lang::Fr, 1_234_565_000), "1\u{a0}234,57\u{a0}$");
+        assert_eq!(dollars_in(Lang::En, 1_234_565_000), "$1,234.57");
+
+        assert_eq!(cost_in(Lang::Fr, 0), "0,00\u{a0}$");
+        assert_eq!(cost_in(Lang::En, 0), "$0.00");
+        assert_eq!(cost_in(Lang::Fr, 1), "<\u{a0}0,01\u{a0}$");
+        assert_eq!(cost_in(Lang::En, 1), "<\u{a0}$0.01");
+        assert_eq!(cost_in(Lang::Fr, 9_999), "<\u{a0}0,01\u{a0}$");
+        assert_eq!(cost_in(Lang::En, 9_999), "<\u{a0}$0.01");
+        assert_eq!(cost_in(Lang::Fr, 10_000), "0,01\u{a0}$");
+        assert_eq!(cost_in(Lang::En, 10_000), "$0.01");
+    }
+
+    /// Every combination of API-key spend, subscription spend and unpriced models produces an honest
+    /// headline and secondary line in both French and English.
+    #[test]
+    fn period_cost_and_detail_cover_every_mix_in_both_languages() {
+        let sample = |total: u64, paid: u64, unpriced: bool| {
+            let mut a = super::super::Analytics::default();
+            a.total.micros = total;
+            a.paid_micros = paid;
+            a.unpriced = unpriced;
+            a
+        };
+
+        let prev = crate::lang::tests_here(Some(Lang::Fr));
+        assert_eq!(period_cost(&sample(0, 0, false)), None);
+        assert_eq!(period_cost_detail(&sample(0, 0, false)), None);
+
+        assert_eq!(
+            period_cost(&sample(0, 0, true)).as_deref(),
+            Some("sans prix")
+        );
+        assert_eq!(period_cost_detail(&sample(0, 0, true)), None);
+
+        assert_eq!(
+            period_cost(&sample(12_400_000, 12_400_000, false)).as_deref(),
+            Some("12,40\u{a0}$")
+        );
+        assert_eq!(
+            period_cost_detail(&sample(12_400_000, 12_400_000, false)),
+            None
+        );
+
+        assert_eq!(
+            period_cost(&sample(12_400_000, 12_400_000, true)).as_deref(),
+            Some("12,40\u{a0}$")
+        );
+        assert_eq!(
+            period_cost_detail(&sample(12_400_000, 12_400_000, true)).as_deref(),
+            Some("hors modèles sans prix")
+        );
+
+        assert_eq!(
+            period_cost(&sample(134_860_000, 0, false)).as_deref(),
+            Some("134,86\u{a0}$ au prix de l'API")
+        );
+        assert_eq!(
+            period_cost_detail(&sample(134_860_000, 0, false)).as_deref(),
+            Some("rien payé par clé")
+        );
+
+        assert_eq!(
+            period_cost(&sample(134_860_000, 12_400_000, false)).as_deref(),
+            Some("134,86\u{a0}$ au prix de l'API")
+        );
+        assert_eq!(
+            period_cost_detail(&sample(134_860_000, 12_400_000, false)).as_deref(),
+            Some("dont 12,40\u{a0}$ par clé")
+        );
+
+        assert_eq!(
+            period_cost(&sample(134_860_000, 12_400_000, true)).as_deref(),
+            Some("134,86\u{a0}$ au prix de l'API")
+        );
+        assert_eq!(
+            period_cost_detail(&sample(134_860_000, 12_400_000, true)).as_deref(),
+            Some("dont 12,40\u{a0}$ par clé, hors modèles sans prix")
+        );
+
+        crate::lang::tests_here(Some(Lang::En));
+        assert_eq!(
+            period_cost(&sample(0, 0, true)).as_deref(),
+            Some("unpriced")
+        );
+        assert_eq!(
+            period_cost(&sample(134_860_000, 0, true)).as_deref(),
+            Some("$134.86 at API prices")
+        );
+        assert_eq!(
+            period_cost_detail(&sample(134_860_000, 0, true)).as_deref(),
+            Some("nothing paid by key, excluding unpriced models")
+        );
+        assert_eq!(
+            period_cost_detail(&sample(134_860_000, 12_400_000, false)).as_deref(),
+            Some("$12.40 paid by key")
+        );
+        assert_eq!(
+            period_cost_detail(&sample(12_400_000, 12_400_000, true)).as_deref(),
+            Some("excluding unpriced models")
+        );
+        crate::lang::tests_here(prev);
     }
 }

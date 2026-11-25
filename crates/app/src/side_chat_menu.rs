@@ -2,7 +2,7 @@
 //! actions. A selection instead offers copy, quote in the question, and search. Shift+F10 and
 //! the Menu key open that selection's menu unless the question's field has its own selection.
 
-use alpaa_ui::markdown::clear_selection;
+use alpaa_ui::markdown::{LinkWay, clear_selection};
 use alpaa_ui::{IconName, Markdown, MenuEntry, MenuItem, Pointed, PointerMenu};
 use gpui::{App, ClipboardItem, Context, Entity, Focusable, Pixels, Point, WeakEntity, Window};
 
@@ -10,18 +10,19 @@ use super::{SideChatEvent, SideChatView};
 use crate::strings as s;
 use crate::thread::element_menu;
 
-/// Both a click and the link's menu use the window's existing browser choice, after this
-/// entity's update has ended: opening the browser can close this dialog in turn.
+/// Both a click and the link's menu use the window's existing browser choice (the other one for
+/// a middle click or Cmd/Ctrl held), after this entity's update has ended: opening the browser
+/// can close this dialog in turn.
 pub(super) fn reply_link(
     view: WeakEntity<SideChatView>,
-) -> impl Fn(&str, &mut Window, &mut App) + 'static {
-    move |url, window, cx| {
+) -> impl Fn(&str, LinkWay, &mut Window, &mut App) + 'static {
+    move |url, way, window, cx| {
         // Owned by the deferred event; neither the click's URL nor the view is borrowed by it.
         let url = url.to_owned();
         // Weak handle: a closed dialog must not be kept alive by a link.
         let view = view.clone();
         window.defer(cx, move |_, cx| {
-            view.update(cx, |_, cx| cx.emit(SideChatEvent::OpenLink(url)))
+            view.update(cx, |_, cx| cx.emit(SideChatEvent::OpenLink(url, way)))
                 .ok();
         });
     }
@@ -150,11 +151,13 @@ impl SideChatView {
             for action in element_menu::actions(target) {
                 // Shared until selected, without copying the full code block for each action.
                 let text = text.clone();
+                let open = reply_link(cx.entity().downgrade());
                 entries.push(element_menu::entry(
                     *action,
                     text,
                     at.is_none(),
-                    reply_link(cx.entity().downgrade()),
+                    // The menu's "Open link" goes the usual way.
+                    move |url, window, cx| open(url, LinkWay::Usual, window, cx),
                 ));
             }
         }

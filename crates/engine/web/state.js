@@ -35,6 +35,7 @@ const MOMENT = new Set(["open", "load", "search", "stop", "conversations", "conn
 MOMENT.add("browser_action");
 MOMENT.add("browser_state");
 MOMENT.add("browser_installing");
+MOMENT.add("browser_serving");
 MOMENT.add("browser_profiles");
 MOMENT.add("browser_import_profile");
 MOMENT.add("bench");
@@ -1067,23 +1068,28 @@ function joined(id) {
 /** The longest side of a picture asked of the PC: twice what the page draws, for a sharp screen. */
 const PICTURE_SIDE = 480;
 
-/** A kept file's picture, as an address the page can show; asked of the engine once. */
-export function pictureOf(fileId, onReady) {
-  const known = S.pictures.get(fileId);
+/** The longest side of an image opened large: the most the PC makes (`Engine::picture`). */
+export const PICTURE_LARGE = 1024;
+
+/** A kept file's picture, as an address the page can show; asked of the engine once for each
+ * side (`side`: its longest side, a thumbnail's by default). */
+export function pictureOf(fileId, onReady, side = PICTURE_SIDE) {
+  const key = side === PICTURE_SIDE ? fileId : `${fileId}@${side}`;
+  const known = S.pictures.get(key);
   if (known) return known;
-  const waiting = S.asked.get(fileId);
+  const waiting = S.asked.get(key);
   if (waiting) {
     waiting.push(onReady);
     return null;
   }
-  S.asked.set(fileId, [onReady]);
+  S.asked.set(key, [onReady]);
   // Small, made by the PC: a thumbnail never brings the whole original across the relay.
-  call("picture", { id: fileId, side: PICTURE_SIDE }, (data) => {
-    const told = S.asked.get(fileId) || [];
+  call("picture", { id: fileId, side }, (data) => {
+    const told = S.asked.get(key) || [];
     // Not had (a link that dropped): asked again the next time it shows.
-    S.asked.delete(fileId);
+    S.asked.delete(key);
     if (typeof data !== "string") return;
-    S.pictures.set(fileId, URL.createObjectURL(new Blob([fromBase64(data)])));
+    S.pictures.set(key, URL.createObjectURL(new Blob([fromBase64(data)])));
     for (const f of told) f();
   });
   return null;
@@ -1448,6 +1454,18 @@ export function defaultPick() {
 export function pickOf(id) {
   const m = S.list.get(id);
   return (m && m.pick) || defaultPick();
+}
+
+/** Whether conversation `id` summarizes, as the PC decides it (`alpaa_engine::smart::state`):
+ *  its own choice, else the settings' switch, off on a GPT model, which manages its own context
+ *  (`gpt-...`, also behind a provider's prefix). */
+export function compactsOf(id) {
+  const m = S.list.get(id);
+  if (m?.python_only) return true;
+  if (typeof m?.smart?.on === "boolean") return m.smart.on;
+  if (S.config?.smart_compact === false) return false;
+  const model = pickOf(id)?.model;
+  return !(typeof model === "string" && /^gpt-/i.test(model.split("/").pop()));
 }
 
 /** Whether a message sent now answers a card of the thread: one showed a moment without a

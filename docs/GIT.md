@@ -348,7 +348,8 @@ reste « Ouvrir le dossier » et « Voir dans le dossier ».
   sinon celui du dépôt, sinon le premier, et son Annuler l'en retire, là même, avec l'intégration qui l'a précédée
   (une branche en retard sur celle qu'elle suit).
 - « Intégrer » une copie commence par sa fusion dans le dépôt principal, puis suit ce même chemin de
-  synchronisation. Son panneau garde le dossier principal dans le résultat, en mémoire seulement : ouvrir un
+  synchronisation. Cette fusion ne récupère rien : la synchronisation qui la suit récupère avant de pousser, et
+  aucun push que le distant refuserait ne part (ni le crochet `pre-push` de l'utilisateur pour rien). Son panneau garde le dossier principal dans le résultat, en mémoire seulement : ouvrir un
   fichier résolu, Annuler, Push ou Pull visent ce dépôt, et leur progression revient aussi au panneau de la copie.
   Le réglage coupé garde la fusion demandée et sa résolution, sans joindre le distant ; un tour au travail dans
   le dépôt principal reporte ses seules étapes distantes à sa fin. Une copie n'est rangée qu'une fois son HEAD

@@ -40,7 +40,7 @@ impl<P: Port> App<P> {
         };
         let pick = self.pick();
         let view = pick.and_then(|p| self.connector_view(&p.connector));
-        let smart = meta.smart.on.unwrap_or_else(|| self.port.smart_compact());
+        let smart = alpaa_engine::smart::compacts(meta, self.port.smart_defaults());
         // The folders it works in: its CLI announces the user's and the folders' commands there.
         slash::Cli::of(view, smart, &meta.folders)
     }

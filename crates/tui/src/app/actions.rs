@@ -96,9 +96,13 @@ impl<P: Port> App<P> {
             }
             Action::AddAgent(k) => self.add_agent(k),
             Action::SmartOffHere | Action::SmartOnHere => {
-                let global = self.port.smart_compact();
+                let follows = self
+                    .current
+                    .as_deref()
+                    .and_then(|id| self.meta(id))
+                    .is_some_and(|m| self.port.smart_defaults().on_for(m));
                 let on = action == Action::SmartOnHere;
-                self.set_compact(alpaa_engine::smart::flipped(!on, global));
+                self.set_compact(alpaa_engine::smart::flipped(!on, follows));
             }
             Action::SmartAsSettings => self.set_compact(None),
             Action::SmartOffEverywhere => self.port.set_smart_compact(false),
@@ -648,14 +652,9 @@ impl<P: Port> App<P> {
     /// Whether the conversation shown summarizes, and whether that is its own choice; None: no
     /// conversation shown.
     pub fn smart(&self) -> Option<(bool, bool)> {
-        if self.python_only() {
-            return Some((true, true));
-        }
         let meta = self.current.as_ref().and_then(|id| self.meta(id))?;
-        Some(match meta.smart.on {
-            Some(on) => (on, true),
-            None => (self.port.smart_compact(), false),
-        })
+        let (on, source) = alpaa_engine::smart::state(meta, self.port.smart_defaults());
+        Some((on, source == alpaa_engine::smart::Source::Own))
     }
 
     /// The adversarial review of the conversation shown, where its agent gets a1pa's skills (an

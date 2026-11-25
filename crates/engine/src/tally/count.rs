@@ -63,6 +63,7 @@ impl Engine {
         let inner = Arc::clone(&self.inner);
         self.inner.rt.spawn(async move {
             let read = tokio::task::spawn_blocking(move || {
+                let prices = crate::prices::PriceBook::snapshot(&inner);
                 inner.tally.analytics(
                     super::today(),
                     from,
@@ -75,13 +76,7 @@ impl Engine {
                             .get(id)
                             .map(|m| (m.title.clone(), m.trashed.is_some()))
                     },
-                    |connector, model, speed, tokens| {
-                        let pricer = &inner.pricer;
-                        let (read, written) = (tokens.cache_read, tokens.cache_write);
-                        crate::prices::saved_by_cache(
-                            pricer, connector, model, speed, read, written,
-                        )
-                    },
+                    &prices,
                 )
             })
             .await;

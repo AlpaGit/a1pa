@@ -154,6 +154,12 @@ pub trait ToolHost: Send + Sync {
         None
     }
 
+    /// A turn with Smart-Compact on, for a provider that keeps one session per conversation from
+    /// turn to turn (a Google account, docs/CONNECTORS.md §1.7). None: not a conversation's turn.
+    fn thread(&self) -> Option<Thread> {
+        None
+    }
+
     /// Smart-Compact off (docs/MEMORY.md §9 bis): the agent's own session this call goes on, for
     /// a provider that keeps sessions (`Provider::sessions`). None: a fresh call, as every call
     /// is with Smart-Compact on.
@@ -199,6 +205,20 @@ pub trait ToolHost: Send + Sync {
     /// A subagent of the CLI's own told something (`Subagent`): during the call and after it, as
     /// long as its process holds work.
     fn subagent(&self, _told: crate::Subagent) {}
+}
+
+/// The conversation a turn with Smart-Compact on belongs to (`ToolHost::thread`).
+// Clone: the engine keeps it for the call's host, which hands it to the connector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thread {
+    /// The conversation's own id (a branch's, never its parent's).
+    pub id: String,
+    /// Its last turn ran on this same pick, with Smart-Compact on, and nothing came between:
+    /// a session it left holds everything the view's new lines stand for.
+    pub continues: bool,
+    /// The view's ceiling, in bytes (docs/MEMORY.md §4): what a kept session may hold beyond
+    /// the view it opened with, counted with that view.
+    pub room: u64,
 }
 
 /// The agent's own session a call goes on while Smart-Compact is off.
@@ -428,7 +448,7 @@ pub struct Caps {
     /// Its context window, in tokens.
     pub context: u64,
     pub cache: CacheCaps,
-    /// How many calls may run at once on it.
+    /// How many summaries may run at once on it (the user's own calls are never held by it).
     pub concurrency: u32,
     pub images: ImageCaps,
     /// The bytes of PDF documents it reads whole in one request, as its API takes them (0: it
@@ -495,9 +515,9 @@ pub trait Provider: Send + Sync {
         }
     }
 
-    /// Whether a call someone waits on would start now, without waiting for room in a queue
-    /// of ours (an account's CLIs all running). A connector without such a queue always has
-    /// room.
+    /// Whether a summary a turn waits on would start now, without waiting for room in a queue
+    /// of ours (an account's summaries all running). A connector without such a queue always
+    /// has room.
     fn room(&self) -> bool {
         true
     }

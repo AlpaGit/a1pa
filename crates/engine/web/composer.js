@@ -3,7 +3,7 @@
 // queue above it (each message with Edit and Send now), what the conversation does in one calm
 // line, and what it runs on (model, account, the agent's mode), picked from here.
 
-import { S, answersByMessage, attachFiles, call, calling, cutoverOf, draft, filesOf, isCommand, joinFiles, pickOf, pictureOf, prepareCopy, removeFile as dropFile, rename, saveDraftNow, send, sendQueued, setMode, setPick, setSettled, stop, thread, typed, unqueue, workInCopy } from "./state.js";
+import { S, answersByMessage, attachFiles, call, calling, compactsOf, cutoverOf, draft, filesOf, isCommand, joinFiles, pickOf, pictureOf, prepareCopy, removeFile as dropFile, rename, saveDraftNow, send, sendQueued, setMode, setPick, setSettled, stop, thread, typed, unqueue, workInCopy } from "./state.js";
 import { fromWords as copyFrom, held as copyHeld, inCopy } from "./copies.js";
 import { cliOf as cliCommands, completed, offered, pickFor, runs, typed as slashTyped } from "./slash.js";
 import { makeMentionList } from "./mention-list.js";
@@ -177,7 +177,7 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
     const pick = pickOf(conv);
     const view = pick && S.connectors.find((c) => c.config.id === pick.connector);
     const m = S.list.get(conv);
-    const on = !!m?.python_only || (m && m.smart && typeof m.smart.on === "boolean" ? m.smart.on : !(S.config && S.config.smart_compact === false));
+    const on = compactsOf(conv);
     if (!view || !isAccount(view.config.kind)) return { name: "", commands: [], smart: on };
     const name = view.config.kind === "chatgpt-account" ? "Codex" : "Claude Code";
     return cliCommands(view, on, (m && m.folders) || [], name);

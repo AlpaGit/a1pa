@@ -7,7 +7,7 @@ export function browserImport(owner, isLive, refresh) {
   const choices = el("div.browser-actions");
   const status = el("p.faint", {role:"status"});
   let busy = false;
-  const failed = reason => t(`browser.${({Missing:"browser_import_missing",Read:"browser_import_read",Browser:"browser_import_browser",Stopped:"browser_unavailable"})[reason] || "browser_unavailable"}`);
+  const failed = reason => t(`browser.${({Missing:"browser_import_missing",Read:"browser_import_read",Browser:"browser_import_browser",Stopped:"browser_unavailable",UserBrowser:"browser_import_user"})[reason] || "browser_unavailable"}`);
   const find = el("button.text-btn", {type:"button",text:t("browser.browser_import_find"),onclick:()=>{
     if (busy) return;
     busy=true;find.disabled=true;status.textContent=t("browser.browser_loading");

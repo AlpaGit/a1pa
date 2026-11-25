@@ -96,13 +96,19 @@ pub(crate) fn reason(body: &str) -> String {
     mask(&message.unwrap_or_else(|| clip(body, 2000)))
 }
 
+/// The warning sign agy (Antigravity's CLI) puts before a failure it writes as its reply
+/// (`acp::antigravity::failure`).
+pub(crate) const AGY_WARNING: char = '\u{26a0}';
+
 /// A key's or a workspace's exhausted credit, quota or spend cap, or a plan without the product,
 /// as providers word it: only its owner can act, no window resets it. (Codex's usage limit says
 /// "purchase more credits" and "upgrade to Plus" too: those are not here.)
 pub(crate) fn credit_words(lower: &str) -> bool {
-    const WORDS: [&str; 8] = [
+    // agy's "Your organization's prepaid balance is insufficient" too.
+    const WORDS: [&str; 9] = [
         "insufficient_quota",
         "credit balance",
+        "prepaid balance",
         "exceeded your current quota",
         "billing_error",
         "out of credits",
@@ -127,7 +133,13 @@ fn limit_line(lower: &str) -> bool {
     if lower.contains("not your usage limit") {
         return false;
     }
-    const WORDS: [&str; 3] = ["usage limit", "usage_limit", "out of extra usage"];
+    // agy's own: "You have exhausted your quota on this model." (a Google plan's window).
+    const WORDS: [&str; 4] = [
+        "usage limit",
+        "usage_limit",
+        "out of extra usage",
+        "exhausted your quota",
+    ];
     if WORDS.iter().any(|w| lower.contains(w)) {
         return true;
     }
@@ -562,6 +574,7 @@ mod tests {
             "Your workspace is out of credits.",
             "You hit your spend cap for this workspace.",
             "Quota exceeded. Check your plan and billing details.",
+            "Your organization's prepaid balance is insufficient. Contact your administrator to add funds.",
             "To use Codex with your ChatGPT plan, upgrade to Plus: https://openai.com/chatgpt/pricing.",
         ];
         for said in credit {

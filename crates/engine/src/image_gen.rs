@@ -21,14 +21,15 @@ mod named;
 mod order;
 pub mod said;
 
-pub(crate) use made::made_ids;
-pub use made::{Image, made_in};
+pub(crate) use made::kept_ids;
+pub use made::{Image, kept_in};
+pub(crate) use named::{Miss, Places};
 pub use order::{Way, chosen, maker_of, mine, moved, moved_in, ordered, sort};
 
 /// The tool's name.
 pub const TOOL: &str = "generate_image";
 
-/// What the tool's answer starts with when it made an image (`made_ids`).
+/// What the tool's answer starts with when it made an image (`kept_ids`).
 const MADE: &str = "Made the image (";
 
 /// The tool, the same for every conversation that began with the same words: `began`, the

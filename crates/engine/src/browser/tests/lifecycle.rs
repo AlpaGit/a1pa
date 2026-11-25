@@ -110,7 +110,7 @@ impl Peer {
 async fn frames_replace_the_latest_slot_even_while_metadata_waits_for_a_reply() {
     let peer = Peer::new().await;
     let dir = tempfile::tempdir().unwrap();
-    let browser = Browser::new(dir.path());
+    let browser = Browser::new(dir.path(), Vec::new());
     browser.attach(peer.port, "/browser").await.unwrap();
     let page = browser.open("about:blank").await.unwrap();
     let shown = Arc::new(Mutex::new(interface::Presentation::default()));
@@ -158,7 +158,7 @@ async fn frames_replace_the_latest_slot_even_while_metadata_waits_for_a_reply() 
 async fn a_lost_connection_clears_browser_state_without_replaying_input() {
     let peer = Peer::new().await;
     let dir = tempfile::tempdir().unwrap();
-    let browser = Browser::new(dir.path());
+    let browser = Browser::new(dir.path(), Vec::new());
     browser.attach(peer.port, "/browser").await.unwrap();
     let tabs = answer::Tabs::default();
     browser
@@ -197,6 +197,15 @@ async fn a_lost_connection_clears_browser_state_without_replaying_input() {
     assert_eq!(tabs.snapshot("owner").len(), 1);
     let next = tabs.of("owner", 2).unwrap().page.clone();
     browser.type_text(&next, "new request").await.unwrap();
+    browser.close(&page).await.unwrap();
+    assert!(
+        !replacement
+            .asked
+            .lock()
+            .iter()
+            .any(|(_, m, _)| m == "Target.closeTarget"),
+        "a page of a connection let go of acts on nothing through the next one"
+    );
     let inputs: Vec<_> = replacement
         .asked
         .lock()
@@ -214,7 +223,7 @@ async fn shifted_keys_keep_their_modifiers_on_both_edges() {
     let asked = Arc::default();
     let port = endpoint(Arc::clone(&asked)).await;
     let dir = tempfile::tempdir().unwrap();
-    let browser = Browser::new(dir.path());
+    let browser = Browser::new(dir.path(), Vec::new());
     browser.attach(port, "/browser").await.unwrap();
     let page = browser.open("about:blank").await.unwrap();
     for key in ["Shift+Tab", "Ctrl+Shift+ArrowLeft"] {
@@ -249,7 +258,7 @@ async fn failed_key_overlay_preparation_turns_click_visualization_back_off() {
         } else {
             endpoint(Arc::clone(&asked)).await
         };
-        let browser = Browser::new(dir.path());
+        let browser = Browser::new(dir.path(), Vec::new());
         browser.attach(port, "/browser").await.unwrap();
         let tabs = answer::Tabs::default();
         browser
@@ -307,7 +316,7 @@ async fn a_disappeared_viewer_expires_without_interrupting_a_renewed_viewer() {
     let asked = Arc::default();
     let port = endpoint(Arc::clone(&asked)).await;
     let dir = tempfile::tempdir().unwrap();
-    let browser = Browser::new(dir.path());
+    let browser = Browser::new(dir.path(), Vec::new());
     browser.attach(port, "/browser").await.unwrap();
     let tabs = answer::Tabs::default();
     browser
@@ -407,7 +416,7 @@ fn local_browser_recovery_and_profile_flush_measure() {
         .unwrap();
     rt.block_on(async {
         let dir = tempfile::tempdir().unwrap();
-        let browser = Browser::new(dir.path());
+        let browser = Browser::new(dir.path(), Vec::new());
         let page = browser.open("about:blank").await.unwrap();
         let cdp = browser.cdp().await.unwrap();
         cdp.call(None,"Storage.setCookies",json!({"cookies":[{
@@ -428,5 +437,54 @@ fn local_browser_recovery_and_profile_flush_measure() {
         }).await.unwrap();
         browser.close(&next).await.unwrap();
         drop(page);
+    });
+}
+
+/// Deliberate local measure, excluded from the fast fixture suite: a1pa's own Chromium streams
+/// the frames of a moving page to the panel (a headless browser drawn with the GPU sent none
+/// on Windows). No account or network page is used.
+#[test]
+#[ignore = "manual local Chromium frames measurement"]
+fn local_browser_streams_frames_measure() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = Browser::new(dir.path(), Vec::new());
+        let tabs = answer::Tabs::default();
+        let moving = "data:text/html,<p id=t>0</p><script>let n=0;setInterval(()=>{t.textContent=++n},100)</script>";
+        browser
+            .open_for(&tabs, "owner", moving, None)
+            .await
+            .unwrap();
+        browser
+            .command(
+                &tabs,
+                "owner",
+                interface::Command::Show {
+                    page: 1,
+                    viewer: "measure".into(),
+                    visible: true,
+                },
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let frames = tabs.snapshot("owner")[0].picture.serial;
+        eprintln!("frames in 2 s: {frames}");
+        assert!(frames >= 10, "a moving page streams its frames");
+        browser
+            .command(
+                &tabs,
+                "owner",
+                interface::Command::Act {
+                    page: 1,
+                    action: "close".into(),
+                },
+            )
+            .await
+            .unwrap();
     });
 }

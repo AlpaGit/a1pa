@@ -44,6 +44,7 @@ mod servers;
 mod shell;
 mod shortcuts;
 pub(crate) mod signature;
+mod signed;
 mod skills;
 mod smart;
 mod switch;
@@ -182,6 +183,10 @@ pub struct Settings {
     /// The field for the relay's address (`phone`).
     relay: Entity<TextArea>,
     scroll: ScrollHandle,
+    /// The dictation sheet's models, for the middle button's autoscroll.
+    /// Allocated once with the view (an `Rc` the area and autoscroll share): one made at each
+    /// drawing would be another each frame.
+    dictation_scroll: ScrollHandle,
     /// The imports were asked for: they stay in view until the sources found are shown.
     revealing: bool,
     /// The install command just copied (`opened::install_line`), and what takes the check back
@@ -351,6 +356,7 @@ impl Settings {
             instance,
             relay,
             scroll: ScrollHandle::new(),
+            dictation_scroll: ScrollHandle::new(),
             revealing: false,
             copied_install: None,
             copied_seen: None,

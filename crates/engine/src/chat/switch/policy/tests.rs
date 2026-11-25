@@ -385,3 +385,94 @@ fn a_key_over_its_day_says_so() {
         Choice::Move(1, Why::Spend)
     );
 }
+
+/// Where a conversation another one starts begins among `all`, one line for every window.
+fn starts(all: &[Candidate], named: usize, home: Option<usize>, first: First) -> usize {
+    let lines = Lines {
+        short: LINE,
+        week: None,
+    };
+    start(all, named, home, first, lines, NOW)
+}
+
+/// A conversation another one starts begins on the ready account whose week ends first,
+/// whichever was named: past one over a line, one out of usage and one kept out of rotation,
+/// though their weeks end sooner. The project's account, ready, comes before any; with the same
+/// week, the one named stays.
+#[test]
+fn a_started_conversation_takes_the_ready_account_whose_week_ends_first() {
+    let over = acc(0.95, 0.5, NOW + 5 * H);
+    let spent = acc(1.0, 0.2, NOW + 2 * H);
+    let kept = Candidate {
+        in_rotation: false,
+        ..acc(0.0, 0.0, NOW + H)
+    };
+    let accounts = [
+        acc(0.1, 0.1, NOW + 100 * H),
+        acc(0.5, 0.5, NOW + 20 * H),
+        over,
+        spent,
+        kept,
+    ];
+    let by_week = First::WeekEnds;
+    // The week of the one kept out of rotation ends first of all, with nothing used.
+    assert_eq!(starts(&accounts, 0, None, by_week), 1, "none kept out");
+    assert_eq!(starts(&accounts, 2, None, by_week), 1);
+    // The week of the project's account is the last to end.
+    assert_eq!(starts(&accounts, 1, Some(0), by_week), 0, "home");
+    assert_eq!(starts(&accounts, 1, Some(2), by_week), 1, "home over");
+    let even = [acc(0.1, 0.1, NOW + 20 * H), acc(0.1, 0.1, NOW + 20 * H)];
+    assert_eq!(starts(&even, 1, None, by_week), 1, "a tie");
+}
+
+/// Under the user's own order, it begins on the first account of the list that is ready, though
+/// the week of a later one ends sooner; the project's account still comes before any; with none
+/// ready, the order says nothing: the most room, as without it.
+#[test]
+fn under_the_users_order_a_started_conversation_takes_its_first_ready_account() {
+    let accounts = [
+        acc(0.95, 0.5, NOW + 5 * H),
+        acc(0.1, 0.1, NOW + 100 * H),
+        acc(0.5, 0.5, NOW + 20 * H),
+    ];
+    assert_eq!(starts(&accounts, 2, None, First::Listed), 1);
+    assert_eq!(
+        starts(&accounts, 0, None, First::Listed),
+        1,
+        "past one over"
+    );
+    assert_eq!(starts(&accounts, 1, Some(2), First::Listed), 2, "home");
+    let over = [acc(0.97, 0.5, NOW + 9 * H), acc(0.92, 0.5, NOW + 50 * H)];
+    assert_eq!(starts(&over, 0, None, First::Listed), 1, "the most room");
+}
+
+/// With no account ready, the one with the most left before a limit; failing that, one whose
+/// windows say nothing rather than one at its limit; all at their limit, the one back first.
+#[test]
+fn with_no_account_ready_a_started_conversation_goes_where_it_waits_least() {
+    let over = [acc(0.97, 0.5, NOW + 9 * H), acc(0.92, 0.5, NOW + 50 * H)];
+    let by_week = First::WeekEnds;
+    assert_eq!(starts(&over, 0, None, by_week), 1, "the most room");
+    let limited = |short: f32, week: f32, week_resets: i64| Candidate {
+        usable: false,
+        ..acc(short, week, week_resets)
+    };
+    let untold = Candidate {
+        windows: Vec::new(),
+        ..acc(0.0, 0.0, NOW)
+    };
+    // The five hours of the first end in 3 hours, the week of the second in 2.
+    let spent = [
+        limited(1.0, 0.3, NOW + 90 * H),
+        limited(0.2, 1.0, NOW + 2 * H),
+        untold,
+    ];
+    assert_eq!(starts(&spent, 0, None, by_week), 2, "nothing told");
+    assert_eq!(starts(&spent[..2], 0, None, by_week), 1, "back first");
+    let out = Candidate {
+        reachable: false,
+        usable: false,
+        ..acc(0.0, 0.0, NOW + H)
+    };
+    assert_eq!(starts(&[spent[0].clone(), out], 0, None, by_week), 0);
+}

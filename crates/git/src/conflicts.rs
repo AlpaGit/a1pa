@@ -74,11 +74,12 @@ pub async fn conflicts(folder: &Path) -> Result<Conflicts, GitError> {
     let root = repo.root.as_path();
     let operation = s.operation;
     // Each side's latest subjects, as the operation names the other one; a revert's other side
-    // is the commit it takes back.
+    // is the commit it takes back. Both read at once: a git process costs tens of milliseconds,
+    // and a sync's conflicts are read in its chain of steps.
     let (ours, theirs) = match operation {
-        Some(Operation::Revert) => (
-            subjects(root, &["-n", SUBJECTS, "HEAD"]).await,
-            subjects(root, &["-n", "1", "REVERT_HEAD"]).await,
+        Some(Operation::Revert) => tokio::join!(
+            subjects(root, &["-n", SUBJECTS, "HEAD"]),
+            subjects(root, &["-n", "1", "REVERT_HEAD"]),
         ),
         Some(op) => {
             let other = match op {
@@ -88,10 +89,9 @@ pub async fn conflicts(folder: &Path) -> Result<Conflicts, GitError> {
             };
             // Two ranges, made once per read.
             let (mine, theirs) = (format!("{other}..HEAD"), format!("HEAD..{other}"));
-            (
-                subjects(root, &["-n", SUBJECTS, &mine]).await,
-                subjects(root, &["-n", SUBJECTS, &theirs]).await,
-            )
+            let ours_args = ["-n", SUBJECTS, mine.as_str()];
+            let theirs_args = ["-n", SUBJECTS, theirs.as_str()];
+            tokio::join!(subjects(root, &ours_args), subjects(root, &theirs_args))
         }
         None => (Vec::new(), Vec::new()),
     };

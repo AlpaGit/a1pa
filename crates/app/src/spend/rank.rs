@@ -147,6 +147,7 @@ impl Spend {
                 Rank::Build => timing::said::duration(c.time.of(Part::Build)),
                 Rank::Tokens => said::tokens(c.share.tokens.total()),
             };
+            let scale = alpaa_ui::theme::text_scale() as f32 / 100.;
             let figures = div()
                 .flex()
                 .items_center()
@@ -157,7 +158,8 @@ impl Spend {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .w(size::CHIP)
+                        .min_w(size::TOKENS_COL * scale)
+                        .whitespace_nowrap()
                         .flex()
                         .justify_end()
                         .text_color(muted)
@@ -166,13 +168,12 @@ impl Spend {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .w(size::CHIP)
+                        .min_w(size::FIGURE_COL * scale)
+                        .whitespace_nowrap()
                         .flex()
                         .justify_end()
                         .text_color(muted)
-                        .when(c.share.micros > 0, |d| {
-                            d.child(super::analytics::cost(c.share.micros))
-                        }),
+                        .when(c.share.micros > 0, |d| d.child(said::cost(c.share.micros))),
                 );
             // Its hover and its ring reach past the column by their padding: the figures stay
             // in the columns above.

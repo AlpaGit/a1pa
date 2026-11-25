@@ -234,9 +234,9 @@ impl Engine {
                 Ok(input) => inner.start_child(&parent, &input).await,
                 Err(said) => Err(said),
             };
-            let _ = tx.send(started.map(|(id, title, connector, model)| Started {
-                said: crate::subchats::prompt::started(&id, &title, &connector, &model),
-                id,
+            let _ = tx.send(started.map(|made| Started {
+                said: made.said(),
+                id: made.id,
             }));
         });
         async move {

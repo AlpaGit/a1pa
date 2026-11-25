@@ -9,23 +9,6 @@ fn meta(json: serde_json::Value) -> Meta {
     serde_json::from_value(base).expect("a meta")
 }
 
-/// On by default and then never written; off written as such; read back the same.
-#[test]
-fn the_setting_is_on_by_default_and_written_only_off() {
-    let c = Config::default();
-    assert!(c.smart_compact());
-    let text = String::from_utf8(c.to_bytes().expect("bytes")).expect("utf-8");
-    assert!(!text.contains("smart_compact"), "{text}");
-    let off = Config {
-        smart_compact: Some(false),
-        ..Config::default()
-    };
-    let text = String::from_utf8(off.to_bytes().expect("bytes")).expect("utf-8");
-    assert!(text.contains("smart_compact = false"), "{text}");
-    let back = Config::parse(&text).expect("parsed");
-    assert!(!back.smart_compact());
-}
-
 /// The handoff's budget: 16 000 bytes unless the file says otherwise, 64 000 at most.
 #[test]
 fn the_handoff_budget_has_a_default_and_a_ceiling() {
@@ -37,16 +20,60 @@ fn the_handoff_budget_has_a_default_and_a_ceiling() {
     assert_eq!(c.handoff(), 64_000);
 }
 
+/// The settings' switch alone, their pick on a model Smart-Compact suits.
+fn switch(global: bool) -> Defaults {
+    Defaults::new(global, None)
+}
+
+fn pick(model: &str) -> Pick {
+    Pick {
+        connector: "k".into(),
+        model: model.into(),
+        effort: None,
+        speed: None,
+    }
+}
+
 /// The conversation's choice wins over the setting; none follows it.
 #[test]
 fn the_conversations_choice_wins() {
     let follows = meta(serde_json::json!({}));
-    assert!(compacts(&follows, true));
-    assert!(!compacts(&follows, false));
+    assert!(compacts(&follows, switch(true)));
+    assert!(!compacts(&follows, switch(false)));
     let off = meta(serde_json::json!({"smart": {"on": false}}));
-    assert!(!compacts(&off, true));
+    assert!(!compacts(&off, switch(true)));
     let on = meta(serde_json::json!({"smart": {"on": true}}));
-    assert!(compacts(&on, false));
+    assert!(compacts(&on, switch(false)));
+}
+
+/// A GPT model manages its own context by default, by its pick or the settings' (behind a
+/// provider's prefix too); the conversation's own choice still wins, and a flip back lands on
+/// that default.
+#[test]
+fn a_gpt_model_manages_its_own_context_by_default() {
+    let gpt = Defaults::new(true, Some(&pick("gpt-6.1-sol")));
+    let claude = Defaults::new(true, Some(&pick("claude-opus-5-5")));
+    let follows = meta(serde_json::json!({}));
+    assert_eq!(state(&follows, gpt), (false, Source::Model));
+    assert_eq!(state(&follows, claude), (true, Source::Settings));
+    let own_gpt =
+        meta(serde_json::json!({"pick": {"connector": "k", "model": "openai/gpt-6-luna"}}));
+    assert_eq!(state(&own_gpt, claude), (false, Source::Model));
+    let own_opus = meta(serde_json::json!({"pick": {"connector": "k", "model": "opus"}}));
+    assert_eq!(state(&own_opus, gpt), (true, Source::Settings));
+    assert_eq!(
+        state(&follows, Defaults::new(false, Some(&pick("gpt-6.1-sol")))),
+        (false, Source::Settings),
+        "the switch off says it first"
+    );
+    let chose = meta(serde_json::json!({"smart": {"on": true}}));
+    assert_eq!(state(&chose, gpt), (true, Source::Own));
+    assert_eq!(
+        flipped(true, gpt.on_for(&follows)),
+        None,
+        "back to its model's"
+    );
+    assert_eq!(flipped(false, gpt.on_for(&follows)), Some(true));
 }
 
 /// A meta holds nothing of it until something changes; then a few bytes: the choice, where it
@@ -80,13 +107,16 @@ fn a_meta_writes_it_in_a_few_bytes_only_once_it_holds_something() {
 #[test]
 fn the_memory_opens_as_it_last_was() {
     let never = meta(serde_json::json!({}));
-    assert_eq!(summaries(&never, true), Summaries::On { behind: 0 });
-    assert_eq!(summaries(&never, false), Summaries::Off);
+    assert_eq!(summaries(&never, switch(true)), Summaries::On { behind: 0 });
+    assert_eq!(summaries(&never, switch(false)), Summaries::Off);
     let back_on = meta(serde_json::json!({"smart": {"turned": [[3, false], [9, true]]}}));
-    assert_eq!(summaries(&back_on, true), Summaries::On { behind: 9 });
+    assert_eq!(
+        summaries(&back_on, switch(true)),
+        Summaries::On { behind: 9 }
+    );
     // On by the settings since it was closed, its change not told yet: off until it is.
     let was_off = meta(serde_json::json!({"smart": {"turned": [[3, false]]}}));
-    assert_eq!(summaries(&was_off, true), Summaries::Off);
+    assert_eq!(summaries(&was_off, switch(true)), Summaries::Off);
 }
 
 /// The thread says one line per place, what the changes there came to, and none for a change
@@ -137,4 +167,54 @@ fn each_change_goes_before_the_next_message() {
     );
     assert!(at(&[t(2, false)], 3).is_empty(), "before what is loaded");
     assert!(at(&[t(6, false)], 0).is_empty(), "no message after it yet");
+}
+
+/// With no pick saved yet, the model a conversation without its own runs on is the first
+/// connector's default, as a turn takes it.
+#[test]
+fn without_a_saved_pick_the_first_connectors_model_decides() {
+    use crate::config::ConnectorKind;
+    let mut c = Config::default();
+    c.connectors
+        .push(crate::connect::tests::of(ConnectorKind::ChatgptAccount));
+    assert!(!Defaults::of(&c).default_suits);
+    c.connectors.insert(
+        0,
+        crate::connect::tests::of(ConnectorKind::AnthropicAccount),
+    );
+    assert!(Defaults::of(&c).default_suits);
+}
+
+/// A GPT model picked in another conversation becomes the default: an open conversation without
+/// a pick of its own follows it at once, its change kept where it falls.
+#[tokio::test]
+async fn an_open_conversation_follows_a_new_default_model() {
+    crate::tests_without_disk_flush();
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, _events) = crate::Engine::start_on(
+        tokio::runtime::Handle::current(),
+        crate::Options {
+            paths: crate::config::Paths::in_dir(dir.path()),
+            factory: Arc::new(|_, _| None),
+            pricer: Arc::new(|_, _| 0),
+            features: Default::default(),
+        },
+    );
+    engine.tests_without_search_index();
+    let follows = engine.create().id;
+    engine
+        .inner
+        .convs
+        .lock()
+        .update(&follows, |m| m.pick = None);
+    let _open = engine.inner.chat(&follows).await.unwrap();
+    let other = engine.create().id;
+    engine.set_pick(&other, pick("gpt-6.1-sol"));
+    let turned = engine
+        .conversations()
+        .into_iter()
+        .find(|m| m.id == follows)
+        .map(|m| m.smart.turned)
+        .unwrap();
+    assert_eq!(turned, [Turned { at: 0, on: false }]);
 }

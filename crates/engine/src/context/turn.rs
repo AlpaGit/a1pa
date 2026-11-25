@@ -30,7 +30,7 @@ impl Inner {
         self.config
             .read()
             .connector(&pick.connector)
-            .is_some_and(|c| c.kind != ConnectorKind::Agent)
+            .is_some_and(|c| !c.kind.speaks_acp())
     }
 
     /// Whether a1pa weighs the whole of what the connector of `pick` sends: a key, a server (or

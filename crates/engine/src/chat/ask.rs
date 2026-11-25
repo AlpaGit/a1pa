@@ -27,6 +27,7 @@ pub(super) fn smart(
     from: u64,
     reader: &mut crate::attach::Reader,
     skills: ForTurn,
+    continues: bool,
 ) -> (Ask, Spread) {
     let pages = reader.pdf_pages;
     // Allocated: the messages' texts, joined into the turn's block below, and the images and PDFs
@@ -51,7 +52,7 @@ pub(super) fn smart(
         let kind = cfg.connector(&pick.connector).map(|c| c.kind);
         (
             kind.is_some_and(|k| k.is_account() || k == crate::config::ConnectorKind::Agent),
-            kind.is_some_and(crate::config::ConnectorKind::is_account),
+            kind.is_some_and(crate::config::ConnectorKind::loads_plugin),
         )
     };
     // The skills, read before the call off the async runtime: judged for the conversation, and
@@ -151,6 +152,12 @@ pub(super) fn smart(
         // Shared with the call's tools; the id copied for them.
         ours: tools_here.then(|| (Arc::clone(inner), chat.id.clone())),
         web: tools_here && inner.web_search_offered(&chat.id),
+        thread: Some(alpaa_core::Thread {
+            // Copied: the call's host owns it.
+            id: chat.id.clone(),
+            continues,
+            room: alpaa_memory::HIGH,
+        }),
     });
     // A model whose context can't hold the view gets a coarser one of the same tree, never an
     // error (docs/MEMORY.md §7); the skills block gives way after it (`fit`). Beside them, all

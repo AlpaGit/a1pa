@@ -7,6 +7,9 @@ use std::io;
 #[path = "win/bench.rs"]
 mod bench;
 pub(crate) use bench::BenchProcesses;
+#[path = "win/tie.rs"]
+mod tie;
+pub(crate) use tie::tie;
 
 type Handle = *mut c_void;
 

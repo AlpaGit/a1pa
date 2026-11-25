@@ -14,6 +14,7 @@ use alpaa_ui::{TextArea, TextAreaEvent, TextSize};
 use gpui::{App, AppContext, Context, Entity, Focusable, Subscription, Window};
 
 use super::Composer;
+use crate::list_moves::Move;
 use crate::strings as s;
 
 /// The most models the picker lays out at once.
@@ -153,6 +154,44 @@ impl Composer {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The highlight a page of lines up or down, or at either end of the list.
+    pub(super) fn pick_jump(&mut self, m: Move, cx: &mut Context<Self>) {
+        // Allocated: the list's entries, once per key (as the arrows read them). A page is
+        // measured on the entries as drawn, a connector's head or an account's gauge between
+        // the lines the highlight stops at.
+        let (entries, _) = self.pick_entries(cx);
+        let line = |e: &PickEntry| {
+            matches!(
+                e,
+                PickEntry::Model(..) | PickEntry::Preset(_) | PickEntry::Account(_)
+            )
+        };
+        let Some(at) = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| line(e))
+            .nth(self.picker_sel)
+            .map(|(k, _)| k)
+        else {
+            return;
+        };
+        let scroll = &self.picker_scroll;
+        // Its children are the entries: each from its top to the next one's. Before the list's
+        // first frame (a key in the same instant it opens) no entry is measured: a row each.
+        let height = |k: usize| match (scroll.bounds_for_item(k), scroll.bounds_for_item(k + 1)) {
+            (Some(a), Some(b)) => b.top() - a.top(),
+            (Some(a), None) => a.size.height,
+            (None, _) => alpaa_ui::size::ROW,
+        };
+        let shown = scroll.bounds().size.height;
+        let stops = |k: usize| line(&entries[k]);
+        if let Some(to) = crate::list_moves::moved(at, entries.len(), shown, height, m, stops) {
+            self.picker_sel = entries[..to].iter().filter(|e| line(e)).count();
+            self.reveal_pick(cx);
+            cx.notify();
+        }
     }
 
     /// The highlight moved: its line is scrolled into view (the connectors' heads sit between

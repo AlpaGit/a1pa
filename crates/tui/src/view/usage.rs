@@ -29,9 +29,31 @@ const WIDTH: u16 = 88;
 /// The columns of a conversation's bar of time in the ranking, at its longest.
 const BAR: usize = 12;
 
-/// The lines of one account or key: its name and what stands beside it, then a line per window,
-/// or its spending.
-fn connector_lines(v: &ConnectorView, app_now: i64, in_use: bool) -> Vec<Line<'static>> {
+/// The columns of a window's name, at least: the bars start there.
+const NAME_COLUMNS: usize = 18;
+
+/// The live windows an account shows, in their order (`usage::rank`).
+fn live_windows(v: &ConnectorView, app_now: i64) -> Vec<(&str, &usage::Window)> {
+    // Borrowed from the view, sorted for the frame.
+    let mut windows: Vec<(&str, &usage::Window)> = v
+        .usage
+        .windows
+        .iter()
+        .filter(|(n, w)| !usage::stand_in(n) && w.resets_at.is_none_or(|r| r > app_now))
+        .map(|(n, w)| (n.as_str(), w))
+        .collect();
+    windows.sort_by_key(|(n, _)| usage::rank(n));
+    windows
+}
+
+/// The lines of one account, key or agent at its limit: its name and what stands beside it, its
+/// limit, then a line per window (its name over `names` columns), or its spending.
+fn connector_lines(
+    v: &ConnectorView,
+    app_now: i64,
+    in_use: bool,
+    names: usize,
+) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     // Built per drawing: a few words.
     let mut head: Vec<Span<'static>> = vec![Span::styled(v.config.name.clone(), theme::text())];
@@ -53,16 +75,20 @@ fn connector_lines(v: &ConnectorView, app_now: i64, in_use: bool) -> Vec<Line<'s
         ));
     }
     out.push(Line::from(head));
+    // At its limit: when it is back, as in the window.
+    if let Some(at) = v.limited.filter(|&at| at > app_now) {
+        out.push(Line::styled(
+            format!(
+                "  {}",
+                texts::limited_until().replace("{in}", &texts::duration(at - app_now))
+            ),
+            theme::warning(),
+        ));
+    }
     if v.config.kind.is_account() {
-        // Every live window: the account's first, then each model's or family's.
-        let mut windows: Vec<(&str, &usage::Window)> = v
-            .usage
-            .windows
-            .iter()
-            .filter(|(n, w)| !usage::stand_in(n) && w.resets_at.is_none_or(|r| r > app_now))
-            .map(|(n, w)| (n.as_str(), w))
-            .collect();
-        windows.sort_by_key(|(n, _)| (usage::scope(n).is_some(), usage::window_length(n)));
+        // Every live window: the account's first, then each group's, then each model's or
+        // family's.
+        let windows = live_windows(v, app_now);
         if windows.is_empty() {
             out.push(Line::styled(
                 format!("  {}", usaid::unread()),
@@ -74,7 +100,7 @@ fn connector_lines(v: &ConnectorView, app_now: i64, in_use: bool) -> Vec<Line<'s
             let label = format!(
                 "{}{}",
                 usaid::window(name),
-                " ".repeat(18usize.saturating_sub(name_w))
+                " ".repeat(names.saturating_sub(name_w))
             );
             let left = usaid::left().replace(
                 "{left}",
@@ -112,7 +138,8 @@ fn connector_lines(v: &ConnectorView, app_now: i64, in_use: bool) -> Vec<Line<'s
                 theme::text(),
             )]));
         }
-    } else {
+    } else if v.config.kind != ConnectorKind::Agent {
+        // An agent shows only its limit: it spends nothing a1pa counts.
         let spend = |micros: u64, speeds: u64| match speeds {
             0 => texts::dollars(micros),
             fast => format!(
@@ -149,6 +176,15 @@ pub fn usage<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, u: &UsageDialog) 
     let rows = app.usage_rows();
     let now = app.now_ms;
     let shown = app.pick().map(|p| p.connector);
+    // Every window's name over the same columns, the longest and a space at least: the bars line
+    // up from one account to the next.
+    let names = rows
+        .iter()
+        .flat_map(|v| live_windows(v, now))
+        .map(|(n, _)| wrap::width(&usaid::window(n)) + 1)
+        .max()
+        .unwrap_or(0)
+        .max(NAME_COLUMNS);
     let w = content_width(area, WIDTH);
     // Every line, with the row it belongs to (None: air).
     let mut lines: Vec<(Option<usize>, Line<'static>)> = Vec::new();
@@ -160,7 +196,7 @@ pub fn usage<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, u: &UsageDialog) 
             lines.push((None, Line::raw("")));
         }
         let in_use = shown.as_deref() == Some(v.config.id.as_str());
-        let mut block = connector_lines(v, now, in_use);
+        let mut block = connector_lines(v, now, in_use, names);
         // The account's reset: the countdown, or its key where it has some in reserve.
         let resets =
             v.config.kind == ConnectorKind::ChatgptAccount && v.usage.resets.is_some_and(|n| n > 0);
@@ -307,17 +343,27 @@ pub fn analytics<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, a: &Analytics
     title.extend(super::hints(&[("←→", ""), (texts::key_backspace(), "")]));
     lines.push((None, Line::raw("")));
     lines.push((None, Line::from(title)));
-    // The period's total, its cost where known, and its parts.
+    // The period's total, its API-equivalent cost (and what was paid by key), and its parts.
     let t = data.total.tokens;
     let mut total = asaid::tokens_n().replace("{n}", &asaid::tokens(t.total()));
-    if data.total.micros > 0 {
-        total.push_str(&format!(", {}", texts::dollars(data.total.micros)));
+    if let Some(amount) = asaid::period_cost(data) {
+        total.push_str(", ");
+        total.push_str(&amount);
     }
-    lines.push((None, Line::styled(total, theme::text())));
+    for line in wrap::wrap_plain(&total, theme::text(), w, &[], &[]) {
+        lines.push((None, line));
+    }
+    if let Some(detail) = asaid::period_cost_detail(data) {
+        for line in wrap::wrap_plain(&detail, theme::faint(), w, &[], &[]) {
+            lines.push((None, line));
+        }
+    }
     if data.saved_micros >= asaid::SAVED_FROM {
         // Built for the drawing: a few words, while the dialog shows.
-        let saved = asaid::saved_by_cache().replace("{cost}", &texts::dollars(data.saved_micros));
-        lines.push((None, Line::styled(saved, theme::faint())));
+        let saved = asaid::saved_by_cache().replace("{cost}", &asaid::cost(data.saved_micros));
+        for line in wrap::wrap_plain(&saved, theme::faint(), w, &[], &[]) {
+            lines.push((None, line));
+        }
     }
     if t.total() == 0 {
         lines.push((None, Line::styled(asaid::nothing_then(), theme::faint())));
@@ -355,6 +401,7 @@ pub fn analytics<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, a: &Analytics
     ));
     lines.push((None, Line::raw("")));
     lines.push((None, Line::styled(asaid::by_model(), theme::text())));
+    let indent = [Span::raw("    ")];
     for m in data.by_model.iter().take(5) {
         let name = format!(
             "  {}, {}",
@@ -363,14 +410,20 @@ pub fn analytics<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, a: &Analytics
         );
         let mut figure = asaid::tokens(m.share.tokens.total());
         if m.share.micros > 0 {
-            figure.push_str(&format!(", {}", texts::dollars(m.share.micros)));
-        }
-        if m.saved_micros >= asaid::SAVED_FROM {
-            // Built for the drawing, as the figure is.
-            let saved = asaid::saved().replace("{cost}", &texts::dollars(m.saved_micros));
-            figure.push_str(&format!(", {saved}"));
+            figure.push_str(", ");
+            figure.push_str(&asaid::cost(m.share.micros));
+        } else if m.unpriced {
+            figure.push_str(", ");
+            figure.push_str(asaid::unpriced());
         }
         lines.push((None, two_sides(&name, &figure, w)));
+        if m.saved_micros >= asaid::SAVED_FROM {
+            // Built for the drawing: quiet sub-line so the model row fits narrow terminals.
+            let saved = asaid::saved().replace("{cost}", &asaid::cost(m.saved_micros));
+            for line in wrap::wrap_plain(&saved, theme::faint(), w, &indent, &indent) {
+                lines.push((None, line));
+            }
+        }
     }
     lines.push((None, Line::raw("")));
     lines.extend(
@@ -423,7 +476,8 @@ pub fn analytics<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, a: &Analytics
             Rank::Build => tsaid::duration(c.time.of(Part::Build)),
         };
         if c.share.micros > 0 {
-            figure.push_str(&format!(", {}", texts::dollars(c.share.micros)));
+            figure.push_str(", ");
+            figure.push_str(&asaid::cost(c.share.micros));
         }
         // The bar of its time, as long as its share of the longest, in a column of its own.
         let cols = match longest {
@@ -466,15 +520,17 @@ fn app_connector_name<P: Port>(app: &App<P>, id: &str) -> String {
         .map_or_else(|| id.to_string(), |v| v.config.name.clone())
 }
 
-/// `left` cut to the room, `right` at the right edge.
+/// `left` cut to the room, `right` at the right edge (truncated if wider than `w`).
 fn two_sides(left: &str, right: &str, w: usize) -> Line<'static> {
-    let rw = wrap::width(right);
+    // Owned: the line is built for the drawing.
+    let right = wrap::truncate(right, w);
+    let rw = wrap::width(&right);
     let left = wrap::truncate(left, w.saturating_sub(rw + 2));
     let pad = w.saturating_sub(wrap::width(&left) + rw);
     Line::from(vec![
         Span::styled(left, theme::text()),
         Span::raw(" ".repeat(pad)),
-        Span::styled(right.to_string(), theme::faint()),
+        Span::styled(right, theme::faint()),
     ])
 }
 

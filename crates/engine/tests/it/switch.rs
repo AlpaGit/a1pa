@@ -465,3 +465,54 @@ async fn a_switch_keeps_no_effort_chosen() {
     assert!(sent.is_some(), "a real level went with the call");
     engine.shutdown();
 }
+
+/// Two accounts signed in as one identity are one account: the switch never goes from one to
+/// the other, whose windows are the same, however their figures were last told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_switch_never_moves_to_the_same_account_behind_another_connector() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let told = |id: &str, used: f32| {
+        let w = |hours: i64| serde_json::json!({"used": used, "resets_at": now + hours * 3_600_000, "seen_at": now});
+        (
+            id.to_string(),
+            serde_json::json!({
+                "identity": "moi@exemple.fr",
+                "windows": {"five_hour": w(3), "seven_day": w(90)},
+            }),
+        )
+    };
+    let book: serde_json::Map<String, serde_json::Value> =
+        [told("a", 0.95), told("b", 0.1)].into_iter().collect();
+    std::fs::create_dir_all(dir.path().join("data")).unwrap();
+    std::fs::write(
+        dir.path().join("data").join("usage.json"),
+        serde_json::to_vec(&book).unwrap(),
+    )
+    .unwrap();
+    let a = Fake::new(ok("from a"));
+    let b = Fake::new(ok("from b"));
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![
+            ("a", ConnectorKind::AnthropicAccount, a.clone()),
+            ("b", ConnectorKind::AnthropicAccount, b.clone()),
+        ],
+    );
+    engine.set_config(|c| c.switch.enabled = true);
+    let meta = engine.create();
+    engine.send(&meta.id, "hello".into());
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, EngineEvent::Switched { .. }))
+    );
+    assert_eq!(
+        (
+            a.calls.load(Ordering::SeqCst),
+            b.calls.load(Ordering::SeqCst)
+        ),
+        (1, 0)
+    );
+    engine.shutdown();
+}

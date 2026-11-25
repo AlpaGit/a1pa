@@ -18,8 +18,8 @@ pub fn login(c: ConnectorConfig, engine: Arc<Engine>) {
     engine.login(c);
 }
 
-/// Adds an account of `kind` (the first of its kind in the CLI's own folder), the default pick
-/// if there is none yet, and runs its login: one already signed in works at once.
+/// Adds an account of `kind` in a folder of its own, the default pick if there is none yet, and
+/// runs its login there.
 pub fn add_account(kind: ConnectorKind, engine: &Arc<Engine>) {
     engine.add_account(kind, name(kind));
 }
@@ -43,6 +43,7 @@ fn name(kind: ConnectorKind) -> &'static str {
         ConnectorKind::ChatgptAccount => crate::strings::account_chatgpt(),
         ConnectorKind::Server => crate::strings::server(),
         ConnectorKind::Agent => crate::strings::acp_agent(),
+        ConnectorKind::GoogleAccount => crate::strings::account_google(),
         ConnectorKind::Demo => crate::strings::demo(),
     }
 }

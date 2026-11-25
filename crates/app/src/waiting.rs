@@ -79,6 +79,8 @@ pub(crate) fn wait_then_open(
                 // The waiting window is a real image of this version: its trial passes too.
                 screen::trial_on_first_frame(window);
                 edges::widen(window);
+                // It becomes a1pa's window once the engine is joined: its fields type there.
+                crate::typing::hook(window);
                 // Closed while it waits: nothing of this run goes on.
                 window.on_window_should_close(cx, move |_, cx| {
                     closed.store(true, std::sync::atomic::Ordering::SeqCst);

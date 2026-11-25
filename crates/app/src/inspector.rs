@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 
 use alpaa_core::Part;
 use alpaa_memory::Snapshot;
-use alpaa_ui::{ActiveTheme, Icon, IconName, IconSize, StyledExt, TextSize, radius, size, space};
+use alpaa_ui::scrollbar::Scrollbars;
+use alpaa_ui::{
+    ActiveTheme, Autoscroll, Icon, IconName, IconSize, StyledExt, TextSize, radius, size, space,
+};
 use gpui::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
@@ -424,15 +427,21 @@ impl Inspector {
 impl Render for Inspector {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn = Some(Instant::now());
-        div().size_full().flex().flex_col().child(
-            list(
-                self.list.clone(),
-                cx.processor(|this: &mut Inspector, ix: usize, _window, cx| {
-                    this.render_line(ix, cx)
-                }),
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .autoscroll(&self.list)
+            .scrollbar("inspector-bar", &self.list)
+            .child(
+                list(
+                    self.list.clone(),
+                    cx.processor(|this: &mut Inspector, ix: usize, _window, cx| {
+                        this.render_line(ix, cx)
+                    }),
+                )
+                .flex_1()
+                .min_h_0(),
             )
-            .flex_1()
-            .min_h_0(),
-        )
     }
 }

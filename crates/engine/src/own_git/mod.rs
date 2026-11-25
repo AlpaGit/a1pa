@@ -13,7 +13,7 @@
 //! next start, when nothing of the old copy can run: never in the middle of a call, never with a
 //! question.
 
-mod steps;
+pub(crate) mod steps;
 
 #[cfg(test)]
 mod tests;

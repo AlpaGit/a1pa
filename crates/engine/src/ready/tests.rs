@@ -29,6 +29,9 @@ fn view(id: &str, kind: ConnectorKind, link: Link) -> ConnectorView {
         commands: Vec::new(),
         in_folders: Vec::new(),
         images: false,
+        apart: false,
+        follows_cli: false,
+        usage_place: 0,
     }
 }
 

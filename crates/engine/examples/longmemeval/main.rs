@@ -78,8 +78,12 @@ pub fn start(root: &Path, ledger: &Arc<Ledger>) -> Result<Started, String> {
         features: Default::default(),
     })
     .map_err(|e| format!("the engine: {e}"))?;
-    let dir =
-        connect::default_account_dir(ConnectorKind::AnthropicAccount).ok_or("no home folder")?;
+    // The bench weighs a1pa's summaries against the whole history: they are off by default
+    // (docs/MEMORY.md §9 bis), on here.
+    engine.set_smart_compact(true);
+    // The user's own Claude Code folder: this bench runs on their real account, by hand.
+    let dir = connect::default_account_dir(ConnectorKind::AnthropicAccount, &Paths::detect())
+        .ok_or("no home folder")?;
     let config = ConnectorConfig {
         id: CLAUDE.into(),
         kind: ConnectorKind::AnthropicAccount,

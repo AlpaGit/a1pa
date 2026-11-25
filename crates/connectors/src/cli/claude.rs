@@ -96,11 +96,48 @@ impl ClaudeCodeCli {
         let bin = inner
             .bin()
             .ok_or_else(|| ConnectorError::Missing("Claude Code").to_string())?;
+        inner.share_setup().await;
         claude_limits::read_commands(&bin, inner.env(), folders).await
     }
 }
 
 impl Claude {
+    /// Brings the user's Claude Code setup into the account's folder, when it has a folder of
+    /// its own (`home`): what a call linked to folders loads. A part that could not be shared
+    /// is logged; the call goes on.
+    pub(super) async fn share_setup(&self) {
+        let Some(from) = &self.config.shared else {
+            return;
+        };
+        // Owned: the copy runs on a blocking thread (files, and once per folder a junction).
+        let (from, home) = (from.clone(), self.config.config_dir.clone());
+        let shared = move || super::home::share(&from, &home, &super::home::CLAUDE);
+        match tokio::task::spawn_blocking(shared).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!("claude code: the user's setup was not all shared: {e}"),
+            Err(e) => tracing::warn!("claude code: sharing the user's setup stopped: {e}"),
+        }
+    }
+
+    /// Smart-Compact off (docs/CONNECTORS.md §1.2): the store of the user's Claude Code sessions
+    /// linked into the account's folder when it has one of its own and no sessions of its own
+    /// yet (`home::CLAUDE_SESSIONS`; one that had some joined it at a1pa's start). What could
+    /// not be done is logged; the call goes on, and a session it does not find makes way for a
+    /// new one (docs/CONNECTORS.md §6.9).
+    pub(super) async fn share_sessions(&self) {
+        let Some(from) = &self.config.shared else {
+            return;
+        };
+        // Owned: the link is made on a blocking thread, once per account.
+        let (from, home) = (from.clone(), self.config.config_dir.clone());
+        let shared = move || super::home::share(&from, &home, &super::home::CLAUDE_SESSIONS);
+        match tokio::task::spawn_blocking(shared).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!("claude code: the user's sessions were not shared: {e}"),
+            Err(e) => tracing::warn!("claude code: sharing the sessions stopped: {e}"),
+        }
+    }
+
     pub(super) fn bin(&self) -> Option<PathBuf> {
         platform::resolve(self.config.bin.as_deref(), "claude")
     }

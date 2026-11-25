@@ -6,6 +6,7 @@
 //! emits `Cancel`, Up in an empty field emits `EditLast`. Built from GPUI's `input.rs` example.
 
 mod buffer;
+mod caret;
 mod element;
 mod fold;
 mod handlers;
@@ -13,10 +14,13 @@ mod ime;
 pub mod keymap;
 mod layout;
 mod menu;
+mod pan;
+mod pointer;
 mod styles;
 
 pub use buffer::{Fold, Piece};
-pub use menu::{FieldAction, FieldState, field_actions};
+pub use caret::{CaretFollower, follow_caret};
+pub use menu::{FieldAction, FieldState, Pastable, field_actions, probe_clipboard};
 
 use std::{
     ops::Range,
@@ -34,6 +38,7 @@ use crate::theme::{ActiveTheme, TextSize, Theme, size};
 use buffer::{EditBuffer, EditKind};
 use element::{Shaping, TextAreaElement};
 use layout::TextLayout;
+use pointer::Selecting;
 
 pub(crate) fn init(cx: &mut App) {
     keymap::init(cx);
@@ -69,16 +74,6 @@ pub enum TextAreaEvent {
     Blurred,
 }
 
-/// How a pointer drag extends the selection.
-#[derive(Clone, Debug)]
-enum Selecting {
-    Chars,
-    /// Started by a double-click on this word.
-    Words(Range<usize>),
-    /// Started by a triple-click on this line.
-    Lines(Range<usize>),
-}
-
 const BLINK_DELAY: Duration = Duration::from_millis(500);
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
@@ -100,6 +95,8 @@ pub struct TextArea {
     /// Horizontal position kept while moving up and down through short lines.
     goal_x: Option<Pixels>,
     selecting: Option<Selecting>,
+    /// When the view last scrolled by itself under a drag past its edge (None: it does not).
+    edge_at: Option<Instant>,
     pub(crate) last_layout: Option<Rc<TextLayout>>,
     pub(crate) last_bounds: Option<Bounds<Pixels>>,
     focused: bool,
@@ -107,6 +104,8 @@ pub struct TextArea {
     /// nothing animates in one that is minimized.
     window_active: bool,
     pub(crate) caret_visible: bool,
+    /// It told the system where its caret is when last drawn (`caret`).
+    pub(crate) caret_told: bool,
     blink_epoch: usize,
     _blink: Option<Task<()>>,
     /// Its context menu, while open.
@@ -136,6 +135,7 @@ impl Focusable for TextArea {
 impl TextArea {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
+        let id = cx.entity_id();
         let subscriptions = vec![
             // The field's own focus, not the window's: GPUI reports a window going inactive as
             // a blur, and reports no focus move at all while it is inactive.
@@ -143,13 +143,26 @@ impl TextArea {
                 let focused = this.focus_handle.is_focused(window);
                 this.sync_focus(focused, cx);
             }),
-            cx.on_blur(&focus_handle, window, |this, window, cx| {
+            cx.on_blur(&focus_handle, window, move |this, window, cx| {
+                // Its caret goes too: the field may not be drawn again to say so (taken out of
+                // the window while it had the focus).
+                if std::mem::take(&mut this.caret_told) {
+                    caret::gone(id);
+                }
                 let focused = this.focus_handle.is_focused(window);
                 this.sync_focus(focused, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
+                if !this.window_active {
+                    this.let_go();
+                }
                 this.pause_blink(cx);
+            }),
+            cx.on_release(move |this, _| {
+                if this.caret_told {
+                    caret::gone(id);
+                }
             }),
         ];
         Self {
@@ -166,11 +179,13 @@ impl TextArea {
             at_end: true,
             goal_x: None,
             selecting: None,
+            edge_at: None,
             last_layout: None,
             last_bounds: None,
             focused: false,
             window_active: window.is_window_active(),
             caret_visible: true,
+            caret_told: false,
             blink_epoch: 0,
             _blink: None,
             menu: None,
@@ -505,6 +520,7 @@ impl TextArea {
         } else {
             self._blink = None;
             self.selecting = None;
+            self.edge_at = None;
             self.caret_visible = true;
         }
         // No notify: focus changes already redraw the window, and the paint that follows this

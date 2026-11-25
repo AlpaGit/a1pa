@@ -26,7 +26,7 @@ impl ThreadView {
             Some(row) if self.row_folded(row) => div().into_any_element(),
             Some(row) => {
                 let body = self.render_marked(row, window, cx);
-                Self::frame(body)
+                self.frame(ix, body)
             }
         }
     }
@@ -36,9 +36,13 @@ impl ThreadView {
         matches!(row, Row::Item(first) if self.folds.hidden(first))
     }
 
-    /// A row's place: centered, at the reading width.
-    fn frame(body: gpui::AnyElement) -> gpui::AnyElement {
+    /// A row's place: centered, at the reading width. Its probe notes where it is drawn: the
+    /// request kept at the top follows what is read (`request`).
+    fn frame(&self, ix: usize, body: gpui::AnyElement) -> gpui::AnyElement {
+        // Shared with the probe, which writes where the row is drawn once it is laid out.
+        let drawn = std::rc::Rc::clone(&self.drawn);
         div()
+            .relative()
             .w_full()
             .flex()
             .justify_center()
@@ -47,6 +51,13 @@ impl ThreadView {
             .pb(space::S4)
             // Never wider than its room, whatever it holds: a long path or address wraps.
             .child(div().w_full().min_w_0().child(body))
+            .child(
+                gpui::canvas(move |bounds, _, _| drawn.note(ix, bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
             .into_any_element()
     }
 

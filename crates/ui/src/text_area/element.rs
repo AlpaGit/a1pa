@@ -9,7 +9,7 @@
 //! width it was painted at, so the card's height counts every row it shows; a frame painted at a
 //! new width asks for the next one, measured at it.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use gpui::{
     App, AvailableSpace, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId,
@@ -77,9 +77,15 @@ pub(crate) struct Prepainted {
     layout: Rc<TextLayout>,
     origin: gpui::Point<Pixels>,
     selections: Vec<PaintQuad>,
+    /// Where the selected text shows: a press there drags it.
+    grips: Vec<Hitbox>,
     /// The pieces' chips, and where a click on one unfolds it.
     chips: Vec<(PaintQuad, Hitbox)>,
     caret: Option<PaintQuad>,
+    /// Where dragged text would land, drawn as a caret that does not blink.
+    drop: Option<PaintQuad>,
+    /// Selected text is being dragged: the pointer is an arrow wherever it goes.
+    drags: bool,
     hitbox: Hitbox,
 }
 
@@ -176,30 +182,48 @@ impl Element for TextAreaElement {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 
         let focused = self.input.read(cx).focus_handle.is_focused(window);
-        let (scroll, selection, head) = self.input.update(cx, |input, cx| {
-            input.sync_focus(focused, cx);
-            input.clamp_scroll(&layout, bounds.size.height);
-            // Shared: the field's keys and pointer read the layout drawn last.
-            input.last_layout = Some(Rc::clone(&layout));
-            input.last_bounds = Some(bounds);
-            (
-                input.scroll_y,
-                input.buffer.selection(),
-                input.buffer.head(),
-            )
-        });
+        let pointer = window.mouse_position();
+        // The system's caret follows the field's while it takes the keys.
+        let tells = focused && window.is_window_active();
+        let (scroll, selection, head, drop, drags, edging, told, selecting) =
+            self.input.update(cx, |input, cx| {
+                input.sync_focus(focused, cx);
+                // Shared: the field's keys and pointer read the layout drawn last.
+                input.last_layout = Some(Rc::clone(&layout));
+                input.last_bounds = Some(bounds);
+                // A drag past an edge scrolls the view on its own, a step each frame.
+                let edging = input.edge_scroll(pointer, bounds, &layout, Instant::now());
+                input.clamp_scroll(&layout, bounds.size.height);
+                (
+                    input.scroll_y,
+                    input.buffer.selection(),
+                    input.buffer.head(),
+                    input.drop_at(),
+                    input.drags_text(),
+                    edging,
+                    std::mem::replace(&mut input.caret_told, tells),
+                    input.is_selecting(),
+                )
+            });
+        if edging {
+            window.request_animation_frame();
+        }
         let origin = bounds.origin - point(px(0.), scroll);
 
-        let selections = layout
-            .selection_bounds(selection.clone())
-            .into_iter()
-            .map(|rect| {
-                fill(
-                    Bounds::new(rect.origin + origin, rect.size),
-                    theme.selection,
-                )
-            })
-            .collect();
+        let rects = layout.selection_bounds(selection.clone());
+        // One quad per selected row, and where the selected text shows, a place a press drags
+        // it from: a few per frame, none without a selection.
+        let mut selections = Vec::with_capacity(rects.len());
+        let mut grips = Vec::new();
+        for rect in rects {
+            let rect = Bounds::new(rect.origin + origin, rect.size);
+            let shown = rect.intersect(&bounds);
+            // Not while a drag draws the selection: the pointer keeps its I-beam there.
+            if !selecting && shown.size.width > px(0.) && shown.size.height > px(0.) {
+                grips.push(window.insert_hitbox(shown, HitboxBehavior::Normal));
+            }
+            selections.push(fill(rect, theme.selection));
+        }
         // A chip a little taller than a caret, centered on its line (`CHIP_HEIGHT` of the text's
         // size, so it follows the text scale): one object. A click anywhere on its row's height
         // reaches it.
@@ -226,26 +250,37 @@ impl Element for TextAreaElement {
                 )
             })
             .collect();
-        let caret = selection.is_empty().then(|| {
-            // A caret as tall as the glyphs, not the whole 1.6 line, centered on the line.
-            let height = (shaping.font_size * 1.3).min(shaping.line_height);
-            let position = layout.caret_position(head);
-            let top = position.y + (shaping.line_height - height) / 2.;
+        // A caret as tall as the glyphs, not the whole 1.6 line, centered on the line.
+        let caret_height = (shaping.font_size * 1.3).min(shaping.line_height);
+        let caret_at = |offset: usize| {
+            let position = layout.caret_position(offset);
+            let top = position.y + (shaping.line_height - caret_height) / 2.;
             fill(
                 Bounds::new(
                     origin + point(position.x, top),
-                    size(token_size::CARET, height),
+                    size(token_size::CARET, caret_height),
                 ),
                 theme.text,
             )
-        });
+        };
+        let head_caret = caret_at(head);
+        if tells {
+            super::caret::at(window, self.input.entity_id(), head_caret.bounds);
+        } else if told {
+            super::caret::gone(self.input.entity_id());
+        }
+        let caret = selection.is_empty().then_some(head_caret);
+        let drop = drop.map(caret_at);
 
         Some(Prepainted {
             layout,
             origin,
             selections,
+            grips,
             chips,
             caret,
+            drop,
+            drags,
             hitbox,
         })
     }
@@ -273,6 +308,14 @@ impl Element for TextAreaElement {
             cx,
         );
         window.set_cursor_style(CursorStyle::IBeam, &prepainted.hitbox);
+        // Over the selected text, the arrow that says it can be dragged, as the system's fields
+        // show it; while it is, everywhere.
+        for grip in &prepainted.grips {
+            window.set_cursor_style(CursorStyle::Arrow, grip);
+        }
+        if prepainted.drags {
+            window.set_window_cursor_style(CursorStyle::Arrow);
+        }
         // A click on a chip unfolds it: the hand says so.
         for (_, hitbox) in &prepainted.chips {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
@@ -321,6 +364,9 @@ impl Element for TextAreaElement {
             {
                 window.paint_quad(caret);
             }
+            if let Some(drop) = prepainted.drop {
+                window.paint_quad(drop);
+            }
         });
     }
 }
@@ -329,6 +375,28 @@ impl TextAreaElement {
     /// Mouse handling lives here rather than on a div so that a drag keeps selecting after the
     /// pointer leaves the field.
     fn register_pointer(&self, hitbox: &Hitbox, window: &mut Window) {
+        // The middle button: autoscroll, when the text is taller than the field.
+        window.on_mouse_event({
+            let input = self.input.downgrade();
+            // Copied: the field's hitbox (an id and its bounds, no heap) for the listener, which
+            // outlives this paint; the other listeners below take theirs the same way.
+            let hitbox = hitbox.clone();
+            move |event: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && event.button == MouseButton::Middle
+                    && hitbox.is_hovered(window)
+                    // Shared: a weak handle on the field, kept while the mode lasts.
+                    && crate::autoscroll::start(
+                        super::pan::Field(input.clone()),
+                        event.position,
+                        window,
+                        cx,
+                    )
+                {
+                    cx.stop_propagation();
+                }
+            }
+        });
         // The right button: the field's own menu, never the one of what holds it.
         window.on_mouse_event({
             let input = self.input.clone();
@@ -366,15 +434,18 @@ impl TextAreaElement {
                 if event.pressed_button == Some(MouseButton::Left) {
                     input.update(cx, |input, cx| input.mouse_drag(event.position, cx));
                 } else {
-                    input.update(cx, |input, _| input.mouse_up());
+                    input.update(cx, |input, cx| input.mouse_up(None, cx));
                 }
             }
         });
         window.on_mouse_event({
             let input = self.input.clone();
-            move |_: &MouseUpEvent, phase, _window, cx| {
-                if phase == DispatchPhase::Bubble && input.read(cx).is_selecting() {
-                    input.update(cx, |input, _| input.mouse_up());
+            move |event: &MouseUpEvent, phase, _window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && event.button == MouseButton::Left
+                    && input.read(cx).is_selecting()
+                {
+                    input.update(cx, |input, cx| input.mouse_up(Some(event), cx));
                 }
             }
         });

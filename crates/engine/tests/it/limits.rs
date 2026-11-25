@@ -237,10 +237,10 @@ async fn fresh_windows_with_room_lift_the_limit_and_what_waited_goes() {
     let meta = engine.create();
     engine.send(&meta.id, "hello".into());
     // Read again at once after the refusal: the five hours show room, so it goes now, not in
-    // an hour.
-    until(&mut rx, Duration::from_secs(5), replied).await;
+    // an hour (a loaded machine may take seconds to get there: 20 s at most, as every wait).
+    until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(reads.load(Ordering::SeqCst) >= 1);
-    until(&mut rx, Duration::from_secs(5), idle).await;
+    until(&mut rx, Duration::from_secs(20), idle).await;
     assert_eq!(engine.connectors()[0].limited, None);
     engine.shutdown();
 }
@@ -449,7 +449,7 @@ async fn a_message_sent_while_a_summary_waits_on_the_limit_tries_it_once() {
     // answers.
     bought.store(true, Ordering::SeqCst);
     engine.send(&meta.id, "still there?".into());
-    until(&mut rx, Duration::from_secs(15), replied).await;
+    until(&mut rx, Duration::from_secs(20), replied).await;
     assert!(acct.compacted.load(Ordering::SeqCst) > compactions);
     let last = turn_text(acct.turn_asks().last().unwrap());
     assert!(

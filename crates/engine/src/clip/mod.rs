@@ -54,6 +54,19 @@ pub enum Pasted {
     Nothing,
 }
 
+/// Whether the system's clipboard holds text: a look at the forms it names, which opens nothing
+/// (cheap, on the UI thread). Where that cannot be known so cheaply, true.
+pub fn has_text() -> bool {
+    #[cfg(windows)]
+    {
+        windows::has_text()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
 /// Whether the system's clipboard may hold something to join (a file, an image, a page): a look
 /// at the forms it names, which opens nothing (cheap, on the UI thread). False: a text alone,
 /// which the field pastes itself. Where that cannot be known so cheaply, true.

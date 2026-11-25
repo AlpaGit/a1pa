@@ -50,6 +50,7 @@ pub mod fresh;
 pub mod git;
 pub mod git_sync;
 pub mod goal;
+pub mod google;
 pub mod goto;
 pub mod heavy;
 pub mod history;
@@ -127,6 +128,7 @@ pub mod setting_list;
 mod settings;
 mod shared;
 pub mod shell;
+pub mod show_image;
 pub mod side;
 pub mod skills;
 pub mod slash;
@@ -275,6 +277,11 @@ pub(crate) struct Inner {
     pub(crate) account_lists: key_models::Lists<alpaa_connectors::OfferedModel>,
     /// How often each account's windows are read at rest (`plans::cadence`), in memory.
     pub cadence: plans::cadence::Cadence,
+    /// The accounts signing in apart (`Engine::sign_in_apart`), one login each, in memory.
+    pub(crate) aparts: connect::Aparts,
+    /// Whether the Claude accounts' own sessions joined the store they share, at the start
+    /// (`Inner::join_claude_sessions`): a call that keeps a session waits for it.
+    pub(crate) sessions_joined: tokio::sync::watch::Sender<bool>,
     /// What each linked folder holds, for the skills' conditions (`skills`), in memory.
     pub skill_facts: skills::engine::FolderFacts,
     /// The work left unfinished in each linked folder, its TEMP markers (`unfinished`), in
@@ -457,7 +464,7 @@ impl Engine {
         let tally = tally::Tally::load(&options.paths.data, rt.clone());
         let search = search::Search::new(&options.paths.data);
         let phones = phone::Phones::new(&options.paths.data);
-        let importer = import::Importer::new(&options.paths.data);
+        let importer = import::Importer::new(&options.paths);
         let reading = reading::Reading::load(&options.paths.data, saver.clone());
         // Shared: the lists' files are written by the one saver.
         let key_lists =
@@ -481,7 +488,15 @@ impl Engine {
         let optimized_since = optimize::Since::new(&options.paths.data);
         let tool_rules = tool_rules::judge::Judge::new(&options.paths.data);
         let worklists = worklists::Book::load(&options.paths.data);
-        let browser = browser::Browser::new(&options.paths.data);
+        // The user's own browsers only for a run on their own home, never a throwaway one.
+        let browser = browser::Browser::new(
+            &options.paths.data,
+            if options.paths.real_home() {
+                browser::user::roots()
+            } else {
+                Vec::new()
+            },
+        );
         let (pricer, priced) = prices::with_user_prices(options.pricer);
         let inner = Arc::new(Inner {
             paths: options.paths,
@@ -519,6 +534,8 @@ impl Engine {
             key_lists,
             account_lists,
             cadence: plans::cadence::Cadence::default(),
+            aparts: connect::Aparts::default(),
+            sessions_joined: tokio::sync::watch::channel(false).0,
             skill_facts: Default::default(),
             unfinished: Default::default(),
             weights: Default::default(),
@@ -601,6 +618,10 @@ impl Engine {
         inner.restore_key_models();
         // And what the accounts' CLIs last told: their pickers show it from the first frame.
         inner.restore_account_models();
+        // The folders of logins apart no account took (a1pa closed meanwhile), away.
+        inner.drop_untaken_logins();
+        // The Claude accounts' own sessions into the store they share, before any call keeps one.
+        inner.join_claude_sessions();
         search::Search::start(&inner);
         // The sets of skills an earlier run's agents loaded, away before any turn resumes (no
         // agent of a1pa's runs yet): each is written again on its first use. A few folders.
@@ -836,14 +857,30 @@ impl Engine {
 
     /// What the conversation runs on; new conversations take it too. A message a model refused
     /// is asked again on it, and what waited on the old one goes.
+    /// The open conversations without a pick of their own follow it, Smart-Compact too
+    /// (`smart::suits`).
     pub fn set_pick(&self, id: &str, pick: Pick) {
-        self.pick_alone(id, &pick);
-        self.inner.set_config_quiet(|c| c.default_pick = Some(pick));
+        let was = self.inner.smart_defaults();
+        self.pick_marked(id, &pick);
+        // Written before the list is told: the host's front ends take the settings with it
+        // (`set_config_quiet`). Cloned: the settings keep one, the conversation the other.
+        self.inner
+            .set_config_quiet(|c| c.default_pick = Some(pick.clone()));
+        self.pick_kept(id, pick);
+        if self.inner.smart_defaults() != was {
+            self.inner.smart_check_all();
+        }
     }
 
     /// What the conversation runs on, as `set_pick` sets it, the model of new conversations left
     /// as it is: a run of the command line chooses for the conversation it makes (`cli_pick`).
-    pub(crate) fn pick_alone(&self, id: &str, pick: &Pick) {
+    pub(crate) fn pick_alone(&self, id: &str, pick: Pick) {
+        self.pick_marked(id, &pick);
+        self.pick_kept(id, pick);
+    }
+
+    /// Where conversation `id`'s pick came from, marked before anything changes (`pick_alone`).
+    fn pick_marked(&self, id: &str, pick: &Pick) {
         // One of a key's models chosen: a key refused its list is read again (`models_touched`).
         self.inner.key_touched(&pick.connector);
         // Read before the conversation's changes: where it came from (the default for one that
@@ -852,10 +889,13 @@ impl Engine {
             self.inner
                 .mark_pick(id, &from, pick, self.inner.user_pick_why(id));
         }
+    }
+
+    /// `pick` kept by conversation `id`, the list told, and the conversation following it.
+    fn pick_kept(&self, id: &str, pick: Pick) {
         // Chosen by hand: it wins over a project tied before it (`to_project`).
         self.inner.convs.lock().update(id, |m| {
-            // Cloned: the conversation keeps its own, the caller its pick.
-            m.pick = Some(pick.clone());
+            m.pick = Some(pick);
             m.to_project = false;
             m.by_hand = true;
         });
@@ -871,6 +911,26 @@ impl Engine {
     /// a pane, which stay.
     pub fn trash(&self, id: &str) {
         let with = self.inner.trash_with(id);
+        self.trash_set(id, &with);
+    }
+
+    /// Redo of `trash`: `id` and exactly the children that went with it then (`trashed_with`),
+    /// those still out of the trash; a child started since, or kept then by a pane closed since,
+    /// stays.
+    pub fn trash_again(&self, id: &str, with: &[String]) {
+        // Owned: the ids still out of the trash, read under the list's lock (a few).
+        let with: Vec<String> = {
+            let convs = self.inner.convs.lock();
+            with.iter()
+                .filter(|c| convs.get(c).is_some_and(|m| m.trashed.is_none()))
+                .cloned()
+                .collect()
+        };
+        self.trash_set(id, &with);
+    }
+
+    /// `id` and `with` to the trash at the same instant, all they were doing stopped.
+    fn trash_set(&self, id: &str, with: &[String]) {
         let at = conversations::now_ms();
         {
             let mut convs = self.inner.convs.lock();
@@ -879,7 +939,7 @@ impl Engine {
             }
         }
         self.stop(id);
-        for c in &with {
+        for c in with {
             self.stop(c);
         }
         self.inner.emit_conversations();
@@ -895,21 +955,15 @@ impl Engine {
 
     /// The children that went to the trash with it come back with it (Undo gives back all).
     pub fn restore(&self, id: &str) {
-        let at = self.inner.convs.lock().get(id).and_then(|m| m.trashed);
-        let with = match at {
-            Some(_) => self.inner.descendants(id),
-            None => Vec::new(),
-        };
+        let with = self.trashed_with(id);
         // Borrowed: the ids restored, for the mail they kept in the trash.
         let mut back = vec![id];
         {
             let mut convs = self.inner.convs.lock();
             convs.update(id, |m| m.trashed = None);
             for c in &with {
-                if convs.get(c).is_some_and(|m| m.trashed == at) {
-                    convs.update(c, |m| m.trashed = None);
-                    back.push(c.as_str());
-                }
+                convs.update(c, |m| m.trashed = None);
+                back.push(c.as_str());
             }
         }
         self.inner.emit_conversations();
@@ -922,6 +976,18 @@ impl Engine {
         self.inner.copies_restored(&back);
         // A work list it coordinates goes on.
         worklists::foreman::pump_coordinated(&self.inner, id);
+    }
+
+    /// The children of `id`, in the trash, that went there with it (at the same instant): what
+    /// `restore` brings back with it, and what `trash_again` takes again. Empty out of the trash.
+    pub fn trashed_with(&self, id: &str) -> Vec<String> {
+        let Some(at) = self.inner.convs.lock().get(id).and_then(|m| m.trashed) else {
+            return Vec::new();
+        };
+        let mut with = self.inner.descendants(id);
+        let convs = self.inner.convs.lock();
+        with.retain(|c| convs.get(c).is_some_and(|m| m.trashed == Some(at)));
+        with
     }
 
     /// A branch of `id` cut before message `at`; with `text`, the user's edited message goes on

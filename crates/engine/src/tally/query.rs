@@ -26,10 +26,19 @@ pub struct DayTotal {
 pub struct ModelShare {
     pub connector: String,
     pub model: String,
+    /// Tokens and API-equivalent cost (micro-USD): real API-key spend plus account calls
+    /// valued at their model's API list rate on the day and speed they ran.
     pub share: Share,
+    /// What was actually paid by API key for this model in the period, micro-USD (0 for an
+    /// account's plan or an unpriced model).
+    #[serde(default)]
+    pub paid_micros: u64,
+    /// Whether any call on this model in the period had no known price.
+    #[serde(default)]
+    pub unpriced: bool,
     /// What the cache saved, micro-USD: the tokens read from it at the price of fresh input,
-    /// less what they cost read and what writing them cost over fresh input; only for the calls
-    /// that had a price when they ran (0: none, an account's plan).
+    /// less what they cost read and what writing them cost over fresh input, across all calls
+    /// with a known API price (API keys and accounts alike).
     pub saved_micros: u64,
 }
 
@@ -58,7 +67,18 @@ pub struct Analytics {
     /// The period chosen, both days counted.
     pub from: DayNo,
     pub to: DayNo,
+    /// Period totals: tokens and API-equivalent cost (micro-USD).
     pub total: Share,
+    /// What was actually paid by API key in the period, micro-USD (never exceeds `total.micros`).
+    #[serde(default)]
+    pub paid_micros: u64,
+    /// Whether any tokens in the period came from a model with no known price.
+    #[serde(default)]
+    pub unpriced: bool,
+    /// Whether any day in the year shown has account-valued or unpriced spend: lets views reserve
+    /// the cost-detail line steadily across periods so the chart below never shifts.
+    #[serde(default)]
+    pub year_cost_detail: bool,
     /// What the cache saved in the period, micro-USD (`ModelShare::saved_micros` summed).
     pub saved_micros: u64,
     /// Most tokens first.
@@ -71,6 +91,13 @@ pub struct Analytics {
     pub turns: Share,
     pub summaries: Share,
     pub other: Share,
+    /// Whether any tokens of each purpose in the period came from a model with no known price.
+    #[serde(default)]
+    pub turns_unpriced: bool,
+    #[serde(default)]
+    pub summaries_unpriced: bool,
+    #[serde(default)]
+    pub other_unpriced: bool,
     /// The agents' time in the period, by part (`timing`).
     #[serde(default)]
     pub time: Times,
@@ -110,34 +137,68 @@ pub fn shade(total: u64, steps: &[u64; 3]) -> u8 {
     }
 }
 
+/// How `Tally::analytics` resolves and values models once per unique key across the year shown:
+/// implemented by `prices::PriceBook` and by lightweight fakes in tests.
+pub(crate) trait PriceSource {
+    type Resolved: Copy;
+
+    /// Resolves `(connector, model)` once across the year shown (None: unpriced model).
+    fn resolve(&self, connector: &str, model: &str) -> Option<Self::Resolved>;
+
+    /// Effective price-change day for a resolved model on tally `day`.
+    fn price_day(&self, resolved: Self::Resolved, day: DayNo) -> alpaa_connectors::Day;
+
+    /// Unit rate for a resolved model at `speed` on `price_day`.
+    fn unit_rate(
+        &self,
+        resolved: Self::Resolved,
+        speed: Option<&str>,
+        price_day: alpaa_connectors::Day,
+    ) -> Option<alpaa_connectors::UnitRate>;
+
+    /// Whether `connector` is a billed connector (API key or server) rather than a subscription
+    /// account.
+    fn is_paid_connector(&self, connector: &str) -> bool;
+}
+
+/// Per-model accumulator inside `Tally::analytics`.
+#[derive(Default)]
+struct ModelAcc {
+    share: Share,
+    paid_micros: u64,
+    unpriced: bool,
+    saved_micros: u64,
+}
+
 impl Tally {
     /// `analytics`'s answer, ranked by tokens (tests).
     #[cfg(test)]
-    pub(crate) fn analytics_on(
+    pub(crate) fn analytics_on<P: PriceSource>(
         &self,
         today: DayNo,
         from: DayNo,
         to: DayNo,
         title: impl Fn(&str) -> Option<(String, bool)>,
-        saved: impl Fn(&str, &str, Option<&str>, Tokens) -> u64,
+        prices: &P,
     ) -> Analytics {
-        self.analytics(today, from, to, Rank::Tokens, title, saved)
+        self.analytics(today, from, to, Rank::Tokens, title, prices)
     }
 
     /// The year shown as of day `today`, and the period `[from, to]` in detail (clamped to it),
     /// its conversations ranked by `rank`: those that took the most tokens, or those whose agents
     /// spent the most time building and testing (none for one that never built). `title` names a
-    /// conversation and says whether it is in the trash (None: gone); `saved` says what the cache
-    /// saved on a connector's model at a speed (None: normal), given the tokens read from it and
-    /// written to it, in micro-USD. Reads files: off the UI's thread.
-    pub(crate) fn analytics(
+    /// conversation and says whether it is in the trash (None: gone). `prices` resolves each
+    /// unique `(connector, model)` once and each `(connector, model, speed, price_day)` once:
+    /// recorded API-key costs (`s.micros > 0`) stay as billed, while unbilled rows are valued at
+    /// their API rate; unknown models stay unpriced. Reads files: off the UI's thread.
+    pub(crate) fn analytics<P: PriceSource>(
         &self,
         today: DayNo,
         from: DayNo,
         to: DayNo,
         rank: Rank,
         title: impl Fn(&str) -> Option<(String, bool)>,
-        saved: impl Fn(&str, &str, Option<&str>, Tokens) -> u64,
+        prices: &P,
     ) -> Analytics {
         let first = first_shown(today);
         let to = to.clamp(first, today);
@@ -151,18 +212,24 @@ impl Tally {
             rank,
             ..Analytics::default()
         };
-        // By (connector, model), with what the cache saved, and by conversation, borrowed from
-        // the days while they live.
-        let mut models: HashMap<(&str, &str), (Share, u64)> = HashMap::new();
+        // Borrowed from `days` while they live: no string allocations inside the day/row loop.
+        let mut models: HashMap<(&str, &str), ModelAcc> = HashMap::new();
         let mut convs: HashMap<&str, Share> = HashMap::new();
-        // Each conversation's agents' time in the period, borrowed the same way.
         let mut times: HashMap<&str, Times> = HashMap::new();
-        // The tokens of the calls that had a price, by (connector, model, speed): what the cache
-        // saved on them is priced once each, at the end. A call without a price (an account, a
-        // connector since removed whose model the table knows) saved nothing to count.
-        let mut priced: HashMap<(&str, &str, Option<&str>), Tokens> = HashMap::new();
+        // Memoized once per unique `(connector, model)` across the year shown.
+        let mut resolved_cache: HashMap<(&str, &str), Option<P::Resolved>> = HashMap::new();
+        // Cached once per unique `(connector, model, speed, price_day)` across the year shown.
+        let mut rates: HashMap<
+            (&str, &str, Option<&str>, alpaa_connectors::Day),
+            Option<alpaa_connectors::UnitRate>,
+        > = HashMap::new();
+        // Cache tokens (reads and writes) in the period for calls with a known rate, valued once
+        // per key below so cache-write-only rows still subtract their write premium.
+        let mut cached: HashMap<(&str, &str, Option<&str>, alpaa_connectors::Day), Tokens> =
+            HashMap::new();
         for d in &days {
-            if (from..=to).contains(&d.day) {
+            let in_period = (from..=to).contains(&d.day);
+            if in_period {
                 out.time.add_all(d.time);
                 out.reviews.add(d.reviews);
                 for (name, t) in &d.convs {
@@ -171,25 +238,85 @@ impl Tally {
             }
             let mut total = Share::default();
             for (k, s) in &d.rows {
-                total.add(*s);
-                if !(from..=to).contains(&d.day) {
+                let connector = d.named(k.connector);
+                let model = d.named(k.model);
+                let speed = (k.speed > 0).then(|| d.named(k.speed - 1));
+                let has_cache = s.tokens.cache_read > 0 || s.tokens.cache_write > 0;
+                let needs_rate =
+                    (s.micros == 0 && s.tokens.total() > 0) || (in_period && has_cache);
+                let (pday, rate) = if needs_rate {
+                    let res = *resolved_cache
+                        .entry((connector, model))
+                        .or_insert_with(|| prices.resolve(connector, model));
+                    match res {
+                        Some(r) => {
+                            let pday = prices.price_day(r, d.day);
+                            let rate = *rates
+                                .entry((connector, model, speed, pday))
+                                .or_insert_with(|| prices.unit_rate(r, speed, pday));
+                            (pday, rate)
+                        }
+                        None => (alpaa_connectors::Day::from_days(0), None),
+                    }
+                } else {
+                    (alpaa_connectors::Day::from_days(0), None)
+                };
+                let (micros, paid, row_unpriced) = if s.micros > 0 {
+                    (s.micros, s.micros, false)
+                } else if s.tokens.total() > 0 {
+                    match rate {
+                        Some(u) => {
+                            let valued = u.cost(
+                                s.tokens.input,
+                                s.tokens.cache_read,
+                                s.tokens.cache_write,
+                                s.tokens.output,
+                            );
+                            let paid = if prices.is_paid_connector(connector) {
+                                valued
+                            } else {
+                                0
+                            };
+                            (valued, paid, false)
+                        }
+                        None => (0, 0, true),
+                    }
+                } else {
+                    (0, 0, false)
+                };
+                out.year_cost_detail |= row_unpriced || paid < micros;
+                let eff = Share {
+                    tokens: s.tokens,
+                    micros,
+                };
+                total.add(eff);
+                if !in_period {
                     continue;
                 }
-                out.total.add(*s);
+                out.total.add(eff);
+                out.paid_micros = out.paid_micros.saturating_add(paid);
+                out.unpriced |= row_unpriced;
                 match k.purpose {
-                    Purpose::Turn => out.turns.add(*s),
-                    Purpose::Summary => out.summaries.add(*s),
-                    Purpose::Other => out.other.add(*s),
+                    Purpose::Turn => {
+                        out.turns.add(eff);
+                        out.turns_unpriced |= row_unpriced;
+                    }
+                    Purpose::Summary => {
+                        out.summaries.add(eff);
+                        out.summaries_unpriced |= row_unpriced;
+                    }
+                    Purpose::Other => {
+                        out.other.add(eff);
+                        out.other_unpriced |= row_unpriced;
+                    }
                 }
-                models
-                    .entry((d.named(k.connector), d.named(k.model)))
-                    .or_default()
-                    .0
-                    .add(*s);
-                if s.micros > 0 && s.tokens.cache_read > 0 {
-                    let speed = (k.speed > 0).then(|| d.named(k.speed - 1));
-                    priced
-                        .entry((d.named(k.connector), d.named(k.model), speed))
+                let m = models.entry((connector, model)).or_default();
+                m.share.add(eff);
+                m.paid_micros = m.paid_micros.saturating_add(paid);
+                m.unpriced |= row_unpriced;
+                if rate.is_some() && has_cache {
+                    cached
+                        .entry((connector, model, speed, pday))
                         .or_default()
                         .add(s.tokens);
                 }
@@ -197,7 +324,7 @@ impl Tally {
                     convs
                         .entry(d.named(k.conversation - 1))
                         .or_default()
-                        .add(*s);
+                        .add(eff);
                 }
             }
             out.days.push(DayTotal {
@@ -205,21 +332,25 @@ impl Tally {
                 share: total,
             });
         }
-        for ((connector, model, speed), tokens) in priced {
-            let s = saved(connector, model, speed, tokens);
-            if let Some((_, model_saved)) = models.get_mut(&(connector, model)) {
-                *model_saved += s;
+        for (key @ (connector, model, _, _), tokens) in cached {
+            if let Some(Some(u)) = rates.get(&key) {
+                let s = u.saved_by_cache(tokens.cache_read, tokens.cache_write);
+                if let Some(m) = models.get_mut(&(connector, model)) {
+                    m.saved_micros = m.saved_micros.saturating_add(s);
+                }
+                out.saved_micros = out.saved_micros.saturating_add(s);
             }
-            out.saved_micros += s;
         }
         // Owned: the answer outlives the days it was read from (and crosses to the front ends).
         out.by_model = models
             .into_iter()
-            .map(|((connector, model), (share, saved_micros))| ModelShare {
+            .map(|((connector, model), m)| ModelShare {
                 connector: connector.to_string(),
                 model: model.to_string(),
-                share,
-                saved_micros,
+                share: m.share,
+                paid_micros: m.paid_micros,
+                unpriced: m.unpriced,
+                saved_micros: m.saved_micros,
             })
             .collect();
         out.by_model.sort_by(|a, b| {

@@ -71,7 +71,7 @@ impl Config {
                 return (Config::default(), None);
             }
         };
-        let config = {
+        let mut config = {
             let text = String::from_utf8_lossy(&bytes);
             match Config::parse(&text) {
                 Ok(c) => c,
@@ -82,6 +82,9 @@ impl Config {
                 }
             }
         };
+        // A file written before the settings kept them grouped, or by hand: grouped from the
+        // start, in every list.
+        crate::providers::group(&mut config.connectors);
         (config, Some(bytes))
     }
 

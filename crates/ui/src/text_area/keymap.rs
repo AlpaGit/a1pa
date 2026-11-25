@@ -29,6 +29,11 @@ actions!(
         SelectEnd,
         SelectDocStart,
         SelectDocEnd,
+        /// A page up or down in a draft taller than the field; the key goes on otherwise.
+        PageUp,
+        PageDown,
+        SelectPageUp,
+        SelectPageDown,
         SelectAll,
         Copy,
         Cut,
@@ -70,6 +75,10 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("shift-right", SelectRight, c),
         KeyBinding::new("shift-up", SelectUp, c),
         KeyBinding::new("shift-down", SelectDown, c),
+        KeyBinding::new("pageup", PageUp, c),
+        KeyBinding::new("pagedown", PageDown, c),
+        KeyBinding::new("shift-pageup", SelectPageUp, c),
+        KeyBinding::new("shift-pagedown", SelectPageDown, c),
         KeyBinding::new("enter", Enter, c),
         KeyBinding::new("shift-enter", ShiftEnter, c),
         KeyBinding::new("secondary-enter", SecondaryEnter, c),
@@ -87,9 +96,19 @@ pub(crate) fn init(cx: &mut App) {
     platform::bind(cx);
 }
 
+/// The keys a field's menu shows beside Redo, as each platform's own fields say them; whether a
+/// drop of dragged text copies it, by the modifiers held as it is let go.
+pub(crate) use platform::{REDO_KEYS, copies};
+
 #[cfg(target_os = "macos")]
 mod platform {
     use super::*;
+
+    pub(crate) const REDO_KEYS: &str = "cmd-shift-z";
+
+    pub(crate) fn copies(held: &gpui::Modifiers) -> bool {
+        held.alt
+    }
 
     pub(super) fn bind(cx: &mut App) {
         let c = Some(KEY_CONTEXT);
@@ -120,6 +139,12 @@ mod platform {
 #[cfg(not(target_os = "macos"))]
 mod platform {
     use super::*;
+
+    pub(crate) const REDO_KEYS: &str = "ctrl-y";
+
+    pub(crate) fn copies(held: &gpui::Modifiers) -> bool {
+        held.control
+    }
 
     pub(super) fn bind(cx: &mut App) {
         let c = Some(KEY_CONTEXT);

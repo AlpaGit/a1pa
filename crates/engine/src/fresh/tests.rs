@@ -128,6 +128,8 @@ pub(crate) fn start_with(
             features: Default::default(),
         },
     );
+    // The brief reads the view a1pa's summaries make, off by default (docs/MEMORY.md §9 bis).
+    e.set_smart_compact(true);
     (rt, e, rx)
 }
 

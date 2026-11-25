@@ -4,6 +4,8 @@
 //! every 2 s while the page shows and the window is not hidden, never otherwise: nothing runs
 //! while nobody looks.
 
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,6 +40,10 @@ const EVERY: Duration = Duration::from_secs(2);
 
 pub struct MachineView {
     model: Entity<Model>,
+    /// The page's scroll, for the middle button's autoscroll.
+    /// Allocated once with the view (an `Rc` the area and autoscroll share): one made at each
+    /// drawing would be another each frame.
+    scroll: gpui::ScrollHandle,
     /// The last read; None: none since the page showed.
     read: Option<Machine>,
     /// The conversations whose processes the user stopped, shown faded with their button off
@@ -53,6 +59,7 @@ impl MachineView {
     pub fn new(model: Entity<Model>) -> Self {
         MachineView {
             model,
+            scroll: gpui::ScrollHandle::new(),
             read: None,
             ending: HashMap::new(),
             _reads: None,
@@ -66,6 +73,8 @@ impl MachineView {
             self._reads = None;
             self.read = None;
             self.ending.clear();
+            // Shown again, the page starts at its top.
+            self.scroll.set_offset(gpui::Point::default());
             return;
         }
         if self._reads.is_some() {
@@ -257,43 +266,50 @@ impl Render for MachineView {
                 .collect(),
         };
         self.read = read;
-        div().id("machine").size_full().overflow_y_scroll().child(
-            div()
-                .w_full()
-                .flex()
-                .justify_center()
-                .px(space::S6)
-                .py(space::S8)
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(size::PAGE_NARROW)
-                        .flex()
-                        .flex_col()
-                        .gap(space::S3)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(space::S1)
-                                .pb(space::S3)
-                                .child(
-                                    div()
-                                        .text_scale(TextSize::Xl)
-                                        .text_color(text)
-                                        .child(said::title()),
-                                )
-                                .when_some(load, |d, load| {
-                                    d.child(
+        div()
+            .id("machine")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .autoscroll(&self.scroll)
+            .scrollbar("machine-bar", &self.scroll)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px(space::S6)
+                    .py(space::S8)
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(size::PAGE_NARROW)
+                            .flex()
+                            .flex_col()
+                            .gap(space::S3)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(space::S1)
+                                    .pb(space::S3)
+                                    .child(
                                         div()
-                                            .text_scale(TextSize::Sm)
-                                            .text_color(muted)
-                                            .child(load),
+                                            .text_scale(TextSize::Xl)
+                                            .text_color(text)
+                                            .child(said::title()),
                                     )
-                                }),
-                        )
-                        .children(body),
-                ),
-        )
+                                    .when_some(load, |d, load| {
+                                        d.child(
+                                            div()
+                                                .text_scale(TextSize::Sm)
+                                                .text_color(muted)
+                                                .child(load),
+                                        )
+                                    }),
+                            )
+                            .children(body),
+                    ),
+            )
     }
 }

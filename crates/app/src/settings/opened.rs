@@ -36,17 +36,18 @@ impl Settings {
         let name = said::name(row);
         for &i in &row.connectors {
             if let Some(v) = views.get(i) {
-                details = details.child(self.connector_block(v, &name, now, window, cx));
+                details = details.child(self.connector_block(v, views, &name, now, window, cx));
             }
         }
         details.children(self.adding_more(row, cx))
     }
 
-    /// A connector of an opened row: its line and its tools, its models, its agent's command,
-    /// what its CLI needs, and its editor while it is open.
+    /// A connector of an opened row: its line and its tools, who it is signed in as (`signed`),
+    /// its models, its agent's command, what its CLI needs, and its editor while it is open.
     fn connector_block(
         &mut self,
         v: &ConnectorView,
+        views: &[ConnectorView],
         row_name: &str,
         now: i64,
         window: &Window,
@@ -63,10 +64,13 @@ impl Settings {
             .take(MODELS_NAMED)
             .map(|m| o.label(m, s::demo()))
             .collect();
+        // An agent's own command; a Google account keeps only what a read of agy found there,
+        // its program being its CLI's (the diagnostic shows it).
         let command = v
             .config
             .agent
             .as_ref()
+            .filter(|_| v.config.kind == ConnectorKind::Agent)
             .map(|a| alpaa_engine::agents::line(&a.command, &a.args));
         let mut block = div()
             .flex()
@@ -79,15 +83,18 @@ impl Settings {
                     .gap(space::S2)
                     .child(div().flex_1().min_w_0().flex().flex_col().child(
                         // Nothing to say of it: its name, beside its tools.
-                        connector_line(v, row_name, now, signing_in, cx).unwrap_or_else(|| {
-                            div()
-                                .text_scale(TextSize::Sm)
-                                .text_color(theme.text_muted)
-                                .child(v.config.name.clone())
-                        }),
+                        connector_line(v, &[], row_name, now, signing_in, cx).unwrap_or_else(
+                            || {
+                                div()
+                                    .text_scale(TextSize::Sm)
+                                    .text_color(theme.text_muted)
+                                    .child(v.config.name.clone())
+                            },
+                        ),
                     ))
                     .child(self.tools(v, cx)),
             )
+            .children(self.signed_lines(v, views, now, cx))
             .when(!models.is_empty(), |d| {
                 d.child(
                     div()
@@ -144,13 +151,13 @@ impl Settings {
         let id = v.config.id.clone();
         // Built for the frame: one id per button.
         let named = |what: &str| SharedString::from(format!("provider-{what}-{id}"));
-        let refresh = matches!(kind, ConnectorKind::Server | ConnectorKind::Agent).then(|| {
+        let refresh = (kind == ConnectorKind::Server || kind.speaks_acp()).then(|| {
             // Copied: the handler owns the id it reads again.
             let id = id.clone();
-            let label = if kind == ConnectorKind::Agent {
-                s::acp_refresh()
-            } else {
-                s::server_refresh()
+            let label = match kind {
+                ConnectorKind::Agent => s::acp_refresh(),
+                ConnectorKind::GoogleAccount => s::google_refresh(),
+                _ => s::server_refresh(),
             };
             IconButton::new(named("refresh"), IconName::RefreshCw, label)
                 .on_click(move |_, _, _| engine.refresh_models(&id))
@@ -280,6 +287,28 @@ impl Settings {
                         .children(key_block)
                         .children(note)
                         .children(more),
+                )
+            }
+            // agy signs one Google account in for the whole user of the machine: no second
+            // account to add, said in one line (nothing is refused).
+            ProviderId::Google => {
+                let install = matches!(row.state, State::NotInstalled | State::InstallFailed(_))
+                    .then(|| self.install_line(ConnectorKind::GoogleAccount, cx))
+                    .flatten();
+                let theme = cx.theme();
+                let one = set_up.then(|| {
+                    div()
+                        .text_scale(TextSize::Sm)
+                        .text_color(theme.text_muted)
+                        .child(s::google_one_account())
+                });
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::S3)
+                        .children(install)
+                        .children(one),
                 )
             }
             ProviderId::Server(_) | ProviderId::OwnServer(None) => {

@@ -4,6 +4,8 @@
 //! shows and gives it back; Escape or its button closes it. A click inside never closes it: the
 //! words are selected there.
 
+use alpaa_ui::Autoscroll;
+use alpaa_ui::scrollbar::Scrollbars;
 use alpaa_ui::{ActiveTheme, IconButton, IconName, Markdown, OneLine, StyledExt, TextSize};
 use alpaa_ui::{size, space};
 use gpui::{
@@ -82,6 +84,8 @@ impl Workspace {
                     .max_w(size::READING_WIDTH)
                     .overflow_y_scroll()
                     .track_scroll(&self.preview.scroll)
+                    .autoscroll(&self.preview.scroll)
+                    .scrollbar("preview-text-bar", &self.preview.scroll)
                     .child(md)
                     .when_some(more, |d, n| {
                         d.child(

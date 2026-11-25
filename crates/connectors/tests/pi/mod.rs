@@ -43,6 +43,7 @@ fn pi() -> AcpConfig {
         args: Vec::new(),
         env: Vec::new(),
         images: true,
+        antigravity: None,
     }
 }
 

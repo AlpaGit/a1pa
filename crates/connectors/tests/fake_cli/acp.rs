@@ -250,7 +250,10 @@ pub fn run(modern: bool) -> i32 {
                             {"optionId": "always", "name": "Always", "kind": "allow_always"},
                             {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}}),
                     );
+                    // A cancel may come first: a message sent now before the request.
+                    let mut cancelled = false;
                     let answer = std::iter::from_fn(|| next(&mut lines))
+                        .inspect(|m| cancelled |= m["method"] == "session/cancel")
                         .find(|m| m["id"] == 100)
                         .unwrap_or_default();
                     let picked = answer["result"]["outcome"]["optionId"].as_str() == Some("yes");
@@ -261,9 +264,10 @@ pub fn run(modern: bool) -> i32 {
                             &session,
                             json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "failed"}),
                         );
-                        while let Some(m) = next(&mut lines) {
-                            if m["method"] == "session/cancel" {
-                                break;
+                        while !cancelled {
+                            match next(&mut lines) {
+                                Some(m) => cancelled = m["method"] == "session/cancel",
+                                None => break,
                             }
                         }
                         result(&id, json!({"stopReason": "cancelled"}));

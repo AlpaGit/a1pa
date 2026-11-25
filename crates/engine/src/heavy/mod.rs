@@ -219,11 +219,27 @@ async fn look(inner: &Arc<crate::Inner>, folder: &Path) -> (Weighed, Option<alpa
             None => (0, 0),
         }
     };
-    let (heavies, (unusual, carried), (kept, kept_bytes)) = tokio::join!(
-        alpaa_git::heavy(folder),
-        alpaa_git::unusual(folder, now, known),
-        swept
-    );
+    // Its git reads wait for an action at work in the repository, as every git of a1pa's there
+    // does (`Git::of`): under Windows a git that reads the index keeps it from being replaced, and
+    // one that opens it while it is replaced fails, so a sync's step could fail on a1pa's own
+    // look. The walk that weighs what git listed reads the disk only: done once the lock is let
+    // go, so that no action waits for a folder's size.
+    let lock = inner.git.of(folder);
+    let read = async {
+        let (listed, unusual) = {
+            let _guard = lock.lock().await;
+            tokio::join!(
+                alpaa_git::untracked(folder),
+                alpaa_git::unusual(folder, now, known)
+            )
+        };
+        let heavies = match listed {
+            Ok(listed) => listed.weigh().await,
+            Err(e) => Err(e),
+        };
+        (heavies, unusual)
+    };
+    let ((heavies, (unusual, carried)), (kept, kept_bytes)) = tokio::join!(read, swept);
     // A look git could not make shows nothing: the panel says git's words of its own look.
     let heavies = heavies.unwrap_or_default();
     let known = inner.weights.named(folder, &heavies.rows);

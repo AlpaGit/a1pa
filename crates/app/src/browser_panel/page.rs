@@ -5,8 +5,8 @@ use crate::strings as s;
 use alpaa_engine::browser::interface::Command;
 use alpaa_ui::{ActiveTheme, StyledExt, TextSize, space};
 use gpui::{
-    Context, InteractiveElement, MouseButton, ObjectFit, ParentElement, Styled, StyledImage,
-    canvas, div, img, prelude::FluentBuilder,
+    Context, HitboxBehavior, InteractiveElement, MouseButton, ObjectFit, ParentElement, Styled,
+    StyledImage, canvas, div, img, prelude::FluentBuilder,
 };
 use std::{rc::Rc, sync::Arc};
 
@@ -15,6 +15,7 @@ impl BrowserPanel {
         let muted = cx.theme().text_muted;
         // The layout callback shares only its bounds, on this UI thread.
         let bounds = Rc::clone(&self.bounds);
+        let hit = Rc::clone(&self.page_hit);
         // The decoder can still paint a shared image after the latest frame changes.
         let image = self.picture.as_ref().map(|(_, _, image)| Arc::clone(image));
         div()
@@ -80,17 +81,26 @@ impl BrowserPanel {
                         .p(space::S4)
                         .text_scale(TextSize::Sm)
                         .text_color(muted)
-                        // Shared status handle survives this render; no text buffer is copied.
-                        .child(self.installation.clone().unwrap_or_else(|| {
-                            if self.busy > 0 {
-                                s::browser_wait()
-                            } else if self.selected.is_some() {
-                                s::browser_loading()
-                            } else {
-                                s::browser_empty()
-                            }
-                            .into()
-                        })),
+                        // The full width at each layout pass: a long sentence wraps, centered.
+                        .child(
+                            div().w_full().text_center().child(
+                                // Shared status handles survive this render; no text buffer is
+                                // copied. The user's browser asking them comes before any wait.
+                                self.installation
+                                    .clone()
+                                    .or_else(|| self.asking.clone())
+                                    .unwrap_or_else(|| {
+                                        if self.busy > 0 {
+                                            s::browser_wait()
+                                        } else if self.selected.is_some() {
+                                            s::browser_loading()
+                                        } else {
+                                            s::browser_empty()
+                                        }
+                                        .into()
+                                    }),
+                            ),
+                        ),
                 )
             })
             .child(
@@ -98,7 +108,17 @@ impl BrowserPanel {
                     .id("browser-input")
                     .absolute()
                     .size_full()
-                    .child(canvas(move |rect, _, _| bounds.set(rect), |_, _, _, _| {}).size_full())
+                    .child(
+                        canvas(
+                            move |rect, window, _| {
+                                bounds.set(rect);
+                                let hitbox = window.insert_hitbox(rect, HitboxBehavior::Normal);
+                                hit.set(Some(hitbox.id));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size_full(),
+                    )
                     .when(self.annotation.is_some(), |d| {
                         d.child(self.selection_outline(cx))
                     })

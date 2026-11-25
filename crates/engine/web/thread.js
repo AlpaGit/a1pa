@@ -5,20 +5,20 @@
 // anchors at the top, the bottom is followed until the user moves up, and what loads above
 // keeps the line being read in place.
 
-import { S, answer, cachedPages, loadOlder, pendingSends, pictureOf, thread } from "./state.js";
+import { PICTURE_LARGE, S, answer, cachedPages, loadOlder, pendingSends, pictureOf, thread } from "./state.js";
 import { openPicker } from "./sheet.js";
 import { render as markdown } from "./md.js";
 import { clean, cutTurnLine, el, fill, freshNote, icon, iconButton, isAccount, isMemoryCall, modeLabel, modelLabel, switchWhy, t } from "./ui.js";
-import { atWork, changesIn, elapsed, kept, madeIn, verbName } from "./waiting.js";
+import { atWork, changesIn, elapsed, kept, madeIn, shownIn, verbName } from "./waiting.js";
 import { sentFiles } from "./sent.js";
 import { readReport, reportHasBody, reportLine, reportOpen } from "./track.js";
 import { answersShown, decisionsCard } from "./decisions.js";
 import { drawTodos } from "./todos.js";
 
-const { readyLen } = self.A1paStream;
+const { Pace, FRAME } = self.A1paStream;
 
-/** The reply being written is drawn again at most this often. */
-const STREAM_EVERY = 50;
+/** The reply being written is drawn again at most this often (the frame its pace counts in). */
+const STREAM_EVERY = FRAME;
 /** "Jump to bottom" shows this long after the user left the bottom. */
 const BOTTOM_AFTER = 150;
 /** Lines of an approval's action shown before "more". */
@@ -54,7 +54,7 @@ export function entries(th) {
         let k = out.length - 1;
         while (k >= 0 && out[k].type === "user") k--;
         if (k >= 0 && out[k].type === "steps" && out[k].calls > out[k].results) {
-          if (result) out[k].results++;
+          if (result) takeResult(out[k], r.text);
           continue;
         }
       }
@@ -63,13 +63,22 @@ export function entries(th) {
           last.calls++;
           last.memory = last.memory && isMemoryCall(r.text);
           last.names.push(callName(r.text));
+          last.captions.push(captionOf(r.text));
         }
-        if (result) {
-          last.results++;
-          if (last.names[last.results - 1] === IMAGE_TOOL) last.images.push(...madeIn(r.text));
-        }
+        if (result) takeResult(last, r.text);
       } else {
-        out.push({ key: "s" + r.i, type: "steps", first: r.i, calls: call ? 1 : 0, results: result ? 1 : 0, memory: !call || isMemoryCall(r.text), names: call ? [callName(r.text)] : [], images: [] });
+        out.push({
+          key: "s" + r.i,
+          type: "steps",
+          first: r.i,
+          calls: call ? 1 : 0,
+          results: result ? 1 : 0,
+          memory: !call || isMemoryCall(r.text),
+          names: call ? [callName(r.text)] : [],
+          captions: call ? [captionOf(r.text)] : [],
+          images: [],
+          shown: [],
+        });
       }
       continue;
     }
@@ -152,8 +161,146 @@ function sentChips(sent) {
 /** The tool by which a1pa makes an image (`image_gen::TOOL`). */
 const IMAGE_TOOL = "generate_image";
 
-/** A logged call's tool name: what comes before its input. */
-const callName = (text) => text.split(/[\s{]/, 1)[0];
+/** The tool by which an agent shows the user images (`show_image::TOOL`). */
+const SHOW_TOOL = "show_image";
+
+/** A result (its first page) closing the oldest call of `steps` still waiting: the images its
+ * call made or showed, kept under the steps' line. */
+function takeResult(steps, text) {
+  steps.results++;
+  const name = steps.names[steps.results - 1];
+  if (name === IMAGE_TOOL) steps.images.push(...madeIn(text));
+  if (name === SHOW_TOOL) {
+    const images = shownIn(text);
+    if (images.length) steps.shown.push({ caption: steps.captions[steps.results - 1] || "", images });
+  }
+}
+
+/** A logged call's input, or null (none, or cut short). */
+function inputOf(text) {
+  const at = text.search(/[\s{]/);
+  if (at < 0) return null;
+  try {
+    return JSON.parse(text.slice(at));
+  } catch {
+    return null;
+  }
+}
+
+/** A logged call's tool name: what comes before its input. An agent of the Agent Client Protocol
+ * logs a call under its kind (`other {"tool":"mcp__a1pa__show_image",…}`): one of a1pa's image
+ * tools is read by the name its input carries, past a server's prefix (`activity::act`). */
+function callName(text) {
+  const first = text.split(/[\s{]/, 1)[0];
+  if (first === IMAGE_TOOL || first === SHOW_TOOL || !text.includes('"tool"')) return first;
+  const tool = inputOf(text)?.tool;
+  if (typeof tool !== "string") return first;
+  const bare = tool.split(/[/:.]/).pop().split("__").pop().trim();
+  return bare === IMAGE_TOOL || bare === SHOW_TOOL ? bare : first;
+}
+
+/** The line a `show_image` call says under its images (`caption`), or "" (another call, an input
+ * cut short). */
+function captionOf(text) {
+  if (callName(text) !== SHOW_TOOL) return "";
+  const caption = inputOf(text)?.caption;
+  // The agent's words in the page's own line: in plain words (`words::plain`, AGENTS.md section 4).
+  return typeof caption === "string" ? clean(caption.trim()) : "";
+}
+
+/** The proportions a thumbnail of a row keeps at least and at most (the window's rule). */
+const ROW_RATIO = [0.5, 2.5];
+
+/** The images each `show_image` call of a turn's steps showed, under their line: one alone large,
+ * several in a row that wraps, each in the place its size gives it before it loads; the call's
+ * line under them, muted. A tap opens one large among the others of its call. */
+function shownGroups(groups) {
+  return groups.map((g) => {
+    const alone = g.images.length === 1;
+    const ids = g.images.map((i) => i.id);
+    const thumbs = g.images.map((image, k) => {
+      const ratio = image.w && image.h ? image.w / image.h : 1;
+      // Its proportions and its own width (data, not a size of the theme): the style sheet draws
+      // the box from them. Set through the element's style object, which the page's policy takes.
+      const shape = alone
+        ? `--ratio: ${ratio};${image.w ? ` --natural: ${image.w}px;` : ""}`
+        : `--ratio: ${Math.min(Math.max(ratio, ROW_RATIO[0]), ROW_RATIO[1])};`;
+      const img = el("img.shown-img", { alt: "" });
+      const show = () => {
+        const url = pictureOf(image.id, show);
+        if (url) img.src = url;
+      };
+      show();
+      const button = el("button.shown-picture" + (alone ? ".alone" : ""), { type: "button", "aria-label": t("image_open"), style: shape }, img);
+      button.onclick = () => openViewer(ids, k, button);
+      return button;
+    });
+    return el("div.shown", null, el("div.shown-pictures", null, thumbs), g.caption ? el("div.shown-caption", { text: g.caption }) : null);
+  });
+}
+
+/** Image `at` of `ids` opened large over the page: fitted to it, its neighbours a tap or an arrow
+ * key away, closed by its button, a tap beside it or Escape; the focus goes back to `from`. */
+function openViewer(ids, at, from) {
+  const img = el("img.viewer-img", { alt: t("image") });
+  const count = ids.length;
+  let shownAt = at;
+  const go = (to) => {
+    if (to < 0 || to >= count) return;
+    shownAt = to;
+    const id = ids[to];
+    // The thumbnail meanwhile, then the large picture once the PC made it; an image left since
+    // takes neither.
+    let large = false;
+    const showLarge = () => {
+      const url = pictureOf(id, showLarge, PICTURE_LARGE);
+      if (url && shownAt === to) {
+        large = true;
+        img.src = url;
+      }
+    };
+    const showSmall = () => {
+      const url = pictureOf(id, showSmall);
+      if (url && shownAt === to && !large) img.src = url;
+    };
+    img.removeAttribute("src");
+    showSmall();
+    showLarge();
+    if (count > 1) {
+      previous.disabled = to === 0;
+      next.disabled = to === count - 1;
+    }
+  };
+  const close = () => {
+    document.removeEventListener("keydown", keys, true);
+    viewer.remove();
+    if (from && from.isConnected) from.focus();
+  };
+  const keys = (e) => {
+    if (e.key === "Escape") close();
+    else if (e.key === "ArrowLeft") go(shownAt - 1);
+    else if (e.key === "ArrowRight") go(shownAt + 1);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  const step = (by) => (e) => {
+    e.stopPropagation();
+    go(shownAt + by);
+  };
+  const previous = iconButton("chevron-left", t("image_previous"), step(-1), "viewer-step.viewer-previous");
+  const next = iconButton("chevron-right", t("image_next"), step(1), "viewer-step.viewer-next");
+  const shut = iconButton("x", t("image_close"), (e) => {
+    e.stopPropagation();
+    close();
+  }, "viewer-close");
+  const viewer = el("div.viewer", { role: "dialog", "aria-modal": "true", "aria-label": t("image"), tabindex: "-1", onclick: close }, img, count > 1 ? [previous, next] : null, shut);
+  document.body.append(viewer);
+  document.addEventListener("keydown", keys, true);
+  go(at);
+  // The dialog itself takes the focus: its buttons are a Tab away, none ringed for a tap.
+  viewer.focus();
+}
 
 /** A message's images, as squares above its bubble: each one asked of the PC once. */
 function pictures(images) {
@@ -206,6 +353,10 @@ export function makeThread({ onBack, onMore, onOpen }) {
   let anchored = false;
   let bottomTimer = null;
   let liveShown = { gen: -1, len: -1, wait: -1 };
+  // The pace the reply being written shows at, its source's rhythm learned for the conversation,
+  // and the run it paces.
+  let pace = new Pace();
+  let pacedGen = -1;
   let liveTimer = null;
   let waitTick = null;
   let lastLive = 0;
@@ -289,7 +440,7 @@ export function makeThread({ onBack, onMore, onOpen }) {
   }
 
   function item(e) {
-    const sig = e.type === "steps" ? `${e.calls}${e.memory}${e.images.length}` : `${e.text.length}:${e.took || ""}`;
+    const sig = e.type === "steps" ? `${e.calls}${e.memory}${e.images.length}:${e.shown.length}` : `${e.text.length}:${e.took || ""}`;
     const had = nodes.get(e.key);
     if (had && had.sig === sig) return had.node;
     let node, fresh;
@@ -304,13 +455,17 @@ export function makeThread({ onBack, onMore, onOpen }) {
       // A long turn this reply ended keeps its duration under it.
       node = el("div.msg.agent", { "data-first": e.first }, el("div.md", null, markdown(e.text)), e.took ? el("div.took", { text: elapsed(e.took) }) : null);
     } else if (e.type === "steps") {
-      // Steps that only opened the memory say so, steps that only made images count them (each
-      // call made its own); others say how many calls they made.
-      const onlyImages = e.calls > 0 && e.images.length === e.calls && e.names.every((n) => n === IMAGE_TOOL);
+      // Steps that only opened the memory say so, steps that only made or showed images count
+      // the images (a call makes one, shows one or several); others say how many calls they made.
+      const shownCount = e.shown.reduce((n, g) => n + g.images.length, 0);
+      const imageCalls = e.names.every((n) => n === IMAGE_TOOL || n === SHOW_TOOL);
+      const onlyImages = e.calls > 0 && imageCalls && e.images.length + e.shown.length === e.calls;
+      const count = onlyImages ? e.images.length + shownCount : e.calls;
       const [one, many] = e.memory ? ["steps_one", "steps_many"] : onlyImages ? ["images_one", "images_many"] : ["calls_one", "calls_many"];
-      const line = el("div.quiet", { "data-first": e.first }, icon(onlyImages ? "image" : "search"), el("span", { text: e.calls > 1 ? t(many, { n: e.calls }) : t(one) }));
-      // The images its calls made, under the line, as the agent's own.
-      node = e.images.length ? el("div.made", { "data-first": e.first }, line, squares(e.images)) : line;
+      const line = el("div.quiet", { "data-first": e.first }, icon(onlyImages ? "image" : "search"), el("span", { text: count > 1 ? t(many, { n: count }) : t(one) }));
+      // The images its calls made or showed, under the line, as the agent's own.
+      const pictured = e.images.length || e.shown.length;
+      node = pictured ? el("div.made", { "data-first": e.first }, line, e.images.length ? squares(e.images) : null, shownGroups(e.shown)) : line;
     } else if (e.kind === "work" && readReport("work", e.text)) {
       // A report or a message of another conversation: one quiet line that names who sent it,
       // its words under it (a task, a message open; a reply, an approval folded), and a way to it.
@@ -410,7 +565,23 @@ export function makeThread({ onBack, onMore, onOpen }) {
 
   function renderLive(th, force) {
     const text = th.streaming;
-    const ready = text ? readyLen(text) : 0;
+    const now = performance.now();
+    // At most a frame apart: the next one takes what came meanwhile (a burst may come in pieces).
+    if (!force && now - lastLive < STREAM_EVERY) {
+      clearTimeout(liveTimer);
+      liveTimer = setTimeout(() => update(new Set(["stream:" + id])), STREAM_EVERY - (now - lastLive));
+      return;
+    }
+    if (pacedGen !== th.streamGen) {
+      pace.restart();
+      pacedGen = th.streamGen;
+    }
+    const ready = pace.show(text || "", now);
+    // What arrived is still being revealed: drawn again a frame from now, though nothing comes.
+    if (pace.nextFrame(now) !== null) {
+      clearTimeout(liveTimer);
+      liveTimer = setTimeout(() => update(new Set(["stream:" + id])), STREAM_EVERY);
+    }
     // Until the reply's first whole words, the turn's verb and timer (not while its agent waits
     // on the user: the card says so).
     const working = th.turn === "Running" || th.turn === "Settling";
@@ -421,12 +592,6 @@ export function makeThread({ onBack, onMore, onOpen }) {
     // The waiting line stays as it is while its turn is the same: drawn again, its mark and its
     // light would start over at every update.
     if (same && (wait >= 0 || (!force && !(th.thinking && !text)))) return;
-    const now = performance.now();
-    if (!force && now - lastLive < STREAM_EVERY) {
-      clearTimeout(liveTimer);
-      liveTimer = setTimeout(() => update(new Set(["stream:" + id])), STREAM_EVERY - (now - lastLive));
-      return;
-    }
     lastLive = now;
     liveShown = { gen: th.streamGen, len: ready, wait, since };
     clearTimeout(waitTick);
@@ -641,6 +806,13 @@ export function makeThread({ onBack, onMore, onOpen }) {
       todos.hidden = true;
       tailSig = "";
       liveShown = { gen: -1, len: -1, wait: -1 };
+      // Another conversation, maybe another source: its rhythm is learned anew, and the frame
+      // asked for the one left goes.
+      pace = new Pace();
+      pacedGen = -1;
+      clearTimeout(liveTimer);
+      liveTimer = null;
+      lastLive = 0;
       clearTimeout(waitTick);
       anchored = false;
       const s = saved.get(id);

@@ -112,6 +112,7 @@ impl ThreadView {
             }
             // A welcome has no connector yet: nothing to sign in again, renew or update.
             Action::Reconnect(_)
+            | Action::Apart(_)
             | Action::NewKey(_)
             | Action::Update(_)
             | Action::AddAgent(_)

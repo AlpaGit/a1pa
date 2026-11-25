@@ -12,7 +12,7 @@ use std::time::Duration;
 use alpaa_connectors::Offer;
 use alpaa_core::Event;
 
-use crate::config::ConnectorConfig;
+use crate::config::{ConnectorConfig, ConnectorKind};
 use crate::connect::{PlanLimits, PlanReader};
 use crate::limits::now_ms;
 use crate::{Engine, Inner};
@@ -76,15 +76,18 @@ impl Engine {
     }
 }
 
+/// Whether this run knows account `c`'s models: a read of its windows told them, or it is a
+/// Google account, whose models come with its own read (`google_read`), never with its windows.
+fn catalogued(usage: &crate::usage::UsageBook, c: &ConnectorConfig) -> bool {
+    c.kind == ConnectorKind::GoogleAccount || usage.models_told(&c.id)
+}
+
 impl Inner {
     /// Opening an account's picker needs its real catalogue, independently of recent windows
     /// from a turn or disk. A failed probe still keeps its backoff; an already read catalogue
     /// needs no extra process merely because the picker opens again.
     pub(crate) fn account_models_touched(self: &Arc<Self>, id: &str) {
-        if self.plans.get().is_none()
-            || self.pretend.get().is_some()
-            || self.usage.lock().models_told(id)
-        {
+        if self.plans.get().is_none() || self.pretend.get().is_some() {
             return;
         }
         // Owned by the asynchronous read; a settings borrow cannot cross its lifetime.
@@ -97,6 +100,9 @@ impl Inner {
         else {
             return;
         };
+        if catalogued(&self.usage.lock(), &c) {
+            return;
+        }
         // Shared with the task that outlives this gesture; it reuses the existing read gate.
         let inner = Arc::clone(self);
         self.rt
@@ -180,7 +186,7 @@ impl Inner {
                         // models, they never put its next read back.
                         told: u
                             .and_then(|u| u.oldest_seen(now))
-                            .filter(|_| usage.models_told(&c.id)),
+                            .filter(|_| catalogued(&usage, c)),
                         rotation: rotation.contains(&c.id),
                         spent_until: held.or_else(|| u.and_then(|u| u.spent_reset(None, now))),
                         near,
@@ -219,7 +225,7 @@ impl Inner {
             // The oldest of the windows a read tells: one a call told lately says nothing of
             // the others.
             let told = usage.get(&c.id).and_then(|u| u.oldest_seen(now));
-            (told, usage.models_told(&c.id), usage.era(&c.id))
+            (told, catalogued(&usage, c), usage.era(&c.id))
         };
         // What the account offers (its models) is read once a run even when its windows were
         // told lately, and again until a read tells them: the models an earlier run kept only
@@ -236,7 +242,7 @@ impl Inner {
         let _turn = self.cadence.reading.acquire().await.ok();
         // Another queued gesture may have read the catalogue, or failed, while this one
         // waited. Recheck both before starting any CLI after that wait.
-        if (!offered && self.usage.lock().models_told(&c.id))
+        if (!offered && catalogued(&self.usage.lock(), c))
             || !self.cadence.may_read(&c.id, now_ms(), every_ms)
         {
             return;
@@ -244,7 +250,17 @@ impl Inner {
         // A call's fresh windows do not contain its model catalogue. Bypass the CLI's
         // window-only cache for the first catalogue; the engine's failure backoff still holds.
         let every = if offered { every } else { Duration::ZERO };
-        match reader(c, &self.paths, every).await {
+        let read = reader(c, &self.paths, every).await;
+        // The account signed in elsewhere (or was removed) while it read: what it read is of
+        // the sign-in it left, and says nothing of this one, its pace included.
+        if !self.still_signed_in(c, era) {
+            tracing::debug!(
+                "connector {}: signed in elsewhere while read, read dropped",
+                c.id
+            );
+            return;
+        }
+        match read {
             Some(Ok(limits)) => {
                 let now = now_ms();
                 let seen = self.seen_by(&c.id, &limits, now);
@@ -273,6 +289,32 @@ impl Inner {
         }
     }
 
+    /// Reads account `c`'s windows if its pace says so (`cadence`: at the start, it does), as
+    /// after its sign-in check; never waits for the read.
+    pub(crate) fn read_plan_if_due(self: &Arc<Self>, c: &ConnectorConfig) {
+        if self.due_accounts(Some(&c.id)).is_empty() {
+            return;
+        }
+        // Shared and copied: the read runs on the engine's runtime, past this call's borrows.
+        let inner = Arc::clone(self);
+        let c = c.clone();
+        self.rt
+            .spawn(async move { inner.read_plan(&c, cadence::FLOOR).await });
+    }
+
+    /// Whether account `c`, as a read took it in `era`, still names the same sign-in: neither
+    /// removed nor signed in elsewhere since (`UsageBook::era`), and its folder the one the read
+    /// took (a read that copied its settings before the account moved took its era after).
+    fn still_signed_in(&self, c: &ConnectorConfig, era: u64) -> bool {
+        if self.usage.lock().era(&c.id) != era {
+            return false;
+        }
+        self.config
+            .read()
+            .connector(&c.id)
+            .is_some_and(|now| now.config_dir == c.config_dir)
+    }
+
     /// What a read of `connector` saw against the usage book before it (`cadence::plan`): its
     /// fullest window then and now, whether one climbed toward its line, used up, and resets.
     fn seen_by(&self, connector: &str, limits: &PlanLimits, now: i64) -> cadence::Seen {
@@ -290,9 +332,9 @@ impl Inner {
                 .filter(|w| w.resets_at.is_none_or(|r| r > now))
                 .map(|w| w.used)
         };
-        // The account's own windows (every model's): a model's own at its limit sets aside that
-        // model, never the pace of the whole account.
-        let every_model = |n: &str| crate::usage::read_tells(n) && crate::usage::scope(n).is_none();
+        // The account's own windows (every model's, or a group's: `usage::whole`): a model's own
+        // at its limit sets aside that model, never the pace of the whole account.
+        let every_model = |n: &str| crate::usage::read_tells(n) && crate::usage::whole(n);
         let mut seen = cadence::Seen {
             active: at_work,
             before: before.and_then(|u| {
@@ -359,6 +401,9 @@ impl Inner {
             if another {
                 tracing::info!("connector {connector}: another account signed in");
             }
+            // Whether the read told only windows of groups its plan meters apart (a Google
+            // account's), and some: then it told every model's.
+            let (mut groups, mut every) = (false, false);
             for w in limits.windows {
                 if let Event::Window {
                     name,
@@ -366,8 +411,16 @@ impl Inner {
                     resets_in,
                 } = w
                 {
+                    match crate::usage::scope(&name) {
+                        None => every = true,
+                        Some(_) => groups |= crate::usage::whole(&name),
+                    }
                     usage.window_read(connector, &name, used, resets_in);
                 }
+            }
+            // What a limit's message said of the whole account says nothing more either.
+            if groups && !every {
+                usage.drop_stand_ins(connector, |k| k.is_none());
             }
             if let Some(plan) = limits.plan {
                 usage.plan(connector, plan);

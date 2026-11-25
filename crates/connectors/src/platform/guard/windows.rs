@@ -20,9 +20,14 @@ const QUIET: &str = "A1PA_GUARD_QUIET";
 const APP: &str = "A1PA_GUARD_APP";
 /// Set in a process that plays the app's watchdog: the file it writes its id to first.
 const WATCHER: &str = "A1PA_GUARD_WATCHER";
+/// Set in a process that plays a launcher of a1pa's: it starts a CLI and ties it to itself.
+const LAUNCHER: &str = "A1PA_GUARD_LAUNCHER";
+/// Set in a process that plays the CLI a launcher started: it starts a program with no window.
+const CLI: &str = "A1PA_GUARD_CLI";
 /// What each program says once it runs, then its id.
 const WINDOW_PID: &str = "a1pa-window-pid ";
 const QUIET_PID: &str = "a1pa-quiet-pid ";
+const CLI_PID: &str = "a1pa-cli-pid ";
 
 type Handle = *mut c_void;
 
@@ -134,6 +139,16 @@ fn play_roles() {
         std::thread::sleep(Duration::from_secs(30));
         std::process::exit(0);
     }
+    if std::env::var_os(LAUNCHER).is_some() {
+        // The bench's own second stage, as it runs a CLI.
+        std::process::exit(crate::bench::tied(role(CLI, LAUNCHER)).unwrap());
+    }
+    if std::env::var_os(CLI).is_some() {
+        let _quiet = role(QUIET, CLI).spawn().unwrap();
+        println!("{CLI_PID}{}", std::process::id());
+        std::thread::sleep(Duration::from_secs(30));
+        std::process::exit(0);
+    }
     if std::env::var_os(WINDOW).is_none() {
         return;
     }
@@ -188,6 +203,15 @@ fn play_roles() {
     std::process::exit(0);
 }
 
+/// This process's test again, to play `set` in place of `unset`, its output on this one's.
+fn role(set: &str, unset: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(std::env::args_os().skip(1))
+        .env(set, "1")
+        .env_remove(unset);
+    cmd
+}
+
 /// A fake CLI that starts, side by side, a program that shows a window (in the background) and
 /// one that has none (that it waits for), both played by the test `test` of this binary.
 fn beside_a_window(test: &str) -> tokio::process::Command {
@@ -216,26 +240,37 @@ impl Drop for Gone {
 
 /// Reads `out` until both programs have said their ids, and opens them.
 async fn both(out: &mut BufReader<impl tokio::io::AsyncRead + Unpin>) -> (Program, Program) {
-    let (mut window, mut quiet) = (None, None);
+    two(out, WINDOW_PID, QUIET_PID).await
+}
+
+/// Reads `out` until the programs that say `first` and `second` have said their ids, and opens
+/// them, in that order.
+async fn two(
+    out: &mut BufReader<impl tokio::io::AsyncRead + Unpin>,
+    first: &str,
+    second: &str,
+) -> (Program, Program) {
+    let (mut a, mut b) = (None, None);
     let mut line = String::new();
-    while window.is_none() || quiet.is_none() {
+    // For all the lines together: only reached if something is broken.
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    while a.is_none() || b.is_none() {
         line.clear();
-        // The bound is only reached if something is broken.
-        let read = tokio::time::timeout(Duration::from_secs(20), out.read_line(&mut line))
+        let read = tokio::time::timeout_at(until, out.read_line(&mut line))
             .await
-            .expect("both programs say they run")
+            .unwrap_or_else(|_| panic!("the programs say {first} and {second}"))
             .unwrap();
         assert!(read > 0, "the tree ended before its programs ran");
         // Anywhere in the line: the test harness's own words may come before it.
         let id = |head: &str| line.split(head).nth(1)?.trim().parse::<u32>().ok();
-        if let Some(pid) = id(WINDOW_PID) {
-            window = Some(Program::open(pid));
+        if let Some(pid) = id(first) {
+            a = Some(Program::open(pid));
         }
-        if let Some(pid) = id(QUIET_PID) {
-            quiet = Some(Program::open(pid));
+        if let Some(pid) = id(second) {
+            b = Some(Program::open(pid));
         }
     }
-    (window.unwrap(), quiet.unwrap())
+    (a.unwrap(), b.unwrap())
 }
 
 /// A stop ends what the CLI started but a program that shows a window.
@@ -324,4 +359,29 @@ async fn what_shows_a_window_outlives_the_app() {
         !window.ended_within(0),
         "what shows a window outlives the app"
     );
+}
+
+/// A CLI a launcher of a1pa's tied to itself ends when a1pa ends that launcher alone, as it lets
+/// a held CLI go once its work is done; what the CLI started outlives it.
+#[tokio::test]
+async fn a_cli_ends_with_the_launcher_that_tied_it() {
+    const TEST: &str = "platform::guard::windows::a_cli_ends_with_the_launcher_that_tied_it";
+    play_roles();
+    let exe = std::env::current_exe().unwrap();
+    let mut launcher = platform::command(&exe)
+        .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
+        .env(LAUNCHER, "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    guard(&launcher);
+    let mut out = BufReader::new(launcher.stdout.take().unwrap());
+    let (cli, quiet) = two(&mut out, CLI_PID, QUIET_PID).await;
+    // Itself alone, as a held CLI is let go.
+    launcher.start_kill().unwrap();
+    let _ = launcher.wait().await;
+    assert!(cli.ended_within(10_000), "the CLI ends with its launcher");
+    assert!(!quiet.ended_within(0), "what the CLI started stays");
 }

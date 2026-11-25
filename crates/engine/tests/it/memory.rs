@@ -98,7 +98,10 @@ fn start(dir: &std::path::Path, provider: Arc<Small>) -> (Engine, UnboundedRecei
             model: "m".into(),
             effort: None,
             speed: None,
-        })
+        });
+        // The memory's summaries and view, which these tests check, are off by default
+        // (docs/MEMORY.md §9 bis).
+        c.smart_compact = Some(true);
     });
     (engine, rx)
 }

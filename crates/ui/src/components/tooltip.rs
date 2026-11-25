@@ -11,6 +11,10 @@ use gpui::{
 use crate::components::kbd::shortcut_text;
 use crate::theme::{ActiveTheme, StyledExt, TextSize, Theme, motion, radius, space};
 
+/// The most characters an address shows in its tooltip: past it, its middle goes ("…"), its
+/// start (the site) and its end (the page) stay.
+const ADDRESS_CHARS: usize = 64;
+
 /// A tooltip view. Build it through [`Tooltip::text`] or [`Tooltip::with_shortcut`], which return
 /// the builder closure GPUI's `.tooltip(...)` expects.
 pub struct Tooltip {
@@ -44,6 +48,35 @@ impl Tooltip {
             .into()
         }
     }
+
+    /// A link's address under the pointer, its middle cut with "…" when it is long.
+    pub fn address(url: SharedString, cx: &mut App) -> AnyView {
+        // Allocated: the cut address, once when the tooltip shows (a short one is shared as is).
+        let label = cut_middle(&url, ADDRESS_CHARS).map_or(url, SharedString::from);
+        cx.new(|_| Tooltip {
+            label,
+            shortcut: None,
+        })
+        .into()
+    }
+}
+
+/// `text` with its middle replaced by "…" when it has more than `most` characters: two thirds
+/// of them from its start, the rest from its end. None when it fits.
+fn cut_middle(text: &str, most: usize) -> Option<String> {
+    let count = text.chars().count();
+    if count <= most || most < 3 {
+        return None;
+    }
+    let head = most * 2 / 3;
+    let tail = most - head - 1;
+    let head_end = text.char_indices().nth(head)?.0;
+    let tail_start = text.char_indices().nth(count - tail)?.0;
+    Some(format!(
+        "{}\u{2026}{}",
+        &text[..head_end],
+        &text[tail_start..]
+    ))
 }
 
 impl Render for Tooltip {
@@ -91,4 +124,24 @@ pub(crate) fn bubble(label: &SharedString, shortcut: Option<&SharedString>, them
                     .child(shortcut_text(shortcut)),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ADDRESS_CHARS, cut_middle};
+
+    #[test]
+    fn a_long_address_keeps_its_site_and_its_page() {
+        assert_eq!(cut_middle("https://example.com/a", ADDRESS_CHARS), None);
+        let long = "https://www.postgresql.org/docs/current/some/very/deep/path/to/the/migration-guide.html";
+        // At the tooltip's limit: two thirds from its start (the site whole), the rest from its
+        // end (the page whole), around the ellipsis.
+        assert_eq!(
+            cut_middle(long, ADDRESS_CHARS).as_deref(),
+            Some("https://www.postgresql.org/docs/current/so\u{2026}/migration-guide.html")
+        );
+        // Characters of several bytes are never split.
+        let accents = "é".repeat(40);
+        assert_eq!(cut_middle(&accents, 10).unwrap().chars().count(), 10);
+    }
 }

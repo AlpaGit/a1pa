@@ -402,7 +402,9 @@ fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[How])
         if given {
             st.sent.push(range);
         } else if how == How::Quiet {
-            // In the journal: the next turn reads it in its view.
+            // In the journal: the next turn reads it in its view, never in a session a
+            // provider kept, which no one told.
+            st.last_turn = None;
         } else if how == How::Waits {
             // Whole with the next call, whatever starts it; it starts none itself.
             st.carry.push(range);

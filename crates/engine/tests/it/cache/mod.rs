@@ -134,7 +134,9 @@ async fn play_on_prompt(
             model: "m".into(),
             effort: None,
             speed: None,
-        })
+        });
+        // What is measured is a1pa's summaries, off by default (docs/MEMORY.md §9 bis).
+        c.smart_compact = Some(true);
     });
     let mut meta = match began {
         Some(_) => engine
@@ -467,6 +469,34 @@ async fn cache_with_subagent_end() {
     );
     let mut runs = Vec::new();
     for began in [13, 14] {
+        let fake = Anthropic::with_tools(1, fake::TTL, true);
+        runs.push(play_on_prompt(synthetic(3_000), 1, Goal::None, fake, Some(began), false).await);
+    }
+    for (what, before, after) in [
+        ("turns", runs[0].turns, runs[1].turns),
+        ("compactions", runs[0].compactions, runs[1].compactions),
+    ] {
+        println!(
+            "{what}: {:.4} % before, {:.4} % after; prefix cost {:.6} times (read 0.1, write 1.25)",
+            before.share() * 100.0,
+            after.share() * 100.0,
+            after.cost(0.1, 1.25) / before.cost(0.1, 1.25)
+        );
+    }
+}
+
+/// Version 16 against 17 (`show_image`), the exact old and new tool lists counted in the
+/// request's prefix.
+#[tokio::test(start_paused = true)]
+#[ignore = "a measure, run by hand"]
+async fn cache_with_show_image() {
+    let spec = alpaa_engine::show_image::spec();
+    let bytes = serde_json::to_vec(&serde_json::json!({ "name": spec.name, "description": spec.description, "input_schema": spec.schema }))
+        .unwrap()
+        .len();
+    println!("show_image definition: {bytes} bytes");
+    let mut runs = Vec::new();
+    for began in [16, alpaa_engine::conversations::SHOW_IMAGE] {
         let fake = Anthropic::with_tools(1, fake::TTL, true);
         runs.push(play_on_prompt(synthetic(3_000), 1, Goal::None, fake, Some(began), false).await);
     }

@@ -167,11 +167,14 @@ mod platform {
         row
     }
 
-    pub(super) fn drawn(_: &Window) -> Drawn {
+    /// All three, but over the whole screen (F11), where the system presses no caption button
+    /// and the screen has no window to move: none, F11 and the palette bring the window back.
+    pub(super) fn drawn(window: &Window) -> Drawn {
+        let framed = !window.is_fullscreen();
         Drawn {
-            minimize: true,
-            maximize: true,
-            close: true,
+            minimize: framed,
+            maximize: framed,
+            close: framed,
         }
     }
 

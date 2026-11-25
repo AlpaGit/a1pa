@@ -56,12 +56,15 @@ struct Found {
 impl ThreadView {
     /// Whether the window's text selection is in one of its replies.
     pub(super) fn holds_selection(&self, cx: &App) -> bool {
-        alpaa_ui::markdown::select::held(cx).is_some_and(|held| {
-            held == self.live
-                || self.markdowns.shown().any(|(_, m)| *m == held)
-                || self.steps_hold(&held)
-                || self.cards.holds(&held)
-        })
+        alpaa_ui::markdown::select::held(cx).is_some_and(|held| self.holds_reply(&held))
+    }
+
+    /// Whether `md` is one of its replies (a message's, a step's, a card's).
+    pub(super) fn holds_reply(&self, md: &gpui::Entity<alpaa_ui::Markdown>) -> bool {
+        *md == self.live
+            || self.markdowns.shown().any(|(_, m)| m == md)
+            || self.steps_hold(md)
+            || self.cards.holds(md)
     }
 
     /// Its pane closes: where it was read is kept for wherever the conversation shows next, and
@@ -76,6 +79,9 @@ impl ThreadView {
     /// Brings the rows in step with the conversation shown (`switched`: another one now).
     pub(super) fn sync(&mut self, switched: bool, cx: &mut Context<Self>) {
         if switched {
+            self.bar_size.set(None);
+            self.bar_gen = self.bar_gen.wrapping_add(1);
+            self.bar_goal = None;
             self.timeline_at = None;
             self.timeline_preview = None;
             self._timeline = None;
@@ -91,6 +97,9 @@ impl ThreadView {
                 alpaa_ui::markdown::clear_selection(cx);
             }
             self.versions.clear();
+            // Where the rows of the conversation left were drawn says nothing of this one's: no
+            // request line until its own rows are drawn.
+            self.drawn.clear();
             // Steps unfolded belong to the conversation left, and what its questions' block kept.
             self.open_steps.clear();
             self.step_open.clear();
@@ -100,6 +109,10 @@ impl ThreadView {
             self.step_lines.borrow_mut().clear();
             self.tool_toggles.clear();
             self.tool_details.borrow_mut().clear();
+            // Another conversation, maybe another source: its rhythm is learned anew, and the
+            // frame asked for the one left goes (even before this one's thread is loaded).
+            self.pace = Default::default();
+            self._stream_frame = None;
             // The commands its replies offer: its own templates, its own CLI.
             self.sync_commands(cx);
         }
