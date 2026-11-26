@@ -1,10 +1,12 @@
 //! A Google account through Google's own Antigravity CLI (`agy`), driven over the Agent Client
 //! Protocol like any agent, with what a1pa's memory needs on top (docs/CONNECTORS.md §1.7).
 //!
-//! - Its Gemini folder is a1pa's own (`--gemini-dir`): agy's sessions and logs stay out of the
-//!   user's `~/.gemini`, whose setup is shared into it (read, never written), and a1pa's agents
-//!   live there. The sign-in is in the system's credential store, which every folder sees: one
-//!   Google account per user of the machine.
+//! - Each Google account has its own Gemini folder (`--gemini-dir` / `--gemini_dir`): agy's
+//!   sessions, logs, OAuth token and a1pa's agents stay out of the user's `~/.gemini`, whose setup
+//!   is shared into it (read, never written). Setting `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
+//!   (`FILE_TOKEN_STORAGE_ENV`) keeps agy's sign-in in
+//!   `<dir>/antigravity-cli/antigravity-oauth-token` instead of the OS keyring, so multiple Google
+//!   accounts run concurrently without colliding with each other or the user's terminal `agy`.
 //! - A call with Smart-Compact on runs one of a1pa's agents (`Role`): no prompt of agy's own
 //!   (`excludeDefaultComponents`, an empty body), our system prompt word for word in the
 //!   session's opening (`_meta.antigravity.systemPrompt.append`), agy's working tools without
@@ -23,6 +25,11 @@ pub use super::quota::{QUOTA_GROUPS, quota_group, read_quota};
 
 /// The program's name, as its installer puts it on the machine.
 pub const PROGRAM: &str = "agy";
+
+/// Forces agy's OAuth token storage into `<gemini-dir>/antigravity-cli/antigravity-oauth-token`
+/// instead of the OS keyring, so each Google account's folder keeps an independent sign-in
+/// (agy 1.5.17, accepts `"1"` or `"true"`).
+pub const FILE_TOKEN_STORAGE_ENV: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 
 /// The official installer, as Google's page gives it (antigravity.google/cli, read 2026-11-21):
 /// it puts `agy` in `%LOCALAPPDATA%\agy\bin` (`~/.local/bin` elsewhere).

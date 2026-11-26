@@ -290,6 +290,8 @@ alpaa_engine::texts! {
     action_thread_full { fr: "Fil : complet", en: "Thread: full" }
     /// The providers' dialog's foot: the key that shows what a1pa sees of a program.
     seen_key { fr: "Ctrl+D : diagnostic du programme", en: "Ctrl+D: program diagnostic" }
+    /// The highlighted set-up account provider's action when no repair is needed.
+    provider_add_account { fr: "Ajouter un compte", en: "Add an account" }
     action_next_unseen { fr: "Prochaine conversation terminée", en: "Next finished conversation" }
     /// At a row's end: its turn ended while another conversation showed, until it is shown. A
     /// word, where the window and the phone show an icon with the list's words.

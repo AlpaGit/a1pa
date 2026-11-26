@@ -1,6 +1,6 @@
 //! The providers set up in every state a row shows, for the screenshots of the settings: a
 //! Claude account as its CLI told it at rest (who, plan, a window), an OpenAI key that spent a
-//! little today, a Google account as agy told it (its plan, its models, no gauge to read), an OpenRouter server with its models, a Google Gemini server with Google's,
+//! little today, a Google account as agy told it (its plan, its models), an OpenRouter server with its models, a Google Gemini server with Google's,
 //! and two agents whose program is not on
 //! the machine: Gemini CLI, the user's to install, and Antigravity, which a1pa fetches. The
 //! accounts' state is the pretended machine's (`A1PA_CLIS`: `claude:in`, `agy:in` connected, else
@@ -104,21 +104,23 @@ pub(super) fn providers(engine: &Engine) {
         ..connector("antigravity", ConnectorKind::Agent, "Antigravity")
     };
     // A Google account as a read of agy leaves it: a Pro plan's models, with their names.
-    let pro = [
-        ("gemini-4-neon", "Gemini 4 Neon"),
-        ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
-        ("gemini-3.8-flash", "Gemini 3.8 Flash"),
-        ("claude-opus-5-5", "Claude Opus 5.5"),
-    ]
-    .map(|(id, name)| crate::config::AgentModelSettings {
-        id: id.into(),
-        name: Some(name.into()),
-        efforts: vec!["low".into(), "medium".into(), "high".into()],
-    });
+    let pro = || {
+        [
+            ("gemini-4-neon", "Gemini 4 Neon"),
+            ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+            ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+            ("claude-opus-5-5", "Claude Opus 5.5"),
+        ]
+        .map(|(id, name)| crate::config::AgentModelSettings {
+            id: id.into(),
+            name: Some(name.into()),
+            efforts: vec!["low".into(), "medium".into(), "high".into()],
+        })
+    };
     let google_account = ConnectorConfig {
         agent: Some(AgentSettings {
             images: Some(true),
-            models: pro.into(),
+            models: pro().into(),
             ..Default::default()
         }),
         ..connector(
@@ -127,11 +129,30 @@ pub(super) fn providers(engine: &Engine) {
             "Compte Google",
         )
     };
+    let google_account_2 = ConnectorConfig {
+        agent: Some(AgentSettings {
+            images: Some(true),
+            models: pro().into(),
+            ..Default::default()
+        }),
+        ..connector(
+            "google-account-2",
+            ConnectorKind::GoogleAccount,
+            "Compte Google 2",
+        )
+    };
     // Straight into the settings: added the usual way, the server's models and the agents would
     // be read, and the scenario calls nothing.
     engine.set_config(|c| {
-        c.connectors
-            .extend([key, google_account, openrouter, google, gemini, antigravity])
+        c.connectors.extend([
+            key,
+            google_account,
+            google_account_2,
+            openrouter,
+            google,
+            gemini,
+            antigravity,
+        ])
     });
     engine.inner.link("gemini", Link::Missing);
     // As a read finds it: its program missing, said by its listing.
@@ -149,5 +170,9 @@ pub(super) fn providers(engine: &Engine) {
     usage.window_read("claude-perso", "five_hour", 0.42, Some(7_200));
     usage.plan("claude-perso", "max".into());
     usage.plan("google-account", "Google AI Pro".into());
+    usage.window_read("google-account", "five_hour_gemini", 0.38, Some(10_800));
+    usage.window_read("google-account", "seven_day_gemini", 0.12, Some(432_000));
+    usage.plan("google-account-2", "Google AI Pro".into());
+    usage.window_read("google-account-2", "five_hour_gemini", 0.15, Some(14_400));
     usage.add("openai", Usage::default(), 1_240_000, false, None);
 }

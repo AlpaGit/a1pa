@@ -97,9 +97,11 @@ pub async fn read_agent(agent: &AcpConfig) -> Result<AgentFacts, ReadFailure> {
     };
     let cwd = steady("acp").await.map_err(said)?;
     let mut cmd = platform::command(&bin);
-    // A Google account: agy in a1pa's Gemini folder, on its own agent (no prompt is sent).
+    // A Google account: agy in its own Gemini folder, on its own agent (no prompt is sent), with
+    // file-based token storage set before the user's variables so explicit user overrides still win.
     if let Some(agy) = &agent.antigravity {
-        cmd.args(super::antigravity::args(&agy.dir, None));
+        cmd.args(super::antigravity::args(&agy.dir, None))
+            .env(super::antigravity::FILE_TOKEN_STORAGE_ENV, "1");
     }
     cmd.args(&agent.args)
         .envs(agent.env.iter().map(|(k, v)| (k, v)))

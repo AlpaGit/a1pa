@@ -121,12 +121,15 @@ pub fn apply(c: &mut ConnectorConfig, edit: InstanceEdit, told: &[OfferedModel])
         a.sensitive = sensitive;
     } else {
         let own = match c.kind {
-            ConnectorKind::AnthropicAccount => "CLAUDE_CONFIG_DIR",
-            _ => "CODEX_HOME",
+            ConnectorKind::AnthropicAccount => Some("CLAUDE_CONFIG_DIR"),
+            ConnectorKind::ChatgptAccount => Some("CODEX_HOME"),
+            _ => None,
         };
         // Owned: moved into the settings, as a path.
         let folder = edit.folder.trim().to_string();
-        let named = env.remove(own).filter(|d| !d.trim().is_empty());
+        let named = own
+            .and_then(|var| env.remove(var))
+            .filter(|d| !d.trim().is_empty());
         let folder = named
             .map(|d| d.trim().to_string())
             .or((!folder.is_empty()).then_some(folder))
@@ -254,6 +257,117 @@ mod tests {
         assert_eq!(
             c.own_models.as_ref().unwrap().added,
             ["claude-opus-5-5[1m]"]
+        );
+    }
+
+    /// A Google account saves its folder from `edit.folder` without stripping `CODEX_HOME` or any
+    /// other environment variable.
+    #[test]
+    fn a_google_accounts_edit_saves_folder_and_keeps_env() {
+        let mut c = crate::connect::tests::of(ConnectorKind::GoogleAccount);
+        let edit = InstanceEdit {
+            folder: "D:\\agy-work".into(),
+            env: vec![
+                ("CODEX_HOME".into(), Some("D:\\keep-me".into())),
+                ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), Some("0".into())),
+            ],
+            ..Default::default()
+        };
+        assert!(apply(&mut c, edit, &[]));
+        assert_eq!(c.config_dir, Some(PathBuf::from("D:\\agy-work")));
+        let cli = c.cli.as_ref().unwrap();
+        assert_eq!(
+            cli.env.get("CODEX_HOME").map(String::as_str),
+            Some("D:\\keep-me")
+        );
+        assert_eq!(
+            cli.env
+                .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                .map(String::as_str),
+            Some("0")
+        );
+    }
+
+    /// Changing an account's folder or CLI start settings clears stale plan/windows/identity/
+    /// cadence and bumps its era (discarding in-flight reads) while keeping spend totals; merely
+    /// renaming the account keeps everything intact.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn changing_an_accounts_folder_resets_usage_state_and_cadence() {
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let factory: crate::Factory = Arc::new(|_: &ConnectorConfig, _: &crate::Build| None);
+        let (engine, _rx) = Engine::start_on(
+            tokio::runtime::Handle::current(),
+            crate::Options {
+                paths: crate::config::Paths::in_dir(dir.path()),
+                factory,
+                pricer: Arc::new(|_, _| 0),
+                features: alpaa_memory::prompt::Features::default(),
+            },
+        );
+        let mut c = crate::connect::tests::of(ConnectorKind::GoogleAccount);
+        c.id = "google".into();
+        c.agent = Some(AgentSettings {
+            images: Some(true),
+            ..Default::default()
+        });
+        engine.insert_connector(c);
+        {
+            let mut u = engine.inner.usage.lock();
+            u.offer(
+                "google",
+                alpaa_connectors::Offer {
+                    identity: Some("first@example.com".into()),
+                    ..Default::default()
+                },
+            );
+            u.plan("google", "Google AI Pro".into());
+            u.window_read("google", "five_hour_gemini", 0.55, Some(3_600));
+            u.add(
+                "google",
+                alpaa_core::Usage {
+                    input: 120,
+                    ..Default::default()
+                },
+                0,
+                false,
+                None,
+            );
+        }
+        let now = crate::limits::now_ms();
+        engine
+            .inner
+            .cadence
+            .tried("google", now, Some((now + 300_000, 300_000)));
+        let era_before = engine.inner.usage.lock().era("google");
+
+        // Renaming alone keeps plan, windows, era and cadence intact.
+        engine.set_config(|cfg| cfg.connectors[0].name = "Google Perso".into());
+        assert_eq!(engine.inner.usage.lock().era("google"), era_before);
+        assert_eq!(
+            engine.inner.usage.lock().current("google").plan.as_deref(),
+            Some("Google AI Pro")
+        );
+        assert!(engine.inner.cadence.kept("google").tried.is_some());
+
+        // Changing the folder resets plan, windows, identity, offer and cadence, bumps era, and
+        // preserves spend totals.
+        engine.set_config(|cfg| {
+            cfg.connectors[0].config_dir = Some(dir.path().join("second-folder"));
+        });
+        let u = engine.inner.usage.lock();
+        assert!(u.era("google") > era_before, "era bumped");
+        let cur = u.current("google");
+        assert!(cur.plan.is_none());
+        assert!(cur.windows.is_empty());
+        assert!(cur.identity.is_none());
+        assert!(cur.resets.is_none());
+        assert_eq!(cur.total.input, 120, "spend totals preserved");
+        assert!(u.offered("google").is_none());
+        drop(u);
+        assert!(
+            engine.inner.cadence.kept("google").tried.is_none(),
+            "cadence forgotten"
         );
     }
 }

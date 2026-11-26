@@ -179,14 +179,16 @@ pub(super) async fn turn(
             );
         }
     };
-    // A Google account: agy in a1pa's Gemini folder, running a1pa's agent for the call.
+    // A Google account: agy in its own Gemini folder, running a1pa's agent for the call, with
+    // file-based token storage set before the user's variables so explicit user overrides still win.
     let role = agent.antigravity.as_ref().and_then(|_| role(ask));
     if let Some(agy) = &agent.antigravity {
         if let Err(e) = antigravity::prepare(agy).await {
             // Allocated: the words of a failure, once.
             return End::failed(Stop::Down, format!("Could not prepare Antigravity: {e}"));
         }
-        cmd.args(antigravity::args(&agy.dir, role));
+        cmd.args(antigravity::args(&agy.dir, role))
+            .env(antigravity::FILE_TOKEN_STORAGE_ENV, "1");
     }
     cmd.args(&agent.args)
         .envs(agent.env.iter().map(|(k, v)| (k, v)))

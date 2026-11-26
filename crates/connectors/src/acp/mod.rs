@@ -65,7 +65,7 @@ pub struct AcpConfig {
     pub env: Vec<(String, String)>,
     /// Whether it takes images, as it told when read.
     pub images: bool,
-    /// A Google account: Antigravity's CLI in a1pa's own Gemini folder, sharing the user's
+    /// A Google account: Antigravity's CLI in the account's own Gemini folder, sharing the user's
     /// setup (`antigravity`); None: an agent as the user set it up.
     pub antigravity: Option<antigravity::Antigravity>,
 }

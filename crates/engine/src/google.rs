@@ -4,9 +4,9 @@
 //! variables), what it offers with the agents' (`ConnectorConfig::agent`: its models and their
 //! efforts, read from a session). Its plan comes with each read.
 //!
-//! agy keeps its sign-in in the system's credential store, which every folder sees: one Google
-//! account per user of the machine. Its Gemini folder is a1pa's own, never the user's
-//! `~/.gemini` (`gemini_dir`).
+//! Each Google account gets its own Gemini folder (`account_dir`), never the user's `~/.gemini`,
+//! with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so agy keeps each account's OAuth token inside its
+//! folder instead of the OS keyring: multiple independent Google accounts work concurrently.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -83,11 +83,32 @@ fn latest(id: &str, n: u64) -> bool {
         .map_or(true, |r| r.iter().any(|e| e.id == id && e.latest == n))
 }
 
-/// a1pa's own Gemini folder for agy: its sessions, logs and a1pa's agents, in the machine's
-/// data folder (never roamed with the profile).
-pub fn gemini_dir(paths: &Paths) -> PathBuf {
+/// Invalidates in-flight reads and the 3-minute check cadence for account `id` when its folder or
+/// start settings change.
+pub(crate) fn forget(id: &str) {
+    let n = NUMBER.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut reads) = READS.lock() {
+        let e = entry(&mut reads, id);
+        e.checked = None;
+        e.latest = n;
+    }
+}
+
+/// Account `c`'s Gemini folder for agy: its configured folder, else `antigravity` in the
+/// machine's data folder for the first account (`"google"`, keeping existing sessions in place),
+/// else `antigravity-accounts/<id>` beside it (never nested, never roamed with the profile).
+pub fn account_dir(c: &ConnectorConfig, paths: &Paths) -> PathBuf {
+    if let Some(dir) = &c.config_dir {
+        // Cloned: the connector's settings keep their own path, once per load or edit.
+        return dir.clone();
+    }
     // Allocated: the connector's settings keep it, built once per change.
-    crate::own_git::steps::place(&paths.data).join("antigravity")
+    let base = crate::own_git::steps::place(&paths.data);
+    if c.id == "google" {
+        base.join("antigravity")
+    } else {
+        base.join("antigravity-accounts").join(&c.id)
+    }
 }
 
 /// The program the account runs: the one its settings name, else agy on the PATH, else where
@@ -109,7 +130,7 @@ fn configured(c: &ConnectorConfig) -> Option<&str> {
         .filter(|p| !p.is_empty())
 }
 
-/// What the connector needs: agy, with the account's own arguments and variables, in a1pa's
+/// What the connector needs: agy, with the account's own arguments and variables, in the account's
 /// Gemini folder.
 pub fn config(c: &ConnectorConfig, paths: &Paths) -> AcpConfig {
     let s = c.cli.as_ref();
@@ -132,7 +153,7 @@ pub fn config(c: &ConnectorConfig, paths: &Paths) -> AcpConfig {
         // agy takes images (its `initialize`); a read says it again.
         images: c.agent.as_ref().and_then(|a| a.images).unwrap_or(true),
         antigravity: Some(antigravity::Antigravity {
-            dir: gemini_dir(paths),
+            dir: account_dir(c, paths),
             // The user's own Gemini folder, whose setup the account shares; read, never written.
             user: paths.home().map(|home| home.join(".gemini")),
         }),
@@ -154,20 +175,20 @@ pub fn status_of(read: &Result<AgentFacts, ReadFailure>) -> AccountStatus {
 }
 
 /// The account as the machine has it, before any connector (a first launch): agy found or not,
-/// signed in or not. A session opened in a1pa's folder, no prompt sent.
+/// signed in or not. A session opened in the first Google account's folder, no prompt sent.
 pub async fn found(paths: &Paths) -> AccountStatus {
     let c = account(&[]);
     status_of(&alpaa_connectors::read_agent(&config(&c, paths)).await)
 }
 
-/// A new Google account, with an id `existing` leaves free: there is only one per user of the
-/// machine (agy signs in for the whole system user), but a second is never refused.
+/// A new Google account, with an id `existing` leaves free: each gets its own Gemini folder
+/// (`account_dir`) and independent file-based sign-in.
 pub fn account(existing: &[ConnectorConfig]) -> ConnectorConfig {
     crate::adding::new_connector(ConnectorKind::GoogleAccount, existing, None, "Google")
 }
 
 impl Inner {
-    /// Reads the account (`read_agent`, in a1pa's Gemini folder): its sign-in, its plan, its
+    /// Reads the account (`read_agent`, in the account's Gemini folder): its sign-in, its plan, its
     /// models and their efforts. `n`: the number of the listing a refresh shows (0: none).
     pub(crate) fn read_google(self: &Arc<Self>, c: ConnectorConfig, n: u64) {
         // Shared: the read runs on the engine's runtime, past this call.
@@ -283,6 +304,8 @@ impl Inner {
                 command
                     .args(antigravity::login_args(&dir))
                     .args(&agy.args)
+                    // File-based token storage before user env so explicit overrides still win.
+                    .env(antigravity::FILE_TOKEN_STORAGE_ENV, "1")
                     .envs(agy.env.iter().map(|(k, v)| (k, v)));
                 crate::connect::own_console(&mut command);
                 // Waited on: agy exits once the browser signed it in (or the console closed).
@@ -293,6 +316,16 @@ impl Inner {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => tracing::warn!("{}: starting agy's sign-in: {e}", c.id),
                 Err(e) => tracing::warn!("{}: starting agy's sign-in: {e}", c.id),
+            }
+            // Skip the read if the connector was removed or its folder/start settings changed
+            // while the sign-in console was open.
+            let unchanged = inner.config.read().connector(&c.id).is_some_and(|now| {
+                now.kind == ConnectorKind::GoogleAccount
+                    && now.config_dir == c.config_dir
+                    && crate::config::same_start(now.cli.as_ref(), c.cli.as_ref())
+            });
+            if !unchanged {
+                return;
             }
             let generation = begin(&c.id);
             let read = alpaa_connectors::read_agent(&config(&c, &inner.paths)).await;
@@ -343,5 +376,33 @@ mod tests {
             Offering::settings(&listing(&["gemini-4-neon"])).light_model(),
             None
         );
+    }
+
+    #[test]
+    fn each_google_account_gets_its_own_gemini_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::in_dir(dir.path());
+        let base = crate::own_git::steps::place(&paths.data);
+        let first = account(&[]);
+        assert_eq!(first.id, "google");
+        let second = account(std::slice::from_ref(&first));
+        assert_eq!(second.id, "google-2");
+        let mut custom = second.clone();
+        custom.config_dir = Some(dir.path().join("custom-agy"));
+
+        assert_eq!(account_dir(&first, &paths), base.join("antigravity"));
+        assert_eq!(
+            account_dir(&second, &paths),
+            base.join("antigravity-accounts").join("google-2")
+        );
+        assert_eq!(account_dir(&custom, &paths), dir.path().join("custom-agy"));
+        assert_ne!(account_dir(&first, &paths), account_dir(&second, &paths));
+        // `connect::account_dir` agrees on every Google account folder.
+        for c in [&first, &second, &custom] {
+            assert_eq!(
+                crate::connect::account_dir(c, &paths),
+                account_dir(c, &paths)
+            );
+        }
     }
 }

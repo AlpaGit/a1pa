@@ -303,6 +303,7 @@ impl Settings {
 pub(super) fn provider_of_kind(kind: ConnectorKind) -> ProviderId {
     match kind {
         ConnectorKind::ChatgptAccount | ConnectorKind::OpenaiApi => ProviderId::OpenAi,
+        ConnectorKind::GoogleAccount => ProviderId::Google,
         _ => ProviderId::Anthropic,
     }
 }

@@ -42,7 +42,7 @@ pub fn plan_reader() -> PlanReader {
                     let cli = CodexCli::new(cli_config(c, paths));
                     Box::pin(async move { cli.limits(every).await })
                 }
-                // agy's own `/usage`, in a1pa's Gemini folder: no turn, nothing spent.
+                // agy's own `/usage`, in the account's Gemini folder: no turn, nothing spent.
                 ConnectorKind::GoogleAccount => {
                     let agent = crate::google::config(c, paths);
                     Box::pin(async move {
@@ -173,8 +173,8 @@ pub fn factory(demo: bool) -> Factory {
                         None => Arc::new(alpaa_connectors::AcpAgent::new(config)),
                     })
                 }
-                // agy over the protocol, in a1pa's own Gemini folder. Shared: the engine and
-                // each call's task hold the provider.
+                // agy over the protocol, in the account's own Gemini folder. Shared: the engine
+                // and each call's task hold the provider.
                 ConnectorKind::GoogleAccount => Some(Arc::new(alpaa_connectors::AcpAgent::new(
                     crate::google::config(c, paths),
                 )) as Arc<dyn Provider>),

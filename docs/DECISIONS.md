@@ -556,6 +556,19 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-12, « Autres répons
   de commande) et le téléphone disent « Le dossier … est introuvable », sans les mots anglais dessous, avec le menu du
   dossier dans la fenêtre et Ctrl+D dans le terminal. Protocole relevé. Raison : le plus petit chemin typé ; un genre
   d'échec de plus aurait demandé de reclasser chaque règle qui lit les genres, pour le même comportement.
+- 2026-11-26 : Plusieurs Comptes Google indépendants par machine, par dossier propre (`google::account_dir` : `antigravity`
+  pour le premier compte `"google"` afin de conserver ses sessions sans migration, `antigravity-accounts/<id>` à côté
+  pour les suivants, ou `config_dir` réglé) avec `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` posé avant les variables de
+  l'utilisateur sur chaque lancement d'`agy` (tours, lectures, connexion, `/usage`). Ce choix remplace la limite d'un
+  seul compte Google par utilisateur du système du 2026-11-21 (`CONNECTORS.md` §1.7) ; la ligne de Google propose
+  « Ajouter un compte » et son éditeur offre le champ Dossier sans retirer `CODEX_HOME` de ses variables. Au passage,
+  la lecture `/usage` passe `--gemini_dir` (drapeau racine d'agy avec tiret bas, `--gemini-dir` faisant sortir agy en
+  code 2), pose `AGY_CLI_NONINTERACTIVE_HEADLESS=1` et échoue aussitôt dès que stderr annonce « Authentication required »
+  au lieu d'attendre 30 s. Raison : agy 1.5.17 gère nativement le stockage de jeton en fichier dans son dossier Gemini
+  et contourne ainsi entièrement le magasin d'identifiants du système ; plusieurs comptes Google tournent en parallèle
+  sans collision entre eux ni avec l'agy du terminal, sans qu'a1pa lise, écrive ou copie jamais aucun jeton. Un
+  premier compte `google` connecté auparavant par le magasin d'identifiants du système se reconnecte une fois pour
+  écrire son jeton fichier dans son dossier.
 
 ## Agents de code
 

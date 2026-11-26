@@ -98,10 +98,14 @@ pub fn cli_config(c: &ConnectorConfig, paths: &Paths) -> CliConfig {
     config.launched(program, cli.args.clone(), env)
 }
 
-/// An account's folder for its CLI: the one its settings name, else its own under a1pa's data.
+/// An account's folder for its CLI: the one its settings name, else its own under a1pa's data
+/// (for a Google account, `google::account_dir` in the machine-local data folder).
 /// Every account added gets its own; one added before may still name the CLI's own folder
 /// (`follows_cli`), and keeps it until the user separates it (`Engine::sign_in_apart`).
 pub fn account_dir(c: &ConnectorConfig, paths: &Paths) -> PathBuf {
+    if c.kind == ConnectorKind::GoogleAccount {
+        return crate::google::account_dir(c, paths);
+    }
     c.config_dir
         .clone()
         .unwrap_or_else(|| paths.accounts().join(&c.id))

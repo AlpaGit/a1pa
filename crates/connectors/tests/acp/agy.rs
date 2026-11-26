@@ -42,6 +42,10 @@ fn started_with(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("started-with")).expect("agy started")
 }
 
+fn token_storage(dir: &Path, file: &str) -> String {
+    std::fs::read_to_string(dir.join(file)).expect("token storage env recorded")
+}
+
 fn session_kept(dir: &Path) -> bool {
     let id = "d05d5b63-4b50-4ac3-811b-4b027b8af0c0";
     let app = dir.join("antigravity-cli");
@@ -77,10 +81,24 @@ pub async fn turn() {
         web_searches: 0,
         cache_write_long: 0,
     })));
+    assert_eq!(
+        token_storage(&dir, "token-storage"),
+        "1",
+        "file-based token storage enabled by default"
+    );
     assert!(
         !session_kept(&dir),
         "the session is a1pa's journal's, never agy's"
     );
+    // An explicit user env override wins over a1pa's default.
+    let overridden = vec![(
+        antigravity::FILE_TOKEN_STORAGE_ENV.to_string(),
+        "0".to_string(),
+    )];
+    let p_over = AcpAgent::new(google(&dir, overridden));
+    let (end, _) = call(&p_over, ask("gemini-3.8-flash", "hello", &host), |_, _| {}).await;
+    assert!(end.ok, "{}", end.text);
+    assert_eq!(token_storage(&dir, "token-storage"), "0");
 }
 
 pub async fn shared() {
@@ -371,13 +389,29 @@ pub async fn sent_now() {
     assert_eq!(replies, ["Looking.", "Found it.", "OK"]);
 }
 
-/// agy's own `/usage`, in print mode in a1pa's Gemini folder: each group's five hours and week.
+/// agy's own `/usage`, in print mode in the account's Gemini folder (`--gemini_dir`): each
+/// group's five hours and week, file token storage (and user override), and fast failure when
+/// unsigned in.
 pub async fn usage() {
     let dir = gemini_dir("agy-usage");
     let read = antigravity::read_quota(&google(&dir, Vec::new()), std::time::Duration::ZERO)
         .await
         .expect("a Google account")
         .expect("its windows");
+    assert_eq!(token_storage(&dir, "usage-storage"), "1");
+    assert_eq!(token_storage(&dir, "usage-headless"), "1");
+    // A second Google account folder reads independently with its own `--gemini_dir` and gate.
+    let second_dir = gemini_dir("agy-usage-second");
+    let second_read = antigravity::read_quota(
+        &google(&second_dir, Vec::new()),
+        std::time::Duration::from_secs(60),
+    )
+    .await
+    .expect("a second Google account")
+    .expect("its windows");
+    assert_eq!(second_read.windows.len(), 4);
+    assert_eq!(token_storage(&second_dir, "usage-storage"), "1");
+    assert_eq!(token_storage(&second_dir, "usage-headless"), "1");
     let told: Vec<(String, u32, bool)> = read
         .windows
         .into_iter()
@@ -403,6 +437,17 @@ pub async fn usage() {
     assert_eq!((told[0].1, told[1].1), (1, 3));
     // Not begun (agy says 1970): no reset known.
     assert!(!told[2].2 && !told[3].2);
+    // An explicit user override wins over a1pa's default.
+    let over_dir = gemini_dir("agy-usage-override");
+    let overridden = vec![(
+        antigravity::FILE_TOKEN_STORAGE_ENV.to_string(),
+        "0".to_string(),
+    )];
+    let _ = antigravity::read_quota(&google(&over_dir, overridden), std::time::Duration::ZERO)
+        .await
+        .expect("a Google account")
+        .expect("its windows");
+    assert_eq!(token_storage(&over_dir, "usage-storage"), "0");
     // Signed in with a Gemini API key: no quota to show, and no failed read.
     let key = vec![("FAKE_AGY_KEY".to_string(), "1".to_string())];
     let read = antigravity::read_quota(
@@ -412,6 +457,30 @@ pub async fn usage() {
     .await
     .expect("a Google account");
     assert_eq!(read.map(|r| r.windows.len()), Ok(0));
+    // Unsigned-in account: agy prints `Authentication required` to stderr and would wait 60 s on
+    // stdin; `read_quota` fails fast without leaking the OAuth URL.
+    let auth_dir = gemini_dir("agy-usage-auth");
+    let auth_env = vec![("FAKE_AGY_AUTH_REQUIRED".to_string(), "1".to_string())];
+    let started = std::time::Instant::now();
+    let err = antigravity::read_quota(&google(&auth_dir, auth_env), std::time::Duration::ZERO)
+        .await
+        .expect("a Google account")
+        .expect_err("unsigned in must fail");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "failed in {:?}, not waiting 30 s",
+        started.elapsed()
+    );
+    assert_eq!(err, "Authentication required");
+    // Fast-exiting unsigned-in `/usage`: even if stdout closes before stderr is read, stderr is
+    // drained and `Authentication required` is reported without leaking the OAuth URL.
+    let fast_dir = gemini_dir("agy-usage-auth-fast");
+    let fast_env = vec![("FAKE_AGY_AUTH_FAST".to_string(), "1".to_string())];
+    let fast_err = antigravity::read_quota(&google(&fast_dir, fast_env), std::time::Duration::ZERO)
+        .await
+        .expect("a Google account")
+        .expect_err("fast-exiting unsigned in must fail");
+    assert_eq!(fast_err, "Authentication required");
 }
 
 pub async fn read() {
@@ -428,5 +497,15 @@ pub async fn read() {
         .expect("3.8 Flash listed");
     assert_eq!(flash.efforts, ["low", "medium", "high", "xhigh"]);
     assert!(!started_with(&dir).contains("--agent"), "agy's own agent");
+    assert_eq!(token_storage(&dir, "token-storage"), "1");
     assert!(!session_kept(&dir));
+    // User env override wins on reads too.
+    let overridden = vec![(
+        antigravity::FILE_TOKEN_STORAGE_ENV.to_string(),
+        "0".to_string(),
+    )];
+    let _ = read_agent(&google(&dir, overridden))
+        .await
+        .expect("the account read");
+    assert_eq!(token_storage(&dir, "token-storage"), "0");
 }

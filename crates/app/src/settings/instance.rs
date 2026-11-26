@@ -243,9 +243,7 @@ impl Settings {
                     &self.instance.program,
                     cx,
                 ))
-                // A Google account has no folder of its own: agy's is a1pa's, its sign-in the
-                // system's.
-                .when(account && *kind != ConnectorKind::GoogleAccount, |d| {
+                .when(account, |d| {
                     d.child(Self::labeled(s::inst_folder(), &self.instance.folder, cx))
                 })
                 .when(account, |d| {

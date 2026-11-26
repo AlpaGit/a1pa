@@ -38,7 +38,7 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         Some("acp") if args.iter().any(|a| a == "--gemini-dir") => agy::run(args),
-        Some("--gemini-dir") => agy::usage(args),
+        Some("--gemini_dir") => agy::usage(args),
         Some("acp") => acp::run(args.get(1).is_some_and(|a| a == "modern")),
         Some("--mode") => pi::run(args),
         Some("login" | "app-server") => codex(args),

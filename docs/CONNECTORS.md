@@ -729,15 +729,16 @@ retire la variable, `NOM=valeur` la pose.
 
 - **Un compte** (`[connector.cli]`) : son programme (vide : celui que l'app trouve sur le PATH ou là où le CLI
   s'installe ; un nom est cherché sur le PATH, un chemin pris tel quel, et un programme réglé qu'on ne trouve pas rend le
-  compte « pas installé » sans en prendre un autre), son dossier (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` : sa connexion et sa
-  configuration ; vide, celui qu'a1pa lui donne), des arguments en plus, mis après ceux d'a1pa à chaque appel
-  (`claude` d'un tour, `codex app-server`), et ses variables d'environnement, posées en dernier dans chaque lancement du
-  CLI (état, connexion, lecture des fenêtres, appel) : elles l'emportent sur celles de l'app et sur celles d'a1pa, choix
+  compte « pas installé » sans en prendre un autre), son dossier (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, ou le dossier
+  `--gemini-dir` / `--gemini_dir` d'un Compte Google : sa connexion et sa configuration ; vide, celui qu'a1pa lui donne),
+  des arguments en plus, mis après ceux d'a1pa à chaque appel (`claude` d'un tour, `codex app-server`, `agy acp`), et ses
+  variables d'environnement, posées en dernier dans chaque lancement du CLI (état, connexion, lecture des fenêtres, appel) :
+  elles l'emportent sur celles de l'app et sur celles d'a1pa (y compris `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`), choix
   de l'utilisateur (une clé, un proxy, un certificat). Une clé ou un autre point d'accès qu'il y pose lui-même (un nom
   que a1pa retire de l'environnement de l'app, `ANTHROPIC_…`, `OPENAI_API_KEY`…) est son choix de facturation : le
   compte connecté par elle tourne, au lieu d'être tenu pour déconnecté. Le dossier nommé dans les variables
-  (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) passe dans le champ du dossier à l'enregistrement : la connexion, la
-  configuration partagée et l'état sont lus au même endroit. Ces réglages peuvent défaire ce qu'a1pa pose pour le
+  (`CLAUDE_CONFIG_DIR` pour Claude Code, `CODEX_HOME` pour Codex) passe dans le champ du dossier à l'enregistrement : la
+  connexion, la configuration partagée et l'état sont lus au même endroit. Ces réglages peuvent défaire ce qu'a1pa pose pour le
   cache (`MEMORY.md` §6 : la durée des entrées, les variables retirées) et baisser les taux du §12 : c'est le choix de
   l'utilisateur. Un programme, un dossier, des arguments ou des variables changés font relire l'état du compte ; ses
   liens et ses limites repartent de zéro, comme pour un autre compte (masquer une valeur n'y touche pas). Un programme
@@ -790,11 +791,11 @@ groupes mais range les comptes d'un fournisseur par la remise à zéro de leur s
   connaît pas son installation. Sur une ligne pas encore là, l'action qui n'ouvre que la ligne ou
   ajoute un agent n'apparaît qu'au survol et au focus clavier ; celle qui sert ce que la machine offre est toujours
   là.
-- **Ouverte sur place** : chaque connecteur avec ses outils (ses réglages, §1.5 ; sa clé ; « Relire » pour un serveur
-  ou un agent ; Retirer, avec Annuler), ses modèles, la commande d'un agent, ce dont son CLI a besoin ; puis « Ajouter
-  un compte » et « Ajouter une clé API » (Anthropic, OpenAI), « Ajouter une clé API » pour un service (un autre
-  connecteur du même préréglage). Un service pas encore là demande d'abord sa clé, son adresse et son protocole sous
-  « Plus de réglages ».
+- **Ouverte sur place** : chaque connecteur avec ses outils (ses réglages, §1.5 ; sa clé ; « Relire » pour un serveur,
+  un agent ou un Compte Google ; Retirer, avec Annuler), ses modèles, la commande d'un agent, ce dont son CLI a besoin ;
+  puis « Ajouter un compte » et « Ajouter une clé API » (Anthropic, OpenAI), « Ajouter un compte » (Google), « Ajouter
+  une clé API » pour un service (un autre connecteur du même préréglage). Un service pas encore là demande d'abord sa
+  clé, son adresse et son protocole sous « Plus de réglages ».
 - **Une clé est vérifiée sur place** (`alpaa_connectors::check_key`), puisque l'utilisateur vient de la donner : une
   seule requête légère au fournisseur, sa liste de modèles, qui ne génère ni ne facture rien (`GET /v1/models`, avec
   `x-api-key` et `anthropic-version` pour Anthropic, en bearer ailleurs), à l'adresse où son connecteur appellera ;
@@ -843,30 +844,35 @@ avec agy 1.5.13 et un vrai compte Google AI Pro le 2026-11-21.
   `~/.local/bin` ailleurs). « Installer » lance l'installateur de Google (`irm https://antigravity.google/cli/install.ps1
   | iex` sous Windows, `curl -fsSL https://antigravity.google/cli/install.sh | bash` ailleurs, lus le 2026-11-21),
   comme celui de Claude Code ; agy se met à jour tout seul.
-- **Son dossier** : agy tourne avec `--gemini-dir` sur un dossier d'a1pa (`antigravity` dans le dossier de données
-  de la machine), jamais le `~/.gemini` de l'utilisateur : ses sessions, ses journaux et les agents d'a1pa y vivent.
-  La connexion n'y est pas : agy la garde dans le magasin d'identifiants du système (cible `gemini:antigravity`
-  sous Windows), que tout dossier voit (vérifié). Les règles d'un projet (`GEMINI.md`, `AGENTS.md`, `.agents/`)
-  sont chargées, agy les cherchant depuis le dossier de travail.
+- **Son dossier et plusieurs comptes** : chaque Compte Google a son propre dossier Gemini (`google::account_dir`,
+  jamais le `~/.gemini` de l'utilisateur) dans le dossier de données de la machine (jamais itinérant) : `antigravity`
+  pour le premier compte (`id == "google"`, ce qui garde les sessions existantes en place),
+  `antigravity-accounts/<id>` à côté pour les suivants (`google-2`, `google-3`…), ou le dossier choisi dans ses réglages
+  (`config_dir`). Chaque lancement d'agy (tour, lecture, connexion, `/usage`) pose
+  `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` avant les variables de l'utilisateur : agy contourne ainsi entièrement le magasin
+  d'identifiants du système et garde le jeton OAuth du compte dans `<dossier>/antigravity-cli/antigravity-oauth-token`
+  (vérifié avec agy 1.5.17). Plusieurs comptes Google tournent ainsi en parallèle sans collision entre eux ni avec
+  l'`agy` du terminal de l'utilisateur, et a1pa ne lit, n'écrit ni ne copie jamais ce jeton. Les sessions, les journaux
+  et les agents d'a1pa vivent aussi dans ce dossier. Les règles d'un projet (`GEMINI.md`, `AGENTS.md`, `.agents/`) sont
+  chargées, agy les cherchant depuis le dossier de travail.
 - **La configuration de l'utilisateur, partagée** : comme un compte Claude ou Codex dans son propre dossier (§1.2,
-  `cli/home.rs`), le dossier d'a1pa reprend avant chaque appel ce que l'utilisateur a réglé pour agy dans son
+  `cli/home.rs`), le dossier du compte reprend avant chaque appel ce que l'utilisateur a réglé pour agy dans son
   `~/.gemini`, lu et jamais écrit : ses règles globales (`GEMINI.md`), ses serveurs MCP (`config/mcp_config.json`),
   ses réglages (`config/config.json` : les plugins allumés), et ses skills, plugins et workflows (`config/skills`,
   `config/plugins`, `config/workflows`, `config/global_workflows`), les fichiers copiés quand le sien est plus
-  récent, les dossiers liés. Ni connexion (il n'y en a pas dans le dossier), ni sessions, ni caches, ni
-  `config/agents` (a1pa y écrit les siens). Vérifié avec agy 1.5.13 sans prompt : un serveur de
+  récent, les dossiers liés. Ni connexion (le jeton vit dans `antigravity-cli/`, jamais partagé), ni sessions, ni
+  caches, ni `config/agents` (a1pa y écrit les siens). Vérifié avec agy 1.5.13 sans prompt : un serveur de
   `config/mcp_config.json` démarre à l'ouverture de la session, une skill de `config/skills` est offerte. Mais
   l'agent d'un tour n'atteint un serveur MCP de l'utilisateur que s'il le nomme : a1pa écrit donc les noms de
   `mcp_config.json` dans ses agents de tour (`a1pa`, `a1pa-solo`), réécrits quand la liste change, et le modèle les
   atteint par `call_mcp_tool` (vérifié par un prompt). Les règles globales, elles, ne passent pas dans un tour
   d'a1pa : sans les composants d'agy (`excludeDefaultComponents`), son modèle ne les suit pas (vérifié) ; elles
   valent pour la session d'agy que garde une conversation sans Smart-Compact.
-- **Un compte par utilisateur du système** : un second Compte Google serait le même compte ; la ligne de Google le
-  dit en une phrase, sans bouton « Ajouter un compte », et n'en refuse aucun. a1pa ne lit ni ne copie la connexion.
-- **Connexion** : « Se connecter » et « Se reconnecter » lancent `agy acp --login --gemini-dir <dossier>` dans une
-  console à lui (le navigateur s'ouvre, agy sort une fois connecté), puis le compte est relu. Une session refusée
-  (`-32000`) passe le compte à « déconnecté ».
-- **Lecture** (`initialize` puis `session/new` sans prompt, dans le dossier d'a1pa, puis la session oubliée) : à
+- **Connexion** : « Ajouter un compte », « Se connecter » et « Se reconnecter » lancent
+  `agy acp --login --gemini-dir <dossier>` dans une console à lui avec `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (le
+  navigateur s'ouvre, agy sort une fois connecté), puis le compte est relu. Une session refusée (`-32000`) passe le
+  compte à « déconnecté ».
+- **Lecture** (`initialize` puis `session/new` sans prompt, dans le dossier du compte, puis la session oubliée) : à
   l'ajout, sur « Relire le compte », quand ses réglages changent, et à chaque vérification des comptes (fenêtre
   affichée, retour du focus) au plus toutes les 3 minutes, puisque chaque lecture lance agy (environ 2 s). Elle dit
   la connexion, le plan (`_meta.antigravity.tier.name` : « Google AI Pro »), montré où l'état du compte se montre,
@@ -903,9 +909,13 @@ avec agy 1.5.13 et un vrai compte Google AI Pro le 2026-11-21.
   Les sessions gardées pour Smart-Compact coupé restent à agy.
 - **Usage** : chaque appel compte son usage, lu dans la réponse de `session/prompt` (`inputTokens` sans le cache,
   `cachedReadTokens`, `outputTokens` avec les pensées : une seule décomposition, §1.4). La jauge du plan vient de la
-  commande `/usage` d'agy en mode print, dans le dossier d'a1pa : `agy --gemini-dir <dossier> -p /usage
-  --output-format json` (agy 1.5.17, lu le 2026-11-25 : aucun tour, rien de dépensé, `command.name` à `usage` ; les
-  arguments passent tels quels, sans shell, pour que `/usage` ne devienne pas un chemin envoyé comme prompt). Elle est
+  commande `/usage` d'agy en mode print, dans le dossier du compte : `agy --gemini_dir <dossier> -p /usage
+  --output-format json` (le drapeau racine d'agy prend un tiret bas, `--gemini_dir`, jamais `--gemini-dir` ; agy 1.5.17,
+  lu le 2026-11-25 : aucun tour, rien de dépensé, `command.name` à `usage` ; les arguments passent tels quels, sans
+  shell, pour que `/usage` ne devienne pas un chemin envoyé comme prompt). `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` et
+  `AGY_CLI_NONINTERACTIVE_HEADLESS=1` sont posés avant les variables du compte : un compte déconnecté n'ouvre jamais le
+  navigateur, et dès que stderr écrit « Authentication required » la lecture s'arrête aussitôt sans attendre les 30 s
+  ni journaliser l'URL d'authentification. Elle est
   lue comme les fenêtres des autres comptes (§3 : au même rythme, au même moment, après la vérification du compte
   au démarrage, au retour au premier plan et à sa reconnexion, jamais avant que la fenêtre soit affichée, une
   lecture à la fois par compte), et aussi après chaque refus d'une limite, même propre à un modèle (la fenêtre de

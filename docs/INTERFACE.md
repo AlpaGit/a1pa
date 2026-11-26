@@ -576,9 +576,8 @@ modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (
   reste) ; la palette a une entrée par agent, qui l'ouvre. Pas dans le sélecteur de
   modèle : il sert à la conversation montrée, eux aux conversations qu'elle lance. Les
   fournisseurs : `CONNECTORS.md` §1.6 ; la ligne de Google (le Compte Google,
-  §1.7) montre le plan à côté de l'état, « Usage pas encore lisible » là où serait la jauge, « Relire le compte »
-  parmi ses outils, une phrase calme (un seul compte Google par utilisateur de l'ordinateur) à la place de « Ajouter
-  un compte », et son éditeur n'a pas de champ de dossier. Le terminal suit la même forme : « Réglages » de la palette (et `/reglages`)
+  §1.7) montre le plan à côté de l'état, la jauge de sa fenêtre la plus pleine, « Relire le compte »
+  parmi ses outils, « Ajouter un compte » comme Anthropic et OpenAI, et son éditeur offre le champ Dossier. Le terminal suit la même forme : « Réglages » de la palette (et `/reglages`)
   liste les sections où il a une ligne, Entrée en ouvre une, ses réglages un par ligne (titre, valeur à droite) ;
   Entrée change la ligne sur place ou ouvre son dialogue, dont Échap revient à la section ; Échap revient aux
   sections, puis ferme. La Bascule est dans Connecteurs, le modèle des messages de commit et le modèle d'image sur une

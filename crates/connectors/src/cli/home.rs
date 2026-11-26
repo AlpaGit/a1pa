@@ -57,8 +57,8 @@ pub(crate) const CODEX: Setup = Setup {
 
 /// Antigravity's CLI (agy), its Gemini folder (`~/.gemini`): the user's global rules, the MCP
 /// servers and settings it reads (the plugins turned on), and the skills, plugins and workflows
-/// it loads. Its sign-in is in the system's credential store, never in the folder; its
-/// sessions, caches and agents (`config/agents`, where a1pa writes its own) stay a1pa's.
+/// it loads. Its file token (`antigravity-cli/antigravity-oauth-token`), sessions, caches and
+/// agents (`config/agents`, where a1pa writes its own) stay per-account and are never shared.
 pub(crate) const ANTIGRAVITY: Setup = Setup {
     files: &["GEMINI.md", "config/mcp_config.json", "config/config.json"],
     dirs: &[

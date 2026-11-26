@@ -66,7 +66,13 @@ impl Engine {
         // (its id) and after (whether something is picked): one gesture, two small reads.
         let c = new_connector(kind, &self.config().connectors, None, name);
         // The config keeps one copy; this one goes on to the pick and the login.
-        self.add_connector(c.clone());
+        // Skip the immediate model probe for a new Google account: `login_google` reads it as soon
+        // as sign-in finishes, avoiding a spurious reconnect flash while the browser login runs.
+        if kind == ConnectorKind::GoogleAccount {
+            self.insert_connector(c.clone());
+        } else {
+            self.add_connector(c.clone());
+        }
         if self.config().default_pick.is_none() {
             self.set_config(|cfg| {
                 cfg.default_pick = Some(Pick {

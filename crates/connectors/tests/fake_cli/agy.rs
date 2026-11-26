@@ -94,10 +94,52 @@ fn reached(dir: &std::path::Path, agent: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-/// Runs as `agy --gemini-dir <dir> -p /usage --output-format json`: its usage as agy 1.5.17 told
+/// Runs as `agy --gemini_dir <dir> -p /usage --output-format json`: its usage as agy 1.5.17 told
 /// it, only when the command came as it is (through a shell, `/usage` would be a path, and agy
 /// would run it as a prompt). Its exit code.
 pub fn usage(args: &[String]) -> i32 {
+    if args.first().map(String::as_str) != Some("--gemini_dir") {
+        eprintln!(
+            "flags provided but not defined: {}",
+            args.first().map(String::as_str).unwrap_or_default()
+        );
+        return 2;
+    }
+    let Some(dir) = args.get(1).map(PathBuf::from) else {
+        return 2;
+    };
+    let storage =
+        std::env::var(alpaa_connectors::antigravity::FILE_TOKEN_STORAGE_ENV).unwrap_or_default();
+    let _ = std::fs::write(dir.join("usage-storage"), storage);
+    let headless = std::env::var("AGY_CLI_NONINTERACTIVE_HEADLESS").unwrap_or_default();
+    let _ = std::fs::write(dir.join("usage-headless"), headless);
+    // Unsigned-in account: prints the auth prompt to stderr and blocks waiting on stdin, as real
+    // agy 1.5.17 does (60 s); `read_quota` must fail fast instead of waiting.
+    if std::env::var_os("FAKE_AGY_AUTH_REQUIRED").is_some() {
+        let mut e = std::io::stderr().lock();
+        let _ = writeln!(
+            e,
+            "Authentication required. Please visit the URL to log in:\n  \
+             https://accounts.google.com/o/oauth2/auth?state=secret\n\n\
+             Waiting for authentication (timeout 60s)...\n\
+             Or, paste the authorization code here and press Enter:"
+        );
+        let _ = e.flush();
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return 1;
+    }
+    // Fast-exiting unsigned-in `/usage`: closes stdout right away while writing the auth prompt to
+    // stderr, exercising the stdout-EOF vs stderr race without leaking the OAuth URL.
+    if std::env::var_os("FAKE_AGY_AUTH_FAST").is_some() {
+        let mut e = std::io::stderr().lock();
+        let _ = writeln!(
+            e,
+            "Authentication required. Please visit the URL to log in:\n  \
+             https://accounts.google.com/o/oauth2/auth?state=secret"
+        );
+        let _ = e.flush();
+        return 1;
+    }
     // Signed in with a Gemini API key: no plan quota, as agy 1.5.17 says it.
     if std::env::var_os("FAKE_AGY_KEY").is_some() {
         eprintln!(
@@ -125,8 +167,11 @@ pub fn run(args: &[String]) -> i32 {
     let Some(dir) = after("--gemini-dir").map(PathBuf::from) else {
         return 2;
     };
-    // What it was started with, for the test to read.
+    // What it was started with, and its token storage env var, for the test to read.
     let _ = std::fs::write(dir.join("started-with"), args.join(" "));
+    let storage =
+        std::env::var(alpaa_connectors::antigravity::FILE_TOKEN_STORAGE_ENV).unwrap_or_default();
+    let _ = std::fs::write(dir.join("token-storage"), storage);
     let agent = after("--agent").cloned();
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();

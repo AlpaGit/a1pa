@@ -25,11 +25,22 @@ pub struct Providers {
     pub foot: std::cell::Cell<usize>,
 }
 
+/// Whether `row` is an already set-up account provider with no repair action pending, so Enter
+/// adds another account of its kind.
+pub fn addable_account(row: &Row) -> Option<alpaa_engine::config::ConnectorKind> {
+    if row.action.is_some() || !row.set_up() {
+        return None;
+    }
+    providers::entry(&row.id).and_then(|e| e.account)
+}
+
 /// Whether Enter runs row `row`'s action here: installing a CLI and pasting a key are the
-/// window's, and an agent from nothing or an account's details have no dialog here.
+/// window's, and an agent from nothing or an account's details have no dialog here; a set-up
+/// account provider with no pending repair adds another account.
 pub fn provider_runs(row: &Row) -> bool {
     match &row.action {
-        Some(Action::Install(_) | Action::NewKey(_)) | None => false,
+        Some(Action::Install(_) | Action::NewKey(_)) => false,
+        None => addable_account(row).is_some(),
         Some(Action::Open) => matches!(row.id, ProviderId::Server(_) | ProviderId::OwnServer(None)),
         Some(_) => true,
     }
@@ -114,6 +125,10 @@ impl<P: Port> App<P> {
             return;
         };
         let Some(action) = &row.action else {
+            if let Some(kind) = addable_account(row) {
+                self.overlay = None;
+                self.port.add_account(kind);
+            }
             return;
         };
         // A provider about to be set up keeps its place while the dialog is open.

@@ -289,26 +289,37 @@ impl Settings {
                         .children(more),
                 )
             }
-            // agy signs one Google account in for the whole user of the machine: no second
-            // account to add, said in one line (nothing is refused).
             ProviderId::Google => {
                 let install = matches!(row.state, State::NotInstalled | State::InstallFailed(_))
                     .then(|| self.install_line(ConnectorKind::GoogleAccount, cx))
                     .flatten();
-                let theme = cx.theme();
-                let one = set_up.then(|| {
-                    div()
-                        .text_scale(TextSize::Sm)
-                        .text_color(theme.text_muted)
-                        .child(s::google_one_account())
+                let more = set_up.then(|| {
+                    div().flex().child(
+                        Button::new("google-add-account", s::provider_add_account())
+                            .variant(ButtonVariant::Ghost)
+                            .small()
+                            .icon(IconName::Plus)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.run(
+                                    &alpaa_engine::providers::Action::SignIn(
+                                        ConnectorKind::GoogleAccount,
+                                    ),
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
                 });
+                if install.is_none() && more.is_none() {
+                    return None;
+                }
                 Some(
                     div()
                         .flex()
                         .flex_col()
                         .gap(space::S3)
                         .children(install)
-                        .children(one),
+                        .children(more),
                 )
             }
             ProviderId::Server(_) | ProviderId::OwnServer(None) => {

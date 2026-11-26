@@ -102,6 +102,17 @@ impl Engine {
         self.inner.connector_views()
     }
 
+    /// Inserts or replaces connector `c` in the settings without probing its models.
+    pub(crate) fn insert_connector(&self, c: ConnectorConfig) {
+        // One changed keeps its place among its provider's; a new one goes after them.
+        self.set_config(
+            |cfg| match cfg.connectors.iter_mut().find(|x| x.id == c.id) {
+                Some(old) => *old = c,
+                None => cfg.connectors.push(c),
+            },
+        );
+    }
+
     /// Adds a connector, or replaces the one of its id. A server with no models yet has its
     /// list read from it at once.
     pub fn add_connector(&self, c: ConnectorConfig) {
@@ -115,13 +126,7 @@ impl Engine {
         };
         // Kept to read its list once it is in the settings.
         let id = c.id.clone();
-        // One changed keeps its place among its provider's; a new one goes after them.
-        self.set_config(
-            |cfg| match cfg.connectors.iter_mut().find(|x| x.id == c.id) {
-                Some(old) => *old = c,
-                None => cfg.connectors.push(c),
-            },
-        );
+        self.insert_connector(c);
         if unlisted {
             self.refresh_models(&id);
         }
@@ -215,33 +220,54 @@ impl Inner {
             self.plans_follow_settings(after.default_mode);
         }
         if before != after.connectors {
+            // A connector renamed, or a server whose models alone changed, is the same
+            // account: its link and limits hold (its provider is rebuilt all the same).
+            let same = |a: &ConnectorConfig, b: &ConnectorConfig| {
+                let settings = match (&a.server, &b.server) {
+                    (Some(x), Some(y)) => {
+                        (&x.preset, x.protocol, &x.headers, x.timeout)
+                            == (&y.preset, y.protocol, &y.headers, y.timeout)
+                    }
+                    (x, y) => x.is_none() && y.is_none(),
+                };
+                a.id == b.id
+                    && a.kind == b.kind
+                    && a.key == b.key
+                    && a.base_url == b.base_url
+                    && a.config_dir == b.config_dir
+                    // Another program or variables may sign in as someone else.
+                    && crate::config::same_start(a.cli.as_ref(), b.cli.as_ref())
+                    && settings
+            };
             {
                 let (mut links, mut limits) = (self.links.lock(), self.limits.lock());
-                // A connector renamed, or a server whose models alone changed, is the same
-                // account: its link and limits hold (its provider is rebuilt all the same).
-                let same = |a: &ConnectorConfig, b: &ConnectorConfig| {
-                    let settings = match (&a.server, &b.server) {
-                        (Some(x), Some(y)) => {
-                            (&x.preset, x.protocol, &x.headers, x.timeout)
-                                == (&y.preset, y.protocol, &y.headers, y.timeout)
-                        }
-                        (x, y) => x.is_none() && y.is_none(),
-                    };
-                    a.id == b.id
-                        && a.kind == b.kind
-                        && a.key == b.key
-                        && a.base_url == b.base_url
-                        && a.config_dir == b.config_dir
-                        // Another program or variables may sign in as someone else.
-                        && crate::config::same_start(a.cli.as_ref(), b.cli.as_ref())
-                        && settings
-                };
                 for c in &after.connectors {
                     if !before.iter().any(|b| same(b, c)) {
                         links.remove(&c.id);
                         limits.remove(&c.id);
                     }
                 }
+            }
+            // An account whose folder or start settings changed may point to another sign-in:
+            // clear stale plan, windows, identity and cadence, and bump its era so in-flight reads
+            // of the previous folder are discarded (spend totals stay counted).
+            let mut usage_changed = false;
+            for c in &after.connectors {
+                if c.kind.is_account()
+                    && before.iter().any(|b| b.id == c.id)
+                    && !before.iter().any(|b| same(b, c))
+                {
+                    self.usage.lock().forget_account(&c.id);
+                    self.account_lists.set(&c.id, None);
+                    self.cadence.forget(&c.id);
+                    if c.kind == ConnectorKind::GoogleAccount {
+                        crate::google::forget(&c.id);
+                    }
+                    usage_changed = true;
+                }
+            }
+            if usage_changed {
+                self.save_usage();
             }
             // A key added or changed: its model list is read for it (`key_models`).
             for c in &after.connectors {

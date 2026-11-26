@@ -1,9 +1,10 @@
 //! A Google account's plan windows, as agy tells them without a model call: its own `/usage`
-//! command in print mode, in a1pa's Gemini folder (`agy --gemini-dir <dir> -p /usage
-//! --output-format json`, agy 1.5.17, read 2026-11-25; it runs no turn and spends nothing). Its
-//! plan meters each group of models apart (Gemini's, then Claude's and GPT's), each over five
-//! hours and a week: what is left of each window and when it resets. One read at a time per
-//! account, whoever asks (`cli::plan`).
+//! command in print mode, in the account's Gemini folder (`agy --gemini_dir <dir> -p /usage
+//! --output-format json`, agy 1.5.17, read 2026-11-25; top-level `agy` takes `--gemini_dir` with
+//! an underscore, never `--gemini-dir`; it runs no turn and spends nothing). Its plan meters each
+//! group of models apart (Gemini's, then Claude's and GPT's), each over five hours and a week:
+//! what is left of each window and when it resets. One read at a time per account, whoever asks
+//! (`cli::plan`).
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -14,9 +15,10 @@ use serde_json::Value;
 use tokio::io::AsyncReadExt;
 
 use super::AcpConfig;
+use super::antigravity::FILE_TOKEN_STORAGE_ENV;
 use crate::ConnectorError;
 use crate::cli::plan::PlanLimits;
-use crate::cli::process::{Errors, fatal};
+use crate::cli::process::fatal;
 use crate::cli::steady;
 use crate::cli::windows_of;
 use crate::platform;
@@ -25,10 +27,19 @@ use crate::platform;
 const WAIT: Duration = Duration::from_secs(30);
 
 /// The most of its answer read: it tells its usage in a few KiB.
-const CAP: u64 = 256 * 1024;
+const CAP: usize = 256 * 1024;
+
+/// The most of its error output kept: enough for its status and error lines.
+const ERR_CAP: usize = 32 * 1024;
 
 /// How long agy may take to exit, and its error output to end, once it said all.
 const EXIT: Duration = Duration::from_secs(3);
+
+/// Keeps an unsigned-in `/usage` read from opening a browser while a1pa reads its stderr.
+const HEADLESS_ENV: &str = "AGY_CLI_NONINTERACTIVE_HEADLESS";
+
+/// What agy prints to stderr before waiting 60 s for an interactive sign-in on stdin.
+const AUTH_REQUIRED: &[u8] = b"authentication required";
 
 /// The groups of models agy's plan meters apart, by the key its buckets name them with
 /// (`gemini-5h`, `3p-weekly`): Gemini's own models, and the other makers' (Claude's, GPT's).
@@ -72,9 +83,13 @@ async fn read(
     let cwd = steady("acp").await.map_err(|e| e.to_string())?;
     let mut cmd = platform::command(&bin);
     // Passed as they are, never through a shell: `/usage` stays a command, not a path.
-    cmd.arg("--gemini-dir")
+    // Top-level `agy` defines `--gemini_dir` (underscore); file-based token storage and headless
+    // mode are set before the user's variables so explicit overrides still win.
+    cmd.arg("--gemini_dir")
         .arg(&dir)
         .args(["-p", "/usage", "--output-format", "json"])
+        .env(FILE_TOKEN_STORAGE_ENV, "1")
+        .env(HEADLESS_ENV, "1")
         .envs(env)
         .current_dir(&cwd)
         .stdin(Stdio::null())
@@ -82,31 +97,88 @@ async fn read(
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     platform::guard(&child);
-    let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
+    let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
         platform::kill(&mut child).await;
         return Err("agy started without its pipes".into());
     };
-    let mut errors = Errors::read(err);
     // Grown to the answer's size, `CAP` at most: read once per read.
     let mut said = Vec::with_capacity(8 * 1024);
-    let got = tokio::time::timeout(WAIT, out.take(CAP).read_to_end(&mut said)).await;
-    // Its exit code, once it said all (`no_quota`).
-    let code = match &got {
-        Ok(Ok(_)) => tokio::time::timeout(EXIT, child.wait())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|s| s.code()),
-        _ => None,
+    // Allocated only if stderr produces bytes (empty on the normal signed-in path).
+    let mut err_buf = Vec::new();
+    let mut out_chunk = [0u8; 4096];
+    let mut err_chunk = [0u8; 4096];
+    let mut err_open = true;
+    let mut auth_match = AuthMatch::new();
+    let mut auth_required = false;
+    let sleep = tokio::time::sleep(WAIT);
+    tokio::pin!(sleep);
+    let got: Result<std::io::Result<()>, ()> = loop {
+        tokio::select! {
+            r = out.read(&mut out_chunk) => match r {
+                Ok(0) => break Ok(Ok(())),
+                Ok(n) => {
+                    let take = n.min(CAP.saturating_sub(said.len()));
+                    said.extend_from_slice(&out_chunk[..take]);
+                    if said.len() >= CAP {
+                        break Ok(Ok(()));
+                    }
+                }
+                Err(e) => break Ok(Err(e)),
+            },
+            r = err.read(&mut err_chunk), if err_open => match r {
+                Ok(0) | Err(_) => err_open = false,
+                Ok(n) => {
+                    if record_err(&mut err_buf, &mut auth_match, &err_chunk[..n]) {
+                        auth_required = true;
+                        break Ok(Ok(()));
+                    }
+                }
+            },
+            () = &mut sleep => break Err(()),
+        }
     };
+    // Close stdout before waiting on exit so a child past `CAP` cannot stall on a full pipe.
+    drop(out);
+    // Wait for exit and drain any remaining stderr concurrently under `EXIT`: avoids a full
+    // stderr pipe deadlocking `child.wait()` and catches a fast-exiting unsigned-in `/usage`
+    // where stdout EOF wins the `select!` race ahead of stderr.
+    let mut code = None;
+    if !auth_required && matches!(got, Ok(Ok(()))) {
+        let exit_sleep = tokio::time::sleep(EXIT);
+        tokio::pin!(exit_sleep);
+        let mut waited = false;
+        let wait_fut = child.wait();
+        tokio::pin!(wait_fut);
+        while !waited || err_open {
+            tokio::select! {
+                status = &mut wait_fut, if !waited => {
+                    waited = true;
+                    code = status.ok().and_then(|s| s.code());
+                }
+                r = err.read(&mut err_chunk), if err_open => match r {
+                    Ok(0) | Err(_) => err_open = false,
+                    Ok(n) => {
+                        if record_err(&mut err_buf, &mut auth_match, &err_chunk[..n]) {
+                            auth_required = true;
+                            break;
+                        }
+                    }
+                },
+                () = &mut exit_sleep => break,
+            }
+        }
+    }
     // A look leaves nothing behind, whatever it did.
     platform::stop(&mut child).await;
-    errors.ended(EXIT).await;
-    let errors = errors.take();
+    if auth_required {
+        // Never leak the OAuth URL or prompt from stderr into logs.
+        return Err("Authentication required".into());
+    }
+    let errors = String::from_utf8_lossy(&err_buf);
     match got {
-        Err(_) => return Err(format!("agy told no usage in {} s", WAIT.as_secs())),
+        Err(()) => return Err(format!("agy told no usage in {} s", WAIT.as_secs())),
         Ok(Err(e)) => return Err(e.to_string()),
-        Ok(Ok(_)) => {}
+        Ok(Ok(())) => {}
     }
     if code == Some(2) && no_quota(&said, &errors) {
         return Ok(PlanLimits::default());
@@ -122,6 +194,62 @@ async fn read(
         windows: windows(&answer, chrono::Utc::now().timestamp())?,
         ..PlanLimits::default()
     })
+}
+
+/// Keeps at most `ERR_CAP` bytes of stderr while scanning every byte (even past `ERR_CAP`) for
+/// `AUTH_REQUIRED`.
+fn record_err(err_buf: &mut Vec<u8>, auth_match: &mut AuthMatch, chunk: &[u8]) -> bool {
+    let take = chunk.len().min(ERR_CAP.saturating_sub(err_buf.len()));
+    if take > 0 {
+        err_buf.extend_from_slice(&chunk[..take]);
+    }
+    auth_match.feed(chunk)
+}
+
+/// Rolling ASCII case-insensitive matcher for `AUTH_REQUIRED` across chunk boundaries, with a
+/// fixed stack tail and no heap allocation.
+struct AuthMatch {
+    tail: [u8; AUTH_REQUIRED.len() - 1],
+    len: usize,
+}
+
+impl AuthMatch {
+    fn new() -> Self {
+        Self {
+            tail: [0; AUTH_REQUIRED.len() - 1],
+            len: 0,
+        }
+    }
+
+    fn feed(&mut self, chunk: &[u8]) -> bool {
+        if chunk.is_empty() {
+            return false;
+        }
+        let need = AUTH_REQUIRED.len() - 1;
+        let mut bridge = [0u8; (AUTH_REQUIRED.len() - 1) * 2];
+        let take = chunk.len().min(need);
+        bridge[..self.len].copy_from_slice(&self.tail[..self.len]);
+        bridge[self.len..self.len + take].copy_from_slice(&chunk[..take]);
+        let matched = has_auth_required(&bridge[..self.len + take]) || has_auth_required(chunk);
+        if chunk.len() >= need {
+            self.tail.copy_from_slice(&chunk[chunk.len() - need..]);
+            self.len = need;
+        } else {
+            let keep = (self.len + chunk.len()).min(need);
+            let from_tail = keep - chunk.len();
+            self.tail.copy_within(self.len - from_tail..self.len, 0);
+            self.tail[from_tail..keep].copy_from_slice(chunk);
+            self.len = keep;
+        }
+        matched
+    }
+}
+
+/// Whether `bytes` contains `AUTH_REQUIRED` (ASCII case-insensitive).
+fn has_auth_required(bytes: &[u8]) -> bool {
+    bytes
+        .windows(AUTH_REQUIRED.len())
+        .any(|w| w.eq_ignore_ascii_case(AUTH_REQUIRED))
 }
 
 /// Whether agy said its sign-in has no plan quota to tell: a Gemini API key's (agy 1.5.17
@@ -239,5 +367,28 @@ mod tests {
         // A turn of the model's is no usage told.
         let turn = serde_json::json!({"status": "SUCCESS", "response": "Hi", "num_turns": 1});
         assert!(windows(&turn, now).is_err());
+    }
+
+    #[test]
+    fn auth_required_matches_case_insensitively_across_chunks_and_past_err_cap() {
+        assert!(has_auth_required(b"Authentication required. Visit URL"));
+        assert!(has_auth_required(b"ERROR: AUTHENTICATION REQUIRED"));
+        assert!(!has_auth_required(b"Authentication succeeded"));
+
+        // Split across arbitrary 1-byte and multi-byte chunks.
+        let mut m = AuthMatch::new();
+        assert!(!m.feed(b"prefix Authen"));
+        assert!(!m.feed(b"tication "));
+        assert!(m.feed(b"REQUIRED now"));
+
+        // Still detected even after `err_buf` has reached `ERR_CAP`.
+        let mut buf = Vec::new();
+        let mut m = AuthMatch::new();
+        let filler = vec![b'x'; ERR_CAP + 64];
+        assert!(!record_err(&mut buf, &mut m, &filler));
+        assert_eq!(buf.len(), ERR_CAP);
+        assert!(!record_err(&mut buf, &mut m, b"AuThEnTiCaTiOn "));
+        assert!(record_err(&mut buf, &mut m, b"ReQuIrEd!"));
+        assert_eq!(buf.len(), ERR_CAP);
     }
 }

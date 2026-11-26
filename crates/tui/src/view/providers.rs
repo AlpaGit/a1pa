@@ -144,8 +144,12 @@ pub fn providers<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, p: &Providers
             .as_ref()
             .is_some_and(|a| signed::under_way(a, &app.connectors));
         let runs = provider_runs(row) && !under_way;
-        let quiet = !row.set_up() && matches!(row.action, Some(Action::Open | Action::AddAgent(_)));
-        let action = said::row_action(row).filter(|_| runs && (k == p.sel || !quiet));
+        let quiet = (!row.set_up()
+            && matches!(row.action, Some(Action::Open | Action::AddAgent(_))))
+            || row.action.is_none();
+        let action = said::row_action(row)
+            .or_else(|| (row.action.is_none() && runs).then(texts::provider_add_account))
+            .filter(|_| runs && (k == p.sel || !quiet));
         let name = said::name(row).into_owned();
         // The name, its detail cut to what is left, the action at the right edge.
         let action_w = action.map_or(0, |a| wrap::width(a) + 2);

@@ -163,3 +163,41 @@ fn the_highlighted_provider_shows_what_a1pa_sees_of_its_program() {
         assert_eq!(row_of(&lines, "Anthropic"), before);
     });
 }
+
+/// An already set-up Google account row lets a terminal user add a second Google account on Enter.
+#[test]
+fn a_set_up_google_account_can_add_another_account() {
+    use alpaa_engine::config::ConnectorKind;
+    for (l, label) in [
+        (Lang::En, "Add an account"),
+        (Lang::Fr, "Ajouter un compte"),
+    ] {
+        in_lang(l, || {
+            let mut a = app();
+            a.connectors.push(crate::app::tests::connector(
+                "google",
+                ConnectorKind::GoogleAccount,
+                "Google",
+                None,
+            ));
+            a.overlay = Some(Overlay::Providers(crate::app::Providers::default()));
+            let rows = a.provider_rows();
+            let google = rows
+                .iter()
+                .position(|r| r.id == alpaa_engine::providers::ProviderId::Google)
+                .expect("Google's row");
+            for _ in 0..google {
+                a.input(key(KeyCode::Down));
+            }
+            for (w, h) in [(120, 40), (80, 24)] {
+                let (lines, _) = draw(&mut a, w, h);
+                show(&format!("{l:?} {w}x{h} google add account"), &lines);
+                let row = row_of(&lines, "Google").expect("Google's row");
+                assert!(lines[row].contains(label), "{}", lines[row]);
+            }
+            a.input(key(KeyCode::Enter));
+            assert_eq!(a.port.count("add account GoogleAccount"), 1);
+            assert!(a.overlay.is_none(), "dialog closes on add");
+        });
+    }
+}
