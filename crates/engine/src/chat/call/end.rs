@@ -11,7 +11,7 @@ use super::{Next, failure};
 use crate::chat::{Chat, Range, switch};
 use crate::conversations::now_ms;
 use crate::limits::{self, Told};
-use crate::{EngineEvent, Failure, FailureKind, Inner, Link};
+use crate::{FailureKind, Inner, Link};
 
 /// How long a turn waits before asking a provider that was down again; it doubles with each
 /// outage in a row, up to `RETRY_MAX`.
@@ -34,8 +34,6 @@ enum Ended {
     Credit,
     /// The connector's program is not on this machine.
     Missing,
-    /// A folder of the work cannot be opened: nothing started, no provider failed.
-    Folder,
     /// The reply reached the output limit time and again: what it wrote stands.
     Cut,
 }
@@ -67,7 +65,6 @@ pub(super) fn after(
             Some(Stop::Limit) => Ended::Limit,
             Some(Stop::Credit) => Ended::Credit,
             Some(Stop::Missing) => Ended::Missing,
-            Some(Stop::Folder) => Ended::Folder,
             Some(Stop::Cut) => Ended::Cut,
         }
     };
@@ -95,8 +92,7 @@ pub(super) fn after(
             | Ended::Auth
             | Ended::Limit
             | Ended::Credit
-            | Ended::Missing
-            | Ended::Folder => sent,
+            | Ended::Missing => sent,
         };
         let rest: Vec<Range> = st.wait.drain(..).collect();
         st.wait = back.into_iter().chain(rest).collect();
@@ -212,30 +208,6 @@ pub(super) fn after(
             }
             failure(inner, &id, FailureKind::Missing, end.text, connector);
             Next::Park
-        }
-        // Nothing started and no provider failed: the turn waits for the folder, looked at again
-        // on its own (`turns::wake_when_back`) rather than asked at an outage's growing pace.
-        // Said as an outage is (the list's quiet mark, nothing that calls the user), its words
-        // naming the folder; the waiting line names it in the user's language.
-        // The failure names the folder too: what a stop leaves of the wait says it, not an
-        // outage (`Failure::folder`).
-        Ended::Folder => {
-            // Allocated: the failure's words and the log's, once per wait; cloned, one each, as
-            // is the folder, for the failure and the wait.
-            let why = format!("The folder {} cannot be opened.", end.text);
-            inner.emit(EngineEvent::Failure {
-                id,
-                failure: Failure {
-                    kind: FailureKind::Down,
-                    text: why.clone(),
-                    connector,
-                    folder: Some(end.text.clone()),
-                },
-            });
-            Next::Folder {
-                why,
-                folder: end.text,
-            }
         }
         // Set aside what the limit binds (the account, or this model), until it lifts.
         Ended::Limit => {

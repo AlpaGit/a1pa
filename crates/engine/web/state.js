@@ -56,6 +56,9 @@ export const S = {
   /** Conversations whose turn ended while this phone showed another (`"finished"`, `"failed"`),
    * until opened (kept in memory only, as each interface keeps its own). */
   unseen: new Map(),
+  /** Last branch the user chose per family (family root to branch id), kept for this run so
+   * opening a family row returns to that branch instead of a sibling updated in the background. */
+  chosenBranches: new Map(),
   /** The conversations at work when the link went, until the next link's catch-up. */
   away: new Set(),
   /** The run of the engine that welcomed this phone last (`Welcome.engine`). */
@@ -541,12 +544,31 @@ function unlisted([meta, ids]) {
   return m;
 }
 
+/** Topmost existing ancestor of `id` through its branch chain, bounded against a cycle. */
+export function familyRoot(id) {
+  let at = S.list.get(id);
+  if (!at) return null;
+  for (let k = 0; k < S.list.size; k++) {
+    const p = at.parent && S.list.get(at.parent.id);
+    if (!p) break;
+    at = p;
+  }
+  return at.id;
+}
+
+/** Remembers `id` as the active branch of its family for this run. */
+export function rememberBranch(id) {
+  const root = familyRoot(id);
+  if (root) S.chosenBranches.set(root, id);
+}
+
 /** A command's returned metadata uses the disk shape, as list events do before normalization. */
 export function acceptMeta(meta) {
   const ids = S.list.get(meta.id)?.queue?.map((queued) => queued.id);
   const normalized = unlisted([meta, ids]);
   S.list.set(normalized.id, normalized);
   S.local.delete(normalized.id);
+  if (S.current) rememberBranch(S.current);
   saveSnapshot();
   changed("list", "composer");
 }
@@ -561,6 +583,7 @@ function listed(all) {
   for (const id of S.local) if (S.list.has(id)) next.set(id, S.list.get(id));
   for (const [id, m] of S.list) if (!next.has(id) && hasPending(id)) next.set(id, m);
   S.list = next;
+  if (S.current) rememberBranch(S.current);
   saveSnapshot();
   changed("list", "composer", "screen");
 }
@@ -572,6 +595,7 @@ function metas(set, gone) {
     S.local.delete(m.id);
   }
   for (const id of gone) S.list.delete(id);
+  if (S.current) rememberBranch(S.current);
   saveSnapshot();
   changed("list", "composer", ...set.map((l) => "thread:" + l[0].id));
 }
@@ -604,6 +628,7 @@ function event(ev) {
       const next = new Map();
       for (const meta of e) next.set(meta.id, unlisted([meta, (S.list.get(meta.id) || {}).queue?.map((q) => q.id)]));
       S.list = next;
+      if (S.current) rememberBranch(S.current);
       changed("list");
       return;
     }
@@ -1583,6 +1608,7 @@ export async function forgetKept() {
   S.drafts.clear();
   S.waiting.clear();
   S.unseen.clear();
+  S.chosenBranches.clear();
   S.away.clear();
   S.connectors = [];
   S.config = null;

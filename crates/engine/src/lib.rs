@@ -417,6 +417,12 @@ pub struct Engine {
     _rt: Option<Runtime>,
 }
 
+#[derive(Clone, Copy)] // The same scope applies to each reviewer stopped with its conversation.
+enum StopScope {
+    Explicit,
+    Trash,
+}
+
 /// An engine on a runtime not its own (`start_on`, a test's) stops what works, writes what waits
 /// and lets its files go when it is dropped (`Inner::let_go`): that runtime, which keeps the
 /// engine's tasks, ends after the test's temporary folder is removed. a1pa's engines run on their
@@ -795,25 +801,33 @@ impl Engine {
     /// Stops everything the conversation does, at once: its turn, its wake-up to ask again.
     /// What no model got goes back to its draft.
     pub fn stop(&self, id: &str) {
+        self.stop_scoped(id, StopScope::Explicit);
+    }
+
+    fn stop_scoped(&self, id: &str, scope: StopScope) {
         self.inner.python.stop(id, &self.inner.rt);
         // Reports reaching it from now on wait for the user's next message (`subchats`).
         self.inner.subchats.hold(id);
         // The commands the user runs in it (`bang`).
         self.inner.stop_commands(id);
-        let chat = self.inner.chats.lock().get(id).cloned();
+        // Shared: stopping takes the chat's locks after releasing the registry lock.
+        let chat = self.inner.chats.lock().get(id).map(Arc::clone);
         if let Some(chat) = chat {
             chat::stop(&self.inner, &chat);
         }
-        // Its last message's answers on other models too (`fan`): one Stop stops what it sent.
-        for branch in self.inner.take_fanned(id) {
-            let chat = self.inner.chats.lock().get(&branch).cloned();
-            if let Some(chat) = chat {
-                chat::stop(&self.inner, &chat);
+        // One explicit Stop stops what it sent (`fan`). Trash lets live branches finish.
+        if let StopScope::Explicit = scope {
+            for branch in self.inner.take_fanned(id) {
+                // Shared: stopping takes the chat's locks after releasing the registry lock.
+                let chat = self.inner.chats.lock().get(&branch).map(Arc::clone);
+                if let Some(chat) = chat {
+                    chat::stop(&self.inner, &chat);
+                }
             }
         }
         // a1pa's reviewers of its turns (`review`): the review stops with it.
         for reviewer in self.inner.reviewers_of(id) {
-            self.stop(&reviewer);
+            self.stop_scoped(&reviewer, scope);
         }
         // A reviewer of a work list's item stopped, even before its turn began (its task given
         // back, no turn to end): the item stays done, unreviewed, never left under review.
@@ -908,49 +922,57 @@ impl Engine {
     /// To the trash (restorable: AGENTS.md §3, nothing is irreversible). Everything it was doing
     /// stops, its wake-ups too.
     /// The children it started go with it, at the same instant (`subchats`), but those shown in
-    /// a pane, which stay.
-    pub fn trash(&self, id: &str) {
-        let with = self.inner.trash_with(id);
-        self.trash_set(id, &with);
+    /// a pane, which stay. True if the conversation moved.
+    pub fn trash(&self, id: &str) -> bool {
+        self.trash_set(id, None)
     }
 
     /// Redo of `trash`: `id` and exactly the children that went with it then (`trashed_with`),
     /// those still out of the trash; a child started since, or kept then by a pane closed since,
-    /// stays.
-    pub fn trash_again(&self, id: &str, with: &[String]) {
-        // Owned: the ids still out of the trash, read under the list's lock (a few).
-        let with: Vec<String> = {
-            let convs = self.inner.convs.lock();
-            with.iter()
-                .filter(|c| convs.get(c).is_some_and(|m| m.trashed.is_none()))
-                .cloned()
-                .collect()
-        };
-        self.trash_set(id, &with);
+    /// stays. True if the conversation moved.
+    pub fn trash_again(&self, id: &str, with: &[String]) -> bool {
+        self.trash_set(id, Some(with))
     }
 
-    /// `id` and `with` to the trash at the same instant, all they were doing stopped.
-    fn trash_set(&self, id: &str, with: &[String]) {
-        let at = conversations::now_ms();
-        {
+    /// `id` and its children to the trash at the same instant. Redo supplies the previous set.
+    fn trash_set(&self, id: &str, previous: Option<&[String]>) -> bool {
+        let children;
+        let gone = {
+            // No child can launch during the move. Kick sees the trash mark or publishes
+            // the token that this stop will cancel.
+            let _launch = self.inner.subchats.launching.lock();
+            let with = if let Some(previous) = previous {
+                previous
+            } else {
+                children = self.inner.trash_with(id);
+                &children
+            };
             let mut convs = self.inner.convs.lock();
-            for c in std::iter::once(id).chain(with.iter().map(String::as_str)) {
-                convs.update(c, |m| m.trashed = Some(at));
+            if convs.get(id).is_none_or(|m| m.trashed.is_some()) {
+                return false;
             }
-        }
-        self.stop(id);
-        for c in with {
-            self.stop(c);
+            let at = conversations::now_ms();
+            // Borrow the affected ids for stopping and cleanup after releasing both locks.
+            let mut gone = Vec::with_capacity(1 + with.len());
+            convs.update(id, |m| m.trashed = Some(at));
+            gone.push(id);
+            for c in with {
+                if convs.get(c).is_some_and(|m| m.trashed.is_none()) {
+                    convs.update(c, |m| m.trashed = Some(at));
+                    gone.push(c.as_str());
+                }
+            }
+            gone
+        };
+        for c in &gone {
+            self.stop_scoped(c, StopScope::Trash);
         }
         self.inner.emit_conversations();
-        // Borrowed: the ids that went, for what goes with them.
-        let gone: Vec<&str> = std::iter::once(id)
-            .chain(with.iter().map(String::as_str))
-            .collect();
         // The items they held go back to the work lists: another chat takes them on.
         worklists::foreman::trashed(&self.inner, gone.iter().copied());
         // The copies no conversation alive works in any more go (`copies`).
         self.inner.copies_trashed(&gone);
+        true
     }
 
     /// The children that went to the trash with it come back with it (Undo gives back all).

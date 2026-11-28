@@ -84,6 +84,19 @@ impl Workspace {
         let now = chrono::Utc::now().timestamp_millis();
         let config = model.engine.config();
         let current = model.current.clone();
+        let children = crate::family::track_families(&model.list);
+        let branches = current.as_ref().and_then(|id| {
+            families
+                .iter()
+                .chain(&children)
+                .find(|f| f.members.len() > 1 && f.members.contains(id))
+        });
+        match branches {
+            // Owned: the title bar and picker use these ids after the families move into rows.
+            Some(f) if f.members != self.branch_family => self.branch_family.clone_from(&f.members),
+            None => self.branch_family.clear(),
+            _ => {}
+        }
         // An attached child opens the section containing its top-level launcher first.
         let list_current = current
             .as_deref()
@@ -152,6 +165,7 @@ impl Workspace {
             (self.side_held && reveal.is_none() && !arrived).then_some(self.side_rows.as_slice());
         let (rows, nodes, selected) = super::side_tree::expand(
             rows,
+            children,
             &model.list,
             &mut self.side_closed,
             current.as_deref(),

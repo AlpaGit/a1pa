@@ -188,8 +188,39 @@
     return rest.length - l.length <= 3 && markerLen(l) === 0 && blen(trimEnd(rest)) <= TITLE_LEN;
   }
 
-  const isAlnum = (c) => c !== undefined && /^[A-Za-z0-9]$/.test(c);
   const isAlpha = (c) => c !== undefined && /^[A-Za-z]$/.test(c);
+  const isAlnumAt = (s, i, before) => {
+    if (before ? i <= 0 : i >= s.length) return false;
+    let ch;
+    if (before) {
+      const lo = s.charCodeAt(i - 1);
+      ch = lo >= 0xdc00 && lo <= 0xdfff && i >= 2 ? s.slice(i - 2, i) : s[i - 1];
+    } else {
+      const hi = s.charCodeAt(i);
+      ch = hi >= 0xd800 && hi <= 0xdbff && i + 1 < s.length ? s.slice(i, i + 2) : s[i];
+    }
+    return /^[\p{Alphabetic}\p{N}]$/u.test(ch);
+  };
+
+  /** Whether a line starting with `` ` `` or `~` is or may still become a code fence. */
+  function mayBeFence(l, first) {
+    if (first !== "`" && first !== "~") return false;
+    let n = 0;
+    while (l[n] === first) n++;
+    return n >= 3 || n === l.length || (first === "`" && n === 2);
+  }
+
+  /** Whether a line starting with `**` may still end as a bold-only title (`isTitle`). */
+  function mayBeBoldTitle(l) {
+    if (!l.startsWith("**")) return false;
+    const rest = l.slice(2);
+    const close = rest.indexOf("**");
+    if (close < 0) return true;
+    let tail = rest.slice(close + 2);
+    if (tail.startsWith("*")) tail = tail.slice(1);
+    if (tail.startsWith(":")) tail = tail.slice(1);
+    return /^[ \t\r]*$/.test(tail);
+  }
 
   /** How much of the line being written can show; null: nothing of it yet. */
   function words(line, fence) {
@@ -205,7 +236,7 @@
       return at;
     };
     if (fence) return first === fence.marker ? null : lastWord(line.length);
-    if ("#|`~<".includes(first) || l.startsWith("**")) return null;
+    if ("#|<".includes(first) || mayBeFence(l, first) || mayBeBoldTitle(l)) return null;
     if ("-*_=+".includes(first) && all(l, (c) => c === first || c === " " || c === "\t")) return null;
     const m = { code: false, strong: false, em: false, strike: false, under: false, brackets: 0, target: false, angle: false, formula: false };
     const closed = () => !(m.code || m.formula || m.strong || m.em || m.strike || m.under || m.target || m.angle) && m.brackets === 0;
@@ -243,8 +274,8 @@
         m.strike = !m.strike;
         i++;
       } else if (c === "_") {
-        // Inside a word (snake_case), an underscore is a letter.
-        const inner = i > 0 && isAlnum(line[i - 1]) && isAlnum(next);
+        // Inside a word (snake_case, créé_par), an underscore is a letter.
+        const inner = isAlnumAt(line, i, true) && isAlnumAt(line, i + 1, false);
         if (!inner) m.under = !m.under;
       } else if (c === "[") {
         m.brackets++;

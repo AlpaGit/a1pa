@@ -146,7 +146,6 @@ fn a_conversation_held_by_another_engine_is_said_calmly() {
             kind: FailureKind::Disk,
             text: "disk full".into(),
             connector: None,
-            folder: None,
         }
         .elsewhere()
     );

@@ -67,7 +67,6 @@ fn the_line_says_where_the_goal_stands() {
         until: Some(1),
         limit: true,
         in_call: false,
-        folder: None,
     };
     let on = goal(GoalState::On);
     assert_eq!(
@@ -77,14 +76,6 @@ fn the_line_says_where_the_goal_stands() {
             limit: true
         }
     );
-    let gone = TurnState::Waiting {
-        why: String::new(),
-        until: None,
-        limit: false,
-        in_call: false,
-        folder: Some("H:\\gone".into()),
-    };
-    assert_eq!(said::shown(&on, Some(&gone), false), Shown::Folder);
     assert_eq!(said::shown(&on, None, true), Shown::Approval);
     let checking = Goal {
         checking: true,

@@ -192,7 +192,7 @@ fn an_agents_scheduled_run_executes_when_its_parent_plans() {
     let task = serde_json::json!({
         "name": "Work", "every": "every day at 09:00", "task": "Work", "mode": "plan"
     });
-    e.inner.schedule_tool(&parent, prompt::SCHEDULE, &task);
+    rt.block_on(e.inner.schedule_tool(&parent, prompt::SCHEDULE, &task));
     e.inner.schedules.change(|list| {
         list[0].next = Some(1);
         (true, ())
@@ -226,7 +226,7 @@ fn a_refused_scheduled_occurrence_is_reported_and_advanced_without_a_delayed_run
     );
     let task =
         serde_json::json!({ "name":"Sort", "every":"every day at 09:00", "task":"Sort issues" });
-    e.inner.schedule_tool(&owner, prompt::SCHEDULE, &task);
+    rt.block_on(e.inner.schedule_tool(&owner, prompt::SCHEDULE, &task));
     e.inner.schedules.change(|list| {
         list[0].next = Some(1);
         list[0].left = Some(2);
@@ -355,14 +355,13 @@ fn an_agents_task_runs_as_its_child() {
     let id = e.create().id;
     let inner = &e.inner;
     let ask = serde_json::json!({ "name": "tri", "every": "every day at 09:00", "task": "Sort the issues." });
-    let said = inner.schedule_tool(&id, prompt::SCHEDULE, &ask);
+    let said = rt.block_on(inner.schedule_tool(&id, prompt::SCHEDULE, &ask));
     assert!(said.starts_with("Scheduled \"tri\""), "{said}");
-    inner.schedule_tool(&id, prompt::SCHEDULE, &ask);
+    rt.block_on(inner.schedule_tool(&id, prompt::SCHEDULE, &ask));
     assert_eq!(e.schedules().len(), 1, "the same name replaces");
     let bad = serde_json::json!({ "name": "x", "every": "soon", "task": "Look." });
     assert!(
-        inner
-            .schedule_tool(&id, prompt::SCHEDULE, &bad)
+        rt.block_on(inner.schedule_tool(&id, prompt::SCHEDULE, &bad))
             .starts_with("every takes")
     );
     let task = e.schedules()[0].clone();
@@ -379,19 +378,19 @@ fn an_agents_task_runs_as_its_child() {
     let m = inner.convs.lock().get(&child).cloned().unwrap();
     assert!(!m.settled && !m.run.unwrap().settle);
     assert_eq!(
-        inner.schedule_tool(
+        rt.block_on(inner.schedule_tool(
             &id,
             prompt::UNSCHEDULE,
             &serde_json::json!({ "name": "none" })
-        ),
+        )),
         "No task none scheduled by this chat: it has scheduled tri."
     );
     assert_eq!(
-        inner.schedule_tool(
+        rt.block_on(inner.schedule_tool(
             &id,
             prompt::UNSCHEDULE,
             &serde_json::json!({ "name": "tri" })
-        ),
+        )),
         "Removed."
     );
     let s = e
@@ -408,10 +407,10 @@ fn an_agents_task_runs_as_its_child() {
         .unwrap();
     assert_eq!((again.id.as_str(), e.schedules().len()), (s.id.as_str(), 1));
     // Paused by the user, an agent's task scheduled again under its name stays paused.
-    inner.schedule_tool(&id, prompt::SCHEDULE, &ask);
+    rt.block_on(inner.schedule_tool(&id, prompt::SCHEDULE, &ask));
     let mine = e.schedules().into_iter().find(|t| t.by.is_some()).unwrap();
     e.edit_schedule(&mine.id, Edit::Paused(true));
-    inner.schedule_tool(&id, prompt::SCHEDULE, &ask);
+    rt.block_on(inner.schedule_tool(&id, prompt::SCHEDULE, &ask));
     assert!(e.schedules().iter().any(|t| t.id == mine.id && t.paused));
 }
 

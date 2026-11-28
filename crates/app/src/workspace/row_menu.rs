@@ -39,16 +39,14 @@ impl Workspace {
         let Some((id, snoozed, settled, marked)) = self.side_rows.iter().find_map(|r| match r {
             SideRow::Conversation(f) if f.root == root => {
                 let placed = super::side_rows::place_of(f, model, &risen);
-                // Copied: the menu's handlers own the id they act on.
+                let target = model.family_member(f);
                 Some((
-                    model
-                        .shown_member(&f.members)
-                        .unwrap_or(&f.latest.id)
-                        .clone(),
+                    // Copied: the menu's handlers own the id they act on.
+                    target.clone(),
                     alpaa_engine::sections::snoozed(&placed, now),
                     alpaa_engine::sections::settled(&placed, days, now),
-                    // The row draws the worst mark of its branches.
-                    model.seen.worst(f.members.iter()).is_some(),
+                    // Matches the active branch the row displays and opens.
+                    model.seen.of(target).is_some(),
                 ))
             }
             _ => None,

@@ -220,8 +220,10 @@ pub(crate) struct Book {
     saver: Arc<Saver>,
     /// The armed wake-up for the soonest run, and what cancels it.
     alarm: Mutex<Option<(i64, CancellationToken)>>,
-    /// Held while the tasks due run: two alarms that fire together run each task once.
-    running: Mutex<()>,
+    /// Held while tasks run (due or run now) and while a branch takes over its conversation's
+    /// tasks: two alarms that fire together run each task once, and a run never starts under the
+    /// owner a branch just took its task from.
+    pub(crate) running: Mutex<()>,
     /// When this engine began: a run due before it was missed while a1pa was closed.
     since: i64,
 }
@@ -550,7 +552,6 @@ impl Inner {
                 kind: crate::FailureKind::Unknown,
                 text: said::schedule_capacity_refused().replace("{name}", &s.name),
                 connector: None,
-                folder: None,
             },
         });
     }
@@ -604,6 +605,22 @@ impl Inner {
             }
         });
         self.emit_conversations();
+    }
+
+    /// Moves agent-owned scheduled tasks from `from` to continuation branch `to` so future runs
+    /// report to the branch the user moved on in: whether one moved (the caller tells them).
+    pub(crate) fn handoff_schedules(&self, from: &str, to: &str) -> bool {
+        self.schedules.change(|list| {
+            let mut moved = false;
+            for s in list.iter_mut() {
+                if s.by.as_deref() == Some(from) {
+                    // Owned: the task keeps the id of the branch its runs report to.
+                    s.by = Some(to.to_string());
+                    moved = true;
+                }
+            }
+            (moved, moved)
+        })
     }
 
     /// A new task in the place of one of the same name scheduled by the same conversation (`by`),
@@ -839,6 +856,8 @@ impl Engine {
     /// Runs task `id` now, besides its times (its count and its next run stay as they are):
     /// the conversation it opened.
     pub fn run_schedule(&self, id: &str) -> Option<crate::conversations::Meta> {
+        // Its owner read and its run started as one step against a branch taking it over.
+        let running = self.inner.schedules.running.lock();
         let s = self
             .inner
             .schedules
@@ -855,6 +874,7 @@ impl Engine {
                 return None;
             }
         };
+        drop(running);
         // Copied: the run's meta, for its title where it is said.
         self.inner.convs.lock().get(&conv).cloned()
     }

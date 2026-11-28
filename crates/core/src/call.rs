@@ -360,10 +360,6 @@ pub enum Stop {
     /// The connector's program is not on this machine (not installed, or its command leads
     /// nowhere): only the user can act. The end's text names the program.
     Missing,
-    /// A folder of the work cannot be opened (a drive unplugged, a folder renamed or gone):
-    /// nothing was started, and the turn goes again on its own once it is back. Never the
-    /// provider's doing. The end's text is the folder, as it is shown.
-    Folder,
     /// The reply reached the output limit time and again (docs/CONNECTORS.md §1.1): all it wrote
     /// stands, and the user takes it further by asking ("continue"). Never a refusal.
     Cut,

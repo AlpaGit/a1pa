@@ -82,16 +82,17 @@ impl<P: Port> App<P> {
             self.now_ms,
             &choices,
         );
-        // The list's conversations in its order (each family's members), owned past the borrow
-        // of the families, for this search.
-        let ids: Vec<String> = rows
-            .into_iter()
-            .filter_map(|row| match row {
-                alpaa_engine::sections::Row::Family(k) => families.get(k),
-                _ => None,
-            })
-            .flat_map(|f| f.members.iter().cloned())
-            .collect();
+        // The list's conversations in its order (one active branch per family), owned past the
+        // borrow of the families, for this search.
+        let ids: Vec<String> =
+            rows.into_iter()
+                .filter_map(|row| match row {
+                    alpaa_engine::sections::Row::Family(k)
+                    | alpaa_engine::sections::Row::InCopy(k) => families.get(k),
+                    _ => None,
+                })
+                .map(|f| self.family_member(f).clone())
+                .collect();
         let at = self
             .current
             .as_ref()

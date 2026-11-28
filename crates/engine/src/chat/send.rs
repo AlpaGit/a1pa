@@ -284,7 +284,6 @@ async fn send(
                     kind: FailureKind::Disk,
                     text: e.to_string(),
                     connector: None,
-                    folder: None,
                 },
             });
             return true;

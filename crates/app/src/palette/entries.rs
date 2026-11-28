@@ -22,6 +22,7 @@ pub(super) enum Does {
     Language(LanguageChoice),
     Signature(Signature),
     Open(String),
+    OpenBranch(super::branches::Branch),
     Import,
     /// A setting's value, set at once.
     Change(Change),
@@ -1243,35 +1244,40 @@ pub(super) fn entries(
             ));
         }
     }
-    let mut families = model.read(cx).families();
+    let m = model.read(cx);
+    let mut families = m.families();
     // Owned family rows: the palette keeps the same branch grouping as the sidebar, including
     // attached agents that can be revealed from a folded tree. Extend the existing buffer.
-    families.extend(crate::family::track_families(&model.read(cx).list));
+    families.extend(crate::family::track_families(&m.list));
     for f in &families {
-        let title = if f.latest.title.is_empty() {
+        let meta = m.family_meta(f);
+        let target = m.family_member(f);
+        let title = if meta.title.is_empty() {
             s::untitled().to_string()
         } else {
-            f.latest.title.clone()
+            meta.title.clone()
         };
         // A room is no row of the list: the palette opened empty leaves it out too, and finds
         // it by its name.
-        let room = f.latest.room.is_some();
+        let room = meta.room.is_some();
         let icon = match room {
             true => IconName::Users,
             false => IconName::ChevronRight,
         };
         entries.push(Entry {
             found_only: room,
-            ..entry(icon, title, None, Does::Open(f.latest.id.clone()))
+            ..entry(icon, title, None, Does::Open(target.clone()))
         });
     }
     // Each conversation beside those shown, found by its words: the palette opened empty stays
     // short.
     for f in &families {
-        let title = if f.latest.title.is_empty() {
+        let meta = m.family_meta(f);
+        let target = m.family_member(f);
+        let title = if meta.title.is_empty() {
             s::untitled()
         } else {
-            f.latest.title.as_str()
+            meta.title.as_str()
         };
         entries.push(Entry {
             found_only: true,
@@ -1279,7 +1285,7 @@ pub(super) fn entries(
                 IconName::Columns,
                 s::open_beside_of().replace("{title}", title),
                 None,
-                Does::OpenBeside(f.latest.id.clone()),
+                Does::OpenBeside(target.clone()),
             )
         });
     }

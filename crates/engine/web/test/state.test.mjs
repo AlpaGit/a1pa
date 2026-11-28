@@ -214,3 +214,39 @@ test("a conversation finds its room as the PC does", async () => {
   S.list.delete(kid.id);
   for (const r of [shop, team, gone, lead, far]) S.list.delete(r.id);
 });
+
+test("a sibling branch finishing unseen never hijacks the chosen branch in its family", async () => {
+  const { createRequire } = await import("node:module");
+  globalThis.A1paSections = createRequire(import.meta.url)("../sections.js");
+  globalThis.document = globalThis.document || { addEventListener() {}, getElementById() { return null; }, querySelector() { return null; } };
+  const { rememberBranch } = await import("../state.js");
+  const { families, familyMember } = await import("../list.js");
+  S.list.clear();
+  S.threads.clear();
+  S.unseen.clear();
+  S.chosenBranches.clear();
+  S.current = null;
+  const parent = { id: "p", title: "Work", created: 1, updated: 200 };
+  const branch = { id: "b", title: "Work", created: 2, updated: 100, parent: { id: "p", at: 1 } };
+  const other = { id: "o", title: "Other", created: 3, updated: 50 };
+  for (const m of [parent, branch, other]) S.list.set(m.id, m);
+
+  // User works in branch `b`, then switches to `o`. Parent `p` finishes unseen with newer updated.
+  S.current = "b";
+  rememberBranch("b");
+  S.current = "o";
+  S.unseen.set("p", "finished");
+  const fam = families([...S.list.values()]).find((f) => f.root === "p");
+  assert.equal(fam.latest.id, "p", "parent has the newer updated timestamp");
+  assert.equal(familyMember(fam), "b", "chosen branch stays selected despite sibling unseen mark");
+
+  // If the chosen branch is trashed, selection falls back cleanly.
+  S.list.set("b", { ...branch, trashed: 300 });
+  const afterTrash = families([...S.list.values()]).find((f) => f.root === "p");
+  assert.equal(familyMember(afterTrash), "p");
+
+  S.list.clear();
+  S.unseen.clear();
+  S.chosenBranches.clear();
+  S.current = null;
+});

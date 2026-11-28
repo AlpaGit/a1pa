@@ -24,7 +24,7 @@ use crate::agent::send::fail;
 use crate::agent::wire::{Halt, Live};
 use crate::classify::{self, Class};
 use crate::cli::asking::Asking;
-use crate::cli::missing_folder;
+use crate::cli::filter_usable_folders;
 use crate::cli::process::IDLE;
 
 /// The permissions a session is opened with: everything asks a1pa (which answers by the mode,
@@ -32,14 +32,15 @@ use crate::cli::process::IDLE;
 /// kept across calls (Smart-Compact off), which outlives a change of mode. The folders a1pa
 /// reads without asking (its attachments', the conversation's others) are no outside folders;
 /// the `question` tool, which only a person at OpenCode answers, is off.
-fn permissions(work: Option<&Work>, kept: bool) -> Value {
+fn permissions(work: Option<&Work>, allow_extra: bool, kept: bool) -> Value {
     // Allocated: the rules, a handful, sent once.
     let mut rules = Vec::new();
     if let Some(w) = work {
+        let extra = if allow_extra { w.extra() } else { &[] };
         for dir in w
             .kept()
             .into_iter()
-            .chain(w.extra().iter().map(|p| p.as_path()))
+            .chain(extra.iter().map(|p| p.as_path()))
         {
             // Owned: a pattern per folder, OpenCode's form for what is inside it.
             let pattern = format!("{}/*", dir.to_string_lossy().trim_end_matches(['/', '\\']));
@@ -159,16 +160,37 @@ pub(super) async fn turn(
     // Shared: the call answers permissions and tells its session through the turn's host.
     let tools = ask.tools.as_ref().map(Arc::clone);
     let work = tools.as_ref().and_then(|t| t.work());
-    if let Some(work) = &work
-        && let Some(end) = missing_folder(work).await
-    {
-        return end;
-    }
-    // The conversation's folder, as the server's instance for it (a server on another machine
-    // works in a folder of the same path there); a chat in the server's own.
-    let dir = work
-        .as_ref()
-        .map(|w| w.cwd().to_string_lossy().into_owned());
+    // For a local server, create missing folders when possible and skip any that still cannot be
+    // opened or created (falling back to the server's own directory if none is usable locally).
+    // For a remote server, leave its paths untouched: they live on the server's machine.
+    let (work, dir, allow_extra) = match work {
+        Some(w) if server.is_local() => match filter_usable_folders(w.folders(), stop).await {
+            Ok(None) => {
+                // Owned: OpenCode's `directory` query parameter outlives the borrow on `w`.
+                let d = w.cwd().to_string_lossy().into_owned();
+                (Some(w), Some(d), true)
+            }
+            Ok(Some(usable)) if !usable.is_empty() => {
+                // Owned: OpenCode's `directory` query parameter; `usable` moves into `w`.
+                let d = usable[0].to_string_lossy().into_owned();
+                // INVARIANT: `usable` is non-empty by the match guard.
+                let next = w.with_folders(usable).expect("usable folders is non-empty");
+                (Some(next), Some(d), true)
+            }
+            Ok(Some(_)) => {
+                // Keep mode and kept files for permissions, with no broken extra dirs and no
+                // invalid `directory` query parameter sent to the local server.
+                (Some(w), None, false)
+            }
+            Err(end) => return end,
+        },
+        Some(w) => {
+            // Owned: remote server path sent as OpenCode's `directory` query parameter.
+            let d = w.cwd().to_string_lossy().into_owned();
+            (Some(w), Some(d), true)
+        }
+        None => (None, None, false),
+    };
     let mut stream = listen(&server, dir.as_deref());
     let native = tools.as_ref().and_then(|t| t.native());
     let opening = open(
@@ -177,6 +199,7 @@ pub(super) async fn turn(
         &mut stream,
         ask,
         work.as_ref(),
+        allow_extra,
         native.as_ref(),
     );
     // A stop is heard at once, whatever the server does meanwhile.
@@ -339,6 +362,7 @@ async fn open(
     stream: &mut UnboundedReceiver<Heard>,
     ask: &Ask,
     work: Option<&Work>,
+    allow_extra: bool,
     native: Option<&alpaa_core::Native>,
 ) -> Result<String, End> {
     match tokio::time::timeout(std::time::Duration::from_secs(10), stream.recv()).await {
@@ -367,7 +391,10 @@ async fn open(
         };
     }
     // Titled: OpenCode names an untitled session by a model's call of its own.
-    let body = json!({"title": "a1pa", "permission": permissions(work, native.is_some())});
+    let body = json!({
+        "title": "a1pa",
+        "permission": permissions(work, allow_extra, native.is_some()),
+    });
     let r = server
         .request(Method::POST, "/session", dir)
         .header("content-type", "application/json")

@@ -30,9 +30,6 @@ pub(super) enum Next {
         until: i64,
         limit: bool,
     },
-    /// Ask again as soon as `folder` (which cannot be opened, as it is shown) is back, or the
-    /// conversation's folders change. `why`: for the log.
-    Folder { why: String, folder: String },
 }
 
 fn failure(inner: &Inner, id: &str, kind: FailureKind, text: String, connector: Option<String>) {
@@ -42,7 +39,6 @@ fn failure(inner: &Inner, id: &str, kind: FailureKind, text: String, connector: 
             kind,
             text,
             connector,
-            folder: None,
         },
     });
 }
@@ -170,6 +166,19 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
         reader.pdf_bytes = 0;
         reader.pdf_pages = 0;
     }
+    // Ensure local linked folders exist (creating missing ones when possible, skipping any that
+    // still cannot be opened) before draining the queue so a Stop here leaves `wait` intact for
+    // draft. Remote OpenCode servers resolve their own folders on the remote host.
+    let prepared = if inner.uses_local_folders(&pick.connector)
+        && (!provider.modes(&pick.model).is_empty() || inner.python_only(&id))
+    {
+        match inner.prepare_folders(&id, halt).await {
+            Some(prepared) => Some(prepared),
+            None => return Next::Go,
+        }
+    } else {
+        None
+    };
     let msgs: Vec<Range> = {
         let mut st = chat.st.lock();
         let msgs: Vec<Range> = st.wait.drain(..).collect();
@@ -203,6 +212,7 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
             &mut reader,
             skills,
             continues,
+            prepared.as_ref(),
         );
         (ask, spread, None)
     } else {
@@ -217,6 +227,7 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
             &mut reader,
             halt,
             skills,
+            prepared.as_ref(),
         )
         .await
         {
@@ -235,10 +246,19 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
         }
     };
 
-    // Where its context goes, told before the call: a coding agent's CLI adds its own.
+    // Where its context goes, told before the call: a coding agent's CLI adds its own, read from
+    // the call's actual resolved working directory (never an unavailable raw path).
     let coding = inner.coding_cli(&id, &pick, provider.as_ref());
+    // Owned: passed to blocking instruction-file scanning and reused for rate-learning below.
+    let cwd = ask
+        .tools
+        .as_ref()
+        .and_then(|t| t.work())
+        .map(|w| w.cwd().to_path_buf());
     let mut spread = spread;
-    inner.weighed(chat, &pick, &mut spread, coding).await;
+    inner
+        .weighed(chat, &pick, &mut spread, coding, cwd.clone())
+        .await;
     let pdfs = ask.imgs.iter().any(|i| i.mime == alpaa_core::PDF);
     // Images or PDFs, whose tokens a1pa only estimates: their count teaches no rate.
     let files = !ask.imgs.is_empty();
@@ -287,7 +307,16 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
     if let Some(counts) = seen.counts()
         && inner.counts_requests(&pick)
     {
-        inner.counted(chat, &pick, spread, counts, coding, off.is_none(), files);
+        inner.counted(
+            chat,
+            &pick,
+            spread,
+            counts,
+            coding,
+            off.is_none(),
+            files,
+            cwd.as_deref(),
+        );
     } else {
         inner.uncounted(chat, &spread);
     }

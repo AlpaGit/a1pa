@@ -61,7 +61,7 @@ fn resumed_and_following_prompts_do_not_mislabel_cumulative_usage_as_a_new_turn(
         }
         let (tx, mut lines) = unbounded_channel();
         let (events, mut rx) = unbounded_channel();
-        let mut call = Call::new(&ask, PathBuf::from("."), tx, &events);
+        let mut call = Call::new(&ask, PathBuf::from("."), None, tx, &events);
         let first = open(&mut call, &mut lines, Value::Null);
         call.hand(Say::text("more"));
         // Sent now: the prompt is cancelled for it (an agent may end it normally all the same).
@@ -88,7 +88,7 @@ fn close_requires_the_negotiated_object_and_keeps_the_finished_answer() {
         let ask = ask("default");
         let (tx, mut lines) = unbounded_channel();
         let (events, _rx) = unbounded_channel();
-        let mut call = Call::new(&ask, PathBuf::from("."), tx, &events);
+        let mut call = Call::new(&ask, PathBuf::from("."), None, tx, &events);
         let prompt = open(&mut call, &mut lines, capability);
         call.on(&json!({"id": prompt["id"], "result": {"stopReason": "end_turn"}}));
         assert!(matches!(call.outcome, Some(Outcome::Done(_))));
@@ -111,7 +111,7 @@ fn a_model_added_by_hand_is_requested_and_its_rejection_uses_the_agents_model() 
     let ask = ask("added");
     let (tx, mut lines) = unbounded_channel();
     let (events, _rx) = unbounded_channel();
-    let mut call = Call::new(&ask, PathBuf::from("."), tx, &events);
+    let mut call = Call::new(&ask, PathBuf::from("."), None, tx, &events);
     let model = open(&mut call, &mut lines, Value::Null);
     assert_eq!(model["method"], "session/set_model");
     assert_eq!(model["params"]["modelId"], "added");
@@ -136,7 +136,7 @@ fn usage_only_emits_a_breakdown_when_the_total_identifies_the_categories() {
         let ask = ask("default");
         let (tx, mut lines) = unbounded_channel();
         let (events, mut rx) = unbounded_channel();
-        let mut call = Call::new(&ask, PathBuf::from("."), tx, &events);
+        let mut call = Call::new(&ask, PathBuf::from("."), None, tx, &events);
         let prompt = open(&mut call, &mut lines, Value::Null);
         call.on(&json!({"id": prompt["id"], "result": {"stopReason": "end_turn", "usage": {
             "inputTokens": 50, "outputTokens": 3, "cachedReadTokens": read, "cachedWriteTokens": write,
@@ -175,7 +175,7 @@ fn a_message_sent_now_waits_for_the_tool_call_then_cancels_the_prompt() {
     let ask = ask("default");
     let (tx, mut lines) = unbounded_channel();
     let (events, _rx) = unbounded_channel();
-    let mut call = Call::new(&ask, PathBuf::from("."), tx, &events);
+    let mut call = Call::new(&ask, PathBuf::from("."), None, tx, &events);
     let first = open(&mut call, &mut lines, Value::Null);
     call.on(&update(
         json!({"sessionUpdate": "tool_call", "toolCallId": "t",
@@ -216,7 +216,7 @@ fn a_message_taken_back_cancels_nothing() {
     let ask = ask("default");
     let (tx, mut lines) = unbounded_channel();
     let (events, _rx) = unbounded_channel();
-    let mut call = Call::new(&ask, PathBuf::from("."), tx, &events);
+    let mut call = Call::new(&ask, PathBuf::from("."), None, tx, &events);
     let first = open(&mut call, &mut lines, Value::Null);
     call.hand(alpaa_core::Input::Pending(Arc::new(TakenBack)));
     call.on(&update(json!({"sessionUpdate": "agent_message_chunk",
@@ -227,4 +227,37 @@ fn a_message_taken_back_cancels_nothing() {
     );
     call.on(&json!({"id": first["id"], "result": {"stopReason": "end_turn"}}));
     assert!(matches!(&call.outcome, Some(Outcome::Done(t)) if t == "Done."));
+}
+
+#[test]
+fn antigravity_usage_update_keeps_done_answer_and_still_catches_limit_failures() {
+    let ask = ask("default");
+    let (tx, mut lines) = unbounded_channel();
+    let (events, _rx) = unbounded_channel();
+    let mut call = Call::new(&ask, PathBuf::from("."), None, tx, &events);
+    call.antigravity = true;
+    let first = open(&mut call, &mut lines, Value::Null);
+    call.on(&update(json!({"sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "All set."}})));
+    call.on(&update(
+        json!({"sessionUpdate": "usage_update", "used": 2966, "size": 1048576}),
+    ));
+    call.on(&json!({"id": first["id"], "result": {"stopReason": "end_turn"}}));
+    assert!(matches!(&call.outcome, Some(Outcome::Done(t)) if t == "All set."));
+
+    let (tx, mut lines) = unbounded_channel();
+    let (events, _rx) = unbounded_channel();
+    let mut call = Call::new(&ask, PathBuf::from("."), None, tx, &events);
+    call.antigravity = true;
+    let first = open(&mut call, &mut lines, Value::Null);
+    call.on(&update(json!({"sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "Usage Limit Reached\n\nYou have reached your current quota for this period."}})));
+    call.on(&update(
+        json!({"sessionUpdate": "usage_update", "used": 2966, "size": 1048576}),
+    ));
+    call.on(&json!({"id": first["id"], "result": {"stopReason": "end_turn"}}));
+    assert!(matches!(
+        &call.outcome,
+        Some(Outcome::Failed(Class::Limit, _))
+    ));
 }

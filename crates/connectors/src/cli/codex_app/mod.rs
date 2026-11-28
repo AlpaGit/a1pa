@@ -37,7 +37,7 @@ use super::account::{Lane, ThreadUse};
 use super::codex::{Codex, log_cut, lost};
 use super::codex_args;
 use super::process::{DRAIN, Errors, IDLE, ended_with, fatal, finish, writer};
-use super::{Scratch, ScratchFor, blocked, missing_folder, steady};
+use super::{Scratch, ScratchFor, blocked, prepare_work, steady};
 use crate::agent::wire::Halt;
 use crate::classify::{self, Class};
 use crate::platform;
@@ -75,11 +75,14 @@ pub(super) async fn turn(
     let Some(bin) = codex.bin() else {
         return End::failed(Stop::Missing, codex.config.program("codex"));
     };
-    if let Some(work) = work
-        && let Some(end) = missing_folder(work).await
-    {
-        return end;
-    }
+    let work = match work {
+        Some(w) => match prepare_work(w, "codex", stop).await {
+            Ok(w) => Some(w),
+            Err(end) => return end,
+        },
+        None => None,
+    };
+    let work = work.as_deref();
     let mcp = ask.tools.as_ref().and_then(|t| t.mcp_url());
     if ask.tools.is_some() && mcp.is_none() {
         tracing::warn!("codex: the tools have no MCP server; the call runs without them");

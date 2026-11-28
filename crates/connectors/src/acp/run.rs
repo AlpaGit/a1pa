@@ -19,7 +19,7 @@ use crate::agent::send::fail;
 use crate::agent::wire::Halt;
 use crate::classify::{self, Class};
 use crate::cli::process::{DRAIN, Errors, IDLE, ended_with, fatal, finish, writer};
-use crate::cli::{missing_folder, steady};
+use crate::cli::{prepare_work_owned, steady};
 use crate::platform;
 
 /// What the call waited on gave.
@@ -155,12 +155,13 @@ pub(super) async fn turn(
         // Owned: the end names the program, which each front end says in its own language.
         return End::failed(Stop::Missing, agent.command.clone());
     };
-    let work = ask.tools.as_ref().and_then(|t| t.work());
-    if let Some(work) = &work
-        && let Some(end) = missing_folder(work).await
-    {
-        return end;
-    }
+    let work = match ask.tools.as_ref().and_then(|t| t.work()) {
+        Some(w) => match prepare_work_owned(w, "acp", stop).await {
+            Ok(w) => Some(w),
+            Err(end) => return end,
+        },
+        None => None,
+    };
     // A chat works in a folder of its own that never changes: the agent may name its folder in
     // what it puts before our text, and a folder per call would change every prefix.
     let cwd = match &work {
@@ -220,7 +221,7 @@ pub(super) async fn turn(
     };
     let errors = Errors::read(stderr);
     let (input, mut writing) = writer(stdin);
-    let mut call = Call::new(ask, cwd, input, events);
+    let mut call = Call::new(ask, cwd, work, input, events);
     call.antigravity = agent.antigravity.is_some();
     // A Google account's turn: its conversation's session goes on, or a new one opens and the
     // one that can no longer go on is forgotten (`kept`).

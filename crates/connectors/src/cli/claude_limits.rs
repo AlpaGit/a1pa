@@ -71,11 +71,25 @@ pub(super) async fn read_commands(
     env: Vec<(OsString, OsString)>,
     folders: &[std::path::PathBuf],
 ) -> Result<Vec<offer::OfferedCommand>, String> {
-    let Some((first, extra)) = folders.split_first() else {
+    if folders.is_empty() {
         return Err("no folder to read Claude Code's commands in".to_string());
+    }
+    // Only pass existing folders (without creating directories on a passive probe); if none
+    // exists, fall back to a scratch folder so the user's global commands still load.
+    // Allocated: at most the conversation's few folders, owned for `probe_in`.
+    let mut existing = Vec::with_capacity(folders.len());
+    for dir in folders {
+        if tokio::fs::metadata(dir).await.is_ok_and(|m| m.is_dir()) {
+            // Cloned: kept for `probe_in` when another folder is absent.
+            existing.push(dir.clone());
+        }
+    }
+    let (first, extra) = match existing.split_first() {
+        Some((first, extra)) => (Some(first.as_path()), extra),
+        None => (None, &[][..]),
     };
     let args = claude_args::probe_in(extra);
-    let mut probe = Probe::start_in(bin, &args, env, "Claude Code", Some(first)).await?;
+    let mut probe = Probe::start_in(bin, &args, env, "Claude Code", first).await?;
     let ask = async {
         probe
             .send(&control("a1pa-init", json!({"subtype": "initialize"})))

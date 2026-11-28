@@ -4,7 +4,8 @@
 //! (its plan, its commands, its mode) changes nothing of what is logged.
 //!
 //! A tool call is logged as it starts, its result as it ends; a reply is logged once it ends (a
-//! tool call starts, or the turn ends), so the journal keeps every step in its order.
+//! tool call starts or finishes, an Antigravity model step reports its usage, or the turn ends),
+//! so the journal keeps every step in its order.
 
 use std::collections::{HashMap, HashSet};
 
@@ -70,10 +71,19 @@ impl Updates {
     pub(crate) fn note(&mut self, u: &Value) {
         match u["sessionUpdate"].as_str().unwrap_or_default() {
             "agent_message_chunk" => {
-                if let Some(text) = text_of(&u["content"]).filter(|t| !t.is_empty()) {
-                    self.reply.push_str(text);
-                    if !(self.screen && super::antigravity::may_fail(&self.reply)) {
-                        self.show();
+                if let Some(text) = text_of(&u["content"]) {
+                    // Resumed steps in the same prompt (Antigravity after a tool result) often
+                    // open with blank lines to separate their own terminal stream.
+                    let text = if self.reply.is_empty() {
+                        text.trim_start_matches(['\r', '\n'])
+                    } else {
+                        text
+                    };
+                    if !text.is_empty() {
+                        self.reply.push_str(text);
+                        if !(self.screen && super::antigravity::may_fail(&self.reply)) {
+                            self.show();
+                        }
                     }
                 }
             }
@@ -92,6 +102,18 @@ impl Updates {
                 if ended(u) {
                     self.result(&step);
                 }
+            }
+            // Antigravity ends each model step with `usage_update` (used > 0). While a background
+            // command runs, the next tool call or result may come minutes later, so finishing the
+            // reply here shows its final word at once instead of leaving it held in streaming.
+            // A reply that may still be Antigravity's own failure or plan limit stays held until
+            // the prompt's answer checks it.
+            // agy counts a step once its generation ended, after its last words (measured on agy
+            // 1.5.19, 2026-11-28): the count never cuts a reply in two.
+            "usage_update"
+                if self.screen && u["used"].as_u64().is_some_and(|n| n > 0) && !self.held() =>
+            {
+                self.end_reply();
             }
             // Its plan, as it now stands, for the card.
             "plan" => {
@@ -153,6 +175,12 @@ impl Updates {
         &self.reply
     }
 
+    /// The reply written so far may still be Antigravity's own failure or plan limit: it stays
+    /// held, neither ended nor logged, until the prompt's answer checks it (`said_failure`).
+    fn held(&self) -> bool {
+        self.screen && !self.reply.trim().is_empty() && super::antigravity::may_fail(&self.reply)
+    }
+
     /// Whether a tool call of the turn is under way: told (forming its input, waiting for a
     /// permission or running), not ended.
     pub(crate) fn tool_running(&self) -> bool {
@@ -192,7 +220,9 @@ impl Updates {
         if self.steps.get(id).is_some_and(|s| s.logged) {
             return;
         }
-        self.end_reply();
+        if !self.held() {
+            self.end_reply();
+        }
         // Owned: the step is kept by id until its result.
         self.steps.entry(id.to_string()).or_default().logged = true;
         self.live.send(Event::Entry {
@@ -202,16 +232,19 @@ impl Updates {
         self.live.seen.clear();
     }
 
-    /// A tool call's result, logged once, as it ends.
+    /// A tool call's result, logged once, as it ends (a reply written while it ran ends first).
     fn result(&mut self, u: &Value) {
         let Some(id) = u["toolCallId"].as_str() else {
             return;
         };
-        let step = self.steps.entry(id.to_string()).or_default();
-        if step.done {
+        if self.steps.get(id).is_some_and(|s| s.done) {
             return;
         }
-        step.done = true;
+        if !self.held() {
+            self.end_reply();
+        }
+        // Owned: the step is kept by id until the turn ends.
+        self.steps.entry(id.to_string()).or_default().done = true;
         let text = if let Some(words) = self.denied.get(id) {
             format!("error: {words}")
         } else if self.refused.contains(id) {
@@ -414,6 +447,121 @@ mod tests {
         );
         assert_eq!(u.last, "One file.");
         assert!(u.seen().is_empty());
+    }
+
+    /// A reply written while a background command runs finishes on Antigravity's `usage_update`,
+    /// before the command's result arrives; a resumed step's leading blank lines are dropped.
+    /// The updates come in the order agy 1.5.19 sent them on 2026-11-28.
+    #[test]
+    fn antigravity_step_finishes_on_usage_update_while_a_tool_runs() {
+        let (tx, mut rx) = unbounded_channel();
+        let mut u = Updates::new(Live::new(tx));
+        u.screen = true;
+        u.note(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "bg", "title": "Build",
+            "kind": "execute", "status": "in_progress", "rawInput": {"command": "cargo test"}}),
+        );
+        u.note(&json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Waiting for the build to finish."}}));
+        // Initial zero usage changes nothing; a positive count ends the step's reply at once.
+        u.note(&json!({"sessionUpdate": "usage_update", "used": 0, "size": 1048576}));
+        assert_eq!(u.writing(), "Waiting for the build to finish.");
+        u.note(&json!({"sessionUpdate": "usage_update", "used": 2966, "size": 1048576}));
+        assert!(u.writing().is_empty());
+        assert_eq!(
+            entries(&mut rx),
+            [
+                (
+                    Kind::Tool,
+                    r#"execute {"title":"Build","command":"cargo test"}"#.to_string()
+                ),
+                (Kind::Agent, "Waiting for the build to finish.".to_string()),
+            ]
+        );
+        // The background command finishes later, then the next step starts with blank lines.
+        u.note(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "bg",
+            "status": "completed", "rawOutput": "ok"}),
+        );
+        u.note(&json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "\n\n"}}));
+        u.note(&json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "\nDone."}}));
+        u.note(&json!({"sessionUpdate": "usage_update", "used": 3283, "size": 1048576}));
+        u.end_reply();
+        assert_eq!(
+            entries(&mut rx),
+            [
+                (Kind::Echo, "ok".to_string()),
+                (Kind::Agent, "Done.".to_string()),
+            ]
+        );
+        assert_eq!(u.last, "Done.");
+    }
+
+    /// Antigravity's failure and plan-limit replies stay held across `usage_update`, a tool
+    /// result and a call first seen ended, so the prompt's answer still catches them and drops
+    /// them unlogged.
+    #[test]
+    fn antigravity_failure_stays_held_across_usage_update_and_tool_result() {
+        for said in [
+            format!(
+                "\n{} failed to construct executor: bad state",
+                crate::classify::AGY_WARNING
+            ),
+            "Usage Limit Reached\n\nYou have reached your current quota for this period.".into(),
+        ] {
+            let (tx, mut rx) = unbounded_channel();
+            let mut u = Updates::new(Live::new(tx));
+            u.screen = true;
+            u.note(&json!({"sessionUpdate": "tool_call", "toolCallId": "bg",
+                "kind": "execute", "status": "in_progress"}));
+            u.note(&json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": said}}));
+            u.note(&json!({"sessionUpdate": "usage_update", "used": 2966, "size": 1048576}));
+            u.note(
+                &json!({"sessionUpdate": "tool_call_update", "toolCallId": "bg",
+                "status": "failed", "rawOutput": "stopped"}),
+            );
+            u.note(&json!({"sessionUpdate": "tool_call", "toolCallId": "quick",
+                "kind": "read", "status": "completed", "rawOutput": "read"}));
+            assert!(
+                !u.writing().is_empty(),
+                "failure reply must remain for said_failure()"
+            );
+            assert!(
+                entries(&mut rx).iter().all(|(k, _)| *k != Kind::Agent),
+                "failure reply must not be logged as an agent message"
+            );
+        }
+    }
+
+    /// Any ACP agent that writes a reply while a tool runs still logs that reply before the tool's
+    /// result, even without `usage_update`.
+    #[test]
+    fn reply_during_a_running_tool_is_logged_before_its_result() {
+        let (tx, mut rx) = unbounded_channel();
+        let mut u = Updates::new(Live::new(tx));
+        u.note(&json!({"sessionUpdate": "tool_call", "toolCallId": "bg",
+            "kind": "execute", "status": "in_progress"}));
+        u.note(&json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Still running."}}));
+        u.note(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "bg",
+            "status": "completed", "rawOutput": "done"}),
+        );
+        u.note(&json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "All good."}}));
+        u.end_reply();
+        assert_eq!(
+            entries(&mut rx),
+            [
+                (Kind::Tool, "execute {}".to_string()),
+                (Kind::Agent, "Still running.".to_string()),
+                (Kind::Echo, "done".to_string()),
+                (Kind::Agent, "All good.".to_string()),
+            ]
+        );
     }
 
     /// A call seen only once it ended, a failure, a change, and a call the user declined.

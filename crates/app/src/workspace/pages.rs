@@ -417,13 +417,13 @@ impl Workspace {
         if ids.is_empty() {
             return;
         }
-        let next = self
-            .model
-            .read(cx)
+        let model = self.model.read(cx);
+        // Copied: the branch the next row opens (`family_member`), used past the model's borrow.
+        let next = model
             .families()
             .into_iter()
             .find(|f| f.members.iter().all(|m| !ids.contains(m)))
-            .map(|f| f.latest.id);
+            .map(|f| model.family_member(&f).clone());
         // The panes that showed them close; the last one shows the next conversation.
         let panes = self
             .model

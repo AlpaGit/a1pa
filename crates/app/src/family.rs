@@ -87,6 +87,61 @@ fn grouped(list: &[Meta], attached: bool) -> Vec<Family> {
     out
 }
 
+/// The topmost existing ancestor of `id` in `list` through its branch chain (bounded against a
+/// cycle in a damaged index). Returns `None` when `id` is not in `list`.
+pub fn root_of<'a>(list: &'a [Meta], id: &str) -> Option<&'a str> {
+    let mut at = list.iter().find(|m| m.id == id)?;
+    for _ in 0..list.len() {
+        match at
+            .parent
+            .as_ref()
+            .and_then(|p| list.iter().find(|m| m.id == p.id))
+        {
+            Some(p) => at = p,
+            None => break,
+        }
+    }
+    Some(at.id.as_str())
+}
+
+/// Which branch of `family` a list row represents and opens:
+/// 1. The branch shown in the active pane (`current`), if any.
+/// 2. A branch shown in another pane (`shown`), if any.
+/// 3. The branch the user last chose in this family (`chosen`), if still live.
+/// 4. When none was chosen yet in this run: a branch currently at work, else the most telling
+///    unseen mark (`unseen`), else the most recently updated branch (`family.latest`).
+pub fn pick_member<'a>(
+    family: &'a Family,
+    current: Option<&str>,
+    shown: impl Fn(&str) -> bool,
+    chosen: Option<&str>,
+    at_work: impl Fn(&str) -> bool,
+    unseen: Option<&'a String>,
+) -> &'a String {
+    if let Some(cur) = current
+        && let Some(m) = family.members.iter().find(|m| m.as_str() == cur)
+    {
+        return m;
+    }
+    if let Some(m) = family.members.iter().find(|m| shown(m)) {
+        return m;
+    }
+    if let Some(c) = chosen
+        && let Some(m) = family.members.iter().find(|m| m.as_str() == c)
+    {
+        return m;
+    }
+    if let Some(m) = family.members.iter().find(|m| at_work(m)) {
+        return m;
+    }
+    if let Some(m) = unseen
+        && let Some(found) = family.members.iter().find(|x| *x == m)
+    {
+        return found;
+    }
+    &family.latest.id
+}
+
 /// The forks of every conversation, indexed once per list change: the versions of a message are
 /// then found in a few steps, whatever the number of conversations (AGENTS.md §8).
 #[derive(Default)]
@@ -326,5 +381,87 @@ mod tests {
         // A message nobody edited has one version.
         assert_eq!(v("c", 6), None);
         assert_eq!(v("e", 4), None);
+    }
+
+    #[test]
+    fn root_of_follows_branch_chain_and_stops_on_cycles() {
+        let mut a = meta("a", 1, None);
+        let b = meta("b", 2, Some(("a", 1)));
+        let c = meta("c", 3, Some(("b", 2)));
+        assert_eq!(root_of(&[a.clone(), b.clone(), c.clone()], "c"), Some("a"));
+        assert_eq!(root_of(&[a.clone(), b.clone(), c.clone()], "missing"), None);
+        // Missing parent stops at the topmost present ancestor.
+        assert_eq!(root_of(&[b.clone(), c.clone()], "c"), Some("b"));
+        // Cycle in a damaged index terminates.
+        a.parent = Some(Parent {
+            id: "c".into(),
+            at: 0,
+        });
+        assert!(root_of(&[a, b, c], "c").is_some());
+    }
+
+    #[test]
+    fn chosen_branch_is_never_hijacked_by_a_siblings_unseen_mark_or_newer_update() {
+        // Parent "a" later gets a newer updated timestamp (e.g. a background wake) while the user
+        // has been working in branch "b".
+        let mut a = meta("a", 1, None);
+        a.updated = 200;
+        let mut b = meta("b", 2, Some(("a", 4)));
+        b.updated = 100;
+        let f = &families(&[a, b])[0];
+        assert_eq!(f.latest.id, "a", "a has the newer timestamp");
+        let a_id = "a".to_string();
+        // User switched to another chat, "a" finished unseen and is newer: chosen "b" still wins.
+        assert_eq!(
+            pick_member(
+                f,
+                Some("other"),
+                |_| false,
+                Some("b"),
+                |_| false,
+                Some(&a_id)
+            ),
+            "b"
+        );
+        // Active pane beats everything.
+        assert_eq!(
+            pick_member(
+                f,
+                Some("a"),
+                |m| m == "b",
+                Some("b"),
+                |_| false,
+                Some(&a_id)
+            ),
+            "a"
+        );
+        // Another open pane beats remembered branch and unseen mark.
+        assert_eq!(
+            pick_member(
+                f,
+                Some("other"),
+                |m| m == "b",
+                Some("a"),
+                |_| false,
+                Some(&a_id)
+            ),
+            "b"
+        );
+        // Untouched family: a working branch wins before a sibling's unseen mark.
+        assert_eq!(
+            pick_member(f, Some("other"), |_| false, None, |m| m == "b", Some(&a_id)),
+            "b"
+        );
+        // Untouched idle family: unseen mark wins over latest.
+        let b_id = "b".to_string();
+        assert_eq!(
+            pick_member(f, Some("other"), |_| false, None, |_| false, Some(&b_id)),
+            "b"
+        );
+        // A trashed chosen branch (absent from `f.members`) falls back cleanly.
+        assert_eq!(
+            pick_member(f, Some("other"), |_| false, Some("gone"), |_| false, None),
+            "a"
+        );
     }
 }

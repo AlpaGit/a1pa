@@ -3,7 +3,7 @@
 // the screens are the list, a conversation, search, and the calm states when the PC can't be
 // reached or does not know this phone.
 
-import { S, cardsShown, changed, forgetIfEmpty, line, noteTyping, linkState, linked, look, newConversation, onChange, openOnEngine, restoreKept, saveDraftNow, seen, setLink, thread, tryingOffer } from "./state.js";
+import { S, cardsShown, changed, forgetIfEmpty, line, noteTyping, linkState, linked, look, newConversation, onChange, openOnEngine, rememberBranch, restoreKept, saveDraftNow, seen, setLink, thread, tryingOffer } from "./state.js";
 import * as store from "./store.js";
 import { el, fill, icon, language, setLanguage, t } from "./ui.js";
 import { makeList, makeSearch } from "./list.js";
@@ -210,6 +210,7 @@ function openFromSheet(id) {
 
 function openConversation(id, at, fromSearch) {
   S.current = id;
+  rememberBranch(id);
   seen(id);
   cardsShown(id);
   S.screen = "thread";

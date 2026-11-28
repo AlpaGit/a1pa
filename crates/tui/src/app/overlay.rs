@@ -205,8 +205,9 @@ impl Palette {
     }
 
     /// The actions whose name holds every word typed, the conversations whose title does (the
-    /// most recent ones when nothing is typed), then the messages found.
-    pub fn entries(&self, list: &[Meta], actions: &[Action], models: &[Entry]) -> Vec<Entry> {
+    /// most recent ones when nothing is typed), then the messages found. `rows`: one conversation
+    /// per family, the branch its row shows (`App::family_rows`).
+    pub fn entries(&self, rows: &[Meta], actions: &[Action], models: &[Entry]) -> Vec<Entry> {
         // A query that starts with `/` lists the field's commands its first word names, from
         // the one registry, and nothing else.
         if let Some((cmds, words)) = alpaa_engine::slash::in_palette(self.query()) {
@@ -280,15 +281,14 @@ impl Palette {
                 .cloned(),
         );
         out.extend(
-            items::families(list)
-                .into_iter()
-                .map(|f| f.latest)
+            rows.iter()
                 // A room is no row of the list: the palette opened empty leaves it out too, and
                 // finds it by its name.
                 .filter(|m| m.room.is_none() || !words.is_empty())
                 .filter(|m| holds(&items::title(m)))
                 .take(CONVERSATIONS)
-                .map(|m| Entry::Conversation(Box::new(m))),
+                // Cloned: the entry keeps the row's meta past the palette's borrow.
+                .map(|m| Entry::Conversation(Box::new(m.clone()))),
         );
         if !self.query().is_empty()
             && self.sent == self.query()

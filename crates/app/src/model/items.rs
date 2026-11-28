@@ -96,8 +96,9 @@ pub(super) fn items_in(roots: &BTreeMap<u64, Root>, range: impl RangeBounds<u64>
         if matches!(r.kind, Kind::Tool | Kind::Echo) {
             flush(&mut open, &mut out);
             // The result of a call made before a message the user sent during it (a message
-            // that answered its card, docs/CONNECTORS.md §6.3) stays with that call: its steps
-            // say how it ended, and no line of results alone follows the message.
+            // that answered its card, docs/CONNECTORS.md §6.3), or before words the agent wrote
+            // while it ran in the background, stays with that call: its steps say how it ended,
+            // and no line of results alone follows the message.
             if r.kind == Kind::Echo
                 && let Some(k) = answered_steps(&out)
                 && let Some(Item::Steps { last, activity, .. }) = out.get_mut(k)
@@ -149,12 +150,13 @@ pub(super) fn items_in(roots: &BTreeMap<u64, Root>, range: impl RangeBounds<u64>
     out
 }
 
-/// The steps a result goes back to: the last item is a message of the user's, sent while the
-/// steps just before it still waited on results. None: the result starts or joins the last steps.
+/// The steps a result goes back to: the last items are messages of the user's, or words the
+/// agent wrote while a command ran in the background, logged while the steps just before them
+/// still waited on results. None: the result starts or joins the last steps.
 pub(super) fn answered_steps(out: &[Item]) -> Option<usize> {
     let k = out
         .iter()
-        .rposition(|it| !matches!(it, Item::User { .. }))?;
+        .rposition(|it| !matches!(it, Item::User { .. } | Item::Agent { .. }))?;
     (k + 1 < out.len())
         .then_some(k)
         .filter(|&k| matches!(&out[k], Item::Steps { activity, .. } if activity.running() > 0))

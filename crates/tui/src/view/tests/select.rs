@@ -161,7 +161,6 @@ fn a_copy_leaves_the_decoration_out() {
                     kind: FailureKind::Refused,
                     text: "the CLI ended without an answer".into(),
                     connector: None,
-                    folder: None,
                 },
             });
             assert_eq!(

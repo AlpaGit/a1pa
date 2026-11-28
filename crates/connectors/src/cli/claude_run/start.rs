@@ -15,7 +15,7 @@ use crate::cli::account::{Lane, Room};
 use crate::cli::claude::Claude;
 use crate::cli::process::{Errors, writer};
 use crate::cli::{
-    Scratch, ScratchFor, blocked, claude_args, claude_ask, claude_session, missing_folder, steady,
+    Scratch, ScratchFor, blocked, claude_args, claude_ask, claude_session, prepare_work, steady,
 };
 use crate::gate::Pass;
 use crate::platform;
@@ -57,11 +57,11 @@ impl Claude {
         if ask.tools.is_some() && mcp.is_none() {
             tracing::warn!("claude code: the tools have no MCP server; the call runs without them");
         }
-        if let Some(work) = work
-            && let Some(end) = missing_folder(work).await
-        {
-            return Err(end);
-        }
+        let work = match work {
+            Some(w) => Some(prepare_work(w, "claude", stop).await?),
+            None => None,
+        };
+        let work = work.as_deref();
         // Linked to folders, it works with the user's setup (a chat loads none of it).
         if work.is_some() {
             self.share_setup().await;

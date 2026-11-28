@@ -10,9 +10,7 @@
 #   powershell -File tools/screenshot.ps1 -Scenario chat -Script "keys:ctrl-shift-g|wait:1500|click:935,103|wait:500"
 #   powershell -File tools/screenshot.ps1 -Scenario chat -Folder "C:\work\app;C:\work\site" -Script "keys:ctrl-shift-g|wait:1500"
 #
-# -Folder: the folders the shown conversation works in (git panel), separated by ";". With
-# A1PA_DEMO_FOLDERS=1 in the environment, the demo agent stops on one that is not there, as a
-# coding agent does, and the turn waits for it (its waiting line).
+# -Folder: the folders the shown conversation works in (git panel), separated by ";".
 #
 # -Script steps, separated by "|":
 #   "keys:ctrl-k enter"   GPUI keystrokes, separated by spaces (ctrl-, shift-, alt-; enter, escape, up…)

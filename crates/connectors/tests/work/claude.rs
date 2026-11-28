@@ -365,8 +365,9 @@ pub async fn root() {
     full_refused("root", "root").await;
 }
 
-/// A folder that can't be opened (a drive not there yet): the call stops on it, named, for the
-/// turn to wait until it is back, and Claude Code is not run.
+/// A missing folder is created automatically so Claude Code runs in it; a path that cannot be
+/// created (a regular file in the way) is skipped, falling back to another usable folder or a
+/// steady directory without blocking the call.
 pub async fn gone() {
     let cfg = config("claude-work-gone");
     sign_in(&cfg.config_dir, "claude.ai");
@@ -377,9 +378,31 @@ pub async fn gone() {
     let p = ClaudeCodeCli::new(cfg.clone());
     let tools = Coding::new(&dirs, Mode::Full, None);
     let (end, _) = call(&p, ask_in("opus", "hello", &tools), |_, _| {}).await;
-    assert_eq!(end.stop, Some(Stop::Folder), "{end:?}");
-    assert_eq!(end.text, dirs[0].display().to_string());
-    assert!(!cfg.config_dir.join("work.json").exists(), "not run");
+    assert!(end.ok, "{end:?}");
+    assert!(dirs[0].is_dir(), "first missing folder created");
+    assert!(dirs[1].is_dir(), "extra missing folder created");
+    let got = recorded(&cfg.config_dir, "work.json");
+    assert_eq!(got["cwd"], dirs[0].to_string_lossy().as_ref());
+    assert_eq!(
+        after(&got["args"], "--add-dir"),
+        Some(dirs[1].to_string_lossy().as_ref())
+    );
+    // A path blocked by a regular file cannot be created as a folder: skipped cleanly.
+    let blocked = dirs[0].parent().unwrap().join("not-a-dir");
+    std::fs::write(&blocked, b"file").expect("blocking file");
+    let mixed = vec![blocked.clone(), dirs[1].clone()];
+    let tools = Coding::new(&mixed, Mode::Full, None);
+    let (end, _) = call(&p, ask_in("opus", "hello", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    let got = recorded(&cfg.config_dir, "work.json");
+    assert_eq!(got["cwd"], dirs[1].to_string_lossy().as_ref());
+    assert_eq!(after(&got["args"], "--add-dir"), None);
+    // Even when every linked folder is uncreatable, Claude Code still runs in its fallback folder.
+    let only_blocked = vec![blocked.clone()];
+    let tools = Coding::new(&only_blocked, Mode::Full, None);
+    let (end, _) = call(&p, ask_in("opus", "hello", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert!(blocked.is_file(), "existing file untouched");
     clean(&dirs, &cfg);
 }
 

@@ -10,6 +10,8 @@ use super::{ScriptDoes, TaskDoes, WorklistDo};
 pub enum PaletteEvent {
     Dismiss,
     Open(String),
+    OpenBranch(String),
+    TrashBranch(String),
     /// A conversation opened beside those shown (the panes side by side).
     OpenBeside(String),
     /// A conversation opened on the agent's question waiting there, its card focused.
@@ -101,6 +103,8 @@ pub(super) fn of(does: &Does, typed: &str) -> PaletteEvent {
         Does::Language(choice) => PaletteEvent::Language(*choice),
         Does::Signature(choice) => PaletteEvent::Signature(choice.clone()),
         Does::Open(id) => PaletteEvent::Open(id.clone()),
+        // Owned: selection outlives the palette's row.
+        Does::OpenBranch(branch) => PaletteEvent::OpenBranch(branch.id.clone()),
         Does::OpenBeside(id) => PaletteEvent::OpenBeside(id.clone()),
         Does::Decide(id) => PaletteEvent::Decide(id.clone()),
         Does::Import => PaletteEvent::Import,

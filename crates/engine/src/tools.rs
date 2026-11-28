@@ -255,11 +255,13 @@ impl ToolHost for MemoryTools {
             && inner.timed_tools(id)
             && (crate::wake::prompt::is_ours(&name) || crate::schedules::prompt::is_ours(&name))
         {
-            let text = match crate::wake::prompt::is_ours(&name) {
-                true => inner.wake_tool(id, &name, &input),
-                false => inner.schedule_tool(id, &name, &input),
-            };
+            // Shared with the answer, which may ensure missing folders off the worker thread.
+            let (inner, id) = (std::sync::Arc::clone(inner), id.clone());
             return Box::pin(async move {
+                let text = match crate::wake::prompt::is_ours(&name) {
+                    true => inner.wake_tool(&id, &name, &input),
+                    false => inner.schedule_tool(&id, &name, &input).await,
+                };
                 Say {
                     text,
                     imgs: Vec::new(),

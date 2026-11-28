@@ -40,15 +40,24 @@ test("an open mark holds the words after it", () => {
   eq(p("un *peu et"), p("un"));
   eq(p("un _peu et"), p("un"));
   eq(p("la variable snake_case est la"), p("la variable snake_case est"));
+  eq(p("le champ créé_par est la"), p("le champ créé_par est"));
+  eq(p("le mot कि_x est la"), p("le mot कि_x est"));
   eq(p("si a < b alors c"), p("si a < b alors"));
   eq(p("un \\*vrai astérisque et"), p("un \\*vrai astérisque"));
+  eq(`\`adapt.rs\` ${PROSE} et la`, `\`adapt.rs\` ${PROSE} et`);
+  eq(`~~ancien~~ ${PROSE} et la`, `~~ancien~~ ${PROSE} et`);
+  eq(`**Cause :** ${PROSE} et la`, `**Cause :** ${PROSE} et`);
+  eq(`**Cause**: ${PROSE} et la`, `**Cause**: ${PROSE} et`);
 });
 
 test("a line that may turn into something else waits", () => {
   eq("Intro.\n## Plan de tra", "Intro.\n");
   eq("Intro.\n\n**Étapes à sui", "Intro.\n\n");
+  eq(`Intro.\n\n**${PROSE}**: `, "Intro.\n\n");
+  eq(`Intro.\n\n***${PROSE}*** `, "Intro.\n\n");
   eq("Intro.\n| a | b", "Intro.\n");
   eq("Intro.\n``` rust", "Intro.\n");
+  eq("Intro.\n\n``", "Intro.\n\n");
   eq("Intro.\n- - -", "Intro.\n");
   eq("Intro.\n\n<details open", "Intro.\n\n");
 });
@@ -129,7 +138,9 @@ test("it only grows", () => {
     `- un _deux_ trois\nFin snake_case < 3.\n\nTitre\n---\n\n${PROSE} et la suite.\n` +
     "Sous-titre\n===\nTexte.\n\nAb\nCd\n---\n\n_\n==\n\n<\r\n--\r\nfin\r\n\n" +
     `Soit $x_i * y$ et \\(a\\).\n\n$$\n\\frac{1}{2}\n$$\n\n${PROSE}.\n` +
-    `${PROSE} puis \\[ E = mc^2 et la suite sans fin\n\nFin, $20 le mois.\n\n`;
+    `${PROSE} puis \\[ E = mc^2 et la suite sans fin\n\n` +
+    `**Cause :** ${PROSE} créé_par moi.\n\n***${PROSE}*** \nContenu.\n\n` +
+    `\`adapt.rs\` ${PROSE} et ~~ancien~~ ${PROSE}.\n\nFin, $20 le mois.\n\n`;
   let last = 0;
   for (let end = 0; end <= text.length; end++) {
     const n = readyLen(text.slice(0, end));

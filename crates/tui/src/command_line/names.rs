@@ -126,21 +126,40 @@ fn named_in(settings: &Config, name: &str) -> Result<Named, String> {
         .replace("{presets}", &listed(&presets)))
 }
 
-/// Paths given as typed, made whole from where the command was typed; Err: one that is no folder
-/// of this machine, said.
-pub(super) fn folders(folders: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+/// Paths given as typed, made whole from where the command was typed; missing folders are
+/// created when possible, and paths that still cannot be created are kept so the agent runs
+/// without blocking.
+pub(super) fn folders(folders: Vec<PathBuf>) -> Vec<PathBuf> {
     folders
         .into_iter()
         .map(|f| {
-            // Copied: kept as typed when it cannot be made whole (a few paths, once).
-            let whole = std::path::absolute(&f).unwrap_or_else(|_| f.clone());
-            match whole.is_dir() {
-                true => Ok(whole),
-                // Allocated: the line said, once.
-                false => Err(said::no_folder().replace("{arg}", &f.display().to_string())),
+            let whole = std::path::absolute(&f).unwrap_or(f);
+            match std::fs::metadata(&whole) {
+                Ok(m) if m.is_dir() => {}
+                Ok(_) => {
+                    tracing::warn!(
+                        "cli: folder {} is not a directory; continuing without creating it",
+                        whole.display()
+                    );
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if let Err(e) = std::fs::create_dir_all(&whole) {
+                        tracing::warn!(
+                            "cli: could not create folder {} ({e}); continuing anyway",
+                            whole.display()
+                        );
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "cli: could not access folder {} ({e}); continuing anyway",
+                        whole.display()
+                    );
+                }
             }
+            whole
         })
-        // Allocated: the folders for the host, or the first one that is none.
+        // Allocated: the folders for the host.
         .collect()
 }
 

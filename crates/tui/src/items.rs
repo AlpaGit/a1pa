@@ -82,8 +82,9 @@ pub fn items(roots: &BTreeMap<u64, Root>) -> Vec<Item> {
                     .get(&(r.i - 1))
                     .is_some_and(|p| p.more && p.kind == r.kind);
             // The result of a call made before a message the user sent during it (a message that
-            // answered its card, docs/CONNECTORS.md §6.3) stays with that call: its steps say
-            // how it ended, and no line of results alone follows the message.
+            // answered its card, docs/CONNECTORS.md §6.3), or before words the agent wrote while
+            // it ran in the background, stays with that call: its steps say how it ended, and no
+            // line of results alone follows the message.
             if r.kind == Kind::Echo
                 && let Some(k) = answered_steps(&out)
                 && let Some(Item::Steps {
@@ -145,12 +146,13 @@ pub fn items(roots: &BTreeMap<u64, Root>) -> Vec<Item> {
     out
 }
 
-/// The steps a result goes back to: the last item is a message of the user's, sent while the
-/// steps just before it still waited on results. None: the result starts or joins the last steps.
+/// The steps a result goes back to: the last items are messages of the user's, or words the
+/// agent wrote while a command ran in the background, logged while the steps just before them
+/// still waited on results. None: the result starts or joins the last steps.
 fn answered_steps(out: &[Item]) -> Option<usize> {
     let k = out
         .iter()
-        .rposition(|it| !matches!(it, Item::User { .. }))?;
+        .rposition(|it| !matches!(it, Item::User { .. } | Item::Agent { .. }))?;
     (k + 1 < out.len())
         .then_some(k)
         .filter(|&k| matches!(&out[k], Item::Steps { activity, .. } if activity.running() > 0))
@@ -218,6 +220,56 @@ pub fn families(list: &[Meta]) -> Vec<Family> {
         }
     }
     out
+}
+
+/// The topmost existing ancestor of `id` in `list` through its branch chain (bounded against a
+/// cycle in a damaged index). Returns `None` when `id` is not in `list`.
+pub fn root_of<'a>(list: &'a [Meta], id: &str) -> Option<&'a str> {
+    let mut at = list.iter().find(|m| m.id == id)?;
+    for _ in 0..list.len() {
+        match at
+            .parent
+            .as_ref()
+            .and_then(|p| list.iter().find(|m| m.id == p.id))
+        {
+            Some(p) => at = p,
+            None => break,
+        }
+    }
+    Some(at.id.as_str())
+}
+
+/// Which branch of `family` a list row represents and opens:
+/// 1. The branch currently shown (`current`), if any.
+/// 2. The branch the user last chose in this family (`chosen`), if still live.
+/// 3. When none was chosen yet in this run: a branch currently at work, else the most telling
+///    unseen mark (`unseen`), else the most recently updated branch (`family.latest`).
+pub fn pick_member<'a>(
+    family: &'a Family,
+    current: Option<&str>,
+    chosen: Option<&str>,
+    at_work: impl Fn(&str) -> bool,
+    unseen: Option<&'a String>,
+) -> &'a String {
+    if let Some(cur) = current
+        && let Some(m) = family.members.iter().find(|m| m.as_str() == cur)
+    {
+        return m;
+    }
+    if let Some(c) = chosen
+        && let Some(m) = family.members.iter().find(|m| m.as_str() == c)
+    {
+        return m;
+    }
+    if let Some(m) = family.members.iter().find(|m| at_work(m)) {
+        return m;
+    }
+    if let Some(m) = unseen
+        && let Some(found) = family.members.iter().find(|x| *x == m)
+    {
+        return found;
+    }
+    &family.latest.id
 }
 
 /// A row of the list the keys move on: a family, a section's heading or a project (made fresh at

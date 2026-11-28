@@ -142,11 +142,17 @@ impl Thread {
                     .items
                     .partition_point(|it| it.first() <= before)
                     .saturating_sub(1);
-                // A result may go back past the user's messages to the steps whose call it ends
-                // (`answered_steps`), and the steps that took such results hold messages after
-                // those messages: the rebuild starts at them, so those results go back again.
+                // A result may go back past the user's messages (and the agent's) to the steps
+                // whose call it ends (`answered_steps`), and the steps that took such results
+                // hold messages after those messages: the rebuild starts at them, so those
+                // results go back again.
                 let mut k = a;
-                while k > 0 && matches!(self.items.get(k), Some(Item::User { .. })) {
+                while k > 0
+                    && matches!(
+                        self.items.get(k),
+                        Some(Item::User { .. } | Item::Agent { .. })
+                    )
+                {
                     k -= 1;
                 }
                 match self.items.get(k) {

@@ -627,7 +627,7 @@ impl<P: Port> App<P> {
             // From a room: the first conversation of the list.
             None => 0,
         };
-        let id = fams[next].latest.id.clone();
+        let id = self.family_member(&fams[next]).clone();
         self.select(&id);
     }
 

@@ -23,19 +23,40 @@ impl Inner {
         // (their states are read after it).
         let named: Vec<(Meta, bool)> = {
             let convs = self.convs.lock();
-            // Borrowed: the list's own metas, sorted once per call.
-            let mut live: Vec<&Meta> = convs
+            let caller_root = root_id(&convs, caller);
+            // Borrowed: the list's own metas with their family's root, sorted once per call; the
+            // caller's own branch family is left out so a branch never mistakes another version
+            // of itself for a separate chat.
+            let mut live: Vec<(&Meta, &str)> = convs
                 .iter()
-                .filter(|m| m.trashed.is_none() && m.id != caller && m.room.is_none())
+                .filter(|m| m.trashed.is_none() && m.room.is_none())
+                .map(|m| (m, root_id(&convs, &m.id)))
+                .filter(|(_, root)| *root != caller_root)
                 .collect();
-            live.sort_by_key(|m| std::cmp::Reverse(m.updated));
-            let mine = |m: &&&Meta| m.launched_by.as_deref() == Some(caller);
-            let others = live.iter().filter(|m| !mine(m)).take(OTHERS);
-            live.iter()
-                .filter(mine)
-                .map(|m| ((*m).clone(), true))
-                .chain(others.map(|m| ((*m).clone(), false)))
-                .collect()
+            live.sort_by(|(a, _), (b, _)| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
+            // Borrowed roots: the families the caller started a member of. A branch the user went
+            // on in is still the chat it started, though only the first version names it.
+            let started: std::collections::HashSet<&str> = live
+                .iter()
+                .filter(|(m, _)| m.launched_by.as_deref() == Some(caller))
+                .map(|(_, root)| *root)
+                .collect();
+            // Borrowed roots: each family is named once, by its most recent member.
+            let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            let mut mine: Vec<(Meta, bool)> = Vec::new();
+            let mut others: Vec<(Meta, bool)> = Vec::new();
+            for &(m, root) in &live {
+                if !seen.insert(root) {
+                    continue;
+                }
+                if started.contains(root) {
+                    mine.push((m.clone(), true));
+                } else if others.len() < OTHERS {
+                    others.push((m.clone(), false));
+                }
+            }
+            mine.append(&mut others);
+            mine
         };
         // Allocated: the answer, once per call.
         let mut out = String::new();
@@ -228,6 +249,30 @@ fn steps(a: &Activity) -> String {
         return "no tool call".into();
     }
     parts.join(", ")
+}
+
+/// Topmost existing ancestor of `id` through its branch chain; `id` itself when it is no branch
+/// (or when its parent is gone). Cycle-safe via tortoise and hare.
+fn root_id<'a>(convs: &'a crate::conversations::Conversations, id: &'a str) -> &'a str {
+    let step = |at: &'a str| {
+        convs
+            .get(at)
+            .and_then(|m| m.parent.as_ref())
+            .and_then(|p| convs.get(&p.id))
+            .map(|p| p.id.as_str())
+    };
+    let mut at = convs.get(id).map_or(id, |m| m.id.as_str());
+    let mut fast = at;
+    while let Some(next) = step(at) {
+        at = next;
+        if let Some(f) = step(fast).and_then(step) {
+            fast = f;
+            if fast == at {
+                break;
+            }
+        }
+    }
+    at
 }
 
 /// Where the last turn of a conversation began: the first page of its last message that starts

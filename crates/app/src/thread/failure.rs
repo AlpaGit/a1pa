@@ -6,9 +6,7 @@ use alpaa_ui::{
     ActiveTheme, Button, ButtonVariant, Icon, IconName, IconSize, StyledExt, TextSize, radius,
     space,
 };
-use gpui::{
-    Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder,
-};
+use gpui::{Context, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder};
 
 use super::ThreadView;
 use crate::strings as s;
@@ -76,17 +74,6 @@ impl ThreadView {
             }
             FailureKind::Missing => (s::failure_missing(), Some((s::settings(), 2))),
         };
-        // A folder of the conversation that cannot be opened, its wait stopped: named, its folder
-        // menu the action (another folder, or none). a1pa's own sentence: no words under it.
-        // Allocated: that sentence with its folder, when the row is drawn; the others are static.
-        let named = failure.folder.is_some();
-        let (text, action): (SharedString, _) = match failure.folder.as_deref() {
-            Some(folder) => (
-                alpaa_engine::waiting::folder_gone_line(folder).into(),
-                Some((s::wait_change_folder(), 5)),
-            ),
-            None => (text.into(), action),
-        };
         // The connector's CLI at a version a1pa cannot work with: said on the turn it failed,
         // its update the action (copied out of the model: a few words).
         let cli = failure.connector.as_ref().and_then(|id| {
@@ -122,10 +109,7 @@ impl ThreadView {
         .map(|_| s::use_other_account());
         // The provider's own words come along, as they are (AGENTS.md §3: transmitted, never
         // replaced), only without the banned middle dot (§4).
-        let words = match named {
-            true => String::new(),
-            false => s::clean(failure.text.trim()),
-        };
+        let words = s::clean(failure.text.trim());
         // Its buttons are kept clear of the notice (`crate::clear`).
         let acts = action.is_some() || second.is_some();
         div()
@@ -195,12 +179,6 @@ impl ThreadView {
                         .small()
                         .busy(which == 3 && updating)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            if which == 5 {
-                                // Boxed: GPUI dispatches an action as a trait object.
-                                window
-                                    .dispatch_action(Box::new(crate::actions::OpenFolderMenu), cx);
-                                return;
-                            }
                             if which == 4 {
                                 if let (Some(f), Some(id)) = (&this.on_reset, &reset) {
                                     f(id.clone(), window, cx);

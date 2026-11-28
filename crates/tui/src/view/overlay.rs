@@ -405,7 +405,7 @@ fn palette<P: Port>(f: &mut Frame, area: Rect, app: &App<P>) -> Shown {
     };
     let width = 84;
     let inner_w = content_width(area, width);
-    let entries = s.entries(&app.list, &app.actions(), &app.model_entries());
+    let entries = s.entries(&app.family_rows(), &app.actions(), &app.model_entries());
     // Each result: its lines, and whether it is the one highlighted.
     let mut lines: Vec<(Line<'static>, Option<usize>)> = Vec::new();
     let mut group = 0;

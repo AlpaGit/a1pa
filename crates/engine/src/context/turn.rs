@@ -43,22 +43,23 @@ impl Inner {
     }
 
     /// Adds to `spread` the instruction files the conversation's coding agent's CLI loads by
-    /// itself (its first folder is where it works), makes its bytes tokens at the model's rate,
-    /// adds the average so far, then tells it.
+    /// itself (`cwd` is the call's actual working directory), makes its bytes tokens at the
+    /// model's rate, adds the average so far, then tells it.
     pub(crate) async fn weighed(
         &self,
         chat: &Chat,
         pick: &Pick,
         spread: &mut Spread,
         coding: bool,
+        cwd: Option<std::path::PathBuf>,
     ) {
         if coding {
             // Owned: what the files are looked for with, moved to the blocking pool.
             let (cwd, account) = {
-                // Owned by the blocking lookup, including an agent without a linked project.
-                let cwd = self
-                    .work_with(&chat.id, Some(pick))
-                    .map(|w| w.cwd().to_path_buf());
+                let cwd = cwd.or_else(|| {
+                    self.work_with(&chat.id, Some(pick))
+                        .map(|w| w.cwd().to_path_buf())
+                });
                 let cfg = self.config.read();
                 let account = cfg
                     .connector(&pick.connector)
@@ -101,26 +102,45 @@ impl Inner {
 
     /// What the CLI's own part of a turn depends on, for two turns to teach the rate only when it
     /// stayed the same: the connector, the model, whether it works in folders, the mode and the
-    /// first folder.
-    fn cli_setting(&self, chat: &Chat, pick: &Pick, coding: bool) -> String {
-        let (mode, folder) = self
+    /// resolved working folder.
+    fn cli_setting(
+        &self,
+        chat: &Chat,
+        pick: &Pick,
+        coding: bool,
+        cwd: Option<&std::path::Path>,
+    ) -> String {
+        let (mode, linked) = self
             .convs
             .lock()
             .get(&chat.id)
             .map_or_else(Default::default, |m| {
                 (
                     format!("{:?}", m.mode),
-                    m.folders
-                        .first()
-                        .map(|f| f.display().to_string())
-                        .unwrap_or_default(),
+                    // Allocated only when no resolved `cwd` was passed.
+                    if cwd.is_none() {
+                        m.folders
+                            .first()
+                            .map(|f| f.display().to_string())
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    },
                 )
             });
         // Owned: kept with the last count, once per turn counted.
-        format!(
-            "{}\n{}\n{coding}\n{mode}\n{folder}",
-            pick.connector, pick.model
-        )
+        match cwd {
+            Some(dir) => format!(
+                "{}\n{}\n{coding}\n{mode}\n{}",
+                pick.connector,
+                pick.model,
+                dir.display()
+            ),
+            None => format!(
+                "{}\n{}\n{coding}\n{mode}\n{linked}",
+                pick.connector, pick.model
+            ),
+        }
     }
 
     /// Sets what the provider counted (`first` and `last` requests of the call), learns the
@@ -138,6 +158,7 @@ impl Inner {
         coding: bool,
         fresh: bool,
         files: bool,
+        cwd: Option<&std::path::Path>,
     ) {
         let alone = self.sends_alone(pick);
         let key = self.rate_key(pick);
@@ -154,7 +175,7 @@ impl Inner {
             counted.traffic = Some(Box::new(traffic));
             counted.reported_only = !alone;
         }
-        let setting = (fresh && !alone).then(|| self.cli_setting(chat, pick, coding));
+        let setting = (fresh && !alone).then(|| self.cli_setting(chat, pick, coding, cwd));
         spread.average = {
             let mut st = chat.st.lock();
             if let Some(setting) = setting {

@@ -96,6 +96,11 @@ impl Work {
         })
     }
 
+    /// The same work, running in `folders` instead of its original list. None: empty list.
+    pub fn with_folders(self, folders: Vec<PathBuf>) -> Option<Work> {
+        (!folders.is_empty()).then_some(Work { folders, ..self })
+    }
+
     /// The same work, in folders that hold a stranger's code not let run yet.
     pub fn from_stranger(self) -> Work {
         Work {

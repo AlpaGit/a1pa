@@ -72,7 +72,7 @@ pub use gate::AuthGate;
 pub use listed::ListFailure;
 pub use models::{ANTHROPIC, CLAUDE_CODE, CODEX, EFFORTS, Model, OPENAI};
 pub use openai::OpenAiApi;
-pub use opencode::{OpenCodeAgent, read_opencode};
+pub use opencode::{OpenCodeAgent, is_local as opencode_is_local, read_opencode};
 pub use pi::{PiAgent, read_pi};
 pub use platform::machine;
 pub use platform::program as find_program;

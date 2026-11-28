@@ -116,17 +116,6 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
                 left.extend(hint("Ctrl+K", alpaa_engine::usage::said::use_reset()));
             }
         }
-        // A folder that cannot be opened: named first, the line cut at its end where narrow.
-        Some(TurnState::Waiting {
-            folder: Some(folder),
-            ..
-        }) => {
-            left.push(Span::styled(" △  ", theme::warning()));
-            left.push(Span::styled(
-                alpaa_engine::waiting::folder_line(folder),
-                theme::faint(),
-            ));
-        }
         Some(TurnState::Waiting { .. }) => {
             left.push(Span::styled(" △  ", theme::warning()));
             left.push(Span::styled(texts::retrying(), theme::faint()));

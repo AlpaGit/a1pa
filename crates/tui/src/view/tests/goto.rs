@@ -187,7 +187,6 @@ fn a_far_message_opens_in_a_window_and_the_end_comes_back() {
                 kind: FailureKind::Down,
                 text: "the service is down".into(),
                 connector: None,
-                folder: None,
             },
         });
         let (lines, _) = draw(&mut a, 80, 24);

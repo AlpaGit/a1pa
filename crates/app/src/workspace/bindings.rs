@@ -185,6 +185,7 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &CommandPalette, window, cx| this.open_palette(window, cx)),
         )
+        .on_action(cx.listener(|this, _: &ShowBranches, window, cx| this.open_branches(window, cx)))
         .on_action(cx.listener(|this, _: &ModelPicker, window, cx| {
             // One dialog at a time: the palette and the side question close under the picker.
             this.palette = None;

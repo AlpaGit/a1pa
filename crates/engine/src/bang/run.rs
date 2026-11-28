@@ -53,9 +53,9 @@ struct Run {
     /// Its id among the conversation's, as the front ends name its job.
     n: u64,
     /// The file its long line was written to, for Git Bash to read; removed at its end.
-    script: Option<PathBuf>,
+    script: Mutex<Option<PathBuf>>,
     command: String,
-    dir: PathBuf,
+    dir: Mutex<PathBuf>,
     since: i64,
     out: Mutex<Kept>,
     readers: AtomicUsize,
@@ -100,6 +100,9 @@ impl Run {
     fn kill(&self) {
         let mut child = self.child.lock();
         let Some(c) = child.as_mut() else {
+            // Stop requested while the working directory or process is still starting: the
+            // launcher checks `stopped` before and after `spawn` under `self.child`.
+            self.stopped.store(true, Ordering::SeqCst);
             return;
         };
         // Ended already, on its own: its end is its own, and its process id may be another's by
@@ -162,7 +165,8 @@ impl Shells {
     }
 }
 
-/// Command `command` of conversation `id`, started in its working folder.
+/// Command `command` of conversation `id`, started in its working folder (resolved and spawned
+/// off the caller's thread so the UI thread never blocks on filesystem or process I/O).
 pub(super) fn start(inner: &Arc<Inner>, id: &str, command: &str, from: Option<(u64, u64)>) {
     let n = inner.shells.next.fetch_add(1, Ordering::Relaxed);
     if let Some(call) = from {
@@ -174,35 +178,22 @@ pub(super) fn start(inner: &Arc<Inner>, id: &str, command: &str, from: Option<(u
         let meta = inner.convs.lock().dir(id).join("meta.json");
         inner.saver.flush_path(&meta);
     }
-    let shell = shell(inner);
-    // A long line for Git Bash goes in a file it reads, gone with the run.
-    let script = match &shell {
-        Interpreter::Posix(_) if cfg!(windows) && command.len() > LONG_LINE => {
-            // Allocated: the file's path, once per long command.
-            let file = inner.paths.data.join("commands").join(format!("{n}.sh"));
-            let written = file
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&file, command));
-            match written {
-                Ok(()) => Some(file),
-                Err(e) => {
-                    tracing::warn!("{}: {e}", file.display());
-                    None
-                }
-            }
-        }
-        _ => None,
-    };
+    // Initial display directory (pure, no I/O) in case the run is stopped before resolution ends.
+    let initial_dir = inner
+        .convs
+        .lock()
+        .get(id)
+        .and_then(|m| m.folders.first().cloned())
+        .unwrap_or_else(|| inner.default_work_dir_path());
     let run = Arc::new(Run {
         n,
-        script,
-        // Owned: the run keeps what it runs and where, for its job and its message.
+        script: Mutex::new(None),
+        // Owned: the run outlives the caller's borrow.
         command: command.to_string(),
-        dir: working_folder(inner, id),
+        dir: Mutex::new(initial_dir),
         since: crate::conversations::now_ms(),
-        // The whole output written aside past what a message keeps, in the store's own folder (a
-        // crash leaves a scratch file its sweep takes away).
+        // The whole output written aside past what a message keeps, in the store's own folder
+        // (a crash leaves a scratch file its sweep takes away).
         out: Mutex::new(Kept::spilling_to(inner.files.scratch())),
         readers: AtomicUsize::new(0),
         child: Mutex::new(None),
@@ -211,50 +202,109 @@ pub(super) fn start(inner: &Arc<Inner>, id: &str, command: &str, from: Option<(u
         reported: AtomicBool::new(false),
         from,
     });
-    match spawn(&shell, command, run.script.as_deref(), &run.dir) {
-        Ok(mut child) => {
-            // Shared: each reader adds to the run's output.
-            if let Some(out) = child.stdout.take() {
-                read_into(out, Arc::clone(&run));
-            }
-            if let Some(err) = child.stderr.take() {
-                read_into(err, Arc::clone(&run));
-            }
-            *run.child.lock() = Some(child);
-            {
-                // In the list under its lock: an end seen meanwhile never drops the list it
-                // goes in. Owned: the key, kept while the conversation runs commands; shared: the
-                // run, which its watcher holds too.
-                let mut all = inner.shells.by_chat.lock();
-                let running = all.entry(id.to_string()).or_default();
-                running.runs.lock().push(Arc::clone(&run));
-            }
-            // Shared with the thread that watches it; the id copied for it.
-            watch(Arc::clone(inner), id.to_string(), run);
+    {
+        // Registered synchronously so `stop_all` and `Shells::leave` observe the run even while
+        // its folder is being resolved or its child is spawning.
+        let mut all = inner.shells.by_chat.lock();
+        let running = all.entry(id.to_string()).or_default();
+        running.runs.lock().push(Arc::clone(&run));
+    }
+    // Shared with the async launcher; id owned past the caller's borrow.
+    let (inner_task, id_owned) = (Arc::clone(inner), id.to_string());
+    inner.rt.spawn(async move {
+        let dir = inner_task
+            .resolve_working_dir(&id_owned)
+            .await
+            .unwrap_or_else(|| inner_task.default_work_dir_path());
+        // Cloned once: `run.dir` keeps the resolved path for reporting while `dir` moves to spawn.
+        *run.dir.lock() = dir.clone();
+        if run.stopped.load(Ordering::SeqCst) || inner_task.leaving() {
+            ended(&inner_task, &id_owned, &run, Ended::Stopped);
+            return;
         }
-        Err(e) => {
-            tracing::info!("conversation {id}: a command did not start: {e}");
-            // Allocated: the system's words, on a failure only.
-            let why = e.to_string();
-            ended(inner, id, &run, Ended::Unstarted(&why));
+        let shell = shell(&inner_task);
+        // A long line for Git Bash goes in a file it reads, gone with the run.
+        let script = match &shell {
+            Interpreter::Posix(_) if cfg!(windows) && run.command.len() > LONG_LINE => {
+                // Allocated: the file's path, once per long command.
+                let file = inner_task
+                    .paths
+                    .data
+                    .join("commands")
+                    .join(format!("{n}.sh"));
+                let made = match file.parent() {
+                    Some(parent) => tokio::fs::create_dir_all(parent).await,
+                    None => Ok(()),
+                };
+                let written = match made {
+                    Ok(()) => tokio::fs::write(&file, &run.command).await,
+                    Err(e) => Err(e),
+                };
+                match written {
+                    Ok(()) => Some(file),
+                    Err(e) => {
+                        tracing::warn!("{}: {e}", file.display());
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some(ref file) = script {
+            // Cloned once: `report` removes the temporary script file on exit.
+            *run.script.lock() = Some(file.clone());
         }
-    }
-}
-
-/// Where conversation `id`'s commands run: its first folder, else the user's personal folder (a
-/// scenario's data folder: a capture never shows the user's own files).
-fn working_folder(inner: &Inner, id: &str) -> PathBuf {
-    if let Some(first) = inner.folders_of(id).into_iter().next() {
-        return first;
-    }
-    if inner.pretend.get().is_some() {
-        // Owned: a path, once per command.
-        return inner.paths.data.clone();
-    }
-    directories::BaseDirs::new()
-        .map(|b| b.home_dir().to_path_buf())
-        // No personal folder known (a bare service account): the data folder, which exists.
-        .unwrap_or_else(|| inner.paths.data.clone())
+        if run.stopped.load(Ordering::SeqCst) || inner_task.leaving() {
+            ended(&inner_task, &id_owned, &run, Ended::Stopped);
+            return;
+        }
+        // Shared with the blocking spawn so the tokio worker thread never stalls on `cmd.spawn()`.
+        let run_spawn = Arc::clone(&run);
+        let spawned = tokio::task::spawn_blocking(move || {
+            spawn(&shell, &run_spawn.command, script.as_deref(), &dir)
+        })
+        .await;
+        match spawned {
+            Ok(Ok(mut child)) => {
+                // Held across the stopped check so `Run::kill()` cannot race with installation.
+                let mut slot = run.child.lock();
+                if run.stopped.load(Ordering::SeqCst) || inner_task.leaving() {
+                    drop(slot);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        alpaa_connectors::end_tree(child.id());
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    })
+                    .await;
+                    ended(&inner_task, &id_owned, &run, Ended::Stopped);
+                    return;
+                }
+                // Shared: each reader adds to the run's output.
+                if let Some(out) = child.stdout.take() {
+                    read_into(out, Arc::clone(&run));
+                }
+                if let Some(err) = child.stderr.take() {
+                    read_into(err, Arc::clone(&run));
+                }
+                *slot = Some(child);
+                drop(slot);
+                // Shared with the thread that watches it.
+                watch(inner_task, id_owned, run);
+            }
+            Ok(Err(e)) => {
+                tracing::info!("conversation {id_owned}: a command did not start: {e}");
+                // Allocated: the system's words, on a failure only.
+                let why = e.to_string();
+                ended(&inner_task, &id_owned, &run, Ended::Unstarted(&why));
+            }
+            Err(e) => {
+                tracing::info!("conversation {id_owned}: a command launcher ended: {e}");
+                // Allocated: the join error's words, on a failure only.
+                let why = e.to_string();
+                ended(&inner_task, &id_owned, &run, Ended::Unstarted(&why));
+            }
+        }
+    });
 }
 
 /// The shell a command runs in: on Windows the agents' (Git Bash unless the user picked
@@ -466,7 +516,7 @@ fn report(inner: &Arc<Inner>, id: &str, run: &Run, end: Ended<'_>) {
     if run.reported.swap(true, Ordering::SeqCst) {
         return;
     }
-    if let Some(file) = &run.script {
+    if let Some(file) = run.script.lock().take() {
         let _ = std::fs::remove_file(file);
     }
     let (output, aside) = {
@@ -478,7 +528,9 @@ fn report(inner: &Arc<Inner>, id: &str, run: &Run, end: Ended<'_>) {
     // of the output's lock: a front end reading its end never waits on the copy.
     let kept = aside.and_then(|(a, cut)| a.keep(&inner.files, cut));
     let kept = kept.as_ref().map(|k| (k.link.as_str(), k.left_out));
-    let text = prompt::report(&run.dir, &run.command, end, &output, kept);
+    // Cloned out of the lock so formatting does not hold `run.dir`.
+    let dir = run.dir.lock().clone();
+    let text = prompt::report(&dir, &run.command, end, &output, kept);
     let posted = inner.post_mail_from(id, text, run.from);
     if let Some(call) = &run.from {
         inner.shells.calls.lock().remove(call);

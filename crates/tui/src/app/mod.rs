@@ -351,6 +351,9 @@ pub struct App<P: Port> {
     pairing_held: bool,
     /// The turns that ended in a conversation not shown here (`alpaa_engine::unseen`).
     pub seen: alpaa_engine::unseen::Seen,
+    /// Last branch the user chose per family (family root to branch id), kept for this run so
+    /// opening a family row returns to that branch instead of a sibling updated in the background.
+    chosen_branches: HashMap<String, String>,
     /// Files being kept for a conversation's draft, and the conversation where one could not
     /// be, until the next join (`files`).
     joining: HashMap<String, usize>,
@@ -545,6 +548,7 @@ impl<P: Port> App<P> {
             typed_at: None,
             pairing_held: false,
             seen: Default::default(),
+            chosen_branches: HashMap::new(),
             joining: HashMap::new(),
             join_failed: None,
             editor_miss: None,
@@ -605,6 +609,51 @@ impl<P: Port> App<P> {
         self.list.iter().find(|m| m.id == id)
     }
 
+    /// Remembers `id` as the active branch of its family for this run.
+    pub(super) fn remember_branch(&mut self, id: &str) {
+        let Some(root) = items::root_of(&self.list, id) else {
+            return;
+        };
+        if self.chosen_branches.get(root).map(String::as_str) == Some(id) {
+            return;
+        }
+        // Owned: the map outlives the list snapshot (at most one pair per family visited).
+        self.chosen_branches
+            .insert(root.to_string(), id.to_string());
+    }
+
+    /// Which branch of `family` a list row, key, or palette entry represents and opens.
+    pub fn family_member<'a>(&self, family: &'a Family) -> &'a String {
+        items::pick_member(
+            family,
+            self.current.as_deref(),
+            self.chosen_branches.get(&family.root).map(String::as_str),
+            |m| self.threads.get(m).is_some_and(|t| t.at_work()),
+            self.seen.worst(family.members.iter()).map(|(m, _)| m),
+        )
+    }
+
+    /// Metadata of the branch `family_member` picks for `family`, falling back to `family.latest`.
+    pub fn family_meta<'a>(&'a self, family: &'a Family) -> &'a Meta {
+        self.meta(self.family_member(family))
+            .unwrap_or(&family.latest)
+    }
+
+    /// One conversation per family, the branch its row shows and opens (`family_member`), in
+    /// the list's order: what the palette offers, filters, and opens.
+    pub fn family_rows(&self) -> Vec<Meta> {
+        // Allocated: one row per family, built when the palette reads them. A family of one
+        // gives its own meta; only one with branches looks its shown member up (cloned: the row
+        // outlives the borrow of the list).
+        self.families()
+            .into_iter()
+            .map(|f| match f.members.len() {
+                1 => f.latest,
+                _ => self.family_meta(&f).clone(),
+            })
+            .collect()
+    }
+
     pub fn thread(&self) -> Option<&Thread> {
         self.current.as_ref().and_then(|id| self.threads.get(id))
     }
@@ -654,6 +703,8 @@ impl<P: Port> App<P> {
 
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod tests_branches;
 #[cfg(test)]
 pub(crate) mod tests_dictation;
 #[cfg(test)]

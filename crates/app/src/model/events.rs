@@ -63,6 +63,9 @@ impl Model {
                 }
                 self.list = list;
                 self.list_rev += 1;
+                // A branch opened before its snapshot is chosen now; a pane still open is not
+                // chosen again, which would undo a later choice in its family.
+                self.place_choices();
                 cx.emit(Change::List);
             }
             EngineEvent::Schedules(list) => {

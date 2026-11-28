@@ -182,10 +182,11 @@ impl Workspace {
             open: &self.side_open,
             more: &self.side_more,
         };
-        // The list's conversations in order, every section open, borrowed from its families.
+        // The list's conversations in order, every section open, one active branch per family
+        // (borrowed from the families so a sibling branch never hijacks NextUnseen).
         let ids: Vec<&str> = unfolded(&placed, &model.projects, &layout)
             .into_iter()
-            .flat_map(|(k, _)| families[k].members.iter().map(String::as_str))
+            .map(|(k, _)| model.family_member(&families[k]).as_str())
             .collect();
         let at = current
             .and_then(|c| ids.iter().position(|i| *i == c))

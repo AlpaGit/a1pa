@@ -68,15 +68,17 @@ impl Workspace {
             SideRow::Conversation(f) => *f,
         };
         let model = self.model.read(cx);
-        let current = model.current.clone();
         // While the Analytics or Usage page shows, its button at the foot is the one marked.
         // A child shown (in no row of its own): the row of the conversation it comes from.
         let selected = self.side_selected.as_deref() == Some(family.root.as_str())
             && !matches!(self.page, super::Page::Analytics | super::Page::Usage);
         // Open in another pane: the branch it shows (a click goes to its pane), marked quietly.
-        let beside = (!selected)
-            .then(|| family.members.iter().find(|m| model.shown(m)).cloned())
-            .flatten();
+        let beside = (!selected) && family.members.iter().any(|m| model.shown(m));
+        // The branch this row represents and opens: the one shown, else the one the user last
+        // chose in this family, so a sibling branch's background turn or unseen mark never
+        // hijacks a click. Owned: the row's handlers keep it.
+        let id = model.family_member(&family).clone();
+        let meta = model.family_meta(&family);
         // At work: a turn running or settling, not one waiting for a limit's end or a retry.
         let busy = family
             .members
@@ -99,9 +101,9 @@ impl Workspace {
             // failure to act on; else what calls the user in its track, risen here.
             n => Some(Waits::Calls(
                 n,
-                if asks || alpaa_engine::questions::waits_for_user(&family.latest) {
+                if asks || alpaa_engine::questions::waits_for_user(meta) {
                     s::mark_waiting()
-                } else if alpaa_engine::goal::waits_for_user(family.latest.goal.as_ref()) {
+                } else if alpaa_engine::goal::waits_for_user(meta.goal.as_ref()) {
                     alpaa_engine::goal::said::goal_waits_you()
                 } else if family.members.iter().any(|m| self.side_risen.contains(m)) {
                     alpaa_engine::subchats::track::track_row_waits()
@@ -110,23 +112,8 @@ impl Workspace {
                 },
             )),
         };
-        // A turn that ended while the user looked elsewhere, a failure first, and its branch.
-        let unseen = model.seen.worst(family.members.iter());
-        // The row opens the branch marked, so its click takes the mark away; else the branch
-        // shown last, or the newest one. Owned: the row's handlers keep it.
-        // The row of the conversation shown keeps it: its other versions are under its message.
-        let id = match unseen {
-            _ if selected && current.as_ref().is_some_and(|c| family.members.contains(c)) => {
-                current.unwrap_or_default()
-            }
-            Some((marked, _)) => marked.clone(),
-            None => beside
-                .clone()
-                .or_else(|| self.history.last_of(&family.members).cloned())
-                .unwrap_or_else(|| family.latest.id.clone()),
-        };
-        let unseen = unseen.map(|(_, u)| u);
-        let beside = beside.is_some();
+        // A turn of this family's active branch that ended while the user looked elsewhere.
+        let unseen = model.seen.of(&id);
         let trash_id = id.clone();
         let rename_id = id.clone();
         // Ids follow the family, which stays while its branches come and go.
@@ -226,16 +213,17 @@ impl Workspace {
         // header can replace their own branch/PR information.
         let shared_copy = in_copy
             && matches!(head, Some((_, SideRow::Copy { copy, .. }))
-            if family.latest.in_copy().is_some_and(|c| c.path == *copy));
+            if meta.in_copy().is_some_and(|c| c.path == *copy));
         let info = self.info_line(&family, shared_copy, cx);
         // At its end, when it shows no state: the time of its last activity, quiet.
-        let updated = family.latest.updated;
+        let updated = meta.updated;
         let probe = self.card_probe(&root);
         let pinned = family.pinned.is_some();
-        let title = if family.latest.title.is_empty() {
+        let title = if meta.title.is_empty() {
             s::untitled().to_string()
         } else {
-            family.latest.title.clone()
+            // Copied: the row's label and drag chip outlive the model borrow.
+            meta.title.clone()
         };
         // The open conversation's mark, at the list's edge: the signature's touch (AGENTS.md §4),
         // nothing when there is none.

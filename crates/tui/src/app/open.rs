@@ -12,6 +12,7 @@ use crate::port::Port;
 impl<P: Port> App<P> {
     /// Shows a conversation, opening it.
     pub fn select(&mut self, id: &str) {
+        self.remember_branch(id);
         // Shown: what ended there unseen is seen.
         self.seen.clear(id);
         if self.current.as_deref() == Some(id) {

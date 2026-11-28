@@ -9,6 +9,7 @@ use alpaa_engine::EngineEvent;
 use alpaa_engine::config::ConnectorKind;
 use alpaa_engine::conversations::Out;
 use futures::FutureExt;
+use tokio::sync::Notify;
 
 use crate::common::*;
 
@@ -24,8 +25,9 @@ fn answering(
         async move {
             if let Some(gate) = gate.filter(|_| c.n == 1) {
                 tokio::select! {
-                    _ = gate.notified() => {}
+                    biased;
                     _ = c.stop.cancelled() => return End::failed(Stop::Lost, "stopped"),
+                    _ = gate.notified() => {}
                 }
             }
             reply(&c.events, &said)
@@ -130,6 +132,96 @@ async fn each_other_model_answers_anew_on_a_branch_cut_after_the_message() {
     assert_eq!(kept.pick.as_ref().unwrap().connector, "a");
     assert!(kept.marks.is_empty());
     engine.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn trashing_the_original_lets_the_other_model_finish_on_its_branch() {
+    for redo in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let entered = Arc::new(Notify::new());
+        let finish = Arc::new(Notify::new());
+        let b = Fake::new({
+            let entered = Arc::clone(&entered);
+            let answer = answering("b", Some(Arc::clone(&finish)));
+            move |call| {
+                entered.notify_one();
+                answer(call)
+            }
+        });
+        let (engine, mut rx) = engine(
+            dir.path(),
+            vec![
+                (
+                    "a",
+                    ConnectorKind::AnthropicApi,
+                    Fake::new(answering("a", None)),
+                ),
+                ("b", ConnectorKind::AnthropicApi, b),
+            ],
+        );
+        let original = engine.create().id;
+        let with = redo.then(|| {
+            assert!(engine.trash(&original));
+            let with = engine.trashed_with(&original);
+            engine.restore(&original);
+            with
+        });
+        engine.send_to_models(
+            &original,
+            Out::text("question".into()),
+            vec![pick("b", "m")],
+            alpaa_engine::Going::Send,
+        );
+        tokio::time::timeout(Duration::from_secs(20), entered.notified())
+            .await
+            .expect("the branch's model did not receive the question");
+        let branch = engine
+            .conversations()
+            .into_iter()
+            .find(|m| m.parent.as_ref().is_some_and(|p| p.id == original))
+            .expect("the other model answers on a branch")
+            .id;
+        if let Some(with) = &with {
+            assert!(engine.trash_again(&original, with));
+        } else {
+            assert!(engine.trash(&original));
+        }
+        assert!(!engine.trash(&original));
+        assert!(!engine.trash_again(&original, &[]));
+        let list = engine.conversations();
+        assert!(list.iter().any(|m| m.id == original && m.trashed.is_some()));
+        assert!(list.iter().any(|m| m.id == branch && m.trashed.is_none()));
+        finish.notify_one();
+        let evs = until(&mut rx, Duration::from_secs(20), |e| {
+            matches!(e, EngineEvent::Turn { id, .. } if id == &branch) && idle(e)
+        })
+        .await;
+        assert_eq!(logged(&evs, &branch), ["b: question"]);
+
+        engine.load(&branch, 0, 2);
+        let page = until(
+            &mut rx,
+            Duration::from_secs(20),
+            |e| matches!(e, EngineEvent::Messages { id, .. } if id == &branch),
+        )
+        .await;
+        let Some(EngineEvent::Messages { roots, .. }) = page.last() else {
+            unreachable!("the branch's page matched")
+        };
+        let history: Vec<_> = roots.iter().map(|r| (r.kind, r.text.as_str())).collect();
+        assert_eq!(
+            history,
+            [(Kind::User, "question"), (Kind::Agent, "b: question")]
+        );
+        engine.restore(&original);
+        assert!(
+            engine
+                .conversations()
+                .iter()
+                .any(|m| m.id == original && m.trashed.is_none())
+        );
+        engine.shutdown();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

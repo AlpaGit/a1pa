@@ -188,7 +188,7 @@ pub fn unknown_model(connector: &str, model: &str) -> String {
 
 pub fn bad_folder(folder: &str) -> String {
     // Allocated: the answer, once per call.
-    format!("{folder} is not a folder on this machine: pass absolute paths of folders.")
+    format!("{folder} is not an absolute path: pass absolute paths of folders.")
 }
 
 // The messages a chat gets from another, kind `work`.

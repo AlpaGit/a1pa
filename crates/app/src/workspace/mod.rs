@@ -3,7 +3,7 @@
 //! composer).
 
 mod agent_open;
-mod attention;
+pub(crate) mod attention;
 mod bindings;
 mod browser_size;
 mod call_back;
@@ -163,6 +163,7 @@ pub struct Workspace {
     /// A changed file's lines, as `git diff` shows them (`Page::Diff`).
     diff: Entity<DiffView>,
     palette: Option<Entity<Palette>>,
+    _palette_sub: Option<Subscription>,
     /// A side question beside the conversation shown, while its dialog is open, and what it tells
     /// (dropped with it).
     side: Option<(Entity<crate::side_chat::SideChatView>, gpui::Subscription)>,
@@ -231,6 +232,8 @@ pub struct Workspace {
     /// Draws the list again when a row's time changes words (`side_card`).
     _row_times: Option<gpui::Task<()>>,
     listed_current: Option<String>,
+    /// Live branch ids of the conversation shown, kept with the sidebar's list snapshot.
+    branch_family: Vec<String>,
     /// A conversation's menu, open on its row.
     row_menu: Option<row_menu::RowMenu>,
     notice: Option<Notice>,
@@ -778,6 +781,7 @@ impl Workspace {
             worklist,
             diff,
             palette: None,
+            _palette_sub: None,
             side: None,
             cli_agent: None,
             side_typed: Default::default(),
@@ -809,6 +813,7 @@ impl Workspace {
             side_card: None,
             _row_times: None,
             listed_current: None,
+            branch_family: Vec::new(),
             row_menu: None,
             notice: None,
             notice_place: Default::default(),

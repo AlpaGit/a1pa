@@ -168,14 +168,12 @@ modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (
   langue, jamais traduits l'un de l'autre ; le même tirage partout, par l'id de la conversation et le message qui a
   ouvert le tour) et un minuteur compté depuis le début du tour que dit le moteur (`Turn`, `Began`), redessiné
   seulement quand son texte change. Un tour commence chaque fois que le moteur se met à demander (un message, la file,
-  un message redemandé après une limite ou le retour d'un dossier, un refus ou un redémarrage) ; « Envoyer
+  un message redemandé après une limite, un refus ou un redémarrage) ; « Envoyer
   maintenant » et un nouvel essai après une panne le laissent tel quel. Le verbe et sa marque qui tourne sont dans la
   couleur de signature, le minuteur
   atténué (`AGENTS.md` §4), avec une bande plus claire qui va et vient (`waiting::shimmer_at`), immobile sous «
   réduire les animations » et sans couleurs 24 bits. Un tour de plus de 10 s garde sa durée, lue dans le journal, au
-  bout des actions de la réponse qui le finit ; jamais pour un tour importé. Un tour qui attend un dossier introuvable
-  le dit en une phrase qui nomme ce dossier, là où chaque interface dit ses attentes : à la place du verbe dans la
-  fenêtre, sur la ligne d'état du terminal et du téléphone (`CONNECTORS.md` §6.4).
+  bout des actions de la réponse qui le finit ; jamais pour un tour importé.
 - **Étapes d'un tour** : une ligne (« 4 fichiers lus, 2 fichiers modifiés, 1 commande ») lue dans les appels
   journalisés (`alpaa_engine::activity`, la même règle pour chaque interface) ; dépliées, une ligne par appel, puis
   chaque fichier modifié (`alpaa_engine::changes`, lu dans les appels qui écrivent, sans lire un fichier ni lancer git
@@ -460,7 +458,22 @@ modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (
   l'exception exec et wait comme transport vers Python. Les textes français et anglais viennent de `python::said`.
 - **États** (`alpaa_engine::unseen`) : au travail, fini pas vu, échec pas vu, les mêmes dans les trois interfaces, en
   mémoire seulement (zéro octet : après un redémarrage rien n'est « pas vu », validé par l'utilisateur) ; une
-  conversation n'est « vue » que fenêtre active (validé). « Marquer comme non lue » ne notifie pas.
+  conversation n'est « vue » que fenêtre active (validé). « Marquer comme non lue » ne notifie pas. Une ligne de
+  famille de branches ouvre et reflète la branche affichée ou la dernière choisie dans cette famille pour le lancement
+  en cours : la fin d'un tour sur une branche sœur ne détourne ni le clic, ni les raccourcis, ni « Prochaine
+  conversation terminée ».
+- **Branches de conversation** : dans la fenêtre, le bouton « Branches » apparaît dans la barre de titre à partir
+  de deux branches hors de la corbeille. La palette offre « Afficher les branches de la conversation ». Le sélecteur
+  liste toute la famille, même si les bifurcations sont loin dans le fil. La branche affichée vient d'abord, puis
+  celles qui appellent l'utilisateur, travaillent ou attendent une reprise, puis le reste. L'état se met à jour
+  pendant la lecture et l'ordre reste fixé pour cette ouverture. Si une autre interface retire une branche pendant
+  ce temps, sa ligne devient indisponible. Le numéro suit l'ordre de création des branches présentes à l'ouverture,
+  où l'originale compte pour 1.
+  On filtre par nom ou numéro, puis un clic ou Entrée ouvre la branche choisie. Échap revient au fil.
+  Le bouton de corbeille de chaque ligne, visible au survol et au curseur clavier, retire cette branche. Ctrl+Maj+Suppr
+  (Cmd+Option+Retour arrière sous macOS) agit sur la ligne sélectionnée. Le sélecteur se ferme et la notice
+  « Annuler » permet de récupérer la branche. Les autres branches restent disponibles et poursuivent leurs
+  réponses. Si la branche retirée occupait le dernier volet, une autre branche de la famille s'ouvre.
 - **Volets** : jusqu'à quatre, une conversation ouverte une fois ; Alt+1 à 4 (Ctrl sous macOS) vont au volet N
   (validé), Ctrl+1 à 9 restant la N-ième conversation de la liste ; 360 px de large et 320 px de haut au moins par
   volet, sinon des onglets ; la disposition dans `panes.json`, rien pour un seul volet. Le terminal n'a pas de volets.

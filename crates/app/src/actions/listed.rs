@@ -109,6 +109,8 @@ pub(crate) fn listed() -> Vec<Group> {
                 a(RegenerateLastReply, s::regenerate_last()),
                 a(PreviousVersion, s::previous_branch()),
                 a(NextVersion, s::next_branch()),
+                a(ShowBranches, s::show_branches()),
+                a(TrashBranch, s::trash_branch()),
                 a(PreviousImage, s::does_previous_image()),
                 a(NextImage, s::does_next_image()),
             ],

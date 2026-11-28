@@ -12,18 +12,13 @@ impl Workspace {
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_create(window, cx);
         if self.palette.take().is_some() {
+            self.focus_page(window, cx);
             cx.notify();
             return;
         }
         // The user's keys file, edited while a1pa stayed in front: its keys show in the palette.
         crate::user_keys::look(cx);
-        // One dialog at a time: the side question closes (what it holds stays in the engine, what
-        // is typed in it with the window), the import's too.
-        self.close_side(cx);
-        self.close_fresh(cx);
-        self.close_export();
-        self.close_import();
-        self.close_cli_agent();
+        self.prepare_palette(window, cx);
         let offers = crate::palette::Offers {
             undo: self.notice.as_ref().is_some_and(|n| n.offers_undo()),
             // A share of the line Redo would say again.
@@ -36,6 +31,7 @@ impl Workspace {
                 .read(cx)
                 .thread()
                 .is_some_and(|t| !t.items.is_empty()),
+            branches: self.has_branches(cx),
         };
         // Where "previous version" and "next version" would lead now, from the thread's cursor:
         // each entry is listed only when it leads somewhere.
@@ -56,7 +52,52 @@ impl Workspace {
             m.look_instructions(cx);
             m.look_for_scripts(false, cx);
         });
-        self._subs.push(cx.subscribe_in(
+        self.hold_palette(palette, window, cx);
+    }
+
+    pub(super) fn has_branches(&self, cx: &gpui::App) -> bool {
+        self.model.read(cx).current == self.listed_current && !self.branch_family.is_empty()
+    }
+
+    pub(super) fn open_branches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .palette
+            .as_ref()
+            .is_some_and(|p| p.read(cx).is_branch_picker())
+        {
+            self.palette = None;
+            self.focus_page(window, cx);
+            cx.notify();
+            return;
+        }
+        if self.has_branches(cx) {
+            self.close_create(window, cx);
+            self.prepare_palette(window, cx);
+            // Shared: the branch palette reads live states from the same model.
+            let palette = cx.new(|cx| {
+                Palette::for_branches(self.model.clone(), &self.branch_family, window, cx)
+            });
+            self.hold_palette(palette, window, cx);
+        }
+    }
+
+    fn prepare_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // One dialog at a time, with each existing draft kept by its owner.
+        self.close_row_menu(window, cx);
+        self.close_side(cx);
+        self.close_fresh(cx);
+        self.close_export();
+        self.close_import();
+        self.close_cli_agent();
+    }
+
+    fn hold_palette(
+        &mut self,
+        palette: gpui::Entity<Palette>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self._palette_sub = Some(cx.subscribe_in(
             &palette,
             window,
             |this: &mut Workspace, _, ev: &PaletteEvent, window, cx| {
@@ -64,6 +105,17 @@ impl Workspace {
                 match ev {
                     PaletteEvent::Dismiss => {}
                     PaletteEvent::Open(id) => this.select(id, window, cx),
+                    PaletteEvent::OpenBranch(id) => {
+                        // A branch removed while the palette was open cannot be selected.
+                        let model = this.model.read(cx);
+                        if model.current.as_ref() != Some(id)
+                            && model.meta(id).is_some_and(|m| m.trashed.is_none())
+                        {
+                            this.select(id, window, cx);
+                        }
+                    }
+                    // Owned: the notice keeps the id past this event for Undo.
+                    PaletteEvent::TrashBranch(id) => this.trash_branch(id.clone(), cx),
                     PaletteEvent::OpenBeside(id) => this.open_beside(id, None, window, cx),
                     PaletteEvent::Decide(id) => {
                         this.select(id, window, cx);

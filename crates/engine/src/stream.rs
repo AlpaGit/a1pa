@@ -253,7 +253,7 @@ fn words(line: &str, fence: Option<Fence>) -> Option<usize> {
         };
     }
     // A title, a table row, a fence, an HTML block: decided at the line's end.
-    if matches!(first, '#' | '|' | '`' | '~' | '<') || lead.starts_with("**") {
+    if matches!(first, '#' | '|' | '<') || may_be_fence(lead, first) || may_be_bold_title(lead) {
         return None;
     }
     // A rule, or a title's underline: one mark repeated.
@@ -302,11 +302,16 @@ fn words(line: &str, fence: Option<Fence>) -> Option<usize> {
                 marks.strike = !marks.strike;
                 i += 1;
             }
-            // Inside a word (snake_case), an underscore is a letter.
+            // Inside a word (snake_case, créé_par), an underscore is a letter.
             b'_' => {
-                let inner = i > 0
-                    && bytes[i - 1].is_ascii_alphanumeric()
-                    && next.is_some_and(|n| n.is_ascii_alphanumeric());
+                let inner = line[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphanumeric)
+                    && line[i + 1..]
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_alphanumeric);
                 if !inner {
                     marks.under = !marks.under;
                 }
@@ -330,6 +335,29 @@ fn words(line: &str, fence: Option<Fence>) -> Option<usize> {
         i += 1;
     }
     best
+}
+
+/// Whether a line starting with `` ` `` or `~` is or may still become a code fence (or a
+/// double-backtick inline span whose closing `words` does not pair).
+fn may_be_fence(lead: &str, first: char) -> bool {
+    if !matches!(first, '`' | '~') {
+        return false;
+    }
+    let n = lead.len() - lead.trim_start_matches(first).len();
+    n >= 3 || n == lead.len() || (first == '`' && n == 2)
+}
+
+/// Whether a line starting with `**` may still end as a bold-only title (`is_title`).
+fn may_be_bold_title(lead: &str) -> bool {
+    let Some(rest) = lead.strip_prefix("**") else {
+        return false;
+    };
+    let Some((_, tail)) = rest.split_once("**") else {
+        return true;
+    };
+    let tail = tail.strip_prefix('*').unwrap_or(tail);
+    let after = tail.strip_prefix(':').unwrap_or(tail);
+    after.trim_matches([' ', '\t', '\r']).is_empty()
 }
 
 /// The length of a list's bullet or number, or a quote's mark, with the space after it.

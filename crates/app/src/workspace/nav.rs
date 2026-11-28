@@ -30,14 +30,6 @@ impl History {
         self.forward.clear();
     }
 
-    /// Of `members` (one family's branches), the one shown last before the one shown now.
-    pub(super) fn last_of<'a>(&self, members: &'a [String]) -> Option<&'a String> {
-        self.back
-            .iter()
-            .rev()
-            .find_map(|id| members.iter().find(|m| *m == id))
-    }
-
     /// One step back (or forward) from `current`: the nearest conversation still there.
     pub(super) fn step(
         &mut self,
@@ -110,8 +102,8 @@ impl Workspace {
     /// Ctrl+N: the N-th conversation of the list, as the list shows it.
     pub(super) fn open_nth(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
-        // Copied: the conversation opens past the borrow of the list. The branch shown, where
-        // the user types or in another pane, else the newest.
+        // Copied: the conversation opens past the borrow of the list. The branch the row
+        // represents (shown, chosen last, or newest).
         let id = self
             .side_rows
             .iter()
@@ -120,12 +112,7 @@ impl Workspace {
                 _ => None,
             })
             .nth(n.saturating_sub(1))
-            .map(|f| {
-                model
-                    .shown_member(&f.members)
-                    .unwrap_or(&f.latest.id)
-                    .clone()
-            });
+            .map(|f| model.family_member(f).clone());
         if let Some(id) = id {
             self.select(&id, window, cx);
         }
@@ -246,7 +233,7 @@ impl Workspace {
             None if delta < 0 => families.len() - 1,
             None => 0,
         };
-        let id = families[next].latest.id.clone();
+        let id = self.model.read(cx).family_member(&families[next]).clone();
         self.select(&id, window, cx);
     }
 

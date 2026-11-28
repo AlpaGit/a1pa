@@ -16,17 +16,30 @@ impl Workspace {
         self.trash_all(members, s::deleted(), cx);
     }
 
+    pub(super) fn trash_branch(&mut self, id: String, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        if model.meta(&id).is_some_and(|m| m.trashed.is_none()) {
+            // Owned: Undo and Redo use the single branch, even after the picker is gone.
+            self.trash_all(vec![id], s::branch_trashed(), cx);
+        }
+    }
+
     /// Moves conversations `members` to the trash, at once, said by `line`; the notice can undo
     /// it.
-    pub(super) fn trash_all(&mut self, members: Vec<String>, line: &str, cx: &mut Context<Self>) {
+    pub(super) fn trash_all(
+        &mut self,
+        mut members: Vec<String>,
+        line: &str,
+        cx: &mut Context<Self>,
+    ) {
         // A rename in progress ends first (its name kept): it may name a conversation leaving.
         self.keep_rename(cx);
         // Shared: the engine's handle, used past the model's borrow.
         let engine = std::sync::Arc::clone(&self.model.read(cx).engine);
-        for m in &members {
-            engine.trash(m);
+        members.retain(|id| engine.trash(id));
+        if !members.is_empty() {
+            self.trashed(members, line, cx);
         }
-        self.trashed(members, line, cx);
     }
 
     /// Redo of `trash_all`: each conversation again with exactly the children that went with it
@@ -40,12 +53,14 @@ impl Workspace {
         self.keep_rename(cx);
         // Shared: the engine's handle, used past the model's borrow.
         let engine = std::sync::Arc::clone(&self.model.read(cx).engine);
-        for (id, with) in &went {
-            engine.trash_again(id, with);
-        }
         // Allocated: the conversations alone, for the notice that takes them back (a few).
-        let members = went.into_iter().map(|(id, _)| id).collect();
-        self.trashed(members, line, cx);
+        let members: Vec<_> = went
+            .into_iter()
+            .filter_map(|(id, with)| engine.trash_again(&id, &with).then_some(id))
+            .collect();
+        if !members.is_empty() {
+            self.trashed(members, line, cx);
+        }
     }
 
     /// Conversations `members` just went to the trash: the panes that showed them close, and the
@@ -54,13 +69,23 @@ impl Workspace {
         // Copied: the id shown, used past the model's borrow.
         let current = self.model.read(cx).current.clone();
         let shown = current.filter(|c| members.contains(c));
-        let next = self
-            .model
-            .read(cx)
-            .families()
-            .into_iter()
-            .find(|f| f.members.iter().all(|m| !members.contains(m)))
-            .map(|f| f.latest.id);
+        let model = self.model.read(cx);
+        // Copied: the branch the next row opens (`family_member`), used past the model's borrow.
+        let sibling = shown
+            .as_ref()
+            .filter(|_| self.has_branches(cx))
+            .and_then(|_| {
+                self.branch_family.iter().find(|id| {
+                    !members.contains(id) && model.meta(id).is_some_and(|m| m.trashed.is_none())
+                })
+            });
+        let next = sibling.cloned().or_else(|| {
+            model
+                .families()
+                .into_iter()
+                .find(|f| f.members.iter().all(|m| !members.contains(m)))
+                .map(|f| model.family_member(&f).clone())
+        });
         // The panes that showed it close; the last one shows the next conversation.
         let panes = self
             .model

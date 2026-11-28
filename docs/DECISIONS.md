@@ -569,6 +569,17 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-12, « Autres répons
   sans collision entre eux ni avec l'agy du terminal, sans qu'a1pa lise, écrive ou copie jamais aucun jeton. Un
   premier compte `google` connecté auparavant par le magasin d'identifiants du système se reconnecte une fois pour
   écrire son jeton fichier dans son dossier.
+- 2026-11-28 : Un dossier absent ne bloque plus jamais un agent : a1pa tente de le créer (`create_dir_all`) au début
+  du tour, au démarrage du noyau Python, dans `start_chat`, `schedule_chat`, les commandes `!`, la ligne de commande
+  `a1pa-tui` et chaque connecteur (y compris le client MCP stdio). Si un dossier ne peut ni s'ouvrir ni se créer
+  (disque absent, fichier à cet emplacement, droits), l'agent continue sans lui dans les autres dossiers existants de la
+  conversation ou dans le dossier de travail par défaut (dossier personnel, ou dossier de données sous test ; `steady`
+  en dernier repli côté connecteur, ou dossier du serveur pour OpenCode), les dossiers liés restant conservés dans la
+  méta et les dossiers indisponibles étant signalés dans l'état du tour après la vue. Ce choix remplace les décisions du
+  2026-11-25 sur l'attente et l'échec de dossier introuvable (`Stop::Folder`, `TurnState::Waiting::folder`,
+  `Failure::folder`, `wake_when_back` retirés ; protocole relevé à 138). Demande explicite de l'utilisateur (« quand un
+  dossier n'existe pas il faudrait pas que ça empêche l'agent de travailler, juste ça continue sans probleme (voir ça le
+  créé) »).
 
 ## Agents de code
 
@@ -732,6 +743,19 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   (`AGENTS.md` §3). agy oriente aussi un tour par un second `session/prompt` (ses notes de version), mais ni ses
   capacités ni une réponse vue en vrai ne disent comment il répond à chacun : ce chemin attend un essai réel sur le
   compte de l'utilisateur.
+- 2026-11-28 : Fin d'une réponse d'étape ACP pendant qu'un outil tourne en arrière-plan (`acp/update.rs`,
+  `docs/CONNECTORS.md` §1.7) : chez Antigravity (`screen`), `usage_update` (`used > 0`) termine aussitôt la réponse en
+  cours tant qu'elle ne peut plus être une panne ni une limite (`antigravity::may_fail`), et pour tout agent ACP le
+  résultat d'un outil (`result`) termine toute réponse en cours avant de journaliser `Kind::Echo` ; les sauts de ligne
+  vides au début d'une étape reprise sont retirés. Raison : observé chez l'utilisateur et reproduit avec agy 1.5.19
+  (autorisé, dossiers jetables), agy lance une commande en arrière-plan (`in_progress`), écrit une phrase d'attente
+  sans espace final, envoie `usage_update` 67 ms plus tard, puis attend la fin de la commande. Avant, la réponse
+  restait en cours de streaming jusqu'au prochain appel d'outil : `ready_len` retenait son dernier mot, la ligne
+  d'attente disparaissait, et `Kind::Echo` s'enregistrait avant elle en effaçant le streaming. Le journal garde donc
+  l'ordre appel, phrase, résultat : dans les étapes (fenêtre, terminal, téléphone), un résultat revient à travers les
+  messages de l'agent comme à travers ceux de l'utilisateur vers les étapes dont l'appel tourne encore, sans quoi
+  l'étape réussie s'affichait interrompue à côté d'un résultat seul. `usage_update` arrive une fois par étape, après
+  ses derniers mots (mesuré sur agy 1.5.19) : il ne coupe pas une réponse en deux.
 
 ## Orchestration des agents
 
@@ -968,6 +992,8 @@ Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-12, « Réponse
   ne renomme plus par-dessus celui qui est gardé (son lien en aurait tenu une seconde copie). Raison : demande de
   l'utilisateur (« tu pourrais ajouter un tool show_image pour montrer une capture dans le chat ? genre l'agent me
   montre une ou plusieurs images et je peux cliquer pour agrandir »).
+
+- 2026-11-27 : Une branche sur laquelle l'utilisateur continue (édition, nouvelle réponse, passage à Python seul, hors envoi à plusieurs modèles) reprend les tâches planifiées par l'agent et les sous-conversations vivantes non relectrices lancées avant la coupe (avec les réveils déjà déplacés) : leurs rapports arrivent sur la branche active au lieu de réveiller l'ancienne en arrière-plan. Une sous-conversation garde ses enfants et ses tâches : sa branche n'est pas l'enfant de son lanceur, et ce qui passerait sous elle sortirait de sa portée et de ses limites. Le passage tient les verrous d'un lancement planifié, pour qu'aucune exécution copiée avant lui ne démarre ensuite sous l'ancienne branche. `list_chats` omet les autres branches de la propre famille de l'appelant et ne cite chaque autre famille qu'une fois (sa branche la plus récente, dite lancée par l'appelant quand il en a lancé une version), afin qu'une branche ne prenne jamais une autre version d'elle-même pour un pair. Raison : bogue constaté sur une conversation à deux branches vivantes dont l'ancienne était réveillée par ses sous-agents puis contactée par la nouvelle.
 
 ## Un seul moteur, plusieurs interfaces
 
@@ -1215,6 +1241,11 @@ Voir aussi, dans « Agents de code » : 2026-11-11, « Réponses de l'utilisateu
   avant). Sur ces morceaux enregistrés (`stream/bursts_agy.jsonl`) : de 43 changements visibles, espacés de
   165 ms en médiane et 326 au plus, à 133, espacés de 50 ms en médiane et 109 au plus. Un silence long, lui, ne se
   lisse pas : aucun n'a été mesuré au milieu d'une réponse.
+- 2026-11-28 : Retenues inutiles dans `ready_len` (`crates/engine/src/stream.rs`, copie fidèle `web/stream.js`, aux
+  mêmes cas de test) : une ligne qui commence par un seul accent grave (code en ligne) ou par `**...**` suivi d'autre
+  texte qu'un titre en gras seul (y compris `***...***`) n'attend plus sa fin de ligne pour se montrer mot par mot, et
+  un tiret bas entre lettres Unicode accentuées (`créé_par`) reste dans le mot au lieu d'ouvrir une italique jusqu'à la
+  fin du paragraphe. Raison : ces paragraphes restaient figés puis tombaient d'un bloc à la fin de la ligne.
 
 ## Liste, palette, volets et pages
 
@@ -1562,6 +1593,19 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   fil 135) et suivi par la fenêtre, le terminal et le téléphone, qui n'en calculent aucun. Raison : un ordre partout
   le même, qui ne bouge qu'à une nouvelle lecture, jamais sous le curseur ; les autres listes des comptes gardent
   l'ordre des réglages (`CONNECTORS.md` §1.6).
+
+- 2026-11-27 : Chaque interface (fenêtre, terminal, téléphone) retient en mémoire, pour le lancement en cours, la dernière branche choisie par famille (`chosen_branches`, sans plafond de 50 visites). Une ligne de la liste, ses raccourcis (Entrée, Ctrl+1 à 9, précédent/suivant, menu, palette, prochaine conversation terminée) et son état « pas vu » suivent dans cet ordre : la branche affichée dans le volet actif, celle affichée dans un autre volet, la dernière branche choisie dans la famille, puis (avant tout choix) une branche au travail, une marque « pas vu » ou la plus récente. Ce qu'une branche attend de l'utilisateur (approbation, question, objectif bloqué) appelle depuis la ligne, quelle que soit la branche qu'elle ouvre. Raison : une branche sœur qui finit un tour en arrière-plan (réveil, rapport ou envoi à plusieurs modèles) détournait le clic vers elle à la place de la branche où l'utilisateur travaillait, donnant l'impression que ses messages disparaissaient jusqu'à la fin de son tour.
+
+- 2026-11-27 : La barre de titre de la fenêtre offre « Branches » quand la conversation a plusieurs branches hors
+  de la corbeille. Le bouton et la palette ouvrent la même liste filtrable, avec la branche affichée en tête et
+  les autres branches au travail ou en attente avant celles au repos. Les états se mettent à jour sans déplacer
+  les lignes sous le pointeur. Raison : les flèches du fil ne montraient que les versions d'un message et il fallait
+  retrouver chaque bifurcation pour voir ce qui travaillait encore. Demande de l'utilisateur.
+
+- 2026-11-27 : Chaque ligne de « Branches » peut mettre cette branche à la corbeille et propose Annuler. Quand le
+  dernier volet est occupé par cette branche, il ouvre une branche sœur. La corbeille applique ses règles habituelles
+  aux sous-conversations et laisse les branches restantes continuer leurs réponses, y compris après un envoi vers
+  plusieurs modèles. Raison : retirer une version d'une conversation depuis sa liste, demande de l'utilisateur.
 
 ## Apparence et composants
 

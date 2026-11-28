@@ -271,17 +271,6 @@ impl Provider for DemoProvider {
                 }));
                 return End::ok(head);
             }
-            // As a coding agent's connector does before it starts anything: a folder of its work
-            // that cannot be opened stops it, named, and the turn waits for the folder. For the
-            // captures of that wait only (`A1PA_DEMO_FOLDERS`): the scenarios' sample folders
-            // are on no machine, and their turns answer.
-            if std::env::var_os("A1PA_DEMO_FOLDERS").is_some()
-                && let Some(work) = ask.tools.as_ref().and_then(|t| t.work())
-                && let Some(gone) = work.folders().iter().find(|f| !f.is_dir())
-            {
-                // Allocated: the end carries the folder as it is shown.
-                return End::failed(alpaa_core::Stop::Folder, gone.display().to_string());
-            }
             match ask.pick.model.as_str() {
                 REFUSING => {
                     // A refusal that takes its time, for the captures of a turn that fails while

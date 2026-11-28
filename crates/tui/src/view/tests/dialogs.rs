@@ -84,7 +84,7 @@ fn the_palette_offers_actions_conversations_and_messages() {
             // require a taller terminal, and the selection must scroll its group into view.
             let (conversation, name) = match &a.overlay {
                 Some(Overlay::Palette(s)) => s
-                    .entries(&a.list, &a.actions(), &a.model_entries())
+                    .entries(&a.family_rows(), &a.actions(), &a.model_entries())
                     .into_iter()
                     .enumerate()
                     .find_map(|(k, entry)| match entry {

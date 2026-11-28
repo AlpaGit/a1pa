@@ -439,8 +439,8 @@ pub async fn resume_with_turns() {
     clean(&dirs, &cfg);
 }
 
-/// A folder that can't be opened (a drive not there yet): the call stops on it, named, for the
-/// turn to wait until it is back, and Codex is not run.
+/// A missing folder is created automatically so Codex runs in it; a path that cannot be created
+/// (a regular file in the way) falls back without blocking the call.
 pub async fn gone() {
     let cfg = config("codex-work-gone");
     sign_in(&cfg.config_dir, "chatgpt");
@@ -451,9 +451,18 @@ pub async fn gone() {
     let p = CodexCli::new(cfg.clone());
     let tools = Coding::new(&dirs, Mode::Full, None);
     let (end, _) = call(&p, ask_in("gpt-6.1-sol", "hello", &tools), |_, _| {}).await;
-    assert_eq!(end.stop, Some(Stop::Folder), "{end:?}");
-    assert_eq!(end.text, dirs[0].display().to_string());
-    assert!(!cfg.config_dir.join("thread.json").exists(), "not run");
+    assert!(end.ok, "{end:?}");
+    assert!(dirs[0].is_dir(), "first missing folder created");
+    assert!(dirs[1].is_dir(), "extra missing folder created");
+    assert!(cfg.config_dir.join("thread.json").exists(), "ran");
+    // Uncreatable folder (regular file in the way): still runs in fallback folder.
+    let blocked = dirs[0].parent().unwrap().join("not-a-dir");
+    std::fs::write(&blocked, b"file").expect("blocking file");
+    let only_blocked = vec![blocked.clone()];
+    let tools = Coding::new(&only_blocked, Mode::Full, None);
+    let (end, _) = call(&p, ask_in("gpt-6.1-sol", "hello", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert!(blocked.is_file(), "existing file untouched");
     clean(&dirs, &cfg);
 }
 

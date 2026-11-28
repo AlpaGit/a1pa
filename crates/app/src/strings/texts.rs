@@ -138,6 +138,16 @@ alpaa_engine::texts! {
     }
     previous_branch { fr: "Version précédente", en: "Previous version" }
     next_branch { fr: "Version suivante", en: "Next version" }
+    branches { fr: "Branches", en: "Branches" }
+    show_branches { fr: "Afficher les branches de la conversation", en: "Show conversation branches" }
+    filter_branches { fr: "Filtrer les branches", en: "Filter branches" }
+    branch_original { fr: "Originale", en: "Original" }
+    branch_number { fr: "Branche {n}", en: "Branch {n}" }
+    branch_shown { fr: "Affichée", en: "Current" }
+    branch_waiting { fr: "En attente", en: "Waiting" }
+    branch_unavailable { fr: "Indisponible", en: "Unavailable" }
+    trash_branch { fr: "Mettre la branche à la corbeille", en: "Move branch to trash" }
+    branch_trashed { fr: "Branche mise à la corbeille", en: "Branch moved to trash" }
     copy_message { fr: "Copier le message", en: "Copy message" }
     version { fr: "{k}/{n}", en: "{k}/{n}" }
     composer_placeholder { fr: "Écrire un message…", en: "Write a message…" }
@@ -201,8 +211,6 @@ alpaa_engine::texts! {
         fr: "Le service ne répond pas, nouvel essai automatique…",
         en: "The service is not answering, trying again on its own…",
     }
-    /// Under the line of a turn that waits for a folder: the folder menu (another, or none).
-    wait_change_folder { fr: "Changer de dossier", en: "Change folder" }
     switched { fr: "Passé de {from} à {to} : {why}", en: "Moved from {from} to {to}: {why}" }
     pick_changed { fr: "Passé de {from} à {to}", en: "Moved from {from} to {to}" }
     stashed_title { fr: "Brouillons mis de côté", en: "Drafts put aside" }

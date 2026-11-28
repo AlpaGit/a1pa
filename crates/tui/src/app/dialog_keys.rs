@@ -141,6 +141,11 @@ impl<P: Port> App<P> {
         self.keystroke(now);
         let actions = self.actions();
         let models = self.model_entries();
+        // The palette's rows, only while it is open: no other dialog reads them.
+        let rows = match self.overlay {
+            Some(Overlay::Palette(_)) => self.family_rows(),
+            _ => Vec::new(),
+        };
         if k.code == KeyCode::Enter {
             // What Enter does here, it does not do to a card that comes up meanwhile.
             self.pressed();
@@ -196,15 +201,15 @@ impl<P: Port> App<P> {
             Some(Overlay::Palette(s)) => match k.code {
                 KeyCode::Esc => self.overlay = None,
                 KeyCode::Up => {
-                    let n = s.entries(&self.list, &actions, &models).len();
+                    let n = s.entries(&rows, &actions, &models).len();
                     s.step(-1, n);
                 }
                 KeyCode::Down | KeyCode::Tab => {
-                    let n = s.entries(&self.list, &actions, &models).len();
+                    let n = s.entries(&rows, &actions, &models).len();
                     s.step(1, n);
                 }
                 KeyCode::Enter => {
-                    let entry = s.entries(&self.list, &actions, &models).get(s.sel).cloned();
+                    let entry = s.entries(&rows, &actions, &models).get(s.sel).cloned();
                     self.overlay = None;
                     self.focus = Focus::Composer;
                     match entry {

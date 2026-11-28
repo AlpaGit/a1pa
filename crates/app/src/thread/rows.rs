@@ -274,24 +274,8 @@ impl ThreadView {
             })
             .map(|text| text.replace("{in}", &s::duration(at - now))),
             Some(TurnState::Waiting { limit: true, .. }) => Some(s::limit_wait_soon().to_string()),
-            // A folder that cannot be opened: named, and the turn goes on its own once it is back.
-            Some(TurnState::Waiting {
-                folder: Some(folder),
-                ..
-            }) => Some(alpaa_engine::waiting::folder_line(folder)),
             Some(TurnState::Waiting { .. }) => Some(s::retrying().to_string()),
             _ => None,
-        });
-        // Waiting for a folder, the conversation's folders are one click away (its folder menu:
-        // another folder, or none), and changing them sends the turn at once.
-        let on_folder = thread.is_some_and(|t| {
-            matches!(
-                t.turn,
-                Some(TurnState::Waiting {
-                    folder: Some(_),
-                    ..
-                })
-            )
         });
         // While it waits, what answers now is one click away: another model of the account
         // when only this one is at its limit, else another account if there is one.
@@ -366,7 +350,7 @@ impl ThreadView {
                         )
                     }),
             )
-            .when(instead.is_some() || reset.is_some() || on_folder, |d| {
+            .when(instead.is_some() || reset.is_some(), |d| {
                 d.child(
                     // The buttons' own padding lines their labels up with the line's text: a
                     // banked reset first where the account has one, then another account.
@@ -393,20 +377,6 @@ impl ThreadView {
                                     }
                                 }),
                             ))
-                        })
-                        .when(on_folder, |d| {
-                            d.child(
-                                Button::new("wait-folder", s::wait_change_folder())
-                                    .link()
-                                    .small()
-                                    .on_click(|_, window, cx| {
-                                        // Boxed: GPUI dispatches an action as a trait object.
-                                        window.dispatch_action(
-                                            Box::new(crate::actions::OpenFolderMenu),
-                                            cx,
-                                        )
-                                    }),
-                            )
                         }),
                 )
             })

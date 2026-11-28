@@ -68,30 +68,53 @@ fn results_after_a_message_sent_during_the_call_stay_with_their_calls() {
         root(5, Kind::Echo, &refused, false),
         root(6, Kind::Agent, "Kept.", false),
     ];
+    assert_eq!(
+        logged_one_by_one(&all),
+        ["0", "steps 1..=5 open 0 refused 1", "3", "6"]
+    );
+}
+
+/// Words the agent wrote while a command ran in the background are logged before the command's
+/// result: the result stays with its call, one line of steps before the words, built message by
+/// message as from scratch.
+#[test]
+fn a_result_after_words_written_while_its_call_ran_stays_with_it() {
+    let all = vec![
+        root(0, Kind::User, "build it", false),
+        root(1, Kind::Tool, r#"execute {"command":"cargo build"}"#, false),
+        root(2, Kind::Agent, "Waiting for the build.", false),
+        root(3, Kind::Echo, "ok", false),
+        root(4, Kind::Agent, "Done.", false),
+    ];
+    assert_eq!(
+        logged_one_by_one(&all),
+        ["0", "steps 1..=3 open 0 refused 0", "2", "4"]
+    );
+}
+
+/// The items of `all` logged one message at a time, each step checked against a rebuild from
+/// scratch: where each item starts, and what each line of steps holds.
+fn logged_one_by_one(all: &[Root]) -> Vec<String> {
     let mut t = opened(0);
     for i in 0..all.len() as u64 {
-        t.logged(page(&all, i, i + 1), true, false);
+        t.logged(page(all, i, i + 1), true, false);
         assert_eq!(t.items, whole(&t), "after message {i}");
     }
-    let kinds: Vec<_> = t
-        .items
+    t.items
         .iter()
         .map(|it| match it {
             Item::Steps {
                 first,
                 last,
                 activity,
-            } => {
-                format!(
-                    "steps {first}..={last} open {} refused {}",
-                    activity.running(),
-                    activity.refused
-                )
-            }
+            } => format!(
+                "steps {first}..={last} open {} refused {}",
+                activity.running(),
+                activity.refused
+            ),
             it => format!("{}", it.first()),
         })
-        .collect();
-    assert_eq!(kinds, ["0", "steps 1..=5 open 0 refused 1", "3", "6"]);
+        .collect()
 }
 
 #[test]

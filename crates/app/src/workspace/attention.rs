@@ -15,8 +15,8 @@ use alpaa_engine::subchats::track::Tracks;
 use crate::family::Family;
 use crate::model::{Model, Thread};
 
-/// How many things wait for the user in family `f`: in each of its branches' threads, and in
-/// its latest's questions and goal; one more when something calls the user in its track
+/// How many things wait for the user in family `f`: in each of its branches' threads, questions
+/// and goal, whichever branch its row opens; one more when something calls the user in its track
 /// (`risen` says it of a branch, by the set `risen` made).
 pub(crate) fn of_family(model: &Model, f: &Family, risen: impl Fn(&str) -> bool) -> usize {
     let threads: usize = f
@@ -24,8 +24,17 @@ pub(crate) fn of_family(model: &Model, f: &Family, risen: impl Fn(&str) -> bool)
         .iter()
         .map(|m| of_thread(model.threads.get(m)))
         .sum();
+    let metas: usize = match f.members.len() {
+        1 => of_meta(&f.latest),
+        _ => f
+            .members
+            .iter()
+            .filter_map(|m| model.meta(m))
+            .map(of_meta)
+            .sum(),
+    };
     let below = f.members.iter().any(|m| risen(m));
-    threads + of_meta(&f.latest) + usize::from(below)
+    threads + metas + usize::from(below)
 }
 
 /// How many things wait for the user in conversation `m` alone (a pane's tab, a child in a
@@ -81,7 +90,6 @@ mod tests {
                 kind,
                 text: String::new(),
                 connector: None,
-                folder: None,
             });
             t
         };
@@ -94,7 +102,6 @@ mod tests {
             until: None,
             limit: true,
             in_call: false,
-            folder: None,
         });
         assert_eq!(of_thread(Some(&held)), 1, "out of usage");
         assert_eq!(of_thread(Some(&failed(FailureKind::Down))), 0);

@@ -9,8 +9,8 @@ use gpui::SharedString;
 use super::entries::{Does, Entry, entry};
 use crate::actions::{
     FIND_AGAIN_KEYS, FIND_BACK_KEYS, FULL_SCREEN_KEYS, FindNewer, FindOlder, REDO_KEYS,
-    REOPEN_PANE_KEYS, RedoLast, ReopenPane, ScrollToStart, TEXT_LARGER_KEYS, TEXT_RESET_KEYS,
-    TextLarger, TextReset, TextSmaller, ToggleFullScreen,
+    REOPEN_PANE_KEYS, RedoLast, ReopenPane, ScrollToStart, ShowBranches, TEXT_LARGER_KEYS,
+    TEXT_RESET_KEYS, TextLarger, TextReset, TextSmaller, ToggleFullScreen,
 };
 use crate::strings as s;
 
@@ -29,6 +29,8 @@ pub struct Offers {
     pub finding: bool,
     /// The conversation shown has messages to go to the start of.
     pub thread: bool,
+    /// The conversation has more than one live branch.
+    pub branches: bool,
 }
 
 fn run(
@@ -44,6 +46,11 @@ fn run(
 
 /// Each entry owns its words (`entry`): allocated once per opening of the palette.
 pub(super) fn gestures(entries: &mut Vec<Entry>, offers: &Offers) {
+    if offers.branches {
+        // Owned by the palette's searchable entry past this call.
+        let label = s::show_branches().to_string();
+        entries.push(run(IconName::MessageSquare, label, None, ShowBranches));
+    }
     if let Some(line) = &offers.redo {
         let label = s::redo_line().replace("{line}", line);
         entries.push(run(IconName::Redo, label, Some(REDO_KEYS), RedoLast));

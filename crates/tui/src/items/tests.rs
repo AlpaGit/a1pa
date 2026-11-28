@@ -41,6 +41,26 @@ fn results_after_a_message_sent_during_the_call_stay_with_their_calls() {
     );
 }
 
+/// Words the agent wrote while a command ran in the background are logged before the command's
+/// result: the result stays with its call, one line of steps before the words.
+#[test]
+fn a_result_after_words_written_while_its_call_ran_stays_with_it() {
+    let roots: BTreeMap<u64, Root> = [
+        root(0, Kind::Tool, r#"execute {"command":"cargo build"}"#, false),
+        root(1, Kind::Agent, "Waiting for the build.", false),
+        root(2, Kind::Echo, "ok", false),
+        root(3, Kind::Agent, "Done.", false),
+    ]
+    .into_iter()
+    .map(|r| (r.i, r))
+    .collect();
+    let got = items(&roots);
+    assert!(
+        matches!(&got[..], [Item::Steps { first: 0, last: 2, seen: 2, activity, .. }, Item::Agent { first: 1, .. }, Item::Agent { first: 3, .. }] if activity.running() == 0),
+        "{got:?}"
+    );
+}
+
 #[test]
 fn pages_join_and_steps_fold() {
     let roots: BTreeMap<u64, Root> = [

@@ -477,14 +477,10 @@ impl<P: Port> App<P> {
                 }
                 match row {
                     _ if k.code == KeyCode::Left => {}
-                    // The branch marked, so it is seen; else the newest.
+                    // The branch this family row represents (shown, chosen last, or newest).
                     Some(Listed::Family(f)) => {
-                        let id = self
-                            .seen
-                            .worst(f.members.iter())
-                            .map_or(&f.latest.id, |(m, _)| m);
                         // Owned: the selection outlives the borrow of the list.
-                        let id = id.clone();
+                        let id = self.family_member(&f).clone();
                         self.select(&id)
                     }
                     // A section or a project already as Right asks: the list keeps the focus.

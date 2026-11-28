@@ -162,7 +162,6 @@ mod tests {
             until: None,
             limit: true,
             in_call: false,
-            folder: None,
         };
         assert!(turn_calls_user(Some(&wait)));
         assert!(!turn_calls_user(Some(&TurnState::Running)));

@@ -2,7 +2,8 @@
 
 use alpaa_core::Kind;
 use alpaa_ui::{
-    ActiveTheme, Icon, IconName, IconSize, Kbd, OneLine, StyledExt, TextSize, radius, size, space,
+    ActiveTheme, ButtonSize, Icon, IconButton, IconName, IconSize, Kbd, OneLine, StyledExt,
+    TextSize, radius, size, space,
 };
 use gpui::{
     AnyElement, Context, ElementId, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
@@ -88,13 +89,24 @@ impl Palette {
         let Some(e) = self.entries.get(i) else {
             return div().into_any_element();
         };
-        let selected = k == self.selected;
+        let (current, state, available) = match &e.does {
+            super::entries::Does::OpenBranch(branch) => match branch.status.activity {
+                Some(activity) => (branch.status.shown, activity.label(), true),
+                None => (false, Some(s::branch_unavailable()), false),
+            },
+            _ => (false, None, true),
+        };
+        let selected = available && k == self.selected;
+        // Owned: GPUI uses the row's id as the hover group for its trash button too.
+        let id = SharedString::from(if self.offered_row(k) {
+            format!("palette-offered-{i}")
+        } else {
+            format!("palette-{i}")
+        });
         div()
-            .id(SharedString::from(if self.offered_row(k) {
-                format!("palette-offered-{i}")
-            } else {
-                format!("palette-{i}")
-            }))
+            // Shared: the element and its hover group use the same string.
+            .id(id.clone())
+            .when(self.branch_scope, |d| d.group(id.clone()))
             .w_full()
             .flex()
             .items_center()
@@ -102,15 +114,18 @@ impl Palette {
             .h(size::ROW)
             .px(space::S3)
             .rounded(radius::MD)
-            .cursor_pointer()
             .text_scale(TextSize::Md)
-            .text_color(if selected {
+            .text_color(if !available {
+                theme.text_faint
+            } else if selected {
                 theme.text
             } else {
                 theme.text_muted
             })
             .when(selected, |d| d.bg(theme.bg_active))
-            .hover(|d| d.bg(theme.bg_hover))
+            .when(available, |d| {
+                d.cursor_pointer().hover(|d| d.bg(theme.bg_hover))
+            })
             .child(Icon::new(e.icon).size(IconSize::Sm).color(theme.text_faint))
             .child(
                 div()
@@ -120,9 +135,55 @@ impl Palette {
                     // A share of the label the entry keeps, not a copy.
                     .child(OneLine::new(e.label.clone())),
             )
+            .when(current, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_scale(TextSize::Sm)
+                        .text_color(theme.text_faint)
+                        .child(s::branch_shown()),
+                )
+            })
+            .when_some(state, |d, label| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_scale(TextSize::Sm)
+                        .text_color(theme.text_muted)
+                        .child(label),
+                )
+            })
             // The keys the user gave the action, if any (an action a1pa gives none included),
             // else a1pa's, none if they run it no more.
             .when_some(keys_of_entry(e), |d, sc| d.child(Kbd::keystroke(&sc)))
+            .when(self.branch_scope, |d| {
+                // Keep the action's width even when the branch goes away while the picker is open.
+                d.child(
+                    div()
+                        .w(size::CONTROL_SM)
+                        .flex_none()
+                        .when(available, |slot| {
+                            slot.child(
+                                IconButton::new(
+                                    ("trash-branch", i),
+                                    IconName::Trash,
+                                    s::trash_branch(),
+                                )
+                                .size(ButtonSize::Sm)
+                                .shortcut(crate::actions::TRASH_BRANCH_KEYS)
+                                .tab_stop(false)
+                                .reveal_on_hover(id)
+                                .revealed(selected && alpaa_ui::focus_visible(cx))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.trash_branch(i, cx);
+                                    },
+                                )),
+                            )
+                        }),
+                )
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.choose(k, cx)))
             .into_any_element()
     }

@@ -411,7 +411,7 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
                     json!({ "content": [{ "type": "text", "text": text }], "isError": false })
                 }
                 Some((_, i)) if crate::schedules::prompt::is_ours(&name) => {
-                    let text = i.schedule_tool(conv, &name, &args);
+                    let text = i.schedule_tool(conv, &name, &args).await;
                     json!({ "content": [{ "type": "text", "text": text }], "isError": false })
                 }
                 Some((_, i)) if name == crate::questions::prompt::NAME => {

@@ -18,6 +18,31 @@ use tokio_util::sync::CancellationToken;
 
 pub use read::read_opencode;
 
+/// Whether an OpenCode server address points to the local machine (loopback host): only then do
+/// conversation folders refer to this machine's filesystem.
+pub fn is_local(address: &str) -> bool {
+    let base = address.trim().trim_end_matches('/');
+    let url = if base.starts_with("http://") || base.starts_with("https://") {
+        reqwest::Url::parse(base)
+    } else {
+        // Allocated: scheme added only for bare host:port addresses so Url::parse can read the host.
+        reqwest::Url::parse(&format!("http://{base}"))
+    };
+    let Ok(url) = url else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 use crate::acp::{AcpConfig, CONTEXT, JOBS, MODES, TTL_MS};
 
 /// OpenCode's server, as the user set it up.
@@ -119,6 +144,11 @@ impl Server {
         Ok(Server { http, base, auth })
     }
 
+    /// Whether this server runs on the local machine (loopback).
+    pub(crate) fn is_local(&self) -> bool {
+        is_local(&self.base)
+    }
+
     /// A request to `path`, in folder `dir` when there is one (the server's instance for it).
     pub(crate) fn request(
         &self,
@@ -185,5 +215,36 @@ pub(crate) fn kind_of(tool: &str) -> &'static str {
         "edit" | "write" | "patch" | "apply_patch" | "multiedit" => "edit",
         "bash" => "execute",
         _ => "other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local;
+
+    #[test]
+    fn loopback_addresses_are_local_and_remote_hosts_are_not() {
+        for addr in [
+            "127.0.0.1:4096",
+            "http://127.0.0.1:4096",
+            "http://127.0.0.1:4096/",
+            "http://127.0.0.2:4096",
+            "http://localhost:4096",
+            "https://LOCALHOST:4096",
+            "localhost:4096",
+            "http://[::1]:4096",
+            "[::1]:4096",
+        ] {
+            assert!(is_local(addr), "expected local: {addr}");
+        }
+        for addr in [
+            "http://192.168.1.5:4096",
+            "10.0.0.2:4096",
+            "https://opencode.example.com",
+            "opencode.internal:4096",
+            "",
+        ] {
+            assert!(!is_local(addr), "expected remote: {addr}");
+        }
     }
 }

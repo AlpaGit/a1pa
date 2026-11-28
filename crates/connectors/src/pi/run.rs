@@ -26,7 +26,7 @@ use crate::agent::wire::{Halt, Live};
 use crate::classify::{self, Class};
 use crate::cli::asking::Asking;
 use crate::cli::process::{DRAIN, Errors, IDLE, ended_with, fatal, finish, writer};
-use crate::cli::{missing_folder, steady};
+use crate::cli::{prepare_work_owned, steady};
 use crate::platform;
 
 /// What the call waited on gave.
@@ -63,11 +63,13 @@ pub(super) async fn turn(
     // Shared: the call answers confirmations and tells its session through the turn's host.
     let tools = ask.tools.as_ref().map(Arc::clone);
     let work = tools.as_ref().and_then(|t| t.work());
-    if let Some(work) = &work
-        && let Some(end) = missing_folder(work).await
-    {
-        return end;
-    }
+    let work = match work {
+        Some(w) => match prepare_work_owned(w, "pi", stop).await {
+            Ok(w) => Some(w),
+            Err(end) => return end,
+        },
+        None => None,
+    };
     // A chat works in a folder of its own that never changes, as the other agents' chats.
     let cwd = match &work {
         Some(w) => w.cwd().to_path_buf(),

@@ -121,14 +121,25 @@ impl<P: Port> App<P> {
     /// The list's rows, as the keys move on them.
     pub fn listed(&self) -> Vec<Listed> {
         let families = self.families();
-        let keys = items::projects_of(&families, &self.projects);
+        // Each family's project: from its active branch's first folder (its repository in a copy).
+        let keys: Vec<Option<std::path::PathBuf>> = families
+            .iter()
+            .map(|f| {
+                let meta = self.family_meta(f);
+                let folder = match meta.in_copy() {
+                    Some(copy) => &copy.repo,
+                    None => meta.folders.first()?,
+                };
+                Some(self.projects.of(folder).to_path_buf())
+            })
+            .collect();
         // What the sections know of each family: read from the threads and the approvals.
         let risen = self.risen();
         // Each family's working copy, owned: the families move into their rows below (a short
         // path for each in a copy).
         let copies: Vec<Option<std::path::PathBuf>> = families
             .iter()
-            .map(|f| f.latest.in_copy().map(|c| c.path.clone()))
+            .map(|f| self.family_meta(f).in_copy().map(|c| c.path.clone()))
             .collect();
         let placed: Vec<Placed> = families
             .iter()
@@ -160,23 +171,34 @@ impl<P: Port> App<P> {
         risen: &std::collections::HashSet<&str>,
     ) -> Placed<'static> {
         let threads = || f.members.iter().filter_map(|m| self.threads.get(m));
-        let unseen = self.seen.worst(f.members.iter()).map(|(_, u)| u);
+        let target = self.family_member(f);
+        let meta = self.family_meta(f);
+        let unseen = self.seen.of(target);
+        // A question or a goal waiting on any branch calls the user from the row, whichever
+        // branch it opens.
+        let asks = |m: &alpaa_engine::conversations::Meta| {
+            alpaa_engine::goal::waits_for_user(m.goal.as_ref())
+                || alpaa_engine::questions::waits_for_user(m)
+        };
+        let metas_ask = match f.members.len() {
+            1 => asks(meta),
+            _ => f.members.iter().filter_map(|m| self.meta(m)).any(asks),
+        };
         Placed {
             project: None,
             pinned: f.pinned,
             created: f.created,
-            updated: f.latest.updated,
+            updated: meta.updated,
             working: threads().any(|t| t.running()),
             waiting: f.members.iter().any(|m| self.approvals.contains_key(m))
                 || threads().any(|t| t.failure.is_some())
-                || alpaa_engine::goal::waits_for_user(f.latest.goal.as_ref())
-                || alpaa_engine::questions::waits_for_user(&f.latest)
+                || metas_ask
                 // What waits for the user in a track, not in the list, rises here.
                 || f.members.iter().any(|m| risen.contains(m.as_str())),
-            snoozed: f.latest.snoozed,
-            settled: f.latest.settled,
-            back: f.latest.back,
-            room: f.latest.room.is_some(),
+            snoozed: meta.snoozed,
+            settled: meta.settled,
+            back: meta.back,
+            room: meta.room.is_some(),
             failed_unseen: unseen == Some(alpaa_engine::unseen::Unseen::Failed),
             done_unseen: unseen == Some(alpaa_engine::unseen::Unseen::Finished),
             // Its working copy: set by who lays the list out (a borrow of the families).

@@ -28,6 +28,7 @@ pub(super) fn smart(
     reader: &mut crate::attach::Reader,
     skills: ForTurn,
     continues: bool,
+    prepared: Option<&crate::coding::PreparedFolders>,
 ) -> (Ask, Spread) {
     let pages = reader.pdf_pages;
     // Allocated: the messages' texts, joined into the turn's block below, and the images and PDFs
@@ -63,13 +64,16 @@ pub(super) fn smart(
     // one is the connector's to say (docs/CONNECTORS.md §6.1), never its kind's.
     let offered = provider.modes(&pick.model);
     let coding = (!offered.is_empty())
-        .then(|| crate::coding::Coding::of(inner, &chat.id, pick, offered, plugin));
+        .then(|| crate::coding::Coding::of(inner, &chat.id, pick, offered, plugin, prepared));
     let python = inner.python_only(&chat.id);
     // Python also gives API models local execution: their folders belong in the same turn state.
-    let python_work = python.then(|| inner.work_of(&chat.id)).flatten();
+    let python_work = python
+        .then(|| inner.work_with_prepared(&chat.id, Some(pick), prepared))
+        .flatten();
     let work = python_work
         .as_ref()
         .or_else(|| coding.as_ref().and_then(|c| c.work.as_ref()));
+    let unavailable = prepared.map_or(&[][..], |p| p.unavailable.as_slice());
     let mcp = if account {
         crate::mcp::url_for(inner, &chat.id)
     } else {
@@ -92,7 +96,7 @@ pub(super) fn smart(
     );
     // The turn's state (Smart-Compact on: it says the call is a turn), then the goal, if any,
     // after it: never in the system prompt (docs/MEMORY.md §6, §7).
-    let mut state = crate::coding::state(work, true);
+    let mut state = crate::coding::state_with(work, unavailable, true);
     if inner.python_only(&chat.id) {
         state.push_str("Python-only execution, full access. Your only execution tool is python(code). This chat has an external persistent Python kernel; it is fresh after restart or interruption, with no replay. Do not assume variables exist until you inspect them. The Smart-Compact view and zoom/date helpers remain your memory. Before acting in a project, use Python to read and follow its instruction files (AGENTS.md, CLAUDE.md and the instructions they reference), including applicable ancestor and subdirectory instructions.\n\n");
         state.push_str(inner.python_state(&chat.id));

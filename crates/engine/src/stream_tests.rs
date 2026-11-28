@@ -52,24 +52,42 @@ fn an_open_mark_holds_the_words_after_it() {
     );
     assert_eq!(ready(&p("un *peu et")), p("un"));
     assert_eq!(ready(&p("un _peu et")), p("un"));
-    // Words, not marks: an underscore inside a name, a comparison.
+    // Words, not marks: an underscore inside a name (ASCII or accented), a comparison.
     assert_eq!(
         ready(&p("la variable snake_case est la")),
         p("la variable snake_case est")
     );
+    assert_eq!(
+        ready(&p("le champ créé_par est la")),
+        p("le champ créé_par est")
+    );
+    assert_eq!(ready(&p("le mot कि_x est la")), p("le mot कि_x est"));
     assert_eq!(ready(&p("si a < b alors c")), p("si a < b alors"));
     assert_eq!(
         ready(&p("un \\*vrai astérisque et")),
         p("un \\*vrai astérisque")
     );
+    // Prose starting with inline code, strikethrough or a bold label streams word by word once it
+    // can no longer become a fence or a bold-only title.
+    let code_lead = format!("`adapt.rs` {PROSE} et la");
+    assert_eq!(ready(&code_lead), format!("`adapt.rs` {PROSE} et"));
+    let strike_lead = format!("~~ancien~~ {PROSE} et la");
+    assert_eq!(ready(&strike_lead), format!("~~ancien~~ {PROSE} et"));
+    let bold_lead = format!("**Cause :** {PROSE} et la");
+    assert_eq!(ready(&bold_lead), format!("**Cause :** {PROSE} et"));
+    let colon_lead = format!("**Cause**: {PROSE} et la");
+    assert_eq!(ready(&colon_lead), format!("**Cause**: {PROSE} et"));
 }
 
 #[test]
 fn a_line_that_may_turn_into_something_else_waits() {
     assert_eq!(ready("Intro.\n## Plan de tra"), "Intro.\n");
     assert_eq!(ready("Intro.\n\n**Étapes à sui"), "Intro.\n\n");
+    assert_eq!(ready(&format!("Intro.\n\n**{PROSE}**: ")), "Intro.\n\n");
+    assert_eq!(ready(&format!("Intro.\n\n***{PROSE}*** ")), "Intro.\n\n");
     assert_eq!(ready("Intro.\n| a | b"), "Intro.\n");
     assert_eq!(ready("Intro.\n``` rust"), "Intro.\n");
+    assert_eq!(ready("Intro.\n\n``"), "Intro.\n\n");
     assert_eq!(ready("Intro.\n- - -"), "Intro.\n");
     assert_eq!(ready("Intro.\n\n<details open"), "Intro.\n\n");
 }
@@ -204,7 +222,9 @@ fn it_only_grows() {
          - un _deux_ trois\nFin snake_case < 3.\n\nTitre\n---\n\n{PROSE} et la suite.\n\
          Sous-titre\n===\nTexte.\n\nAb\nCd\n---\n\n_\n==\n\n<\r\n--\r\nfin\r\n\n\
          Soit $x_i * y$ et \\(a\\).\n\n$$\n\\frac{{1}}{{2}}\n$$\n\n{PROSE}.\n\
-         {PROSE} puis \\[ E = mc^2 et la suite sans fin\n\nFin, $20 le mois.\n\n"
+         {PROSE} puis \\[ E = mc^2 et la suite sans fin\n\n\
+         **Cause :** {PROSE} créé_par moi.\n\n***{PROSE}*** \nContenu.\n\n\
+         `adapt.rs` {PROSE} et ~~ancien~~ {PROSE}.\n\nFin, $20 le mois.\n\n"
     );
     let mut last = 0;
     for end in 0..=text.len() {

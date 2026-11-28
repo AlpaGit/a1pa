@@ -341,6 +341,7 @@ fn the_sidebar_tree_keeps_launchers_branches_and_the_selected_child_together() {
     let mut closed = std::collections::HashSet::new();
     let (rows, nodes, selected) = crate::workspace::side_tree::expand(
         roots(),
+        crate::family::track_families(&list),
         &list,
         &mut closed,
         Some("grandchild"),
@@ -361,6 +362,7 @@ fn the_sidebar_tree_keeps_launchers_branches_and_the_selected_child_together() {
     closed.insert("child".into());
     let (rows, _, selected) = crate::workspace::side_tree::expand(
         roots(),
+        crate::family::track_families(&list),
         &list,
         &mut closed,
         Some("grandchild"),
@@ -371,6 +373,7 @@ fn the_sidebar_tree_keeps_launchers_branches_and_the_selected_child_together() {
     assert_eq!(selected.as_deref(), Some("child"));
     let (held, nodes, _) = crate::workspace::side_tree::expand(
         roots(),
+        crate::family::track_families(&list),
         &list,
         &mut closed,
         Some("grandchild"),
@@ -382,6 +385,7 @@ fn the_sidebar_tree_keeps_launchers_branches_and_the_selected_child_together() {
     closed.insert("parent".into());
     let (rows, _, selected) = crate::workspace::side_tree::expand(
         roots(),
+        crate::family::track_families(&list),
         &list,
         &mut closed,
         Some("grandchild"),
@@ -409,6 +413,7 @@ fn tree_stems_continue_past_descendants_until_the_last_sibling() {
         .collect();
     let (rows, nodes, _) = crate::workspace::side_tree::expand(
         roots,
+        crate::family::track_families(&list),
         &list,
         &mut std::collections::HashSet::new(),
         None,
@@ -437,8 +442,15 @@ fn a_tree_under_the_pointer_keeps_siblings_in_place_and_defers_a_new_agent() {
             .collect()
     };
     let mut closed = std::collections::HashSet::new();
-    let (old, _, _) =
-        crate::workspace::side_tree::expand(roots(&list), &list, &mut closed, None, false, None);
+    let (old, _, _) = crate::workspace::side_tree::expand(
+        roots(&list),
+        crate::family::track_families(&list),
+        &list,
+        &mut closed,
+        None,
+        false,
+        None,
+    );
     assert_eq!(names(&old), ["parent", "b", "a"]);
     list[1].updated = 10;
     let mut new = family("new", 20).latest;
@@ -446,6 +458,7 @@ fn a_tree_under_the_pointer_keeps_siblings_in_place_and_defers_a_new_agent() {
     list.push(new);
     let (held, _, _) = crate::workspace::side_tree::expand(
         roots(&list),
+        crate::family::track_families(&list),
         &list,
         &mut closed,
         None,
@@ -453,13 +466,27 @@ fn a_tree_under_the_pointer_keeps_siblings_in_place_and_defers_a_new_agent() {
         Some(&old),
     );
     assert_eq!(names(&held), ["parent", "b", "a"]);
-    let (fresh, _, _) =
-        crate::workspace::side_tree::expand(roots(&list), &list, &mut closed, None, false, None);
+    let (fresh, _, _) = crate::workspace::side_tree::expand(
+        roots(&list),
+        crate::family::track_families(&list),
+        &list,
+        &mut closed,
+        None,
+        false,
+        None,
+    );
     assert_eq!(names(&fresh), ["parent", "new", "a", "b"]);
     // Detaching a child gives it a normal top-level row without copying its conversation.
     list[1].launched_by = None;
-    let (detached, nodes, _) =
-        crate::workspace::side_tree::expand(roots(&list), &list, &mut closed, None, false, None);
+    let (detached, nodes, _) = crate::workspace::side_tree::expand(
+        roots(&list),
+        crate::family::track_families(&list),
+        &list,
+        &mut closed,
+        None,
+        false,
+        None,
+    );
     assert_eq!(names(&detached), ["a", "parent", "new", "b"]);
     assert_eq!(nodes["a"].depth, 0);
     assert!(nodes["a"].parent.is_none());

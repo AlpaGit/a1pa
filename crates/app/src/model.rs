@@ -68,6 +68,10 @@ const JUST_SENT: Duration = Duration::from_secs(3);
 /// their end again when shown (AGENTS.md §8: memory is bounded by what is read).
 const THREADS_KEPT: usize = 8;
 
+/// Branch choices kept while their conversation is not in the list yet: a fork opened before its
+/// snapshot, at most a few at a time.
+const UNPLACED_CHOICES: usize = 4;
+
 /// What changed, for the views.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -359,6 +363,11 @@ pub struct Model {
     /// looks at the conversation shown (the window active, on it).
     pub seen: alpaa_engine::unseen::Seen,
     looking: bool,
+    /// Last branch the user chose per family (family root to branch id), kept for this run so
+    /// opening a family row returns to that branch instead of a sibling updated in the background.
+    chosen_branches: HashMap<String, String>,
+    /// Branches the user opened before the list held them (`remember_branch`), oldest first.
+    unplaced_choices: Vec<String>,
     /// The files' pictures, decoded once.
     pics: files::Pics,
     /// Dictation, the window's one (`crate::dictation`).
@@ -491,6 +500,8 @@ impl Model {
                 unfinished: Default::default(),
                 seen: Default::default(),
                 looking: false,
+                chosen_branches: HashMap::new(),
+                unplaced_choices: Vec::new(),
                 pics: Default::default(),
                 _pump: pump,
                 _imports: imports,
@@ -530,6 +541,62 @@ impl Model {
         self.list.iter().find(|m| m.id == id)
     }
 
+    /// Remembers `id` as the active branch of its family for this run.
+    pub(super) fn remember_branch(&mut self, id: &str) {
+        let Some(root) = crate::family::root_of(&self.list, id) else {
+            // Not in the list yet (opened before its snapshot): chosen again once it is there.
+            // Owned: the id waits past this call (one or two at most, the oldest let go).
+            self.unplaced_choices.retain(|c| c != id);
+            if self.unplaced_choices.len() == UNPLACED_CHOICES {
+                self.unplaced_choices.remove(0);
+            }
+            self.unplaced_choices.push(id.to_string());
+            return;
+        };
+        // A later choice placed: what waited before it is older, and no longer the user's.
+        self.unplaced_choices.clear();
+        if self.chosen_branches.get(root).map(String::as_str) == Some(id) {
+            return;
+        }
+        // Owned: the map outlives the list snapshot (at most one pair per family visited).
+        self.chosen_branches
+            .insert(root.to_string(), id.to_string());
+    }
+
+    /// The choices made before the list held their conversation, made now that a snapshot came.
+    pub(super) fn place_choices(&mut self) {
+        for id in std::mem::take(&mut self.unplaced_choices) {
+            self.remember_branch(&id);
+        }
+    }
+
+    /// Remembers a newly forked `branch_id` under `parent_id`'s family right away, before the
+    /// next `Conversations` snapshot brings the branch into `self.list`.
+    fn remember_branch_under(&mut self, parent_id: &str, branch_id: &str) {
+        let root = crate::family::root_of(&self.list, parent_id).unwrap_or(parent_id);
+        // Owned: the map keeps the root and branch id past this call.
+        self.chosen_branches
+            .insert(root.to_string(), branch_id.to_string());
+    }
+
+    /// Which branch of `family` a list row, shortcut, menu, or palette entry represents and opens.
+    pub fn family_member<'a>(&self, family: &'a crate::family::Family) -> &'a String {
+        crate::family::pick_member(
+            family,
+            self.current.as_deref(),
+            |m| self.panes.holds(m),
+            self.chosen_branches.get(&family.root).map(String::as_str),
+            |m| self.threads.get(m).is_some_and(|t| t.at_work()),
+            self.seen.worst(family.members.iter()).map(|(m, _)| m),
+        )
+    }
+
+    /// Metadata of the branch `family_member` picks for `family`, falling back to `family.latest`.
+    pub fn family_meta<'a>(&'a self, family: &'a crate::family::Family) -> &'a Meta {
+        self.meta(self.family_member(family))
+            .unwrap_or(&family.latest)
+    }
+
     /// The thread of the conversation shown (the active pane's).
     pub fn thread(&self) -> Option<&Thread> {
         self.thread_of(self.current.as_deref())
@@ -559,6 +626,7 @@ impl Model {
     /// `by_user`: the user opened it (a mark they put by hand goes too), rather than a1pa (the
     /// panes of the last run, a pane brought back by Undo, one in the place of one gone).
     fn opened(&mut self, id: &str, by_user: bool, cx: &mut Context<Model>) {
+        self.remember_branch(id);
         // Opened: what ended there unseen is seen.
         if by_user {
             self.seen.clear(id);
@@ -642,6 +710,7 @@ impl Model {
         self.engine.open(&id);
         // In the active pane. Owned: the pane keeps it.
         self.panes.show(Some(id.clone()));
+        self.remember_branch(&id);
         self.visit(&id);
         cx.emit(Change::List);
         cx.emit(Change::Thread(id.clone()));
@@ -653,6 +722,7 @@ impl Model {
     /// edit, a new answer): its message comes into view as one just sent. Its id.
     pub fn branch(&mut self, id: &str, at: u64, text: String) -> Option<String> {
         let meta = self.engine.branch(id, at, Some(text))?;
+        self.remember_branch_under(id, &meta.id);
         self.sent.insert(meta.id.clone(), Instant::now());
         // Copied: a branch asked here is this window's turn (`sent_here`).
         self.sent_here.insert(meta.id.clone());
@@ -668,6 +738,7 @@ impl Model {
         out: alpaa_engine::conversations::Out,
     ) -> Option<String> {
         let meta = self.engine.branch_edit(id, at, out)?;
+        self.remember_branch_under(id, &meta.id);
         // Copied: the branch's id keys the time it was sent and is answered.
         self.sent.insert(meta.id.clone(), Instant::now());
         // Copied: an edit sent here is this window's turn (`sent_here`).

@@ -3,6 +3,7 @@
 //! and the palette; the palette also searches the messages).
 
 mod agent;
+mod branches;
 mod entries;
 mod event;
 mod gestures;
@@ -72,6 +73,7 @@ fn searchable(text: &str) -> bool {
 
 pub struct Palette {
     model: Entity<Model>,
+    branch_scope: bool,
     input: Entity<TextArea>,
     entries: Vec<Entry>,
     /// The entries the full list and the filter go through: those after are made only to be
@@ -115,29 +117,65 @@ impl Palette {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| {
-            TextArea::new(window, cx)
-                .placeholder_fn(s::palette_placeholder)
-                .max_lines(1)
-                .submit_on_enter(true)
-        });
         let mut entries = entries::entries(&model, &offers, versions, folded, cx);
         let listed = entries.len();
         let suggested = suggested::suggested(&mut entries, &model, cx);
-        let subs =
-            vec![cx.subscribe(
-                &input,
-                |this: &mut Palette, _, ev: &TextAreaEvent, cx| match ev {
-                    TextAreaEvent::Changed => this.filter(cx),
-                    TextAreaEvent::Submit => this.submit(cx),
-                    TextAreaEvent::Cancel => cx.emit(PaletteEvent::Dismiss),
-                    _ => {}
-                },
-            )];
+        Self::with_entries(model, entries, listed, suggested, false, window, cx)
+    }
+
+    pub fn for_branches(
+        model: Entity<Model>,
+        family: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let entries = branches::entries(model.read(cx), family);
+        let listed = entries.len();
+        Self::with_entries(model, entries, listed, Vec::new(), true, window, cx)
+    }
+
+    fn with_entries(
+        model: Entity<Model>,
+        entries: Vec<Entry>,
+        listed: usize,
+        suggested: Vec<usize>,
+        branch_scope: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            TextArea::new(window, cx)
+                .placeholder_fn(if branch_scope {
+                    s::filter_branches
+                } else {
+                    s::palette_placeholder
+                })
+                .max_lines(1)
+                .submit_on_enter(true)
+        });
+        // Owned: these subscriptions live as long as this palette instance.
+        let mut subs = vec![cx.subscribe(
+            &input,
+            |this: &mut Palette, _, ev: &TextAreaEvent, cx| match ev {
+                TextAreaEvent::Changed => this.filter(cx),
+                TextAreaEvent::Submit => this.submit(cx),
+                TextAreaEvent::Cancel => cx.emit(PaletteEvent::Dismiss),
+                _ => {}
+            },
+        )];
+        if branch_scope {
+            subs.push(cx.subscribe(&model, |this: &mut Self, _, change, cx| {
+                if branches::refresh(&mut this.entries, this.model.read(cx), change) {
+                    cx.notify();
+                }
+            }));
+        }
+        // Owned: the filter retains matches by entry index, independently of the full list.
         let shown: Vec<usize> = (0..listed).filter(|k| !entries[*k].found_only).collect();
         let rows = rows_of(&suggested, &shown);
         Palette {
             model,
+            branch_scope,
             input,
             entries,
             listed,
@@ -161,6 +199,10 @@ impl Palette {
         self.input.read(cx).focus(window);
     }
 
+    pub fn is_branch_picker(&self) -> bool {
+        self.branch_scope
+    }
+
     /// Opened to search for `words` (text selected in a reply): the field holds them, selected,
     /// so that what is typed next replaces them, and the results follow.
     pub fn search_for(&mut self, words: &str, cx: &mut Context<Self>) {
@@ -178,7 +220,9 @@ impl Palette {
         }
         // A query that starts with `/` lists the field's commands its first word names, in the
         // field's order, and nothing else (`alpaa_engine::slash::in_palette`).
-        if let Some((cmds, _)) = alpaa_engine::slash::in_palette(&text) {
+        if !self.branch_scope
+            && let Some((cmds, _)) = alpaa_engine::slash::in_palette(&text)
+        {
             let at = |cmd| {
                 self.entries[..self.listed]
                     .iter()
@@ -208,7 +252,11 @@ impl Palette {
                 .all(|w| self.entries[*k].strong.contains(w.as_str()))
         };
         self.shown.sort_by_key(|k| !strong(k));
-        self.search(text, cx);
+        if self.branch_scope {
+            self.searched = text;
+        } else {
+            self.search(text, cx);
+        }
         self.rebuild(true, cx);
     }
 
@@ -283,13 +331,25 @@ impl Palette {
         if !keep {
             // The first row that can be chosen, the list at its top: the section's title stays
             // in view above a first hit.
-            self.selected = self.rows.iter().position(|r| r.selectable()).unwrap_or(0);
+            self.selected = (0..self.rows.len())
+                .find(|&k| self.selectable(k))
+                .unwrap_or(0);
             self.list.scroll_to(ListOffset {
                 item_ix: 0,
                 offset_in_item: Pixels::ZERO,
             });
         }
         cx.notify();
+    }
+
+    fn selectable(&self, k: usize) -> bool {
+        match self.rows.get(k) {
+            Some(Row::Entry(i)) => self.entries.get(*i).is_some_and(
+                |e| !matches!(&e.does, Does::OpenBranch(b) if b.status.activity.is_none()),
+            ),
+            Some(row) => row.selectable(),
+            None => false,
+        }
     }
 
     fn select(&mut self, k: usize, cx: &mut Context<Self>) {
@@ -310,11 +370,9 @@ impl Palette {
     /// The next row that can be chosen, down or up; stays put at the ends.
     fn step(&mut self, down: bool, cx: &mut Context<Self>) {
         let next = if down {
-            (self.selected + 1..self.rows.len()).find(|&k| self.rows[k].selectable())
+            (self.selected + 1..self.rows.len()).find(|&k| self.selectable(k))
         } else {
-            (0..self.selected)
-                .rev()
-                .find(|&k| self.rows[k].selectable())
+            (0..self.selected).rev().find(|&k| self.selectable(k))
         };
         if let Some(k) = next {
             self.select(k, cx);
@@ -328,7 +386,7 @@ impl Palette {
         // Each row as tall as it is drawn: a message found takes two lines.
         let height = |k: usize| rows[k].height();
         let to = crate::list_moves::moved(self.selected, rows.len(), shown, height, m, |k| {
-            rows[k].selectable()
+            self.selectable(k)
         });
         if let Some(k) = to {
             self.select(k, cx);
@@ -347,6 +405,9 @@ impl Palette {
     }
 
     fn choose(&mut self, k: usize, cx: &mut Context<Self>) {
+        if !self.selectable(k) {
+            return;
+        }
         match self.rows.get(k) {
             Some(&Row::Entry(i)) => {
                 let Some(e) = self.entries.get(i) else { return };
@@ -362,6 +423,15 @@ impl Palette {
                 cx.emit(PaletteEvent::Found { id, index, words });
             }
             _ => {}
+        }
+    }
+
+    fn trash_branch(&self, entry: usize, cx: &mut Context<Self>) {
+        if let Some(Does::OpenBranch(branch)) = self.entries.get(entry).map(|e| &e.does)
+            && branch.status.activity.is_some()
+        {
+            // Owned: the workspace uses the id after it closes the picker.
+            cx.emit(PaletteEvent::TrashBranch(branch.id.clone()));
         }
     }
 }
@@ -395,11 +465,17 @@ impl Render for Palette {
             .items_start()
             .justify_center()
             .pt(size::PALETTE_TOP)
+            .when(self.branch_scope, |d| d.px(space::S3))
             .child(
                 div()
                     .id("palette")
-                    .key_context("Overlay Palette")
+                    .key_context(if self.branch_scope {
+                        "Overlay Palette BranchPicker"
+                    } else {
+                        "Overlay Palette"
+                    })
                     .w(size::PALETTE_WIDTH)
+                    .when(self.branch_scope, |d| d.max_w_full())
                     .max_h(size::PALETTE_HEIGHT.min(room))
                     .flex()
                     .flex_col()
@@ -408,6 +484,11 @@ impl Render for Palette {
                     .shadow(theme.floating_shadow())
                     .occlude()
                     .on_action(cx.listener(|this, _: &SelectNextItem, _, cx| this.step(true, cx)))
+                    .on_action(cx.listener(|this, _: &TrashBranch, _, cx| {
+                        if let Some(&Row::Entry(i)) = this.rows.get(this.selected) {
+                            this.trash_branch(i, cx);
+                        }
+                    }))
                     .on_action(
                         cx.listener(|this, _: &SelectPreviousItem, _, cx| this.step(false, cx)),
                     )

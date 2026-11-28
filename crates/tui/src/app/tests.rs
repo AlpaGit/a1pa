@@ -1001,7 +1001,6 @@ fn a_conversation_open_elsewhere_is_tried_again_and_keeps_what_is_written() {
             kind: FailureKind::Disk,
             text: LOCKED.into(),
             connector: None,
-            folder: None,
         },
     });
     let t = app.thread().expect("thread");

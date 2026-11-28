@@ -287,3 +287,80 @@ async fn restart(e: crate::Engine, data: &Path) -> crate::Engine {
         .unwrap();
     crate::plans::tests::engine(data)
 }
+
+/// Preparing folders for a conversation in a missing git working copy waits for the copy lock
+/// instead of creating an empty non-git directory at `copy.path` before restoration finishes.
+#[tokio::test]
+async fn prepare_folders_waits_for_worktree_copy_restoration() {
+    use std::sync::Arc;
+    use tokio_util::sync::CancellationToken;
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let e = crate::plans::tests::engine(&data);
+    let repo = dir.path().join("repo");
+    let copy_path = data.join("copies/repo-1/calm-heron");
+    let copy = super::WorkCopy {
+        repo,
+        path: copy_path.clone(),
+        base: "main".into(),
+        ..super::WorkCopy::default()
+    };
+    let meta = e.create_in(vec![copy_path.clone()]);
+    e.inner
+        .convs
+        .lock()
+        .update(&meta.id, |m| m.copy = Some(copy));
+
+    // Hold BUSY as `copies_at_start` does while recreating a missing worktree.
+    let guard = super::BUSY.lock().await;
+    let halt = CancellationToken::new();
+    let inner = Arc::clone(&e.inner);
+    let id = meta.id.clone();
+    let task = tokio::spawn(async move { inner.prepare_folders(&id, &halt).await });
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !task.is_finished(),
+        "prepare_folders must wait on BUSY while copy.path is missing"
+    );
+    assert!(
+        !copy_path.exists(),
+        "prepare_folders must not create an empty folder over a missing worktree copy"
+    );
+
+    // Cancelling while waiting on BUSY stops cleanly without touching disk.
+    let cancel = CancellationToken::new();
+    let inner_cancel = Arc::clone(&e.inner);
+    let id_cancel = meta.id.clone();
+    let cancel_child = cancel.clone();
+    let cancelled = tokio::spawn(async move {
+        inner_cancel
+            .prepare_folders(&id_cancel, &cancel_child)
+            .await
+    });
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    cancel.cancel();
+    assert!(cancelled.await.unwrap().is_none());
+    assert!(!copy_path.exists());
+
+    // Simulate worktree restoration completing and releasing BUSY.
+    std::fs::create_dir_all(&copy_path).unwrap();
+    std::fs::write(copy_path.join(".git"), "gitdir: fake").unwrap();
+    drop(guard);
+
+    let prepared = task
+        .await
+        .unwrap()
+        .expect("prepare_folders completes once BUSY is released");
+    assert_eq!(prepared.ready, vec![copy_path.clone()]);
+    assert!(prepared.unavailable.is_empty());
+    assert!(copy_path.join(".git").is_file());
+
+    tokio::task::spawn_blocking(move || e.shutdown())
+        .await
+        .unwrap();
+}

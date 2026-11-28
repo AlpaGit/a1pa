@@ -1,6 +1,7 @@
 //! A coding turn's steps, for the screenshots: files read and changed (one far from any folder,
-//! its path long), a change refused, a search, a command, the memory looked up; then a turn at
-//! work, its command still running.
+//! its path long), a change refused, a search, a command run in the background (words written
+//! while it ran, before its result), the memory looked up; then a turn at work, its command still
+//! running.
 
 use alpaa_core::Kind;
 use alpaa_memory::NewMsg;
@@ -57,6 +58,13 @@ pub(super) fn steps(engine: &Engine) {
             ));
         }
         msgs.push(NewMsg::new(Kind::Tool, call));
+        // Words written while the tests ran in the background, logged before their result.
+        if k == 8 {
+            msgs.push(NewMsg::new(
+                Kind::Agent,
+                "Les tests tournent en arrière-plan : j'attends leur fin.",
+            ));
+        }
         if let Some(result) = result {
             msgs.push(NewMsg::new(Kind::Echo, result));
         }

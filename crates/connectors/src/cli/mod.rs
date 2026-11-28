@@ -45,6 +45,7 @@ pub(crate) use scratch::{Scratch, ScratchFor, steady};
 pub use scratch::{scratch_settled, tidy_scratch};
 pub(crate) mod words;
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -52,6 +53,7 @@ use std::time::Duration;
 
 use alpaa_core::{End, Stop, Work};
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 use crate::platform;
 
@@ -72,18 +74,135 @@ pub(crate) fn refusal(decision: alpaa_core::Decision) -> &'static str {
     }
 }
 
-/// The end of a work that cannot start, naming the first of its folders that is not one (gone,
-/// renamed, a drive not there); None: they all are. Checked before anything is started: the
-/// turn waits for the folder (`Stop::Folder`), and the user sees which one meanwhile.
-pub(crate) async fn missing_folder(work: &Work) -> Option<End> {
-    for folder in work.folders() {
-        let there = tokio::fs::metadata(folder).await.is_ok_and(|m| m.is_dir());
-        if !there {
-            // Allocated: the end carries the folder as it is shown, once per call that stops.
-            return Some(End::failed(Stop::Folder, folder.display().to_string()));
+/// Ensures `work`'s folders can be entered before a local CLI or agent starts: any missing
+/// folder is created when possible, and any that still cannot be opened or created (an unplugged
+/// drive, a file at that path, no permission) is skipped so the agent keeps working instead of
+/// failing. When none of `work`'s folders is usable, falls back to `steady(kind)`.
+///
+/// Borrows `work` without allocating when every folder exists (including when created in place).
+pub(crate) async fn prepare_work<'a>(
+    work: &'a Work,
+    kind: &str,
+    stop: &CancellationToken,
+) -> Result<Cow<'a, Work>, End> {
+    let Some(usable) = filter_usable_folders(work.folders(), stop).await? else {
+        return Ok(Cow::Borrowed(work));
+    };
+    let folders = fallback_if_empty(usable, kind, stop).await?;
+    // Cloned: only when the folder list changed, keeping the rest of `work` intact.
+    // INVARIANT: `folders` is non-empty (either `usable` is non-empty or holds the fallback dir).
+    let next = work
+        .clone()
+        .with_folders(folders)
+        .expect("folders is non-empty");
+    Ok(Cow::Owned(next))
+}
+
+/// Like `prepare_work`, consuming an already-owned `Work` without cloning it when filtering.
+pub(crate) async fn prepare_work_owned(
+    work: Work,
+    kind: &str,
+    stop: &CancellationToken,
+) -> Result<Work, End> {
+    let Some(usable) = filter_usable_folders(work.folders(), stop).await? else {
+        return Ok(work);
+    };
+    let folders = fallback_if_empty(usable, kind, stop).await?;
+    // INVARIANT: `folders` is non-empty (either `usable` is non-empty or holds the fallback dir).
+    Ok(work.with_folders(folders).expect("folders is non-empty"))
+}
+
+async fn fallback_if_empty(
+    usable: Vec<PathBuf>,
+    kind: &str,
+    stop: &CancellationToken,
+) -> Result<Vec<PathBuf>, End> {
+    if !usable.is_empty() {
+        return Ok(usable);
+    }
+    let dir = tokio::select! {
+        res = steady(kind) => res,
+        _ = stop.cancelled() => return Err(End::failed(Stop::Lost, "Stopped.")),
+    }
+    .map_err(|e| {
+        // Allocated: the failure's words, once on a broken temp folder.
+        End::failed(Stop::Down, format!("Could not prepare {kind}: {e}"))
+    })?;
+    // Allocated: a single fallback working directory when no linked folder is usable.
+    Ok(vec![dir])
+}
+
+/// Checks whether `folder` is a directory, creating it only when `metadata` reports `NotFound`
+/// (never double-stalling on unreachable network shares or attempting creation over a regular
+/// file); stops at once if `stop` is cancelled.
+async fn ensure_folder(folder: &Path, stop: &CancellationToken) -> Result<bool, End> {
+    let meta = tokio::select! {
+        meta = tokio::fs::metadata(folder) => meta,
+        _ = stop.cancelled() => return Err(End::failed(Stop::Lost, "Stopped.")),
+    };
+    match meta {
+        Ok(m) if m.is_dir() => Ok(true),
+        Ok(_) => {
+            tracing::warn!(
+                "work folder {} is not a directory; continuing without it",
+                folder.display()
+            );
+            Ok(false)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let created = tokio::select! {
+                res = tokio::fs::create_dir_all(folder) => res,
+                _ = stop.cancelled() => return Err(End::failed(Stop::Lost, "Stopped.")),
+            };
+            match created {
+                Ok(()) => {
+                    tracing::info!("created missing work folder {}", folder.display());
+                    Ok(true)
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "could not create work folder {}: {e}; continuing without it",
+                        folder.display()
+                    );
+                    Ok(false)
+                }
+            }
+        }
+        Err(e) => {
+            tracing::warn!(
+                "could not access work folder {}: {e}; continuing without it",
+                folder.display()
+            );
+            Ok(false)
         }
     }
-    None
+}
+
+/// Ensures each path in `folders` is a directory, creating missing ones when possible and
+/// skipping any that cannot be opened or created; stops at once if `stop` is cancelled.
+///
+/// Returns `Ok(None)` when every folder in `folders` is usable (zero allocations on the common
+/// path), or `Ok(Some(usable))` with only the usable subset (possibly empty).
+pub(crate) async fn filter_usable_folders(
+    folders: &[PathBuf],
+    stop: &CancellationToken,
+) -> Result<Option<Vec<PathBuf>>, End> {
+    let mut usable: Option<Vec<PathBuf>> = None;
+    for (idx, folder) in folders.iter().enumerate() {
+        let ready = ensure_folder(folder, stop).await?;
+        if ready {
+            if let Some(list) = &mut usable {
+                // Cloned: only after a previous folder was skipped, to build the filtered list.
+                list.push(folder.clone());
+            }
+        } else if usable.is_none() {
+            // Allocated: only when at least one folder could not be opened or created.
+            let mut list = Vec::with_capacity(folders.len().saturating_sub(1));
+            list.extend(folders[..idx].iter().cloned());
+            usable = Some(list);
+        }
+    }
+    Ok(usable)
 }
 
 /// One account of a CLI connector.

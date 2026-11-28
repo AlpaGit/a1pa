@@ -634,11 +634,6 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
       mark = icon("clock");
       text = until && until > now ? t("limit_wait", { in: duration(until - now) }) : t("limit_wait_soon");
       tone = "warning";
-    } else if (th.turn && th.turn.Waiting && th.turn.Waiting.folder) {
-      // A folder that cannot be opened: named, and the turn goes on its own once it is back.
-      mark = icon("clock");
-      text = t("folder_wait", { folder: th.turn.Waiting.folder });
-      tone = "warning";
     } else if (th.turn && th.turn.Waiting) {
       mark = icon("refresh-cw");
       text = t("retrying");

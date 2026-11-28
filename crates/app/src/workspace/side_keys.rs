@@ -109,19 +109,14 @@ impl Workspace {
         }
     }
 
-    /// The conversation the cursor's row opens: the branch shown if it is that family's (where
-    /// the user types, else in another pane), else its newest.
+    /// The conversation the cursor's row opens: the branch the row represents (shown, chosen
+    /// last, or newest).
     pub(super) fn side_cursor_id(&self, cx: &gpui::App) -> Option<String> {
         let root = self.side_cursor_root(cx)?;
         let model = self.model.read(cx);
         self.side_rows.iter().find_map(|r| match r {
             // Copied: the caller acts on it past the borrow of the list.
-            SideRow::Conversation(f) if f.root == root => Some(
-                model
-                    .shown_member(&f.members)
-                    .unwrap_or(&f.latest.id)
-                    .clone(),
-            ),
+            SideRow::Conversation(f) if f.root == root => Some(model.family_member(f).clone()),
             _ => None,
         })
     }

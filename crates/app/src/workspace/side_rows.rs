@@ -79,16 +79,17 @@ pub(super) struct Layout<'a> {
     pub more: &'a HashSet<PathBuf>,
 }
 
-/// Each family's project: the one of its latest member's first folder; in a working copy, the
+/// Each family's project: the one of its active branch's first folder; in a working copy, the
 /// repository it was made from.
 pub(super) fn projects_of(families: &[Family], model: &Model) -> Vec<Option<PathBuf>> {
     families
         .iter()
         // Owned: the placings borrow them while the families move on (a short path each).
         .map(|f| {
-            let folder = match f.latest.in_copy() {
+            let meta = model.family_meta(f);
+            let folder = match meta.in_copy() {
                 Some(copy) => &copy.repo,
-                None => f.latest.folders.first()?,
+                None => meta.folders.first()?,
             };
             Some(model.projects.of(folder).to_path_buf())
         })
@@ -100,7 +101,7 @@ pub(super) fn projects_of(families: &[Family], model: &Model) -> Vec<Option<Path
 pub(super) fn placed<'a>(
     families: &'a [Family],
     projects: &'a [Option<PathBuf>],
-    model: &Model,
+    model: &'a Model,
 ) -> Vec<Placed<'a>> {
     let risen = risen(model);
     let tracks = alpaa_engine::subchats::track::Tracks::new(&model.list);
@@ -133,27 +134,38 @@ pub(super) fn risen(model: &Model) -> HashSet<&str> {
 /// What the sections know of one family, its project aside: pin, activity, work, wait, snooze,
 /// settling (its menu asks where it shows), a turn ended unseen, its working copy, whether it
 /// shows. `risen`: what calls the user in the tracks.
-pub(super) fn place_of<'a>(f: &'a Family, model: &Model, risen: &HashSet<&str>) -> Placed<'a> {
+pub(super) fn place_of<'a>(f: &'a Family, model: &'a Model, risen: &HashSet<&str>) -> Placed<'a> {
     let threads = || f.members.iter().filter_map(|m| model.threads.get(m));
-    let unseen = model.seen.worst(f.members.iter()).map(|(_, u)| u);
+    let target = model.family_member(f);
+    let meta = model.family_meta(f);
+    let unseen = model.seen.of(target);
+    // A question or a goal waiting on any branch calls the user from the row, whichever branch
+    // it opens.
+    let asks = |m: &alpaa_engine::conversations::Meta| {
+        alpaa_engine::goal::waits_for_user(m.goal.as_ref())
+            || alpaa_engine::questions::waits_for_user(m)
+    };
+    let metas_ask = match f.members.len() {
+        1 => asks(meta),
+        _ => f.members.iter().filter_map(|m| model.meta(m)).any(asks),
+    };
     Placed {
         project: None,
         pinned: f.pinned,
         created: f.created,
-        updated: f.latest.updated,
+        updated: meta.updated,
         working: threads().any(|t| t.running()),
         waiting: threads().any(|t| t.asks.waits() || t.failure.is_some())
-            || alpaa_engine::goal::waits_for_user(f.latest.goal.as_ref())
-            || alpaa_engine::questions::waits_for_user(&f.latest)
+            || metas_ask
             // What waits for the user in a track, not in the list, rises here.
             || f.members.iter().any(|m| risen.contains(m.as_str())),
-        snoozed: f.latest.snoozed,
-        settled: f.latest.settled,
-        back: f.latest.back,
-        room: f.latest.room.is_some(),
+        snoozed: meta.snoozed,
+        settled: meta.settled,
+        back: meta.back,
+        room: meta.room.is_some(),
         failed_unseen: unseen == Some(Unseen::Failed),
         done_unseen: unseen == Some(Unseen::Finished),
-        copy: f.latest.in_copy().map(|c| c.path.as_path()),
+        copy: meta.in_copy().map(|c| c.path.as_path()),
         shown: f
             .members
             .iter()
@@ -290,8 +302,9 @@ pub(super) fn grouped(
                 if left > 0 || in_projects {
                     left = left.saturating_sub(1);
                 } else {
-                    // The stretch by recency: under its day headings.
-                    let label = day_of(f.latest.updated, today);
+                    // The stretch by recency: under its day headings, matching `placed`'s order.
+                    let updated = placed.get(k).map_or(f.latest.updated, |p| p.updated);
+                    let label = day_of(updated, today);
                     if day != Some(label) {
                         day = Some(label);
                         out.push(SideRow::Heading(label));

@@ -108,7 +108,6 @@ pub(super) fn sidebar(engine: &Engine) {
             kind: crate::FailureKind::Auth,
             text: "Please run /login.".into(),
             connector: None,
-            folder: None,
         },
     });
     // Out of usage: the limit said, its turn waiting two hours for the reset.
@@ -119,7 +118,6 @@ pub(super) fn sidebar(engine: &Engine) {
             kind: crate::FailureKind::Limit,
             text: String::new(),
             connector: None,
-            folder: None,
         },
     });
     turn(
@@ -130,7 +128,6 @@ pub(super) fn sidebar(engine: &Engine) {
             until: Some(crate::conversations::now_ms() + 2 * 3_600_000),
             limit: true,
             in_call: false,
-            folder: None,
         },
     );
     // A breakdown a1pa retries on its own: nothing calls the user.
@@ -141,7 +138,6 @@ pub(super) fn sidebar(engine: &Engine) {
             kind: crate::FailureKind::Down,
             text: "Overloaded.".into(),
             connector: None,
-            folder: None,
         },
     });
     // Two approvals asked at once: the row counts them.

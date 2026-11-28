@@ -72,49 +72,6 @@ pub fn verb_index(conversation: &str, first: u64) -> usize {
     (h % VERBS.len() as u64) as usize
 }
 
-/// The line's words while the turn waits on something it names, as functions in the
-/// interface's language, and the same table by name for the phone's page (`phone::web`).
-macro_rules! said {
-    ($($(#[$meta:meta])* $name:ident { fr: $fr:expr, en: $en:expr $(,)? })*) => {
-        $(
-            $(#[$meta])*
-            pub fn $name() -> &'static str {
-                match crate::lang::current() {
-                    crate::lang::Lang::Fr => $fr,
-                    crate::lang::Lang::En => $en,
-                }
-            }
-        )*
-
-        /// Every text by name, in French and in English.
-        pub const WORDS: &[(&str, &str, &str)] = &[$((stringify!($name), $fr, $en)),*];
-    };
-}
-
-said! {
-    /// A turn that waits for a folder of its conversation that cannot be opened
-    /// (`TurnState::Waiting::folder`), in place of the verb.
-    folder_wait {
-        fr: "Le dossier {folder} est introuvable : le tour reprend tout seul quand il revient.",
-        en: "The folder {folder} cannot be found: the turn resumes on its own once it is back.",
-    }
-    /// What a stop leaves of that wait, as its failure (`Failure::folder`): the folder, and no
-    /// promise, since nothing waits for it any more.
-    folder_gone { fr: "Le dossier {folder} est introuvable.", en: "The folder {folder} cannot be found." }
-}
-
-/// The line of a turn that waits for `folder`, in the interface's language.
-pub fn folder_line(folder: &str) -> String {
-    // Allocated: one short line, made when the state changes or the line is drawn.
-    folder_wait().replace("{folder}", folder)
-}
-
-/// The failure's sentence for `folder` (`Failure::folder`), in the interface's language.
-pub fn folder_gone_line(folder: &str) -> String {
-    // Allocated: one short line, made when the failure is drawn.
-    folder_gone().replace("{folder}", folder)
-}
-
 /// How long a turn has run, the way the line says it: "4 s", "1 min 12", "1 h 03".
 pub fn elapsed(ms: i64) -> String {
     let s = ms.max(0) / 1000;
@@ -303,22 +260,6 @@ mod tests {
         assert_eq!(shimmer_at(30, 8), None, "a rest at the start");
         assert_eq!(shimmer_at(36, 8), Some(-2), "and again");
         assert_eq!(shimmer(0, shimmer_at(13, 8)), 0.0);
-    }
-
-    /// The waits' words say the same in both languages, the folder in its place.
-    #[test]
-    fn the_waits_words_have_both_languages_and_the_same_holes() {
-        let holes = |s: &str| -> Vec<String> {
-            s.split('{')
-                .skip(1)
-                .filter_map(|p| p.split_once('}').map(|(h, _)| h.to_string()))
-                .collect()
-        };
-        for (name, fr, en) in WORDS {
-            assert!(!fr.is_empty() && !en.is_empty(), "{name}");
-            assert_eq!(holes(fr), holes(en), "{name}");
-        }
-        assert!(folder_line(r"H:\gone").contains(r"H:\gone"));
     }
 
     fn root(i: u64, kind: Kind, date: i64, more: bool) -> (u64, Root) {

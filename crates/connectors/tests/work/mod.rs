@@ -151,12 +151,14 @@ pub const TESTS: &[Test] = &[
         "codex: its own sub-agents' threads are taken off once the call is over",
         || Box::pin(codex::sub_agents_tidied()),
     ),
-    ("codex: a folder that can't be opened stops on it", || {
-        Box::pin(codex::gone())
-    }),
-    ("claude: a folder that can't be opened stops on it", || {
-        Box::pin(claude::gone())
-    }),
+    (
+        "codex: a missing folder is created or skipped so the call still runs",
+        || Box::pin(codex::gone()),
+    ),
+    (
+        "claude: a missing folder is created or skipped so the call still runs",
+        || Box::pin(claude::gone()),
+    ),
     (
         "codex: a limit of one model's own is named by that model",
         || Box::pin(codex::model_limit()),

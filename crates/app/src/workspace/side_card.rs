@@ -51,7 +51,7 @@ struct CopyFacts<'a> {
 
 /// The facts of `family`'s working copy, none outside one.
 fn copy_facts<'a>(family: &'a Family, model: &'a Model) -> Option<CopyFacts<'a>> {
-    let copy = family.latest.in_copy()?;
+    let copy = model.family_meta(family).in_copy()?;
     let look = model.repos.get(&copy.path).and_then(|r| match &r.pr {
         Some(PrLook::Pr(_, pr)) => Some(pr),
         _ => None,
@@ -220,14 +220,15 @@ impl Workspace {
             super::sidebar::SideRow::Conversation(f) if f.root == card.root => Some(f.as_ref()),
             _ => None,
         })?;
+        let meta = model.family_meta(family);
         let theme = cx.theme();
         let now = chrono::Utc::now().timestamp_millis();
         // Copied: the card's own words, once per frame while it shows (a title).
-        let title = match family.latest.title.is_empty() {
+        let title = match meta.title.is_empty() {
             true => crate::strings::untitled().to_string(),
-            false => family.latest.title.clone(),
+            false => meta.title.clone(),
         };
-        let folder = family.latest.folders.first();
+        let folder = meta.folders.first();
         let project = folder.map(|f| model.projects.name(model.projects.of(f)));
         let facts = copy_facts(family, model);
         // What else runs for it: its background work, its sub-conversations at work.
@@ -266,7 +267,7 @@ impl Workspace {
             .members
             .iter()
             .any(|m| model.threads.get(m).is_some_and(|t| t.at_work()));
-        let pick = family.latest.pick.as_ref().and_then(|p| {
+        let pick = meta.pick.as_ref().and_then(|p| {
             let c = model
                 .connectors
                 .iter()
@@ -348,7 +349,7 @@ impl Workspace {
                 div()
                     .text_scale(TextSize::Xs)
                     .text_color(theme.text_faint)
-                    .child(words::row_time_sentence(family.latest.updated, now)),
+                    .child(words::row_time_sentence(meta.updated, now)),
             );
         Some(
             gpui::anchored()
@@ -363,14 +364,18 @@ impl Workspace {
     /// and only then (one timer, to the nearest change of any row shown).
     pub(super) fn follow_row_times(&mut self, cx: &mut Context<Self>) {
         let now = chrono::Utc::now().timestamp_millis();
-        let next = self
-            .side_rows
-            .iter()
-            .filter_map(|r| match r {
-                super::sidebar::SideRow::Conversation(f) => next_change(f.latest.updated, now),
-                _ => None,
-            })
-            .min();
+        let next = {
+            let model = self.model.read(cx);
+            self.side_rows
+                .iter()
+                .filter_map(|r| match r {
+                    super::sidebar::SideRow::Conversation(f) => {
+                        next_change(model.family_meta(f).updated, now)
+                    }
+                    _ => None,
+                })
+                .min()
+        };
         self._row_times = next.map(|wait| {
             cx.spawn(async move |this, cx| {
                 // Just past it, so the words read the new minute.

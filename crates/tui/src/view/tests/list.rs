@@ -154,7 +154,6 @@ fn a_failed_turn_says_its_cli_needs_an_update() {
                     kind: FailureKind::Down,
                     text: "the CLI ended without an answer".into(),
                     connector: Some("claude".into()),
-                    folder: None,
                 },
             });
             let (lines, _) = draw(&mut a, 80, 24);

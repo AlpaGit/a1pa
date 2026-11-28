@@ -103,7 +103,7 @@ fn field<'a>(input: &'a Value, key: &str) -> Option<&'a str> {
 impl Inner {
     /// Tool `name`, called by conversation `caller`'s agent with `input`: what it answers. A
     /// misuse answers how to call it, never an error the model can't act on.
-    pub(crate) fn schedule_tool(
+    pub(crate) async fn schedule_tool(
         self: &Arc<Self>,
         caller: &str,
         name: &str,
@@ -147,10 +147,13 @@ impl Inner {
                 let mut folders = Vec::with_capacity(list.len());
                 for f in list.iter().filter_map(Value::as_str) {
                     let path = std::path::PathBuf::from(f.trim());
-                    if !path.is_absolute() || !path.is_dir() {
+                    if !path.is_absolute() {
                         return format!(
-                            "{f} is not a folder on this machine: give absolute paths of folders, or leave folders out for this chat's."
+                            "{f} is not an absolute path: give absolute paths of folders, or leave folders out for this chat's."
                         );
+                    }
+                    if self.pretend.get().is_none() {
+                        crate::coding::ensure_dir("schedule_chat", &path, None).await;
                     }
                     folders.push(path);
                 }

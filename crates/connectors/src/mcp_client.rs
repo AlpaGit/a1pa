@@ -140,8 +140,45 @@ impl Session {
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::null());
                 if let Some(dir) = cwd {
-                    // Git takes long paths in a working copy deep in the data folder.
-                    cmd.envs(crate::platform::deep_env(dir)).current_dir(dir);
+                    let ready = match tokio::fs::metadata(dir).await {
+                        Ok(m) if m.is_dir() => true,
+                        Ok(_) => {
+                            tracing::warn!(
+                                "mcp client: folder {} is not a directory; starting without current_dir",
+                                dir.display()
+                            );
+                            false
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            match tokio::fs::create_dir_all(dir).await {
+                                Ok(()) => {
+                                    tracing::info!(
+                                        "mcp client: created missing folder {}",
+                                        dir.display()
+                                    );
+                                    true
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "mcp client: could not create folder {} ({e}); starting without current_dir",
+                                        dir.display()
+                                    );
+                                    false
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                "mcp client: could not access folder {} ({e}); starting without current_dir",
+                                dir.display()
+                            );
+                            false
+                        }
+                    };
+                    if ready {
+                        // Git takes long paths in a working copy deep in the data folder.
+                        cmd.envs(crate::platform::deep_env(dir)).current_dir(dir);
+                    }
                 }
                 let mut child = cmd.spawn().map_err(|e| McpError::Start(e.to_string()))?;
                 crate::platform::guard(&child);

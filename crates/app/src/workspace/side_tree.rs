@@ -9,7 +9,7 @@ use gpui::Context;
 
 use super::Workspace;
 use super::side_rows::SideRow;
-use crate::family::{Family, track_families};
+use crate::family::Family;
 
 pub(super) struct Node {
     pub depth: usize,
@@ -25,13 +25,13 @@ pub(super) struct Node {
 /// drawing a nested list. `held` freezes sibling order and defers new children under a pointer.
 pub(super) fn expand(
     rows: Vec<SideRow>,
+    children: Vec<Family>,
     list: &[Meta],
     closed: &mut HashSet<String>,
     current: Option<&str>,
     reveal: bool,
     held: Option<&[SideRow]>,
 ) -> (Vec<SideRow>, HashMap<String, Node>, Option<String>) {
-    let children = track_families(list);
     let tracks = Tracks::new(list);
     // Borrowed family ids: needed only while resolving each child's immediate launcher.
     let owners: HashMap<&str, (&str, Option<usize>)> = rows
@@ -168,7 +168,7 @@ impl Workspace {
             let Some(meta) = families
                 .iter()
                 .find(|f| f.members.contains(top))
-                .map(|f| &f.latest)
+                .map(|f| model.family_meta(f))
             else {
                 return;
             };

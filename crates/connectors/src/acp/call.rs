@@ -138,12 +138,12 @@ impl<'a> Call<'a> {
     pub(super) fn new(
         ask: &'a Ask,
         cwd: PathBuf,
+        work: Option<Work>,
         input: UnboundedSender<String>,
         events: &UnboundedSender<Event>,
     ) -> Call<'a> {
         // Shared: the call answers permissions and tells its session through the turn's host.
         let tools = ask.tools.as_ref().map(Arc::clone);
-        let work = tools.as_ref().and_then(|t| t.work());
         let native = tools.as_ref().and_then(|t| t.native());
         let first_usage = native.as_ref().is_none_or(|n| n.resume.is_none());
         let mcp = tools.as_ref().and_then(|t| t.mcp_url());

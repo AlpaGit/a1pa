@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use alpaa_core::{Mode, Work};
 
-use super::state;
+use super::{state, state_with};
 
 #[test]
 fn the_turns_state_tells_folders_and_mode_only_when_working() {
@@ -32,4 +32,9 @@ fn the_turns_state_tells_folders_and_mode_only_when_working() {
         "project captures are discoverable: {coding:?}"
     );
     assert!(coding.ends_with("\n\n"));
+    let noted = state_with(Some(&work), &[PathBuf::from("Z:/gone")], false);
+    assert!(
+        noted.contains("Unavailable folders (not found and could not be created): Z:/gone\n"),
+        "{noted:?}"
+    );
 }

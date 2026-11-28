@@ -61,16 +61,16 @@ fn project_mark<P: Port>(app: &App<P>, urgent: Urgent, frame: usize) -> (String,
 
 /// The highlighted conversation's line: its working copy's branch and pull request, then when it
 /// was last active. Allocated: a few words, for this drawing.
-fn info_of(f: &Family, now: i64) -> String {
+fn info_of(meta: &alpaa_engine::conversations::Meta, now: i64) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(copy) = f.latest.in_copy() {
+    if let Some(copy) = meta.in_copy() {
         parts.push(copy.branch.clone());
         if let Some(n) = copy.pr {
             parts.push(format!("#{n}"));
         }
     }
     parts.push(alpaa_engine::sections::said::row_time_sentence(
-        f.latest.updated,
+        meta.updated,
         now,
     ));
     parts.join(", ")
@@ -146,11 +146,12 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
                 rows.push(Row::More(k, texts::more_label(hidden, open)));
             }
             Listed::Family(f) => {
+                let meta = app.family_meta(&f);
                 if left > 0 || nested {
                     left = left.saturating_sub(1);
                 } else {
                     // The stretch by recency, with no section above it: its date groups.
-                    let g = items::group(f.latest.updated, app.today);
+                    let g = items::group(meta.updated, app.today);
                     if last != Some(g) {
                         if !rows.is_empty() {
                             rows.push(Row::Gap);
@@ -159,9 +160,9 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
                         last = Some(g);
                     }
                 }
-                let title = items::title(&f.latest);
+                let title = items::title(meta);
                 let info = (app.focus == Focus::List && k == app.list_sel)
-                    .then(|| info_of(&f, app.now_ms));
+                    .then(|| info_of(meta, app.now_ms));
                 rows.push(Row::Conversation(k, f, title, nested));
                 rows.extend(info.map(Row::Info));
             }
@@ -261,12 +262,13 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
                 ),
             ]),
             Row::Conversation(row, fam, title, nested) => {
-                // A click opens the branch marked, so it is seen; else the newest. Owned: the
-                // row's click target keeps it.
-                let opens = app
-                    .seen
-                    .worst(fam.members.iter())
-                    .map_or(&fam.latest.id, |(m, _)| m);
+                // A click opens the branch this row represents (shown, chosen last, or newest).
+                // Owned: the row's click target keeps it.
+                let opens = app.family_member(fam).clone();
+                let meta = app.family_meta(fam);
+                let meta_goal_waits = alpaa_engine::goal::waits_for_user(meta.goal.as_ref());
+                let meta_question_waits = alpaa_engine::questions::waits_for_user(meta);
+                let meta_updated = meta.updated;
                 app.areas.rows.push((y, opens.clone()));
                 let shown = app
                     .current
@@ -289,8 +291,8 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
                         .members
                         .iter()
                         .any(|m| app.threads.get(m).is_some_and(|t| t.failure.is_some()))
-                    || alpaa_engine::goal::waits_for_user(fam.latest.goal.as_ref())
-                    || alpaa_engine::questions::waits_for_user(&fam.latest)
+                    || meta_goal_waits
+                    || meta_question_waits
                     || fam.members.iter().any(|m| risen.contains(m));
                 // At work, quiet as the window's asterisk: the accent is the focus's and the
                 // main action's (AGENTS.md §4).
@@ -302,13 +304,11 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
                         theme::faint(),
                     )
                 } else {
-                    // A turn that ended while another conversation showed: said in a word,
-                    // quietly (never in the error's color), until it is shown.
-                    match app.seen.worst(fam.members.iter()) {
-                        Some((_, Unseen::Failed)) => (texts::unseen_failed_word(), theme::faint()),
-                        Some((_, Unseen::Finished)) => {
-                            (texts::unseen_finished_word(), theme::faint())
-                        }
+                    // A turn of this row's active branch that ended while another conversation
+                    // showed: said in a word, quietly (never in the error's color), until shown.
+                    match app.seen.of(&opens) {
+                        Some(Unseen::Failed) => (texts::unseen_failed_word(), theme::faint()),
+                        Some(Unseen::Finished) => (texts::unseen_finished_word(), theme::faint()),
                         None => ("", theme::text()),
                     }
                 };
@@ -317,8 +317,7 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>) {
                 let (mark, mark_style): (std::borrow::Cow<'static, str>, _) = match mark.is_empty()
                 {
                     true => (
-                        alpaa_engine::sections::said::row_time(fam.latest.updated, app.now_ms)
-                            .into(),
+                        alpaa_engine::sections::said::row_time(meta_updated, app.now_ms).into(),
                         theme::faint(),
                     ),
                     false => (mark.into(), mark_style),

@@ -38,6 +38,8 @@ export function entries(th) {
     else out.push({ key: "o" + open.first, type: "other", kind: open.kind, first: open.first, text: open.text });
     open = null;
   };
+  /** A message of the user's or of the agent's: a result may go back past it. */
+  const said = (e) => e.type === "user" || e.type === "agent";
   for (const k of keys) {
     const r = th.roots.get(k);
     if (r.kind === "tool" || r.kind === "echo") {
@@ -48,11 +50,12 @@ export function entries(th) {
       const result = r.kind === "echo" && !(before && before.more && before.kind === "echo");
       const last = out[out.length - 1];
       // The result of a call made before a message the user sent during it (a message that
-      // answered its card) stays with that call while it waits on results: no line of results
-      // alone after the message (the window's and the terminal's rule).
-      if (r.kind === "echo" && last && last.type === "user") {
+      // answered its card), or before words the agent wrote while it ran in the background,
+      // stays with that call while it waits on results: no line of results alone after the
+      // message (the window's and the terminal's rule).
+      if (r.kind === "echo" && last && said(last)) {
         let k = out.length - 1;
-        while (k >= 0 && out[k].type === "user") k--;
+        while (k >= 0 && said(out[k])) k--;
         if (k >= 0 && out[k].type === "steps" && out[k].calls > out[k].results) {
           if (result) takeResult(out[k], r.text);
           continue;
@@ -637,14 +640,11 @@ export function makeThread({ onBack, onMore, onOpen }) {
       Missing: ["failure_missing", several ? pick : null],
     };
     const [text, action] = table[f.kind] || ["failure_down", null];
-    // A folder of the conversation that cannot be opened, its wait stopped: named, in a1pa's own
-    // sentence, with no words under it.
-    const said = f.folder ? t("folder_gone", { folder: f.folder }) : t(text);
-    const words = f.folder ? "" : clean((f.text || "").trim());
+    const words = clean((f.text || "").trim());
     return el(
       "div.card.failure",
       { role: "alert" },
-      el("div.card-head", null, icon("alert-circle", "danger"), el("span.strong", { text: said })),
+      el("div.card-head", null, icon("alert-circle", "danger"), el("span.strong", { text: t(text) })),
       words ? el("p.card-words", { text: words }) : null,
       f.kind === "NoConnector" && !S.connectors.length ? el("p.card-words", { text: t("hint_add_connector") }) : null,
       action ? el("div.card-actions", null, el("button.secondary-btn", { type: "button", onclick: action[1] }, icon("sparkles"), action[0])) : null,
@@ -717,8 +717,8 @@ export function makeThread({ onBack, onMore, onOpen }) {
     const m = S.list.get(id);
     const auto = !!(S.config && S.config.auto_answers);
     // A passing failure with nothing to act on, while the turn waits to ask again on its own: the
-    // line under the thread says what it waits for (a folder, the service), as in the window and
-    // the terminal. A limit's card keeps its action.
+    // line under the thread says what it waits for, as in the window and the terminal. A limit's
+    // card keeps its action.
     const retried = !!(th.failure && th.turn && th.turn.Waiting && (th.failure.kind === "Down" || th.failure.kind === "Unknown"));
     const sig = JSON.stringify([pending.map((w) => [w.n, w.sent]), offline, th.failure, retried, th.asks.map((a) => a.id), th.asks.length, S.connectors.length, m && m.questions, m && m.auto_answers, auto]);
     if (sig === tailSig) return;

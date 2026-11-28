@@ -452,7 +452,6 @@ impl Engine {
             }
         });
         self.inner.emit_conversations();
-        self.inner.folders_changed(id);
         // Its TEMP markers, for every front end (`unfinished`).
         self.look_unfinished(id);
     }
@@ -464,7 +463,6 @@ impl Engine {
             .lock()
             .update(id, |m| m.folders.retain(|f| f != folder));
         self.inner.emit_conversations();
-        self.inner.folders_changed(id);
     }
 
     /// A conversation's folders, all at once and in this order (an undo puts them back); a
@@ -478,7 +476,6 @@ impl Engine {
         }
         self.inner.convs.lock().update(id, |m| m.folders = unique);
         self.inner.emit_conversations();
-        self.inner.folders_changed(id);
         // A folder new to it: its TEMP markers, for every front end (`unfinished`).
         self.look_unfinished(id);
     }

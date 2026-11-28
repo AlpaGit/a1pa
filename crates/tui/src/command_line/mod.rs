@@ -233,13 +233,7 @@ fn run(front: &Front, watch: &Watch, line: Line, caller: Option<&str>) -> i32 {
                 },
                 None => None,
             };
-            let folders = match names::folders(folders) {
-                Ok(f) => f,
-                Err(said) => {
-                    tell!("{said}");
-                    return 1;
-                }
-            };
+            let folders = names::folders(folders);
             let id = match caller {
                 // From an agent's shell: its child, in its folders unless told; the preset read
                 // by the host, as the agent's tools read it.

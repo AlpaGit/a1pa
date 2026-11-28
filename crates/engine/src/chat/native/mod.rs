@@ -62,6 +62,7 @@ pub(super) async fn ask(
     reader: &mut crate::attach::Reader,
     halt: &CancellationToken,
     skills: crate::skills::turn::ForTurn,
+    prepared: Option<&crate::coding::PreparedFolders>,
 ) -> Result<(Ask, Arc<Off>), End> {
     let first = msgs.first().map_or(chat.mem.count(), |m| m.0);
     // Allocated: the new messages' text, as the session is sent it, and their images (or a
@@ -112,7 +113,7 @@ pub(super) async fn ask(
     let crate::skills::turn::ForTurn { judged, plugin } = skills;
     let offered = provider.modes(&pick.model);
     let coding = (!offered.is_empty())
-        .then(|| crate::coding::Coding::of(inner, &chat.id, pick, offered, plugin));
+        .then(|| crate::coding::Coding::of(inner, &chat.id, pick, offered, plugin, prepared));
     // Allocated: the folder as the session is kept with it (empty: a chat, no folder).
     let folder = coding
         .as_ref()

@@ -69,6 +69,7 @@ impl Model {
         self.panes_changed(cx);
         // Copied: the event names the conversation.
         if let Some(id) = self.current.clone() {
+            self.remember_branch(&id);
             // Looked at now: what ended there unseen is seen, a card waiting there counts its
             // 1.5 s from here. The views that follow the one shown (the git panel, the list's
             // mark) are told it is another.
@@ -154,15 +155,6 @@ impl Model {
         } else {
             self.panes.holds(id)
         }
-    }
-
-    /// The conversation of family `members` a row opens: the one shown where the user types,
-    /// else one a pane shows, else none (its newest, the caller's choice).
-    pub fn shown_member<'a>(&self, members: &'a [String]) -> Option<&'a String> {
-        members
-            .iter()
-            .find(|m| self.current.as_ref() == Some(*m))
-            .or_else(|| members.iter().find(|m| self.panes.holds(m)))
     }
 
     /// A split dragged: the columns' (`x`) or the rows' (`y`), in thousandths of the area. Kept

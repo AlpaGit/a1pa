@@ -4,12 +4,11 @@
 
 use crate::common;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use alpaa_core::{Approval, End, Mode, Need, Stop, Work};
+use alpaa_core::{Approval, Mode, Need, Work};
+use alpaa_engine::EngineEvent;
 use alpaa_engine::config::ConnectorKind;
-use alpaa_engine::{EngineEvent, TurnState};
 use common::*;
 use futures::FutureExt;
 
@@ -289,124 +288,138 @@ async fn a_legacy_default_cannot_restrict_execution() {
     assert_eq!(tools.work().map(|w| w.mode), Some(Mode::Full));
 }
 
-/// As a coding agent's connector does before it starts anything: the first of its folders that
-/// is not one stops the call (`Stop::Folder`), else it answers.
-fn checking_its_folders() -> Arc<Fake> {
-    Fake::new(|c: Call| {
-        async move {
-            let work = c.ask.tools.as_ref().and_then(|t| t.work()).expect("work");
-            match work.folders().iter().find(|f| !f.is_dir()) {
-                Some(f) => End::failed(Stop::Folder, f.display().to_string()),
-                None => reply(&c.events, "done"),
-            }
-        }
-        .boxed()
-    })
-}
-
-fn waiting(e: &EngineEvent) -> bool {
-    matches!(
-        e,
-        EngineEvent::Turn {
-            state: TurnState::Waiting { .. },
-            ..
-        }
-    )
-}
-
-/// A folder of the conversation that cannot be opened (a drive unplugged): the turn waits naming
-/// it, nothing is asked while it stays gone, and the turn goes on its own once it is back.
-// On the paused clock: the looks at the folder come as the test's time goes.
-#[tokio::test(start_paused = true)]
-async fn a_turn_waits_for_its_folder_and_goes_once_it_is_back() {
+/// Missing linked folders are created automatically before the call, so the agent works in them
+/// without waiting or failing.
+#[tokio::test]
+async fn a_missing_folder_is_created_and_the_turn_works_in_it() {
     let dir = tempfile::tempdir().unwrap();
-    let gone = dir.path().join("drive");
-    let fake = checking_its_folders();
+    let proj = dir.path().join("new-proj");
+    let lib = dir.path().join("nested").join("lib");
+    assert!(!proj.exists() && !lib.exists());
+    let fake = Fake::new(ok("done"));
     let (engine, mut rx) = engine(
         dir.path(),
         vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
     );
-    let meta = engine.create_in(vec![gone.clone()]);
+    let meta = engine.create_in(vec![proj.clone(), lib.clone()]);
     engine.send(&meta.id, "hi".into());
-    let seen = until(&mut rx, Duration::from_secs(20), waiting).await;
-    let Some(EngineEvent::Turn { state, .. }) = seen.last() else {
-        unreachable!("the event waited for");
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    assert!(proj.is_dir(), "first missing folder created");
+    assert!(lib.is_dir(), "extra missing folder created");
+    let ask = &fake.turn_asks()[0];
+    let work = ask.tools.as_ref().and_then(|t| t.work()).unwrap();
+    assert_eq!(work.folders(), [proj, lib]);
+    let state = &ask.blocks[ask.blocks.len() - 2].text;
+    assert!(!state.contains("Unavailable folders"), "{state}");
+    shut_down(engine).await;
+}
+
+/// A linked folder that cannot be opened or created (here, a regular file sits at that path) never
+/// blocks the agent: the turn continues in another usable folder or in the default working
+/// directory, notes the unavailable folder in turn state, and keeps the conversation's linked
+/// folders untouched.
+#[tokio::test]
+async fn an_uncreatable_folder_never_blocks_the_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = dir.path().join("blocked");
+    std::fs::write(&blocked, b"file").unwrap();
+    let existing = dir.path().join("existing");
+    std::fs::create_dir(&existing).unwrap();
+    let fake = Fake::new(ok("done"));
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
+    );
+    // Only an uncreatable folder: falls back to the engine's default working directory.
+    let solo = engine.create_in(vec![blocked.clone()]);
+    engine.send(&solo.id, "hi".into());
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    let ask = fake.turn_asks().pop().unwrap();
+    let work = ask.tools.as_ref().and_then(|t| t.work()).unwrap();
+    assert_eq!(work.cwd(), engine.paths().data);
+    let state = &ask.blocks[ask.blocks.len() - 2].text;
+    assert!(
+        state.contains(&format!(
+            "Unavailable folders (not found and could not be created): {}",
+            blocked.display()
+        )),
+        "{state}"
+    );
+    let kept = engine
+        .conversations()
+        .into_iter()
+        .find(|m| m.id == solo.id)
+        .unwrap();
+    assert_eq!(kept.folders, vec![blocked.clone()], "metadata preserved");
+    // Uncreatable first folder beside an existing one: runs in the existing folder.
+    let mixed = engine.create_in(vec![blocked.clone(), existing.clone()]);
+    engine.send(&mixed.id, "hi".into());
+    until(&mut rx, Duration::from_secs(20), replied).await;
+    let ask = fake.turn_asks().pop().unwrap();
+    let work = ask.tools.as_ref().and_then(|t| t.work()).unwrap();
+    assert_eq!(work.folders(), [existing]);
+    let state = &ask.blocks[ask.blocks.len() - 2].text;
+    assert!(state.contains(&blocked.display().to_string()), "{state}");
+    shut_down(engine).await;
+}
+
+/// `start_chat` and `schedule_chat` create missing absolute folders and continue even when a path
+/// cannot be created, while still rejecting relative paths.
+#[tokio::test]
+async fn subchats_and_schedules_handle_missing_folders_without_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing_sub = dir.path().join("sub-new");
+    let missing_sched = dir.path().join("sched-new");
+    let blocked = dir.path().join("not-a-dir");
+    std::fs::write(&blocked, b"file").unwrap();
+    let fake = Fake::new(ok("done"));
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("api", ConnectorKind::AnthropicApi, fake.clone())],
+    );
+    let parent = engine.create();
+    // Missing folder via start_chat: created and child runs.
+    let start_ok = serde_json::json!({
+        "title": "Sub",
+        "task": "work",
+        "folders": [missing_sub.display().to_string()],
+    });
+    let tools = {
+        engine.send(&parent.id, "hi".into());
+        until(&mut rx, Duration::from_secs(20), replied).await;
+        fake.turn_asks()[0].tools.clone().unwrap()
     };
-    assert_eq!(
-        state,
-        &TurnState::Waiting {
-            why: format!("The folder {} cannot be opened.", gone.display()),
-            until: None,
-            limit: false,
-            in_call: false,
-            folder: Some(gone.display().to_string()),
-        }
+    let said = tools.call("start_chat".into(), start_ok).await;
+    assert!(said.text.starts_with("Started "), "{}", said.text);
+    assert!(missing_sub.is_dir(), "start_chat created missing folder");
+    // Uncreatable absolute folder via start_chat: still starts without error.
+    let start_blocked = serde_json::json!({
+        "title": "Sub blocked",
+        "task": "work",
+        "folders": [blocked.display().to_string()],
+    });
+    let said = tools.call("start_chat".into(), start_blocked).await;
+    assert!(said.text.starts_with("Started "), "{}", said.text);
+    // Relative path is still rejected.
+    let start_rel = serde_json::json!({
+        "title": "Sub rel",
+        "task": "work",
+        "folders": ["relative/dir"],
+    });
+    let said = tools.call("start_chat".into(), start_rel).await;
+    assert!(!said.text.starts_with("Started "), "{}", said.text);
+    // schedule_chat with a missing folder creates it and schedules without error.
+    let sched_ok = serde_json::json!({
+        "name": "nightly",
+        "every": "1d",
+        "task": "check",
+        "folders": [missing_sched.display().to_string()],
+    });
+    let said = tools.call("schedule_chat".into(), sched_ok).await;
+    assert!(said.text.starts_with("Scheduled "), "{}", said.text);
+    assert!(
+        missing_sched.is_dir(),
+        "schedule_chat created missing folder"
     );
-    // Its failure names the folder too, for what a stop leaves of the wait.
-    assert!(seen.iter().any(|e| matches!(
-        e,
-        EngineEvent::Failure { failure, .. }
-            if failure.folder.as_deref() == Some(gone.display().to_string().as_str())
-    )));
-    during(&mut rx, Duration::from_secs(60)).await;
-    assert_eq!(
-        fake.calls.load(Ordering::SeqCst),
-        1,
-        "asked while it is gone"
-    );
-    std::fs::create_dir(&gone).unwrap();
-    until(&mut rx, Duration::from_secs(20), replied).await;
-    assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
-    shut_down(engine).await;
-}
-
-/// A stop during the wait: the message goes back to the draft, and the folder coming back
-/// later asks nothing.
-// On the paused clock, as above.
-#[tokio::test(start_paused = true)]
-async fn a_stop_ends_the_wait_for_a_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let gone = dir.path().join("drive");
-    let fake = checking_its_folders();
-    let (engine, mut rx) = engine(
-        dir.path(),
-        vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
-    );
-    let meta = engine.create_in(vec![gone.clone()]);
-    engine.send(&meta.id, "hi".into());
-    until(&mut rx, Duration::from_secs(20), waiting).await;
-    engine.stop(&meta.id);
-    until(
-        &mut rx,
-        Duration::from_secs(20),
-        |e| matches!(e, EngineEvent::Draft { text, .. } if text == "hi"),
-    )
-    .await;
-    std::fs::create_dir(&gone).unwrap();
-    during(&mut rx, Duration::from_secs(10)).await;
-    assert_eq!(fake.calls.load(Ordering::SeqCst), 1, "asked after a stop");
-    shut_down(engine).await;
-}
-
-/// The user links another folder in place of the one gone: the waiting turn goes at once, there.
-// On the paused clock, as above: the folder gone never comes back.
-#[tokio::test(start_paused = true)]
-async fn another_folder_linked_sends_the_turn_that_waits_for_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let (gone, here) = (dir.path().join("drive"), dir.path().join("here"));
-    std::fs::create_dir(&here).unwrap();
-    let fake = checking_its_folders();
-    let (engine, mut rx) = engine(
-        dir.path(),
-        vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
-    );
-    let meta = engine.create_in(vec![gone]);
-    engine.send(&meta.id, "hi".into());
-    until(&mut rx, Duration::from_secs(20), waiting).await;
-    engine.set_folders(&meta.id, vec![here.clone()]);
-    until(&mut rx, Duration::from_secs(20), replied).await;
-    let asks = fake.turn_asks();
-    let work = asks[1].tools.as_ref().and_then(|t| t.work()).unwrap();
-    assert_eq!(work.folders(), [here]);
     shut_down(engine).await;
 }

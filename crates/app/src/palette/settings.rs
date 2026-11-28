@@ -48,6 +48,7 @@ pub(super) fn setting_of(does: &Does) -> Option<Setting> {
         }
         Does::Run(_)
         | Does::Open(_)
+        | Does::OpenBranch(_)
         | Does::OpenBeside(_)
         | Does::Decide(_)
         | Does::Pick(_)

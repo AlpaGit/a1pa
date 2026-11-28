@@ -110,8 +110,11 @@ impl Inner {
                 let mut folders = Vec::with_capacity(list.len());
                 for f in list.iter().filter_map(Value::as_str) {
                     let path = std::path::PathBuf::from(f.trim());
-                    if !path.is_absolute() || !path.is_dir() {
+                    if !path.is_absolute() {
                         return Err(prompt::bad_folder(f));
+                    }
+                    if self.pretend.get().is_none() {
+                        crate::coding::ensure_dir("start_chat", &path, None).await;
                     }
                     folders.push(path);
                 }

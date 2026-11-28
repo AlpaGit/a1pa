@@ -941,7 +941,12 @@ avec agy 1.5.13 et un vrai compte Google AI Pro le 2026-11-21.
   l'appel, dans ses mots, classés comme les autres (« exhausted your quota » est la limite d'un plan, réessayée à la
   remise à zéro). La limite dite comme une réponse entière par le serveur ACP d'Antigravity (§1.4) est reconnue de
   même. Une telle réponse est tenue sans s'afficher tant qu'elle peut encore en être une (`antigravity::may_fail`),
-  puis n'est ni montrée ni journalisée comme celle du modèle. Stop : comme pour tout agent ACP (§1.4).
+  puis n'est ni montrée ni journalisée comme celle du modèle. Hors de ce cas, chaque étape du modèle d'agy se termine
+  par `usage_update` (`used > 0`) : la réponse écrite s'y termine aussitôt (`acp/update.rs`), comme à l'arrivée d'un
+  résultat d'outil, et les lignes vides d'ouverture d'une étape reprise sont retirées, si bien qu'une phrase écrite
+  pendant qu'une commande tourne en arrière-plan s'affiche entière tout de suite et reste journalisée avant son
+  résultat ; dans les étapes du tour, ce résultat rejoint son appel, avant la phrase (fenêtre, terminal, téléphone).
+  Stop : comme pour tout agent ACP (§1.4).
 - **Accès complet imposé** (§6.2) : les demandes d'agy sont approuvées par a1pa ; ses modes (`default`, `accept-edits`,
   `plan`) restent ses profils.
 - **Cache : la session gardée** (*écart à `MEMORY.md` §7 validé par l'utilisateur le 2026-11-21*) : le cache de Google
@@ -1641,16 +1646,15 @@ ni le prompt système, ni les règles du fournisseur.
   démarrerait sur une clé (`ANTHROPIC_API_KEY`, `apiKeyHelper`, une clé Console) s'arrête avant toute requête, avec
   une phrase qui dit où la retirer. Toute autre source laisse l'appel partir : une valeur inconnue d'un CLI plus
   récent ne doit jamais bloquer son propriétaire.
-- Un dossier introuvable (n'importe lequel d'entre eux) arrête l'appel avant tout lancement (`Stop::Folder`, qui
-  le nomme) et met le tour en attente de ce dossier (`TurnState::Waiting::folder`) : les trois interfaces le disent en
-  une phrase qui le nomme (`alpaa_engine::waiting::folder_wait`). Pendant l'attente, seul le dossier est regardé,
-  toutes les 2 s, une fois après l'autre, sans appel préparé ni programme lancé : le tour repart tout seul dès qu'il
-  revient (un disque rebranché, un lecteur réseau reconnecté), et tout de suite quand les dossiers de la conversation
-  changent. La conversation reste utilisable (lier un autre dossier, ou aucun) : la fenêtre met le menu du dossier sous
-  la ligne d'attente (« Changer de dossier ») ; le terminal garde son dialogue des dossiers (Ctrl+D, la palette).
-  L'échec de cet appel porte le dossier (`Failure::folder`, son genre restant celui d'une panne) : arrêtée, l'attente
-  laisse dans les trois interfaces « Le dossier … est introuvable » (`waiting::folder_gone`), avec dans la fenêtre son
-  menu et dans le terminal son Ctrl+D, jamais « Le service ne répond pas ».
+- Un dossier absent ne bloque jamais un tour ni un lancement d'agent : avant le lancement (dans le moteur pour le tour,
+  le noyau Python, `start_chat`, `schedule_chat` et les commandes `!`, et en filet de sécurité dans chaque connecteur et
+  le client MCP stdio), a1pa crée tout dossier manquant quand c'est possible (`create_dir_all`). Si un dossier ne peut
+  toujours ni s'ouvrir ni se créer (disque débranché, fichier déjà présent au même chemin, droits insuffisants), a1pa le
+  journalise et continue sans lui dans les autres dossiers existants de la conversation, ou dans le dossier de travail
+  par défaut (dossier personnel, ou dossier de données sous test ; dossier fixe `steady` en dernier repli côté
+  connecteur, ou dossier propre du serveur pour OpenCode). Les métadonnées de la conversation gardent ses dossiers liés
+  intacts, et l'état du tour après la vue nomme les dossiers indisponibles s'il y en a. Décision de l'utilisateur du
+  2026-11-28 (remplace l'attente sur dossier introuvable du 2026-11-25).
 - **Les dossiers d'un appel** (`a1pa-<claude|codex|codex-image|probe>-<pid>-<n>` dans le dossier temporaire : le
   system prompt de Claude Code, le dossier d'une sonde) partent avec leur appel, ou un moment après s'ils sont encore
   tenus (avec le travail en arrière-plan d'un tour qui les garde) ; un départ d'a1pa attend une seconde au plus que

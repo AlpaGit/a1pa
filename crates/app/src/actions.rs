@@ -352,6 +352,10 @@ actions!(
         /// From the palette: that message's version before it, or after it (another branch).
         PreviousVersion,
         NextVersion,
+        /// Lists the versions of the whole conversation shown.
+        ShowBranches,
+        /// Moves the highlighted branch of the branch picker to the trash.
+        TrashBranch,
         /// The panes side by side: the active one closes (never the last), the N-th one is where
         /// the user types, and the list's cursor opens beside those shown.
         ClosePane,
@@ -421,6 +425,10 @@ pub const FIND_BACK_KEYS: &str = "shift-f3";
 const TRASH_KEYS: &str = "delete";
 #[cfg(target_os = "macos")]
 const TRASH_KEYS: &str = "cmd-backspace";
+#[cfg(not(target_os = "macos"))]
+pub const TRASH_BRANCH_KEYS: &str = "secondary-shift-delete";
+#[cfg(target_os = "macos")]
+pub const TRASH_BRANCH_KEYS: &str = "secondary-alt-backspace";
 /// The N-th pane: Alt and its digit, since Cmd/Ctrl and a digit open the N-th conversation of
 /// the list; Ctrl on macOS, where Option and a digit type a character. And the same on a French
 /// keyboard's digit row.
@@ -567,6 +575,11 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("delete", TrashConversation, Some("SideList")),
         KeyBinding::new("shift-f10", ContextMenu, Some("SideList")),
         KeyBinding::new("menu", ContextMenu, Some("SideList")),
+        KeyBinding::new(
+            TRASH_BRANCH_KEYS,
+            TrashBranch,
+            Some("BranchPicker > TextArea"),
+        ),
         KeyBinding::new("shift-f10", ContextMenu, Some("SideAnswer")),
         KeyBinding::new("menu", ContextMenu, Some("SideAnswer")),
         // The track of a conversation's children, from its line.

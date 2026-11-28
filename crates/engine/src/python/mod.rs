@@ -141,7 +141,6 @@ impl Inner {
                             until: None,
                             limit: false,
                             in_call: true,
-                            folder: None,
                         },
                     );
                 })
@@ -160,7 +159,6 @@ impl Inner {
                                 until: Some(until),
                                 limit: false,
                                 in_call: true,
-                                folder: None,
                             },
                         );
                         tokio::time::sleep(std::time::Duration::from_secs(wait as u64)).await;
@@ -171,12 +169,8 @@ impl Inner {
             if self.leaving() {
                 return Say::text("The engine is closing; no Python cell was started.");
             }
-            // Owned: the launch outlives the metadata borrow, using the first working folder.
-            let folder = self
-                .convs
-                .lock()
-                .get(id)
-                .and_then(|m| m.folders.first().cloned());
+            // Owned: the launch outlives the metadata borrow; creates a missing folder or falls back.
+            let folder = self.resolve_working_dir(id).await;
             static NEXT: AtomicU64 = AtomicU64::new(1 << 62);
             let generation = NEXT.fetch_add(1, Ordering::Relaxed);
             match kernel::Kernel::start(
@@ -277,17 +271,9 @@ impl Engine {
                 }
             }
         });
-        let result = if branch.is_some() && !parent.wakes.is_empty() {
-            let mut convs = self.inner.convs.lock();
-            convs.update(id, |m| m.wakes.clear());
-            convs
-                .update(target, |m| {
-                    // Cloned: wake-ups follow the user's continuation, as with a normal branch.
-                    m.wakes = parent.wakes.clone();
-                    for wake in &mut m.wakes {
-                        wake.waiting = false;
-                    }
-                })
+        let result = if branch.is_some() {
+            self.inner
+                .handoff_branch(id, target, crate::branch::Cut::End)
                 .or(result)
         } else {
             result

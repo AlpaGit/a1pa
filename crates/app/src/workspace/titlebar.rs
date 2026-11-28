@@ -3,8 +3,8 @@
 
 use alpaa_engine::git::Probe;
 use alpaa_ui::{
-    ActiveTheme, IconButton, IconName, IconSize, OneLine, StyledExt, TextSize, Tooltip, radius,
-    size, space,
+    ActiveTheme, Button, IconButton, IconName, IconSize, OneLine, StyledExt, TextSize, Tooltip,
+    radius, size, space,
 };
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -111,6 +111,17 @@ impl Workspace {
                     .text_color(muted)
                     .child(OneLine::new(title))
                     .into_any_element(),
+            })
+            .when(self.page == Page::Thread && self.has_branches(cx), |d| {
+                d.child(
+                    Button::new("conversation-branches", s::branches())
+                        .ghost()
+                        .small()
+                        .tooltip(s::show_branches())
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_branches(window, cx)),
+                        ),
+                )
             })
             .children(self.render_git_chip(buttons, cx))
             .when(self.bench.read(cx).waiting, |d| {

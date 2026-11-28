@@ -58,11 +58,6 @@ pub struct Failure {
     /// the kind says the rest.
     pub text: String,
     pub connector: Option<String>,
-    /// A folder of the conversation that cannot be opened, as it is shown: the turn waited for
-    /// it as for an outage (`Down`), and the interfaces name it rather than an outage (once a
-    /// stop ends the wait). Absent: none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folder: Option<String>,
 }
 
 /// Whether a connector works, as far as we know.

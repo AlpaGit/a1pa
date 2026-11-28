@@ -108,18 +108,38 @@ export function titleOf(m) {
   return s || t("untitled");
 }
 
+/** Which branch of family `f` a list row represents and opens: the one shown, else the one the
+ * user last chose in this family, else one currently at work, else one marked unseen, else latest. */
+export function familyMember(f) {
+  if (S.current && f.members.includes(S.current)) return S.current;
+  const chosen = S.chosenBranches.get(f.root);
+  if (chosen && f.members.includes(chosen)) return chosen;
+  const working = f.members.find((id) => {
+    const th = S.threads.get(id);
+    return th && atWork(th);
+  });
+  if (working) return working;
+  return f.members.find((id) => S.unseen.get(id) === "failed") || f.members.find((id) => S.unseen.has(id)) || f.latest.id;
+}
+
+function familyMeta(f) {
+  return S.list.get(familyMember(f)) || f.latest;
+}
+
 function marker(f, up) {
+  const opens = familyMember(f);
+  const m = S.list.get(opens) || f.latest;
   const ths = f.members.map((id) => S.threads.get(id)).filter(Boolean);
   const waits = (label) => el("span.row-mark.warning", { title: t(label), "aria-label": t(label) }, icon("alert-triangle"));
   if (ths.some((th) => th.asks.length)) return waits("waiting_you");
-  if (goalWaits(f.latest)) return waits("goal_waits_you");
+  if (goalWaits(m)) return waits("goal_waits_you");
   // A failure the user acts on waits for the user too.
   if (ths.some((th) => th.failure)) return waits("mark_failure");
   // What calls the user in its track, risen to its row (`track.js`).
   if (f.members.some((id) => up.has(id))) return waits("track_row_waits");
   if (ths.some(atWork)) return working();
   if (f.members.some((id) => hasPending(id))) return el("span.row-mark.faint", { title: t("row_waiting"), "aria-label": t("row_waiting") }, icon("clock"));
-  return unseenMark(f.members);
+  return unseenMark([opens]);
 }
 
 /** A goal blocked on the user's answer: the conversation waits for the user, as an approval
@@ -247,7 +267,7 @@ function timesAgain(fams) {
   const now = Date.now();
   const steps = fams
     .map((f) => {
-      const age = Math.max(0, now - f.latest.updated);
+      const age = Math.max(0, now - familyMeta(f).updated);
       const step = age < 3600000 ? 60000 : age < 86400000 ? 3600000 : age < 604800000 ? 86400000 : 0;
       return step ? step - (age % step) : Infinity;
     })
@@ -266,15 +286,16 @@ function laidOut(fams, onOpen) {
   const list = [...S.list.values()];
   const up = risen(list, tracks(list));
   const placed = fams.map((f) => {
-    const m = f.latest;
+    const opens = familyMember(f);
+    const m = S.list.get(opens) || f.latest;
     const ths = f.members.map((id) => S.threads.get(id)).filter(Boolean);
     const copy = inCopy(m);
     const folder = copy ? copy.repo : m.folders && m.folders[0];
-    const unseen = f.members.map((id) => S.unseen.get(id)).filter(Boolean);
+    const unseen = S.unseen.get(opens);
     return {
       project: folder ? projectOf(S.projects, folder) : null,
-      failedUnseen: unseen.includes("failed"),
-      doneUnseen: !unseen.includes("failed") && unseen.length > 0,
+      failedUnseen: unseen === "failed",
+      doneUnseen: unseen === "finished",
       copy: copy ? copy.path : null,
       shown: f.members.includes(S.current),
       pinned: pinOf(f) || null,
@@ -284,7 +305,11 @@ function laidOut(fams, onOpen) {
       // A turn of it under way, waiting for a limit's end included (as the window's and the
       // terminal's sections); the row's mark says at work for running or settling only.
       working: ths.some((th) => !!th.turn),
-      waiting: ths.some((th) => th.asks.length || th.failure) || goalWaits(m) || f.members.some((id) => up.has(id)),
+      // A goal waiting on any branch calls the user from the row, whichever branch it opens.
+      waiting:
+        ths.some((th) => th.asks.length || th.failure) ||
+        f.members.some((id) => goalWaits(S.list.get(id) || m)) ||
+        f.members.some((id) => up.has(id)),
       snoozed: m.snoozed || null,
       settled: !!m.settled,
       back: m.back || null,
@@ -318,8 +343,8 @@ function laidOut(fams, onOpen) {
       kids.push(projectRow(r));
     } else if (r.copy) {
       // A working copy several conversations share: its branch, its rows set in under it.
-      const m = fams.find((f) => inCopy(f.latest) && inCopy(f.latest).path === r.copy);
-      kids.push(el("div.row.copy-line", null, icon("git-branch"), el("span.row-title", { text: m ? inCopy(m.latest).branch : "" })));
+      const c = fams.map((f) => inCopy(familyMeta(f))).find((c) => c && c.path === r.copy);
+      kids.push(el("div.row.copy-line", null, icon("git-branch"), el("span.row-title", { text: c ? c.branch : "" })));
     } else if (r.more) {
       kids.push(
         el(
@@ -337,24 +362,22 @@ function laidOut(fams, onOpen) {
     } else {
       const under = r.inCopy !== undefined;
       const f = fams[under ? r.inCopy : r.family];
+      const opens = familyMember(f);
+      const m = S.list.get(opens) || f.latest;
       if (left > 0 || nested) left = Math.max(0, left - 1);
       else {
         // The stretch by recency, with no section above it: its date groups.
-        const g = group(f.latest.updated);
+        const g = group(m.updated);
         if (g !== day) {
           day = g;
           kids.push(el("div.group", { text: t(g) }));
         }
       }
-      const m = f.latest;
-      // A tap opens the branch marked, so it is seen; else the newest (its actions stay the
-      // newest's).
-      const opens = f.members.find((id) => S.unseen.get(id) === "failed") || f.members.find((id) => S.unseen.has(id)) || m.id;
       const mark = marker(f, up);
       const ago = mark ? "" : rowTime(m.updated, now);
       const when = ago ? el("span.row-aside", { text: ago }) : null;
       const cls = under ? "button.row.nested.in-copy" : nested ? "button.row.nested" : "button.row";
-      kids.push(row(m.id, [el("span.row-title", { text: titleOf(m) }), mark, when], () => onOpen(opens), openActions, cls));
+      kids.push(row(opens, [el("span.row-title", { text: titleOf(m) }), mark, when], () => onOpen(opens), openActions, cls));
     }
   }
   return kids;
@@ -446,7 +469,7 @@ export function makeSearch({ onBack, onOpen }) {
     if (!words.length) return column.replaceChildren();
     const kids = [];
     const titles = families([...S.list.values()].filter((m) => !S.local.has(m.id)))
-      .map((f) => f.latest)
+      .map((f) => familyMeta(f))
       .filter((m) => words.every((w) => fold(titleOf(m)).includes(w)))
       .slice(0, TITLES);
     if (titles.length) {

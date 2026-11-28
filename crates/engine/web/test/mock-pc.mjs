@@ -744,19 +744,6 @@ conv("c-events", "Architecture du flux d'événements", now - 3 * DAY, {
 conv("c-bench", "Benchmark du parseur Markdown", now - 5 * DAY, {
   meta: { pick: { connector: "kiro", model: "auto" }, profile: ["kiro", "kiro_spec"] },
 });
-// A turn waiting for its folder, on a drive unplugged: the line names it.
-conv("c-gone", "Serveur de bulles", now - 13 * DAY, {
-  meta: { folders: ["H:\\bubble-v3-server-233"] },
-  roots: [root(0, "user", "Lance le serveur et vérifie la route /health.", now - 9000)],
-  turn: { Waiting: { why: "The folder H:\\bubble-v3-server-233 cannot be opened.", until: null, limit: false, in_call: false, folder: "H:\\bubble-v3-server-233" } },
-  failure: { kind: "Down", text: "The folder H:\\bubble-v3-server-233 cannot be opened.", connector: "claude" },
-});
-// That wait stopped: its failure names the folder.
-conv("c-gone-stopped", "Serveur de bulles, arrêté", now - 14 * DAY, {
-  meta: { folders: ["H:\\bubble-v3-server-233"] },
-  roots: [root(0, "user", "Lance le serveur et vérifie la route /health.", now - 9000)],
-  failure: { kind: "Down", text: "The folder H:\\bubble-v3-server-233 cannot be opened.", connector: "claude", folder: "H:\\bubble-v3-server-233" },
-});
 // A turn at work between two steps, before its first word: the waiting line.
 conv("c-tests", "Tests de la file hors ligne", now - 12 * DAY, {
   roots: [

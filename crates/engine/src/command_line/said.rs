@@ -57,7 +57,6 @@ crate::texts! {
         fr: "Aucun agent ni préréglage {arg}. Les agents : {agents}. Les préréglages : {presets}.",
         en: "No agent or preset {arg}. The agents: {agents}. The presets: {presets}.",
     }
-    no_folder { fr: "{arg} n'est pas un dossier de cette machine.", en: "{arg} is not a folder on this computer." }
     /// On the error output, as a waited command starts: the conversation it waits on.
     waits_on { fr: "Conversation {arg}", en: "Conversation {arg}" }
     /// A room: no turn begins there, the command does not wait.

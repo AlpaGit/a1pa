@@ -135,6 +135,9 @@ impl<P: Port> App<P> {
                 // The row the keys move stays on its conversation when the list moves.
                 let held = self.listed_family().map(|f| f.root);
                 self.list = list;
+                if let Some(cur) = self.current.clone() {
+                    self.remember_branch(&cur);
+                }
                 let rows = self.listed();
                 self.list_sel = held
                     .and_then(|r| {
@@ -493,11 +496,12 @@ impl<P: Port> App<P> {
     fn found(&mut self, query: &str, found: Found) {
         let actions = self.actions();
         let models = self.model_entries();
+        let rows = self.family_rows();
         if let Some(Overlay::Palette(s)) = &mut self.overlay
             && s.sent == query
         {
             s.found = Some(found);
-            let n = s.entries(&self.list, &actions, &models).len();
+            let n = s.entries(&rows, &actions, &models).len();
             s.sel = s.sel.min(n.saturating_sub(1));
         }
     }
