@@ -180,15 +180,15 @@ impl Inner {
                 if !in_own_repo(&folder) {
                     return;
                 }
-                let Probe::Repo(s) = inner.probe_git(&folder).await else {
+                // HEAD only, shown to nobody: one git process where a look runs more.
+                let Some((root, Head::Branch(branch), Some(oid))) =
+                    alpaa_git::head_where(&folder).await
+                else {
                     return;
                 };
-                let (Head::Branch(branch), Some(oid)) = (s.head, s.oid) else {
-                    return;
-                };
-                inner.git.root_of(&folder, &s.root);
+                inner.git.root_of(&folder, &root);
                 let mut syncs = inner.git.syncs.lock();
-                let st = syncs.entry(s.root).or_default();
+                let st = syncs.entry(root).or_default();
                 // Cloned: the turn's start and the last look each keep the commit (a short id).
                 st.began(&id, Some(oid.clone()));
                 if st.head.is_none() {

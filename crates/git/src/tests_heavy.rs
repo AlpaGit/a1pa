@@ -144,6 +144,14 @@ fn a_commit_of_many_files_is_unusual() {
             (big.files, big.bytes, big.pushed),
             (FILES, u64::from(FILES), false)
         );
+        // A sync that read HEAD there takes the same weighing again, while the commit is recent.
+        let at = crate::unusual::unusual_at(&work, now(), &big.oid).await;
+        assert_eq!(at.as_ref(), Some(&big));
+        let later = now() + 2 * 24 * 3600;
+        assert_eq!(
+            crate::unusual::unusual_at(&work, later, &big.oid).await,
+            None
+        );
         // Weighed once for its id: what the last look found is taken again while HEAD stays.
         let small = Carried {
             files: 1,

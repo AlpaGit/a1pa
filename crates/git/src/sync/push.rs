@@ -48,13 +48,15 @@ impl Destination {
 }
 
 impl Destination {
-    /// Where a push of branch `name`, which follows `remote`, goes; None where the user's
-    /// refspecs push nothing of it (nothing is pushed then, and nothing said pushed).
+    /// Where a push of branch `name`, which follows `remote`, goes, sending `from` (a commit's
+    /// id, or `HEAD`); None where the user's refspecs push nothing of it (nothing is pushed then,
+    /// and nothing said pushed).
     pub(super) async fn of(
         root: &Path,
         name: &str,
         set: &Settings,
         remote: &str,
+        from: &str,
     ) -> Option<Destination> {
         // The user's own remote to push to, else the one it follows; refspecs of that remote's
         // own, or none (another remote's say nothing of this push).
@@ -70,14 +72,14 @@ impl Destination {
         let branch = format!("refs/heads/{name}");
         let (refspecs, tracking) = match &sent {
             Sent::Alone | Sent::Matching => {
-                (vec![format!("HEAD:{branch}")], set.tracking(to, &branch))
+                (vec![format!("{from}:{branch}")], set.tracking(to, &branch))
             }
             Sent::To(dest) => {
                 let head = dest
                     .iter()
                     .find(|d| **d == branch)
                     .or_else(|| dest.iter().find(|d| d.starts_with("refs/heads/")));
-                let refspecs = dest.iter().map(|d| format!("HEAD:{d}")).collect();
+                let refspecs = dest.iter().map(|d| format!("{from}:{d}")).collect();
                 (refspecs, head.and_then(|d| set.tracking(to, d)))
             }
             Sent::Nowhere => return None,

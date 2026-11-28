@@ -330,13 +330,10 @@ async fn remove_unnamed(folder: &Path) -> bool {
     true
 }
 
-/// The branch checked out in `folder`.
+/// The branch checked out in `folder` (one git process: no look of the panel's).
 async fn branch_of(folder: &Path) -> Option<String> {
-    match alpaa_git::probe(folder).await {
-        alpaa_git::Probe::Repo(s) => match s.head {
-            alpaa_git::Head::Branch(b) => Some(b),
-            _ => None,
-        },
+    match alpaa_git::head_where(folder).await {
+        Some((_, alpaa_git::Head::Branch(b), _)) => Some(b),
         _ => None,
     }
 }

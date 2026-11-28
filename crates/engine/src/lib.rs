@@ -390,6 +390,10 @@ pub(crate) struct Inner {
     /// The working copies left behind with work in them and the setups running (`copies`). In
     /// memory only.
     pub(crate) copies: copies::Kept,
+    /// Read by a fetch of an agent's program from before its stage until its connector runs it,
+    /// written by the sweep of what no connector runs (`agents::fetched::tidy`): the sweep never
+    /// takes away what a fetch is making.
+    pub(crate) programs: tokio::sync::RwLock<()>,
     /// The projects' scripts at work or ended, and their services' ports (`scripts`). In memory
     /// only.
     pub(crate) scripts: scripts::Scripts,
@@ -594,6 +598,7 @@ impl Engine {
             addressed: Default::default(),
             worked: Default::default(),
             copies: Default::default(),
+            programs: Default::default(),
             scripts: Default::default(),
             project_icons: Default::default(),
             optimized,

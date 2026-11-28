@@ -20,10 +20,10 @@ use std::path::Path;
 use crate::act::{fetch_args, fetch_mode, follow};
 use crate::hooks::{How, traced};
 use crate::live::{Live, Phase, Progress};
-use crate::quick::quick;
+use crate::quick::quick_followed;
 use crate::run::{Mode, git};
 use crate::stop::Halt;
-use crate::{ChangeKind, GitError, HOOKS, Head, LOCAL, NETWORK, find};
+use crate::{GitError, HOOKS, Head, LOCAL, NETWORK, find};
 use held::{markers, unusual};
 pub(crate) use push::push;
 use push::{Destination, moved_on, offline, push_to};
@@ -162,10 +162,23 @@ pub(crate) async fn sync_as(
     }
     crate::hooks::sweep(&repo.git_dir);
     crate::stop::clear_stale_locks(&repo.git_dir);
-    let went = round(&repo, stamp, done, asked, live, halt).await;
-    done.head = crate::snapshot::head_commit(root).await;
+    // HEAD as the round last read it with its state, read again at once after an integration
+    // and pushed by its id: a commit someone makes meanwhile (while the push runs) is no commit
+    // the sync left, and is seen, and synced, at the next look. Read here only when the round
+    // stopped inside an integration (conflicts, a hook that would not commit).
+    let mut head = None;
+    let went = round(&repo, stamp, done, asked, live, halt, &mut head).await;
+    done.head = match head {
+        // Owned: the outcome keeps the id past the round's state.
+        Some(read) => read.map(String::from),
+        None => crate::snapshot::head_commit(root).await,
+    };
     went
 }
+
+/// HEAD's commit as a round last read it (None inside: unborn), None while an integration may
+/// have moved it unread.
+type LastHead = Option<Option<Box<str>>>;
 
 async fn round(
     repo: &crate::Repo,
@@ -174,11 +187,14 @@ async fn round(
     asked: bool,
     live: Live<'_>,
     halt: Halt<'_>,
+    head: &mut LastHead,
 ) -> Result<(), GitError> {
     let (root, git_dir) = (repo.root.as_path(), repo.git_dir.as_path());
     // The state and the settings at once: two git processes for the price of one.
-    let (s, raw) = tokio::join!(quick(repo), Settings::raw(root));
+    let (s, raw) = tokio::join!(quick_followed(repo), Settings::raw(root));
     let s = s?;
+    // Cloned: the round reads its state on, the sync keeps where HEAD is (an id).
+    *head = Some(s.oid.clone());
     // Conflicts of its own integration (HEAD kept before it) are for the resolver; the user's
     // own (a pull of theirs) are left to them.
     if s.conflicts() > 0 {
@@ -261,7 +277,9 @@ async fn round(
         let looked;
         let s = match fetched {
             true => {
-                looked = quick(repo).await?;
+                looked = quick_followed(repo).await?;
+                // Cloned: as above.
+                *head = Some(looked.oid.clone());
                 &looked
             }
             false => &s,
@@ -283,21 +301,25 @@ async fn round(
                 None => None,
             };
             let publishes = at.is_some() && there.is_none();
+            // The commit just read, sent by its id: one made while the push runs is not this
+            // sync's to send.
+            let from = s.oid.as_deref().unwrap_or("HEAD");
             // Under refspecs of that remote's own, it goes where they send it (a review's
             // `HEAD:refs/for/main`), this branch only, and follows only one they send under its
             // name; `:` sends it only where the remote has it already; refspecs that push
-            // nothing of it send nothing: nothing goes, nothing is said.
+            // nothing of it send nothing: nothing goes, nothing is said. Allocated: the
+            // refspecs git is given, once a publication.
             let refspecs: Vec<String> = match set.sent(&remote, name) {
-                settings::Sent::Alone => vec![format!("HEAD:{branch}")],
-                settings::Sent::Matching if there.is_some() => vec![format!("HEAD:{branch}")],
+                settings::Sent::Alone => vec![format!("{from}:{branch}")],
+                settings::Sent::Matching if there.is_some() => vec![format!("{from}:{branch}")],
                 // Allocated: a refspec each, a few.
-                settings::Sent::To(dest) => dest.iter().map(|d| format!("HEAD:{d}")).collect(),
+                settings::Sent::To(dest) => dest.iter().map(|d| format!("{from}:{d}")).collect(),
                 settings::Sent::Matching | settings::Sent::Nowhere => return Ok(()),
             };
             let under_name = refspecs
                 .iter()
-                .any(|r| r.strip_prefix("HEAD:") == Some(branch.as_str()));
-            if unusual(root).await {
+                .any(|r| r.split_once(':').map(|(_, to)| to) == Some(branch.as_str()));
+            if unusual(root, s.oid.as_deref()).await {
                 done.held = Some(Held::Unusual);
                 return Ok(());
             }
@@ -334,15 +356,26 @@ async fn round(
             done.remote = remote;
             return Ok(());
         };
-        let theirs = tip(root, upstream).await;
+        // Where the remote's branch is, read only where something reads it (a refusal to tell
+        // apart, a rewrite to tell, a push to another branch): nothing moves it within a turn,
+        // neither an integration nor a refused push.
+        let mut theirs = Theirs::default();
+        // A refusal with nothing new fetched since (nothing to integrate, and the remote's
+        // branch where the refused push saw it) is git's to tell, in its words, not a reason to
+        // go round again. Commits to integrate are a reason, even fetched by someone else's
+        // fetch before the push.
         if let Some((at, words)) = refused.take()
-            && (theirs.is_none() || at == theirs)
+            && s.behind == 0
+            && theirs
+                .read(root, upstream)
+                .await
+                .is_none_or(|now| at.as_deref() == Some(now))
         {
             // Boxed: as the error carries it.
             return Err(GitError::NotPushed(Box::new(GitError::Failed(words))));
         }
         // The last commit unusually large, seen before a merge hides it under one of its own.
-        if s.ahead > 0 && unusual(root).await {
+        if s.ahead > 0 && unusual(root, s.oid.as_deref()).await {
             done.held = Some(Held::Unusual);
             return Ok(());
         }
@@ -350,15 +383,16 @@ async fn round(
             // A rewrite is the user's to push over only where the branch goes to the one it
             // follows (its own name, on the remote it follows): never over a branch of another
             // name.
-            if s.ahead > 0
-                && set.pushes_to_upstream(name)
-                && rewritten(root, name, theirs.as_deref()).await
-            {
-                done.held = Some(Held::Rewritten);
-                done.was = theirs;
-                return Ok(());
+            if s.ahead > 0 && set.pushes_to_upstream(name) {
+                let at = theirs.read(root, upstream).await;
+                if rewritten(root, name, at).await {
+                    done.held = Some(Held::Rewritten);
+                    // Owned: the outcome keeps where the remote's branch was.
+                    done.was = at.map(String::from);
+                    return Ok(());
+                }
             }
-            if s.changes.iter().any(|c| c.kind != ChangeKind::Untracked) {
+            if !s.changes.is_empty() {
                 done.held = Some(Held::Changes);
                 return Ok(());
             }
@@ -382,6 +416,9 @@ async fn round(
             // Stopped on conflicts, it is integrated once they are resolved. Said as such: no stop
             // reaches it until it ends.
             live(Progress::Phase(Phase::Integrating));
+            // HEAD moves with it: read again just after it, or once the round ends where it
+            // stopped.
+            *head = None;
             let went = integrate(repo, &set, upstream, mode).await;
             done.integrated |= matches!(went, Ok(()) | Err(GitError::Conflicts));
             // Left halfway (conflicts, a merge a hook would not commit): recorded at once,
@@ -393,9 +430,18 @@ async fn round(
             went?;
         }
         done.held = None;
-        // Ahead before, ahead after (a merge or a rebase keeps our commits); only behind, a
-        // merge may still have made a commit of its own (`--no-ff`).
-        let ahead = s.ahead > 0 || (s.behind > 0 && quick(repo).await?.ahead > 0);
+        // Integrated: HEAD read again at once, before the push, so that a commit made while the
+        // push runs is never taken for this sync's. Ahead before, ahead after (a merge or a
+        // rebase keeps our commits); only behind, a merge may still have made a commit of its
+        // own (`--no-ff`).
+        let ahead = match s.behind > 0 {
+            true => {
+                let after = quick_followed(repo).await?;
+                *head = Some(after.oid);
+                s.ahead > 0 || after.ahead > 0
+            }
+            false => s.ahead > 0,
+        };
         // Weighed before the integration already: a merge is never unusual, a rebase replays
         // the commit weighed.
         if !ahead {
@@ -405,9 +451,19 @@ async fn round(
             done.held = Some(Held::Markers);
             return Ok(());
         }
+        // HEAD as just read, sent by its id (it is always read by now; HEAD itself otherwise).
+        let from = head.as_ref().and_then(|h| h.as_deref()).unwrap_or("HEAD");
         // Refspecs of the user's that push nothing of this branch: nothing goes, nothing is said.
-        let Some(to) = Destination::of(root, name, &set, &done.remote).await else {
+        let Some(to) = Destination::of(root, name, &set, &done.remote, from).await else {
             return Ok(());
+        };
+        // Where the remote's branch it follows was as the push went, for a refusal to tell
+        // apart: read by the push itself when it goes there, else now. Owned: kept for the next
+        // turn.
+        let followed = to.tracking.strip_prefix("refs/remotes/") == Some(upstream);
+        let at = match followed {
+            true => None,
+            false => theirs.read(root, upstream).await.map(String::from),
         };
         live(Progress::Phase(Phase::Pushing));
         match push_to(root, git_dir, &to, mode, live, halt).await {
@@ -417,7 +473,9 @@ async fn round(
                 done.was = to.was;
                 return Ok(());
             }
-            Err(GitError::Failed(words)) if moved_on(&words) => refused = Some((theirs, words)),
+            Err(GitError::Failed(words)) if moved_on(&words) => {
+                refused = Some((if followed { to.was } else { at }, words));
+            }
             Err(GitError::Stopped) => {
                 done.unsure = Some(Unsure {
                     publishes: to.publishes(),
@@ -469,9 +527,23 @@ async fn integrate(
         Err(e) => return Err(e),
     };
     // Conflicts before any hook's word: a hook that said no stopped no merge that conflicts.
-    match quick(repo).await {
+    match quick_followed(repo).await {
         Ok(s) if s.conflicts() > 0 => Err(GitError::Conflicts),
         _ => Err(failed),
+    }
+}
+
+/// The remote's branch a turn follows, read once at most in that turn.
+#[derive(Default)]
+struct Theirs(Option<Option<String>>);
+
+impl Theirs {
+    /// Where it is (None: unread), read by git the first time only.
+    async fn read(&mut self, root: &Path, upstream: &str) -> Option<&str> {
+        if self.0.is_none() {
+            self.0 = Some(tip(root, upstream).await);
+        }
+        self.0.as_ref().and_then(Option::as_deref)
     }
 }
 

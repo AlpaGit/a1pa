@@ -156,3 +156,37 @@ fn a_copy_is_made_integrated_kept_and_made_again() {
         assert!(copy.join("fix.txt").exists());
     });
 }
+
+/// A repository whose references are in a reftable, whose `HEAD` file names no branch: the
+/// branch checked out there is git's to say, and a copy's work is counted against it.
+#[test]
+fn a_reftable_repositorys_branch_is_read_by_git() {
+    let rt = rt();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    rt.block_on(async {
+        if !super::tests::has_git() {
+            return;
+        }
+        let init = [
+            "init",
+            "--quiet",
+            "--ref-format=reftable",
+            "--initial-branch=main",
+        ];
+        // A git older than 2.45 makes no reftable: nothing to read then.
+        if git(root, &init, LOCAL).await.is_err() {
+            return;
+        }
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let commit = ["commit", "--quiet", "--allow-empty", "--message", "base"];
+        git(root, &[&identity[..], &commit[..]].concat(), LOCAL)
+            .await
+            .expect("commit");
+        git(root, &["branch", "own"], LOCAL).await.expect("branch");
+        assert_eq!(
+            worktree::integration_into(root, "own", "main", "").await,
+            Some(0)
+        );
+    });
+}

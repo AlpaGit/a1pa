@@ -5,8 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::quick::quick_followed;
 use crate::run::{GitError, bounded, git};
-use crate::{LOCAL, find, status};
+use crate::{LOCAL, find};
 
 /// How many recent subjects are read, and how many new files at most, each read up to
 /// `NEW_FILE_BYTES` (text only: a binary file is named, not read).
@@ -34,11 +35,11 @@ pub struct CommitInput {
 /// most at each end.
 pub async fn commit_input(folder: &Path, keep: usize) -> Result<CommitInput, GitError> {
     let repo = find(folder).await?;
-    let s = status(&repo).await?;
+    // What is staged, the operation under way and whether HEAD has a commit yet: one git
+    // process, which leaves the files git does not follow to `ls-files` below.
+    let s = quick_followed(&repo).await?;
     let root = repo.root;
-    let born = git(&root, &["rev-parse", "--verify", "--quiet", "HEAD"], LOCAL)
-        .await
-        .is_ok();
+    let born = s.oid.is_some();
     // What the user staged is what a commit takes; with nothing staged (or a merge to end),
     // everything goes, files git does not follow yet too.
     let everything = s.staged() == 0 || s.operation.is_some();

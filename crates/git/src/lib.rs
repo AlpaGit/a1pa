@@ -50,7 +50,7 @@ pub use heavy::{
 };
 pub use input::{CommitInput, PrInput, commit_input, pr_input};
 pub use live::{Live, Phase, Progress};
-pub use quick::{in_conflict, under_way};
+pub use quick::{head_where, in_conflict, under_way};
 pub use record::{Record, late_record, record, unstaged};
 use run::git;
 pub use run::{GitError, HookSaid, add_deep_root, blocking_command, set_env, set_program};
@@ -452,28 +452,30 @@ pub(crate) async fn find(folder: &Path) -> Result<Repo, GitError> {
 
 pub(crate) async fn status(repo: &Repo) -> Result<Status, GitError> {
     let root = repo.root.as_path();
-    // Four reads that need nothing of each other, all at once: a look costs the slowest of
+    // Three reads that need nothing of each other, all at once: a look costs the slowest of
     // them, not their sum (a git process costs tens of milliseconds, more on Windows). None
     // writes (no optional locks, `QUIET_ENV`; the diffs keep the index, `run::KEEP_INDEX`), so
     // they never step on each other.
-    let (porcelain, counted, remotes, refs) = tokio::join!(
-        git(root, &["status", "--porcelain=v2", "--branch", "-z"], LOCAL),
-        // What a commit of everything would carry: the tree against HEAD, staged and unstaged
-        // changes in one read. A binary touched but not changed counts here: only the paths
-        // the status lists take counts.
-        git(
-            root,
-            &[
-                "-c",
-                run::KEEP_INDEX,
-                "diff",
-                "--numstat",
-                "-z",
-                "HEAD",
-                "--"
-            ],
-            LOCAL
-        ),
+    let changes = async {
+        let mut p = parse::status(
+            &git(root, &["status", "--porcelain=v2", "--branch", "-z"], LOCAL).await?,
+        );
+        // Lines are counted only for what git follows and the status lists as changed: with
+        // none, no diff runs. Counted as soon as the status has said so, while the other reads
+        // may still run.
+        if p.changes.iter().any(|c| c.kind != ChangeKind::Untracked) {
+            let counts = counted(root, p.oid.is_some()).await;
+            for c in &mut p.changes {
+                if let Some(&(a, r)) = counts.get(&c.path) {
+                    c.added = Some(a);
+                    c.removed = Some(r);
+                }
+            }
+        }
+        Ok::<_, GitError>(p)
+    };
+    let (p, remotes, refs) = tokio::join!(
+        changes,
         git(root, &["remote"], LOCAL),
         git(
             root,
@@ -486,35 +488,7 @@ pub(crate) async fn status(repo: &Repo) -> Result<Status, GitError> {
             LOCAL,
         ),
     );
-    let mut p = parse::status(&porcelain?);
-    let counts = match counted {
-        Ok(out) => parse::numstat(&out),
-        // No HEAD yet (a repository with no commit): the index against nothing and the tree
-        // against the index, summed.
-        Err(_) => {
-            let (unstaged, staged) = tokio::join!(
-                git(
-                    root,
-                    &["-c", run::KEEP_INDEX, "diff", "--numstat", "-z"],
-                    LOCAL
-                ),
-                git(root, &["diff", "--numstat", "-z", "--cached"], LOCAL),
-            );
-            let mut counts = parse::numstat(&unstaged.unwrap_or_default());
-            for (path, (a, r)) in parse::numstat(&staged.unwrap_or_default()) {
-                let e = counts.entry(path).or_insert((0, 0));
-                e.0 += a;
-                e.1 += r;
-            }
-            counts
-        }
-    };
-    for c in &mut p.changes {
-        if let Some(&(a, r)) = counts.get(&c.path) {
-            c.added = Some(a);
-            c.removed = Some(r);
-        }
-    }
+    let mut p = p?;
     // A file git does not follow yet is all added: its lines counted from the disk, within a
     // budget per look (a new folder, a file past the budget or binary, counts nothing).
     let mut budget = NEW_LINES_BUDGET;
@@ -550,6 +524,41 @@ pub(crate) async fn status(repo: &Repo) -> Result<Status, GitError> {
         operation: operation(&repo.git_dir),
         integrable: 0,
     })
+}
+
+/// The lines each followed file adds and removes, staged and not: what a commit of everything
+/// would carry, the tree against HEAD in one read (`born`: HEAD has a commit). Without HEAD (a
+/// repository with no commit yet, or a read that failed), the index against nothing and the tree
+/// against the index, summed. A binary touched but not changed counts here: only the paths the
+/// status lists take counts. The index is kept as it is (`run::KEEP_INDEX`).
+async fn counted(root: &Path, born: bool) -> std::collections::HashMap<String, (u32, u32)> {
+    let whole = [
+        "-c",
+        run::KEEP_INDEX,
+        "diff",
+        "--numstat",
+        "-z",
+        "HEAD",
+        "--",
+    ];
+    if born && let Ok(out) = git(root, &whole, LOCAL).await {
+        return parse::numstat(&out);
+    }
+    let (unstaged, staged) = tokio::join!(
+        git(
+            root,
+            &["-c", run::KEEP_INDEX, "diff", "--numstat", "-z"],
+            LOCAL
+        ),
+        git(root, &["diff", "--numstat", "-z", "--cached"], LOCAL),
+    );
+    let mut counts = parse::numstat(&unstaged.unwrap_or_default());
+    for (path, (a, r)) in parse::numstat(&staged.unwrap_or_default()) {
+        let e = counts.entry(path).or_insert((0, 0));
+        e.0 += a;
+        e.1 += r;
+    }
+    counts
 }
 
 /// The bytes of new files read per look to count their lines, at most.

@@ -26,6 +26,10 @@
 - Le dépôt d'un dossier (son haut et son dossier git) se demande à git une fois, puis se garde tant que la réponse
   tient : son dossier git toujours là, et aucun `.git` venu entre le dossier et le haut (un dépôt fait dedans) ; sinon,
   ou pour un chemin qui ne se lit pas sous ce haut, git est redemandé (`crates/git/src/found.rs`).
+- Le regard du panneau lit ensemble l'état (`git status`), les distants (`git remote`) et les branches
+  (`git for-each-ref`) ; les lignes ajoutées et retirées sont comptées juste après l'état, et seulement quand des
+  fichiers suivis ont changé. Ce qui ne lit que HEAD ou les fichiers indexés (le début d'un tour, le message de commit)
+  passe par un seul `git status`, sans chercher les fichiers que git ne suit pas.
 
 ## 2. Le panneau
 

@@ -17,9 +17,12 @@ pub const BYTES: u64 = 50_000_000;
 /// A commit older than this, in seconds, is no news any more.
 const RECENT: i64 = 24 * 3600;
 
-/// The commits weighed lately in this process, the latest last: what a commit carries never
-/// changes, and a sync weighs the commit a look has just weighed (two git processes each).
-static WEIGHED: std::sync::Mutex<Vec<Carried>> = std::sync::Mutex::new(Vec::new());
+/// The commits weighed lately in this process, the latest last, with the moment each was made:
+/// what a commit carries never changes, and a sync weighs the commit a look has just weighed
+/// (three git processes each, none once kept). Only a commit that was recent, of one parent and
+/// no revert is weighed, so kept. A short list searched by id (`WEIGHED_KEPT` at most), the
+/// oldest dropped first: shared, looks and syncs run on the engine's threads.
+static WEIGHED: std::sync::Mutex<Vec<(Carried, i64)>> = std::sync::Mutex::new(Vec::new());
 /// The weighings kept at most: a few repositories' last commits.
 const WEIGHED_KEPT: usize = 16;
 
@@ -56,7 +59,18 @@ pub async fn unusual(
     now: i64,
     known: Option<Carried>,
 ) -> (Option<Unusual>, Option<Carried>) {
-    match last(folder, now, known).await {
+    found(last(folder, now, known, None).await).await
+}
+
+/// The same for a caller that read HEAD on its branch at commit `head` (a sync's state): a commit
+/// weighed lately in this process is taken again with no git process.
+pub(crate) async fn unusual_at(folder: &Path, now: i64, head: &str) -> Option<Unusual> {
+    found(last(folder, now, None, Some(head)).await).await.0
+}
+
+/// The last commit as weighed: unusual when it carries enough, and whether a remote has it.
+async fn found(last: Option<(std::path::PathBuf, Carried)>) -> (Option<Unusual>, Option<Carried>) {
+    match last {
         Some((root, c)) if c.files >= FILES || c.bytes >= BYTES => {
             let pushed = on_remote(&root, &c.oid).await;
             let found = Unusual {
@@ -74,17 +88,27 @@ pub async fn unusual(
 }
 
 /// The last commit when it may be unusual (recent, its branch's own, no merge), with its
-/// repository's root and what it carries.
+/// repository's root and what it carries. `head`: HEAD's commit as the caller read it, HEAD on
+/// its branch.
 async fn last(
     folder: &Path,
     now: i64,
     known: Option<Carried>,
+    head: Option<&str>,
 ) -> Option<(std::path::PathBuf, Carried)> {
     let repo = crate::find(folder).await.ok()?;
     if crate::operation(&repo.git_dir).is_some() {
         return None;
     }
     let root = repo.root;
+    let weighed = || WEIGHED.lock().unwrap_or_else(|e| e.into_inner());
+    // Weighed lately: of one parent and no revert, it is unusual while it is recent. Cloned: the
+    // caller keeps its own (an id and two numbers).
+    if let Some(head) = head
+        && let Some((known, at)) = weighed().iter().find(|(k, _)| k.oid == head).cloned()
+    {
+        return (now - at <= RECENT).then_some((root, known));
+    }
     // `%D` names the branch HEAD is on (`HEAD -> main`); `%B` is its message.
     let head = git(
         &root,
@@ -114,9 +138,8 @@ async fn last(
     if let Some(known) = known.filter(|k| k.oid == oid) {
         return Some((root, known));
     }
-    let weighed = || WEIGHED.lock().unwrap_or_else(|e| e.into_inner());
     // Cloned: the caller keeps its own, the list its own (an id and two numbers).
-    if let Some(known) = weighed().iter().find(|k| k.oid == oid).cloned() {
+    if let Some((known, _)) = weighed().iter().find(|(k, _)| k.oid == oid).cloned() {
         return Some((root, known));
     }
     let raw = git(
@@ -148,7 +171,7 @@ async fn last(
         kept.remove(0);
     }
     // Cloned: as above.
-    kept.push(carried.clone());
+    kept.push((carried.clone(), at));
     drop(kept);
     Some((root, carried))
 }

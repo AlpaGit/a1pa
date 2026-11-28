@@ -371,6 +371,50 @@ fn a_push_refused_by_a_remote_that_moved_on_is_made_again() {
     });
 }
 
+/// A commit the user makes while the sync's push runs (here, by a pre-push hook of theirs) is
+/// neither pushed nor taken for the sync's: the merge goes, the sync left HEAD at it, and its
+/// Undo, HEAD moved on since, leaves the user's commit alone.
+#[test]
+fn a_commit_made_while_the_push_runs_stays_the_users() {
+    let rt = rt();
+    let dir = tempfile::tempdir().expect("tempdir");
+    rt.block_on(async {
+        let Some((work, remote, _)) = theirs_pushed(dir.path()).await else {
+            return;
+        };
+        let once = dir.path().join("once").to_string_lossy().replace('\\', "/");
+        hook(
+            &work,
+            "pre-push",
+            &format!(
+                "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX\n\
+                 if [ ! -f \"{once}\" ]; then\n  touch \"{once}\"\n  echo late > late.txt && \
+                 git add late.txt && git commit -q -m late\nfi\nexit 0"
+            ),
+        );
+        commit_ours(&work, "ours.txt", b"ours\n").await;
+        let (done, went) = synced(&work, 3).await;
+        went.expect("synced");
+        assert!(done.integrated && done.pushed, "{done:?}");
+        let [late, merge] = revs(&work, ["HEAD", "HEAD^"]).await;
+        assert!(
+            work.join("late.txt").exists() && late != merge,
+            "the hook committed"
+        );
+        assert_eq!(done.head.as_deref(), Some(merge.as_str()));
+        assert_eq!(
+            rev(&remote, "main").await,
+            merge,
+            "the merge went, not the late commit"
+        );
+        assert_eq!(
+            unsync(&work, &done, "Revert the push", 4, &|_| {}).await,
+            Err(GitError::Moved)
+        );
+        assert_eq!(rev(&work, "HEAD").await, late);
+    });
+}
+
 /// A branch amended after it went to the remote is neither merged with its old self nor pushed
 /// over the remote's: it waits for the user, whose push over it goes only while the remote is
 /// where it was seen. A pre-push hook that says no is said as such; the sync's Undo takes the

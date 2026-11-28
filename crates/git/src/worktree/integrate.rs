@@ -29,16 +29,13 @@ pub async fn integrate_synced(
     if crate::operation(&repo.git_dir).is_some() {
         return Err(GitError::MidOperation);
     }
-    let changed = git(
-        main,
-        &["status", "--porcelain", "--untracked-files=no"],
-        LOCAL,
-    )
-    .await?;
-    if !changed.trim().is_empty() {
+    // Changes to followed files and where HEAD is, by one git process.
+    let s = crate::quick::quick_followed(&repo).await?;
+    if !s.changes.is_empty() {
         return Err(GitError::MainChanged);
     }
-    let before = crate::head_of(main).await;
+    // Owned: compared with HEAD after the merge (an id).
+    let before = s.oid.map(String::from);
     // Owned: the outcome keeps the backup's name and the branch past this call.
     let kept = crate::kept_ref(stamp);
     git(main, &["update-ref", &kept, "HEAD"], LOCAL).await?;

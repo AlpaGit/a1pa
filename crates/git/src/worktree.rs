@@ -293,7 +293,10 @@ async fn branch_in(dir: &Path) -> Option<String> {
 }
 
 /// The branch checked out in the main folder `repo`, read from its `HEAD` file: no process, the
-/// git panel asks at each look. Git itself when the file is not where a main folder keeps it.
+/// git panel asks at each look. Git itself when the file is not where a main folder keeps it, or
+/// names a branch git never makes: a repository whose references are in a reftable keeps HEAD
+/// there, its file naming `refs/heads/.invalid` (no part of a reference's name starts with a
+/// dot).
 async fn head_of(repo: &Path) -> Option<String> {
     // Allocated: the path looked at, once per look.
     let dot = repo.join(".git");
@@ -304,12 +307,13 @@ async fn head_of(repo: &Path) -> Option<String> {
     if let Some(dir) = dir
         && let Ok(head) = tokio::fs::read_to_string(dir.join("HEAD")).await
     {
-        return head
-            .trim()
-            .strip_prefix("ref: refs/heads/")
-            .filter(|b| !b.is_empty())
-            // Owned: the name past the file's text.
-            .map(str::to_string);
+        let branch = head.trim().strip_prefix("ref: refs/heads/");
+        if !branch.is_some_and(|b| b.starts_with('.')) {
+            return branch
+                .filter(|b| !b.is_empty())
+                // Owned: the name past the file's text.
+                .map(str::to_string);
+        }
     }
     branch_in(repo).await
 }

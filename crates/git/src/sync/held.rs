@@ -7,12 +7,17 @@ use crate::LOCAL;
 use crate::run::git;
 
 /// Whether the last commit of the branch is unusually large (`unusual`) and no remote has it
-/// yet: it waits for the user to have seen it.
-pub(super) async fn unusual(root: &Path) -> bool {
+/// yet: it waits for the user to have seen it. `head`: HEAD's commit as the sync read it, HEAD
+/// on the branch (a commit weighed lately is taken again with no git process).
+pub(super) async fn unusual(root: &Path, head: Option<&str>) -> bool {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    matches!(crate::unusual::unusual(root, now, None).await.0, Some(u) if !u.pushed)
+    let found = match head {
+        Some(head) => crate::unusual::unusual_at(root, now, head).await,
+        None => crate::unusual::unusual(root, now, None).await.0,
+    };
+    matches!(found, Some(u) if !u.pushed)
 }
 
 /// The lines of git's conflict markers that start and end a conflict, as `-G` reads them.

@@ -109,7 +109,8 @@ async fn rounds(
         pick: None,
         both: Vec::new(),
         words: None,
-        before: alpaa_git::head_of(folder).await,
+        // Read at the end, for the files a model resolved only (`SyncEnd::before`).
+        before: None,
         undo: None,
         over: None,
         again: false,
@@ -332,7 +333,7 @@ async fn rounds(
         match r.continued {
             // On to the push, or to the next commit a rebase stopped on. The panel had its look
             // just before (the files resolved, `resolve`), and has the next at the conflicts the
-            // next round stops on, or at the end: a look between costs five processes for nothing.
+            // next round stops on, or at the end: a look between costs git processes for nothing.
             Some(Ok(())) => {
                 if initial.is_some()
                     && let Err(error) = note_copy(&note, None)
@@ -482,6 +483,15 @@ async fn rounds(
     if done.held == Some(alpaa_git::Held::Rewritten) {
         // Taken: held before anything was pushed, its Undo has no use for it.
         end.over = done.was.take();
+    }
+    // What the files a model resolved are shown against: HEAD as it was kept before the
+    // integration they were resolved in (a file is resolved only past it). Nothing resolved,
+    // nothing read.
+    if end.before.is_none()
+        && !end.resolved.is_empty()
+        && let Some(kept) = &done.kept
+    {
+        end.before = alpaa_git::commit_of(folder, kept).await;
     }
     if let Some(head) = &done.head
         && !done.branch.is_empty()

@@ -270,6 +270,14 @@ fn a_commit_is_synced_its_conflicts_settled_and_pushed() {
     let (end, told) = ended(&rt, &mut rx);
 
     assert_eq!(end.resolved, ["a.txt"]);
+    // The resolved file opens against HEAD before the sync: the commit the merge was made on.
+    assert_eq!(
+        end.before.as_deref().map(str::trim),
+        git(&work, &["rev-parse", "HEAD^1"])
+            .as_deref()
+            .map(str::trim)
+    );
+    assert!(end.before.is_some());
     assert_eq!(
         end.both,
         [("logo.png".to_string(), Some("logo.origin.png".to_string()))]

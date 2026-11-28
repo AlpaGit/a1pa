@@ -93,6 +93,8 @@ pub(crate) fn fetch(inner: &Arc<Inner>, id: String, listed: Option<Listed>) {
     // Owned: the fetch's key, kept by the list of fetches and by the task that leaves it.
     let key = (data.clone(), id.clone());
     let mine = key.clone();
+    // Held until the task is in the list: one that ends at once leaves it after, not before.
+    let mut fetches = running().lock();
     let task = inner.rt.spawn(async move {
         let inner = me;
         if pretended {
@@ -113,17 +115,21 @@ pub(crate) fn fetch(inner: &Arc<Inner>, id: String, listed: Option<Listed>) {
                 }
                 (None, None) => return Err(Unfetched::NotListed),
             };
-            if matches!(l.start, Start::Program { .. }) {
-                let progress = |part: Option<u8>| {
-                    let listing = match part {
-                        Some(_) => Listing::Fetching(part),
-                        None => Listing::Unpacking,
-                    };
-                    tell(&inner, &id, n, listing);
-                };
-                super::install::install(&data, &l, progress).await?;
+            if !matches!(l.start, Start::Program { .. }) {
+                return Ok((l, None));
             }
-            Ok(l)
+            // Held from before its stage until its connector runs what it fetched (below): the
+            // sweep of what no connector runs never takes either away meanwhile (`tidy`).
+            let held = inner.programs.read().await;
+            let progress = |part: Option<u8>| {
+                let listing = match part {
+                    Some(_) => Listing::Fetching(part),
+                    None => Listing::Unpacking,
+                };
+                tell(&inner, &id, n, listing);
+            };
+            super::install::install(&data, &l, progress).await?;
+            Ok((l, Some(held)))
         }
         .await;
         running().lock().remove(&mine);
@@ -136,7 +142,7 @@ pub(crate) fn fetch(inner: &Arc<Inner>, id: String, listed: Option<Listed>) {
             return;
         }
         match got {
-            Ok(l) => {
+            Ok((l, held)) => {
                 let (command, args, env) = registry::start_of(&l, &data);
                 inner.set_config(|cfg| {
                     let Some(a) = cfg
@@ -155,6 +161,7 @@ pub(crate) fn fetch(inner: &Arc<Inner>, id: String, listed: Option<Listed>) {
                     }
                     a.registry = Some(l.id);
                 });
+                drop(held);
                 inner.servers.lock().remove(&id);
                 tidy(&inner);
                 inner.refresh_models(&id);
@@ -165,42 +172,18 @@ pub(crate) fn fetch(inner: &Arc<Inner>, id: String, listed: Option<Listed>) {
             }
         }
     });
-    if let Some(before) = running().lock().insert(key, task.abort_handle()) {
+    if let Some(before) = fetches.insert(key, task.abort_handle()) {
         before.abort();
     }
 }
 
 /// The programs a1pa fetched that no connector runs any more, and the stages a fetch cut short
 /// left, taken off the disk (off the interface's thread); a connector whose fetched program is
-/// gone says so (a file check, nothing started).
-pub(crate) fn tidy(inner: &Arc<Inner>) {
+/// gone says so (a file check, nothing started). The sweep's thread: nobody waits for it but a
+/// test.
+pub(crate) fn tidy(inner: &Arc<Inner>) -> std::thread::JoinHandle<()> {
     let root = crate::own_git::place(&inner.paths.data).join("agents");
-    // Copied out of the lock: the folders the connectors run from, and those to say missing.
-    let (used, missing): (Vec<std::path::PathBuf>, Vec<String>) = {
-        let cfg = inner.config.read();
-        let mut used = Vec::new();
-        let mut missing = Vec::new();
-        for c in cfg
-            .connectors
-            .iter()
-            .filter(|c| c.kind == ConnectorKind::Agent)
-        {
-            let Some(a) = c.agent.as_ref().filter(|a| a.registry.is_some()) else {
-                continue;
-            };
-            let at = std::path::Path::new(&a.command);
-            if let Ok(rest) = at.strip_prefix(&root)
-                && let Some(first) = rest.components().next()
-            {
-                used.push(root.join(first));
-                if !at.is_file() {
-                    missing.push(c.id.clone());
-                }
-            }
-        }
-        (used, missing)
-    };
-    for id in missing {
+    for id in fetched(inner, &root).1 {
         // Allocated: a key per connector whose program is missing, a few.
         if !running()
             .lock()
@@ -209,28 +192,54 @@ pub(crate) fn tidy(inner: &Arc<Inner>) {
             inner.listing_failed(&id, Listing::Missing);
         }
     }
-    let busy = running()
-        .lock()
-        .keys()
-        .filter(|(data, _)| *data == inner.paths.data)
-        .count();
+    // Shared: the sweep reads the settings when it runs, on its own thread.
+    let inner = Arc::clone(inner);
     std::thread::spawn(move || {
         let Ok(dirs) = std::fs::read_dir(&root) else {
             return;
         };
+        // No fetch between its stage and its connector set while this is held: each stage is
+        // one a fetch cut short left, and the folders the connectors run from are read now.
+        let _sweeping = inner.programs.blocking_write();
+        let used = fetched(&inner, &root).0;
         for d in dirs.flatten() {
             let path = d.path();
-            let name = d.file_name().to_string_lossy().into_owned();
-            // A stage is left alone while a fetch may write it.
-            let stale = super::install::is_stage(&name) && busy == 0;
-            let unused = !super::install::is_stage(&name) && !used.contains(&path);
-            if (stale || unused)
+            let stage = super::install::is_stage(&d.file_name().to_string_lossy());
+            if (stage || !used.contains(&path))
                 && let Err(e) = std::fs::remove_dir_all(&path)
             {
-                tracing::info!("agents: {name} stays: {e}");
+                tracing::info!("agents: {} stays: {e}", path.display());
             }
         }
-    });
+    })
+}
+
+/// Of the programs a1pa fetched under `root`: the folders the connectors run them from, and the
+/// connectors whose program is gone.
+fn fetched(inner: &Inner, root: &std::path::Path) -> (Vec<std::path::PathBuf>, Vec<String>) {
+    // Copied out of the lock: the folders and the connectors' ids, a few.
+    let mut used = Vec::new();
+    let mut missing = Vec::new();
+    let cfg = inner.config.read();
+    for c in cfg
+        .connectors
+        .iter()
+        .filter(|c| c.kind == ConnectorKind::Agent)
+    {
+        let Some(a) = c.agent.as_ref().filter(|a| a.registry.is_some()) else {
+            continue;
+        };
+        let at = std::path::Path::new(&a.command);
+        if let Ok(rest) = at.strip_prefix(root)
+            && let Some(first) = rest.components().next()
+        {
+            used.push(root.join(first));
+            if !at.is_file() {
+                missing.push(c.id.clone());
+            }
+        }
+    }
+    (used, missing)
 }
 
 impl crate::Engine {
@@ -256,6 +265,44 @@ mod tests {
 
     use super::*;
     use crate::providers::{Action, Machine, list};
+
+    /// A sweep that starts while a program is being fetched waits for the fetch to set its
+    /// connector: the program fetched meanwhile stays, the stage a fetch cut short left goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sweep_never_takes_away_a_program_fetched_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, _rx) = crate::Engine::start_on(
+            tokio::runtime::Handle::current(),
+            crate::Options {
+                paths: crate::config::Paths::in_dir(dir.path()),
+                factory: Arc::new(|_, _| None),
+                pricer: Arc::new(|_, _| 0),
+                features: Default::default(),
+            },
+        );
+        let inner = &engine.inner;
+        let root = crate::own_git::place(&engine.paths().data).join("agents");
+        let (place, stage) = (root.join("agy-1.4.5"), root.join("agy-1.4.6.part-1-1"));
+        let program = place.join("agy_acp_server.exe");
+        // A fetch under way: its program in place, its connector not set to it yet.
+        let fetching = inner.programs.read().await;
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::create_dir_all(&place).unwrap();
+        std::fs::write(&program, b"MZ server").unwrap();
+        let sweep = tidy(inner);
+        let mut c = super::super::new_agent(None, |_| false, Some("agy")).unwrap();
+        let agent = c.agent.as_mut().unwrap();
+        agent.command = program.to_string_lossy().into_owned();
+        agent.registry = Some("antigravity-acp".into());
+        inner.set_config(|cfg| cfg.connectors.push(c));
+        drop(fetching);
+        tokio::task::spawn_blocking(move || sweep.join())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(program.is_file(), "the program fetched meanwhile stays");
+        assert!(!stage.exists(), "what a fetch cut short left goes");
+    }
 
     /// Antigravity's own program missing, its row offers "Install"; the program then comes from
     /// the registry entry its preset names, served on this machine, and the connector runs it.
