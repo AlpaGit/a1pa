@@ -1,7 +1,7 @@
 //! The two traps of git's network commands: a first push that would exit 0 without its
 //! upstream (against real repositories in temporary folders, no network), and a fetch that would
 //! pack the repository behind the user's back.
-use super::tests::{look, rev, rt, with_remote};
+use super::tests::{configure, glance, look, rev, rt, with_remote};
 use super::*;
 use crate::act::{fetch_args, follow};
 
@@ -28,7 +28,7 @@ fn a_first_push_under_a_locked_config_still_ends_up_followed() {
             .await
             .expect("the push itself goes through");
         assert_eq!(rev(&remote, "main").await, rev(&work, "HEAD").await);
-        assert_eq!(look(&work).await.upstream, None, "the lock kept it out");
+        assert_eq!(glance(&work).await.upstream, None, "the lock kept it out");
 
         std::fs::remove_file(&lock).expect("unlock");
         // Nothing new to send: the push is a no-op on the remote, and it writes the upstream.
@@ -63,7 +63,7 @@ fn a_brief_lock_only_delays_the_upstream() {
         });
         follow(&work, "main", "origin").await;
         release.await.expect("released");
-        assert_eq!(look(&work).await.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(glance(&work).await.upstream.as_deref(), Some("origin/main"));
     });
 }
 
@@ -77,31 +77,27 @@ fn a_first_push_follows_like_set_upstream_would() {
         let Some((work, _remote)) = with_remote(dir.path()).await else {
             return;
         };
-        git(
-            &work,
-            &["config", "branch.autoSetupRebase", "always"],
-            LOCAL,
-        )
-        .await
-        .expect("config");
+        configure(&work.join(".git"), "[branch]\n\tautoSetupRebase = always\n");
         act(&work, &Op::Create("feat".into()))
             .await
             .expect("branch");
         act(&work, &Op::Push).await.expect("publish");
-        let get = |key: &'static str| {
-            let work = work.clone();
-            async move {
-                git(&work, &["config", "--get", key], LOCAL)
-                    .await
-                    .expect(key)
-                    .trim()
-                    .to_string()
-            }
-        };
-        assert_eq!(get("branch.feat.remote").await, "origin");
-        assert_eq!(get("branch.feat.merge").await, "refs/heads/feat");
-        assert_eq!(get("branch.feat.rebase").await, "true");
-        assert_eq!(look(&work).await.upstream.as_deref(), Some("origin/feat"));
+        // What the first push wrote of the branch's settings, read at once.
+        let args = ["config", "--get-regexp", "^branch\\.feat\\."];
+        let written = git(&work, &args, LOCAL)
+            .await
+            .expect("the branch's settings");
+        let mut written: Vec<&str> = written.lines().map(str::trim).collect();
+        written.sort_unstable();
+        assert_eq!(
+            written,
+            [
+                "branch.feat.merge refs/heads/feat",
+                "branch.feat.rebase true",
+                "branch.feat.remote origin",
+            ]
+        );
+        assert_eq!(glance(&work).await.upstream.as_deref(), Some("origin/feat"));
     });
 }
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::run::git;
-use crate::tests::{configure, look, repo, rev, rt};
+use crate::tests::{configure, glance, repo, revs, rt};
 
 /// Git in `path`, to its end.
 async fn run(path: &Path, args: &[&str]) {
@@ -36,13 +36,20 @@ fn read(path: &Path, file: &str) -> String {
     std::fs::read_to_string(path.join(file)).expect("read")
 }
 
-/// Writes both files on one side and commits them.
+/// Writes both files on one side and commits them, `b.txt` added: the first commit of a test.
+async fn base(path: &Path, a: &str, b: &str) {
+    write(path, "a.txt", a);
+    write(path, "b.txt", b);
+    run(path, &["add", "a.txt", "b.txt"]).await;
+    run(path, &["commit", "--quiet", "-m", "base"]).await;
+}
+
+/// Writes both files on one side and commits them: both followed since `base`, one process.
 async fn commit(path: &Path, sides: [(&str, &str); 2], message: &str) {
     for (file, side) in sides {
         write(path, file, side);
     }
-    run(path, &["add", "a.txt", "b.txt"]).await;
-    run(path, &["commit", "--quiet", "-m", message]).await;
+    run(path, &["commit", "--quiet", "--all", "-m", message]).await;
 }
 
 /// Resolves `files` as a model would, goes on with the operation, and answers how that went and
@@ -72,7 +79,7 @@ fn undo_forgets_what_rerere_recorded_and_keeps_what_the_user_had() {
             return;
         }
         settle(path, "[rerere]\n\tenabled = true\n\tautoUpdate = true\n");
-        commit(path, [("a.txt", "a base"), ("b.txt", "b base")], "base").await;
+        base(path, "a base", "b base").await;
         run(path, &["switch", "--quiet", "-c", "other"]).await;
         commit(
             path,
@@ -96,7 +103,7 @@ fn undo_forgets_what_rerere_recorded_and_keeps_what_the_user_had() {
         let (went, undo) = resolve(path, &["a.txt", "b.txt"]).await;
         went.expect("merged");
         act(path, &undo).await.expect("undone");
-        assert_eq!(look(path).await.conflicts(), 2);
+        assert_eq!(glance(path).await.conflicts(), 2);
 
         run(path, &["merge", "--abort"]).await;
         stops(path, &["merge", "--quiet", "other"]).await;
@@ -119,21 +126,21 @@ fn undo_puts_back_the_branches_and_labels_a_rebase_moved() {
             return;
         }
         settle(path, "[rerere]\n\tenabled = false\n");
-        commit(path, [("a.txt", "base"), ("b.txt", "base")], "base").await;
+        base(path, "base", "base").await;
         run(path, &["switch", "--quiet", "-c", "other"]).await;
         commit(path, [("a.txt", "theirs"), ("b.txt", "base")], "theirs").await;
         run(path, &["switch", "--quiet", "-c", "feature1", "main"]).await;
         commit(path, [("a.txt", "one"), ("b.txt", "base")], "one").await;
         run(path, &["switch", "--quiet", "-c", "feature2"]).await;
         commit(path, [("a.txt", "one"), ("b.txt", "two")], "two").await;
-        let (one, two) = (rev(path, "feature1").await, rev(path, "feature2").await);
+        let [one, two] = revs(path, ["feature1", "feature2"]).await;
         let args = ["rebase", "--update-refs", "--rebase-merges", "other"];
         stops(path, &args).await;
         let stopped = read(path, "a.txt");
 
         let (went, undo) = resolve(path, &["a.txt"]).await;
         went.expect("rebased");
-        let moved = rev(path, "feature1").await;
+        let [moved] = revs(path, ["feature1"]).await;
         assert_ne!(moved, one);
         run(path, &["branch", "--force", "feature1", "other"]).await;
         assert_eq!(
@@ -167,7 +174,7 @@ fn undo_puts_back_the_branches_and_labels_a_rebase_moved() {
             "{refs}"
         );
         assert!(refs.contains("refs/rewritten/onto "), "{refs}");
-        let s = look(path).await;
+        let s = glance(path).await;
         assert_eq!((s.operation, s.conflicts()), (Some(Operation::Rebase), 1));
     });
 }
@@ -186,7 +193,7 @@ fn undo_puts_back_a_rebase_that_stopped_again() {
             return;
         }
         settle(path, "[rerere]\n\tenabled = false\n");
-        commit(path, [("a.txt", "base"), ("b.txt", "base")], "base").await;
+        base(path, "base", "base").await;
         run(path, &["switch", "--quiet", "-c", "other"]).await;
         commit(path, [("a.txt", "theirs"), ("b.txt", "theirs")], "theirs").await;
         run(path, &["switch", "--quiet", "main"]).await;
@@ -202,7 +209,7 @@ fn undo_puts_back_a_rebase_that_stopped_again() {
 
         assert_eq!(read(path, "a.txt"), stopped);
         assert_eq!(read(path, "b.txt"), "top\ntheirs\nbottom\n");
-        let s = look(path).await;
+        let s = glance(path).await;
         assert_eq!((s.operation, s.conflicts()), (Some(Operation::Rebase), 1));
     });
 }
@@ -221,7 +228,7 @@ fn undo_takes_an_autostash_back_out_of_the_stash_list() {
             return;
         }
         settle(path, "[rerere]\n\tenabled = false\n");
-        commit(path, [("a.txt", "base"), ("b.txt", "base")], "base").await;
+        base(path, "base", "base").await;
         run(path, &["switch", "--quiet", "-c", "other"]).await;
         commit(path, [("a.txt", "theirs"), ("b.txt", "theirs")], "theirs").await;
         run(path, &["switch", "--quiet", "main"]).await;

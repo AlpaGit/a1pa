@@ -1,13 +1,16 @@
 //! Taking back a branch just created, against real repositories in temporary folders (no
 //! network), and how the fetch the user asks for runs.
-use super::tests::{empty_repo, look, repo, rev, rt};
+use super::tests::{empty_repo, glance, repo, rev, rt};
 use super::*;
 use crate::act::fetch_mode;
 use crate::run::{BACKGROUND_ENV, Mode, command};
 
 /// Whether the local branch exists.
-fn has_branch(s: &Status, name: &str) -> bool {
-    s.branches.iter().any(|b| b.name == name)
+async fn has_branch(path: &Path, name: &str) -> bool {
+    let branch = format!("refs/heads/{name}");
+    git(path, &["rev-parse", "--verify", "--quiet", &branch], LOCAL)
+        .await
+        .is_ok()
 }
 
 /// The undo of a branch just created: HEAD goes back where it was and the branch goes, the work
@@ -22,19 +25,19 @@ fn a_branch_just_created_is_taken_back() {
             return;
         }
         std::fs::write(path.join("a.txt"), "in progress\n").expect("write");
-        let back = look(path).await.head;
+        let back = glance(path).await.head;
         assert_eq!(back, Head::Branch("main".into()));
         act(path, &Op::Create("feat".into())).await.expect("create");
-        assert_eq!(look(path).await.head, Head::Branch("feat".into()));
+        assert_eq!(glance(path).await.head, Head::Branch("feat".into()));
 
         let undo = Op::UndoCreate {
             name: "feat".into(),
             back,
         };
         act(path, &undo).await.expect("undo");
-        let s = look(path).await;
+        let s = glance(path).await;
         assert_eq!(s.head, Head::Branch("main".into()));
-        assert!(!has_branch(&s, "feat"));
+        assert!(!has_branch(path, "feat").await);
         assert_eq!(s.changes.len(), 1, "the work in progress stays");
         assert_eq!(
             std::fs::read_to_string(path.join("a.txt")).expect("read"),
@@ -43,7 +46,7 @@ fn a_branch_just_created_is_taken_back() {
 
         // Taken back twice (the branch is already gone): nothing more happens.
         act(path, &undo).await.expect("undo again");
-        assert_eq!(look(path).await.head, Head::Branch("main".into()));
+        assert_eq!(glance(path).await.head, Head::Branch("main".into()));
     });
 }
 
@@ -71,7 +74,7 @@ fn a_branch_with_commits_of_its_own_stays() {
         )
         .await
         .expect("undo");
-        assert_eq!(look(path).await.head, Head::Branch("main".into()));
+        assert_eq!(glance(path).await.head, Head::Branch("main".into()));
         assert_eq!(rev(path, "feat").await, made);
     });
 }
@@ -89,7 +92,7 @@ fn a_branch_made_off_a_detached_head_goes_back_there() {
         git(detached, &["switch", "--quiet", "--detach"], LOCAL)
             .await
             .expect("detach");
-        let back = look(detached).await.head;
+        let back = glance(detached).await.head;
         assert!(matches!(back, Head::Detached(_)), "{back:?}");
         act(detached, &Op::Create("feat".into()))
             .await
@@ -103,9 +106,8 @@ fn a_branch_made_off_a_detached_head_goes_back_there() {
         )
         .await
         .expect("undo");
-        let s = look(detached).await;
-        assert_eq!(s.head, back);
-        assert!(!has_branch(&s, "feat"));
+        assert_eq!(glance(detached).await.head, back);
+        assert!(!has_branch(detached, "feat").await);
     });
 }
 
@@ -122,7 +124,7 @@ fn a_branch_made_in_an_empty_repository_goes_back_there() {
         act(empty, &Op::Create("feat".into()))
             .await
             .expect("create");
-        assert_eq!(look(empty).await.head, Head::Unborn("feat".into()));
+        assert_eq!(glance(empty).await.head, Head::Unborn("feat".into()));
         act(
             empty,
             &Op::UndoCreate {
@@ -132,7 +134,7 @@ fn a_branch_made_in_an_empty_repository_goes_back_there() {
         )
         .await
         .expect("undo");
-        assert_eq!(look(empty).await.head, Head::Unborn("main".into()));
+        assert_eq!(glance(empty).await.head, Head::Unborn("main".into()));
     });
 }
 

@@ -6,7 +6,7 @@
 //! remote refuses because it moved on, made again after a new fetch; never a push over a
 //! rewritten branch without the user; a hook that says no; and Undo.
 
-use super::tests::{clone, configure, published, push_from, rev, rt};
+use super::tests::{clone, configure, published, push_from, rev, revs, rt, theirs_pushed};
 use super::*;
 use crate::run::git;
 
@@ -47,24 +47,18 @@ fn a_sync_merges_pushes_and_its_undo_reverts_what_went() {
     let rt = rt();
     let dir = tempfile::tempdir().expect("tempdir");
     rt.block_on(async {
-        let Some((work, remote)) = published(dir.path()).await else {
+        let Some((work, remote, _)) = theirs_pushed(dir.path()).await else {
             return;
         };
-        git(
-            &work,
-            &[
-                "config",
-                "--replace-all",
-                "remote.origin.fetch",
-                "+refs/heads/*:refs/custom/origin/*",
-            ],
-            LOCAL,
-        )
-        .await
-        .expect("custom fetch mapping");
+        // A custom fetch mapping in place of the usual one, as `git config --replace-all` leaves
+        // it, written without a git process.
+        let config = work.join(".git").join("config");
+        let text = std::fs::read_to_string(&config).expect("the config");
+        let usual = "fetch = +refs/heads/*:refs/remotes/origin/*";
+        assert!(text.contains(usual), "{text}");
+        let custom = text.replace(usual, "fetch = +refs/heads/*:refs/custom/origin/*");
+        std::fs::write(&config, custom).expect("custom fetch mapping");
         configure(&work.join(".git"), "[remote \"origin\"]\n\tpush = HEAD\n");
-        let other = clone(dir.path(), "other").await;
-        push_from(&other, "theirs.txt").await;
         let theirs = rev(&remote, "main").await;
         commit_ours(&work, "ours.txt", b"ours\n").await;
         let before = rev(&work, "HEAD").await;
@@ -84,15 +78,10 @@ fn a_sync_merges_pushes_and_its_undo_reverts_what_went() {
         unsync(&work, &done, "Revert the push", 9, &|_| {})
             .await
             .expect("undone");
-        assert_eq!(
-            rev(&remote, "main^").await,
-            pushed,
-            "a commit on top, never a rewrite"
-        );
-        assert_eq!(
-            rev(&remote, "main^{tree}").await,
-            rev(&remote, &format!("{theirs}^{{tree}}")).await
-        );
+        let theirs_tree = format!("{theirs}^{{tree}}");
+        let [parent, tree, was] = revs(&remote, ["main^", "main^{tree}", &theirs_tree]).await;
+        assert_eq!(parent, pushed, "a commit on top, never a rewrite");
+        assert_eq!(tree, was);
         assert!(!work.join("ours.txt").exists() && work.join("theirs.txt").exists());
         // Once moved, the same sync is not taken back again.
         assert_eq!(
@@ -109,14 +98,10 @@ fn a_sync_rebases_when_the_repository_says_so_and_waits_on_changes() {
     let rt = rt();
     let dir = tempfile::tempdir().expect("tempdir");
     rt.block_on(async {
-        let Some((work, remote)) = published(dir.path()).await else {
+        let Some((work, remote, other)) = theirs_pushed(dir.path()).await else {
             return;
         };
-        git(&work, &["config", "pull.rebase", "true"], LOCAL)
-            .await
-            .expect("config");
-        let other = clone(dir.path(), "other").await;
-        push_from(&other, "theirs.txt").await;
+        configure(&work.join(".git"), "[pull]\n\trebase = true\n");
         let theirs = rev(&other, "HEAD").await;
         commit_ours(&work, "ours.txt", b"ours\n").await;
         std::fs::write(work.join("ours.txt"), "being written\n").expect("write");
@@ -245,7 +230,7 @@ fn a_conflict_stops_a_sync_and_what_was_written_meanwhile_stays() {
         assert_eq!(went, Err(GitError::Conflicts));
         assert!(done.kept.is_some() && done.record.is_some() && !done.pushed);
         assert_eq!(rev(&remote, "main").await, theirs, "nothing pushed");
-        let s = super::tests::look(&work).await;
+        let s = super::tests::glance(&work).await;
         assert_eq!((s.conflicts(), s.operation), (1, Some(Operation::Merge)));
         let record = done.record.as_ref().expect("recorded");
         assert!(!record.staged_by_others(&work).await, "as recorded");
@@ -278,7 +263,8 @@ fn a_conflict_stops_a_sync_and_what_was_written_meanwhile_stays() {
             .await
             .expect("given up");
         assert_eq!(operation(&work.join(".git")), None);
-        assert_eq!(rev(&work, "HEAD").await, rev(&work, &kept_ref(1)).await);
+        let [head, kept] = revs(&work, ["HEAD", &kept_ref(1)]).await;
+        assert_eq!(head, kept);
         for (path, text) in [
             ("new/n.txt", &b"staged\n"[..]),
             ("new/m.txt", b"mine\n"),
@@ -309,9 +295,7 @@ fn a_rebase_given_up_keeps_what_was_staged_and_never_the_users_own() {
         let Some((work, _)) = published(dir.path()).await else {
             return;
         };
-        git(&work, &["config", "pull.rebase", "true"], LOCAL)
-            .await
-            .expect("config");
+        configure(&work.join(".git"), "[pull]\n\trebase = true\n");
         let other = clone(dir.path(), "other").await;
         push_from(&other, "a.txt").await;
         std::fs::write(work.join("b.txt"), "b\n").expect("write");
@@ -326,7 +310,8 @@ fn a_rebase_given_up_keeps_what_was_staged_and_never_the_users_own() {
             .await
             .expect("given up");
         assert_eq!(operation(&work.join(".git")), None);
-        assert_eq!(rev(&work, "HEAD").await, rev(&work, &kept_ref(1)).await);
+        let [head, kept] = revs(&work, ["HEAD", &kept_ref(1)]).await;
+        assert_eq!(head, kept);
         assert_eq!(
             std::fs::read(work.join("b.txt")).expect("kept"),
             b"staged\n"

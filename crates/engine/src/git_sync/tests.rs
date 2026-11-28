@@ -158,12 +158,17 @@ fn make_apart(dir: &Path) -> Option<()> {
             "remote.git",
         ],
     )?;
-    // Git's own upkeep never runs after a push here (a process more each time).
+    // Git's own upkeep never runs after a push here, nor a `gc --auto` for each push it receives
+    // (a process more each time).
     let mut bare = std::fs::OpenOptions::new()
         .append(true)
         .open(remote.join("config"))
         .ok()?;
-    std::io::Write::write_all(&mut bare, b"[maintenance]\n\tauto = false\n").ok()?;
+    std::io::Write::write_all(
+        &mut bare,
+        b"[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n",
+    )
+    .ok()?;
     git(dir, &["init", "--quiet", "--initial-branch=main", "work"])?;
     configure(&work)?;
     git(

@@ -8,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use super::tests::{clone, configure, published, rev, rt};
+use super::tests::{clone, configure, published, rev, revs, rt};
 use super::*;
 use crate::run::git;
 
@@ -102,7 +102,8 @@ fn a_merge_cut_before_its_record_is_given_up_from_what_git_left() {
         let (there, beside) = restore_held(&work).await.expect("taken up");
         assert!(there && beside.is_empty(), "{beside:?}");
         assert_eq!(operation(&work.join(".git")), None);
-        assert_eq!(rev(&work, "HEAD").await, rev(&work, &kept_ref(1)).await);
+        let [head, kept] = revs(&work, ["HEAD", &kept_ref(1)]).await;
+        assert_eq!(head, kept);
         assert_eq!(
             std::fs::read(work.join("new").join("n.txt")).expect("kept"),
             b"mine\n"
@@ -158,7 +159,8 @@ fn a_rebase_given_up_keeps_what_is_written_meanwhile() {
         let read = |p: &str| std::fs::read_to_string(work.join(p)).expect("read");
         assert_eq!(read("a.txt"), "saved meanwhile\n");
         assert_eq!(read("c.txt"), "ours\n");
-        assert_eq!(rev(&work, "main").await, rev(&work, &kept_ref(1)).await);
+        let [main, kept] = revs(&work, ["main", &kept_ref(1)]).await;
+        assert_eq!(main, kept);
         let on = git(&work, &["symbolic-ref", "--short", "HEAD"], LOCAL).await;
         assert_eq!(on.expect("on a branch").trim(), "main");
     });
@@ -260,7 +262,8 @@ fn a_giving_up_that_outlasts_its_time_is_finished_once_git_is_over() {
             (read("a.txt"), read("c.txt")),
             ("mine\n".into(), "ours\n".into())
         );
-        assert_eq!(rev(&root, "main").await, rev(&root, &kept).await);
+        let [main, kept] = revs(&root, ["main", &kept]).await;
+        assert_eq!(main, kept);
         let on = git(&root, &["symbolic-ref", "--short", "HEAD"], LOCAL).await;
         assert_eq!(on.expect("on a branch").trim(), "main");
     });
@@ -315,11 +318,10 @@ fn a_push_stopped_once_the_remote_took_it_is_undone_from_the_remote() {
         unsync(&work, &done, "Revert the push", 2, &|_| {})
             .await
             .expect("undone");
-        assert_eq!(rev(&remote, "main^").await, pushed, "a commit on top");
-        assert_eq!(
-            rev(&remote, "main^{tree}").await,
-            rev(&remote, &format!("{before}^{{tree}}")).await
-        );
+        let before_tree = format!("{before}^{{tree}}");
+        let [parent, tree, was] = revs(&remote, ["main^", "main^{tree}", &before_tree]).await;
+        assert_eq!(parent, pushed, "a commit on top");
+        assert_eq!(tree, was);
     });
 }
 

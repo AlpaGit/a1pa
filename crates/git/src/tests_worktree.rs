@@ -1,6 +1,6 @@
 //! A conversation's working copy, against a real repository in a temporary folder (no network).
 //! One test: each git process costs tens of milliseconds, and the steps share their repository.
-use super::tests::{look, repo, rt};
+use super::tests::{glance, repo, rt};
 use super::worktree;
 use super::*;
 use crate::run::git;
@@ -46,7 +46,7 @@ fn a_copy_is_made_integrated_kept_and_made_again() {
         worktree::make(&root, &copy, "a1pa/bright-otter", "main")
             .await
             .expect("made");
-        let s = look(&copy).await;
+        let s = glance(&copy).await;
         assert_eq!(s.head, Head::Branch("a1pa/bright-otter".into()));
         assert_eq!(s.upstream, None, "it follows nothing");
         assert!(!worktree::published(&root, "a1pa/bright-otter").await);

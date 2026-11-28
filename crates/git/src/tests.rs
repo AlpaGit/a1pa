@@ -147,6 +147,9 @@ struct Fixtures {
     published: tempfile::Tree,
     /// Another clone of the published remote, with an identity of its own.
     other: tempfile::Tree,
+    /// `published` once that clone, in `other`, pushed its commit of `theirs.txt`: the remote
+    /// gone ahead, not fetched yet.
+    theirs: tempfile::Tree,
 }
 
 fn fixtures() -> Option<&'static Fixtures> {
@@ -187,7 +190,11 @@ fn make() -> Fixtures {
             &bare_s,
         ],
     );
-    configure(&bare, "[maintenance]\n\tauto = false\n");
+    // No `gc --auto` after each push it receives: a git process more per push.
+    configure(
+        &bare,
+        "[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n",
+    );
     // What `git remote add origin` writes (forward slashes: a backslash escapes in a config).
     configure(
         &base.join("work").join(".git"),
@@ -217,12 +224,23 @@ fn make() -> Fixtures {
         ],
     );
     own_config(&other.join(".git"), "Other");
+    let other_tree = tempfile::Tree::take(&other, &base);
+
+    let base = at("theirs");
+    published.put(&base, &base);
+    let other = base.join("other");
+    other_tree.put(&other, &base);
+    std::fs::write(other.join("theirs.txt"), "theirs\n").expect("write");
+    git_now(&other, &["add", "--all"]);
+    git_now(&other, &["commit", "--quiet", "--message", "theirs.txt"]);
+    git_now(&other, &["push", "--quiet"]);
     Fixtures {
         empty,
         repo,
         remote,
         published,
-        other: tempfile::Tree::take(&other, &base),
+        other: other_tree,
+        theirs: tempfile::Tree::take(&base, &base),
     }
 }
 
@@ -492,6 +510,14 @@ pub(super) async fn clone(dir: &Path, name: &str) -> PathBuf {
     other
 }
 
+/// `published` with someone else's commit of `theirs.txt` on the remote, pushed from their clone
+/// in `dir/other` and not fetched yet: (`work`, `remote.git`, `other`).
+pub(super) async fn theirs_pushed(dir: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let f = fixtures()?;
+    f.theirs.put(dir, dir);
+    Some((dir.join("work"), dir.join("remote.git"), dir.join("other")))
+}
+
 /// Someone else's commit of `file`, pushed from their clone with plain git.
 pub(super) async fn push_from(other: &Path, file: &str) {
     std::fs::write(other.join(file), "theirs\n").expect("write");
@@ -504,11 +530,20 @@ pub(super) async fn push_from(other: &Path, file: &str) {
     }
 }
 
+/// The panel's look (four git processes): for what only it reads, the branches, the remotes and
+/// the main action; `glance` reads the rest in one.
 pub(super) async fn look(path: &Path) -> Status {
     match probe(path).await {
         Probe::Repo(s) => s,
         other => panic!("a repository, not {other:?}"),
     }
+}
+
+/// The branch, what it follows and where it stands, what changed and the operation under way, as
+/// an action reads them: one git process (`quick`).
+pub(super) async fn glance(path: &Path) -> crate::quick::Quick {
+    let repo = find(path).await.expect("a repository");
+    crate::quick::quick(&repo).await.expect("its state")
 }
 
 pub(super) async fn rev(path: &Path, name: &str) -> String {
@@ -517,6 +552,14 @@ pub(super) async fn rev(path: &Path, name: &str) -> String {
         .expect("rev-parse")
         .trim()
         .to_string()
+}
+
+/// Several revisions of one repository, by one git process.
+pub(super) async fn revs<const N: usize>(path: &Path, names: [&str; N]) -> [String; N] {
+    let args: Vec<&str> = std::iter::once("rev-parse").chain(names).collect();
+    let out = git(path, &args, LOCAL).await.expect("rev-parse");
+    let mut lines = out.lines().map(|l| l.trim().to_string());
+    std::array::from_fn(|_| lines.next().expect("one line per revision"))
 }
 
 /// Changes on a followed branch: the main action commits and pushes them, and leaves nothing to
@@ -551,11 +594,9 @@ fn behind_the_remote_a_pull_merges_after_the_commit() {
     let rt = rt();
     let dir = tempfile::tempdir().expect("tempdir");
     rt.block_on(async {
-        let Some((work, remote)) = published(dir.path()).await else {
+        let Some((work, remote, _)) = theirs_pushed(dir.path()).await else {
             return;
         };
-        let other = clone(dir.path(), "other").await;
-        push_from(&other, "c.txt").await;
         act(&work, &Op::Refresh).await.expect("refresh");
         let s = look(&work).await;
         assert_eq!((s.behind, s.next()), (1, Some(Next::Pull)));
@@ -570,7 +611,7 @@ fn behind_the_remote_a_pull_merges_after_the_commit() {
         let s = look(&work).await;
         assert_eq!((s.behind, s.next()), (0, Some(Next::Push)));
         act(&work, &Op::Push).await.expect("push");
-        assert!(work.join("c.txt").exists());
+        assert!(work.join("theirs.txt").exists());
         assert_eq!(rev(&work, "HEAD").await, rev(&remote, "main").await);
     });
 }
@@ -581,30 +622,27 @@ fn commit_and_push_pushes_only_a_commit_that_went_through() {
     let rt = rt();
     let dir = tempfile::tempdir().expect("tempdir");
     rt.block_on(async {
-        let Some((work, remote)) = published(dir.path()).await else {
+        // Someone pushed meanwhile, not fetched yet.
+        let Some((work, remote, _)) = theirs_pushed(dir.path()).await else {
             return;
         };
-        let published = rev(&remote, "main").await;
+        let theirs = rev(&remote, "main").await;
 
         // Nothing to commit: git says so, and nothing is pushed.
         assert!(matches!(
             act(&work, &Op::CommitPush("empty".into())).await,
             Err(GitError::Failed(_))
         ));
-        assert_eq!(rev(&remote, "main").await, published);
+        assert_eq!(rev(&remote, "main").await, theirs);
 
-        // Someone pushed meanwhile, not fetched yet: the commit is made, the push is refused,
-        // and the error says the commit is kept.
-        let other = clone(dir.path(), "other").await;
-        push_from(&other, "theirs.txt").await;
-        let theirs = rev(&remote, "main").await;
+        // The commit is made, the push is refused, and the error says the commit is kept.
         std::fs::write(work.join("a.txt"), "mine\n").expect("write");
         let result = act(&work, &Op::CommitPush("mine".into())).await;
         assert!(
             matches!(&result, Err(GitError::NotPushed(why)) if matches!(**why, GitError::Failed(_))),
             "{result:?}"
         );
-        let s = look(&work).await;
+        let s = glance(&work).await;
         assert!(s.changes.is_empty(), "the commit is kept");
         assert_eq!(s.ahead, 1);
         assert_eq!(rev(&remote, "main").await, theirs);
