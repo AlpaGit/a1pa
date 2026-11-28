@@ -2,7 +2,9 @@
 //!
 //! - `maps`: each source's lines and chats into messages.
 //! - `runs`: imports through the engine, into conversations.
+//! - `agy`: Antigravity's databases, read and imported.
 
+mod agy;
 mod listing;
 mod maps;
 mod runs;

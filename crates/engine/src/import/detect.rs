@@ -1,6 +1,7 @@
 //! What this computer holds: each local source's conversations, and which of them are imported
 //! with nothing new since. Looking costs a folder listing and file sizes, never a read of the
-//! logs (a compressed archive is measured once).
+//! logs (a compressed archive is measured once, an Antigravity database counted once as long as
+//! it does not change).
 
 use std::collections::HashMap;
 use std::fs;
@@ -8,18 +9,46 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::write::Known;
-use super::{Origin, Problem, SourceView, codex, jsonl, logs};
+use super::{Origin, Problem, SourceView, antigravity, codex, jsonl, logs};
 
 /// A source conversation on this computer.
 #[derive(Clone, Debug)]
 pub(crate) struct Unit {
     pub origin: Origin,
     pub key: String,
-    /// Its log, or (JSONL memory) its folder.
+    /// Its log, its database (Antigravity), or (JSONL memory) its folder.
     pub path: PathBuf,
-    /// How far it goes: the bytes of a log's text, the records of a JSONL memory.
+    /// How far it goes: the bytes of a log's text, the index after an Antigravity conversation's
+    /// last finished step (0 while the import does not know it: `units`; `UNREAD` when it could
+    /// not be measured), the records of a JSONL memory.
     pub len: u64,
     pub modified: SystemTime,
+}
+
+/// The length of an Antigravity conversation the import knows but could not measure now (its
+/// database busy, or failing): beyond any place read, so the import tries it, and says why it
+/// fails if it does.
+pub(crate) const UNREAD: u64 = u64::MAX;
+
+/// An Antigravity conversation's length (`antigravity::len`), kept by path while its files keep
+/// their stamp.
+pub(crate) fn agy_len(path: &Path, stamp: u64, measured: &mut Measured) -> u64 {
+    if let Some(&(s, len)) = measured.get(path)
+        && s == stamp
+    {
+        return len;
+    }
+    match antigravity::len(path) {
+        Ok(len) => {
+            // Copied: the measure is kept by path for the next look.
+            measured.insert(path.to_path_buf(), (stamp, len));
+            len
+        }
+        Err(e) => {
+            tracing::debug!("import: {e:?}");
+            UNREAD
+        }
+    }
 }
 
 /// Where each local source keeps its conversations, under a home folder.
@@ -27,6 +56,8 @@ pub(crate) fn place(home: &Path, origin: Origin) -> PathBuf {
     match origin {
         Origin::ClaudeCode => home.join(".claude").join("projects"),
         Origin::Codex => home.join(".codex"),
+        // Its app's and its CLI's folders are under it (`antigravity::folders`).
+        Origin::Antigravity => home.join(".gemini"),
         _ => home.join(".unii").join("projects"),
     }
 }
@@ -57,11 +88,20 @@ pub(crate) fn dirs(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The text lengths of compressed logs, by path and compressed size: measured once.
+/// The text lengths of compressed logs, by path and compressed size, and the steps of
+/// Antigravity's conversations, by path and stamp (`antigravity::stamp`): measured once.
 pub(crate) type Measured = HashMap<PathBuf, (u64, u64)>;
 
-/// A source's conversations, oldest first.
-pub(crate) fn units(home: &Path, origin: Origin, measured: &mut Measured) -> Vec<Unit> {
+/// A source's conversations, oldest first. `known`: whether the import knows a conversation by
+/// its key (imported, or found to hold nothing). An Antigravity conversation it does not know is
+/// not opened to be measured: its length says 0 until it is imported (`run::session` measures
+/// it then), and nothing else reads that length (it is new whatever it holds).
+pub(crate) fn units(
+    home: &Path,
+    origin: Origin,
+    measured: &mut Measured,
+    known: &dyn Fn(&str) -> bool,
+) -> Vec<Unit> {
     let root = place(home, origin);
     let mut out = Vec::new();
     match origin {
@@ -122,6 +162,30 @@ pub(crate) fn units(home: &Path, origin: Origin, measured: &mut Measured) -> Vec
                 });
             }
         }
+        Origin::Antigravity => {
+            for dir in antigravity::folders(home) {
+                for f in files(&dir, |n| n.ends_with(".db")) {
+                    let Some(id) = f.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    // Allocated: the unit's key, which it owns.
+                    let key = origin.key(id);
+                    let (stamp, modified) = antigravity::stamp(&f);
+                    let len = if known(&key) {
+                        agy_len(&f, stamp, measured)
+                    } else {
+                        0
+                    };
+                    out.push(Unit {
+                        origin,
+                        key,
+                        len,
+                        modified,
+                        path: f,
+                    });
+                }
+            }
+        }
         _ => {
             for dir in jsonl::folders(&root) {
                 out.push(Unit {
@@ -146,6 +210,29 @@ pub(crate) fn units(home: &Path, origin: Origin, measured: &mut Measured) -> Vec
     }
     let mut out: Vec<Unit> = by_key.into_values().collect();
     out.sort_by(|a, b| a.modified.cmp(&b.modified).then(a.key.cmp(&b.key)));
+    out
+}
+
+/// The names the sources among `origins` gave their conversations, by id: Codex's threads'
+/// (`codex::names`), Antigravity's titles (`antigravity::titles`). Their ids never meet (each
+/// source draws its own random UUIDs).
+pub(crate) fn names(
+    home: &Path,
+    origins: impl IntoIterator<Item = Origin>,
+) -> HashMap<String, String> {
+    let (mut codex, mut agy) = (false, false);
+    for o in origins {
+        codex |= o == Origin::Codex;
+        agy |= o == Origin::Antigravity;
+    }
+    // Allocated: the names of one import or one look at the list, read once for all its rows.
+    let mut out = HashMap::new();
+    if codex {
+        out.extend(codex::names(&place(home, Origin::Codex)));
+    }
+    if agy {
+        out.extend(antigravity::titles(home));
+    }
     out
 }
 
@@ -227,8 +314,15 @@ pub(crate) fn scan(
             if !place.is_dir() {
                 return None;
             }
-            let units = units(home, origin, measured);
-            if units.is_empty() {
+            let units = units(home, origin, measured, &|k| {
+                known.contains_key(k) || empty.contains_key(k)
+            });
+            // Counted first: a source holding only what no import reads still says so.
+            let locked = match origin {
+                Origin::Antigravity => antigravity::locked(home),
+                _ => 0,
+            };
+            if units.is_empty() && locked == 0 {
                 return None;
             }
             let done = units.iter().filter(|u| done(u, known, empty)).count();
@@ -237,6 +331,7 @@ pub(crate) fn scan(
                 place,
                 found: units.len(),
                 done,
+                locked,
             })
         })
         .collect()

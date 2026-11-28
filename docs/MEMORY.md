@@ -1372,8 +1372,9 @@ fresh`). Ce n'est ni une compaction ni une branche : l'ancienne reste telle quel
 
 ## 9. Import (prévu dans l'architecture, implémenté après le cœur)
 
-Les exports ChatGPT et Claude, ainsi que les dossiers Claude Code et Codex, sont journalisés comme des messages
-`imported: true` (avec les kinds `note`, `user`, `ai`) et forment le **côté 1** : ils ne retardent jamais un tour,
+Les exports ChatGPT et Claude, ainsi que les dossiers Claude Code, Codex et Antigravity (son app et son CLI agy), sont
+journalisés comme des messages `imported: true` (avec les kinds `note`, `user`, `ai`) et forment le **côté 1** : ils
+ne retardent jamais un tour,
 peuvent être mis en pause (côté retenu), et rejoignent l'arbre comme le reste. Les données au format JSONL de référence
 (`~/.unii/…`) s'importent sans perte (§2.1).
 
@@ -1384,7 +1385,10 @@ du côté 1 commencent au premier message écrit dans la conversation : l'ouvrir
 utilise la vue telle qu'elle est construite. La mémoire JSONL de référence s'importe avec ses nœuds et
 ses vues, sans résumé refait, et seule elle ne s'ouvre pas par une note : ses nœuds et ses vues désignent ses
 messages par leur rang, qu'un message en tête décalerait tous ; son kind d'agent devient `ai` ; ses images ne s'importent pas encore (pas de magasin
-d'images).
+d'images). Une conversation d'Antigravity est une base SQLite par conversation, lue étape par étape sans y écrire,
+pendant qu'Antigravity peut l'écrire ; une étape qu'il n'a pas finie attend, et rien de ce qu'il finit sur place ne
+se perd ; ses anciennes conversations, chiffrées (`.pb`), ne se lisent pas, et celles qu'a1pa lance lui-même par agy
+(`~/.gemini/antigravity-acp`) sont déjà dans a1pa.
 
 ---
 

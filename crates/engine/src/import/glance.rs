@@ -1,8 +1,9 @@
 //! What the list shows of a conversation, read without importing it (`listing`), by the same
-//! readers as the import (`LineMap`, the exports' chats, the JSONL memory's index): its title is
-//! the one the import gives it. A session's log is read at its head, up to the user's first
-//! words, and at its tail, where its last messages are and where Claude Code writes its titles
-//! again; a small one, or a compressed one, is read whole. Nothing is written.
+//! readers as the import (`LineMap`, Antigravity's steps, the exports' chats, the JSONL memory's
+//! index): its title is the one the import gives it. A session's log is read at its head, up to
+//! the user's first words, and at its tail, where its last messages are and where Claude Code
+//! writes its titles again; a small one, or a compressed one, is read whole. An Antigravity
+//! conversation is read the same way, by its steps. Nothing is written.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
@@ -11,7 +12,7 @@ use std::time::SystemTime;
 
 use super::logs::{self, LineMap};
 use super::map::{About, Msg};
-use super::{Origin, Problem, claude_code, codex, detect, export, jsonl};
+use super::{Origin, Problem, antigravity, claude_code, codex, detect, export, jsonl};
 
 /// A log this small is read whole.
 const WHOLE: u64 = 2 << 20;
@@ -167,8 +168,8 @@ pub(crate) fn log(
     Ok(Glance::of(map.about()))
 }
 
-/// The messages a log holds after byte `from` (what importing it again would bring), read as
-/// the import reads them.
+/// The messages a log holds after byte `from` (an Antigravity conversation, after step `from`):
+/// what importing it again would bring, read as the import reads them.
 pub(crate) fn grown(
     path: &Path,
     origin: Origin,
@@ -176,16 +177,30 @@ pub(crate) fn grown(
     tools: bool,
     name: Option<&str>,
 ) -> Result<u64, Problem> {
-    let since = std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .map_or(0, millis);
-    let mut map = map_for(origin, tools, since, name);
     let mut n = 0u64;
-    logs::read(path, from, map.as_mut(), &|| false, &mut |msgs, _, _| {
+    let mut count = |msgs: Vec<Msg>, _: u64, _: &About| {
         n += msgs.len() as u64;
         Ok(true)
-    })?;
+    };
+    if origin == Origin::Antigravity {
+        // Its last change, its WAL's included: the same date as its import and its row.
+        let since = millis(antigravity::stamp(path).1);
+        let mut map = antigravity::Steps::new(tools, since, name);
+        let now = SystemTime::now();
+        antigravity::read(path, from, &mut map, now, &|| false, &mut count)?;
+    } else {
+        let since = std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .map_or(0, millis);
+        let mut map = map_for(origin, tools, since, name);
+        logs::read(path, from, map.as_mut(), &|| false, &mut count)?;
+    }
     Ok(n)
+}
+
+/// An Antigravity conversation: its title, its folder, its last message (`antigravity::look`).
+pub(crate) fn steps(path: &Path, tools: bool, title: Option<&str>) -> Result<Glance, Problem> {
+    antigravity::look(path, tools, title).map(|about| Glance::of(&about))
 }
 
 /// A JSONL memory: its title, its records counted by its index, its last record's date.

@@ -36,7 +36,7 @@ struct State {
 }
 
 pub(crate) struct Importer {
-    /// The folder holding `.claude`, `.codex` and `.unii`.
+    /// The folder holding `.claude`, `.codex`, `.gemini` and `.unii`.
     pub home: RwLock<PathBuf>,
     file: PathBuf,
     state: Mutex<State>,

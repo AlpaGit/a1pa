@@ -112,6 +112,7 @@ pub(crate) fn note(origin: Origin, about: &About, date: i64) -> Msg {
     let app = match origin {
         Origin::ClaudeCode => "Claude Code",
         Origin::Codex => "Codex",
+        Origin::Antigravity => "Antigravity",
         Origin::Jsonl => "JSONL",
         Origin::ChatGpt => "ChatGPT",
         Origin::Claude => "Claude",

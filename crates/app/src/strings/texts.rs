@@ -592,6 +592,7 @@ alpaa_engine::texts! {
     import_title { fr: "Importer des conversations", en: "Import conversations" }
     import_claude_code { fr: "Claude Code", en: "Claude Code" }
     import_codex { fr: "Codex", en: "Codex" }
+    import_antigravity { fr: "Antigravity", en: "Antigravity" }
     /// The JSONL memory format (`~/.unii`).
     import_jsonl { fr: "Mémoire JSONL", en: "JSONL memory" }
     import_export { fr: "Export ChatGPT ou Claude", en: "ChatGPT or Claude export" }
@@ -604,13 +605,19 @@ alpaa_engine::texts! {
     import_up_to_date { fr: "À jour", en: "Up to date" }
     import_waiting { fr: "En attente", en: "Waiting" }
     import_none_found {
-        fr: "Aucune conversation Claude Code, Codex ou JSONL sur cet ordinateur : un export s'importe ci-dessous.",
-        en: "No Claude Code, Codex or JSONL conversations on this computer: an export imports below.",
+        fr: "Aucune conversation Claude Code, Codex, Antigravity ou JSONL sur cet ordinateur : un export s'importe ci-dessous.",
+        en: "No Claude Code, Codex, Antigravity or JSONL conversations on this computer: an export imports below.",
     }
     import_found_one { fr: "1 conversation", en: "1 conversation" }
     import_found_many { fr: "{n} conversations", en: "{n} conversations" }
     import_all_done { fr: "toutes importées", en: "all imported" }
     import_pending { fr: "{n} à importer", en: "{n} to import" }
+    /// Antigravity's older conversations, which it keeps encrypted: no import reads them.
+    import_locked_one { fr: "1 ancienne chiffrée, illisible", en: "1 older one encrypted, unreadable" }
+    import_locked_many { fr: "{n} anciennes chiffrées, illisibles", en: "{n} older ones encrypted, unreadable" }
+    /// The same, when they are all the source holds.
+    import_locked_only_one { fr: "1 ancienne conversation, chiffrée : illisible", en: "1 older conversation, encrypted: unreadable" }
+    import_locked_only_many { fr: "{n} anciennes conversations, chiffrées : illisibles", en: "{n} older conversations, encrypted: unreadable" }
     import_messages_one { fr: "1 message", en: "1 message" }
     import_messages_many { fr: "{n} messages", en: "{n} messages" }
     /// Progress, in place of the source's counts.

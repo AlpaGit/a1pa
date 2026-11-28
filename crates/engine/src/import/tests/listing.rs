@@ -16,7 +16,7 @@ use super::{
 use crate::Engine;
 
 /// The list once `done` says it is as asked, as the engine tells it.
-async fn listed(engine: &Engine, done: impl Fn(&Listing) -> bool) -> Listing {
+pub(super) async fn listed(engine: &Engine, done: impl Fn(&Listing) -> bool) -> Listing {
     let mut told = engine.listing_watch();
     tokio::time::timeout(Duration::from_secs(20), told.wait_for(|l| done(l)))
         .await
@@ -27,7 +27,7 @@ async fn listed(engine: &Engine, done: impl Fn(&Listing) -> bool) -> Listing {
 }
 
 /// The list once no look runs (the last one told).
-async fn settled(engine: &Engine) -> Listing {
+pub(super) async fn settled(engine: &Engine) -> Listing {
     let start = Instant::now();
     while !engine.inner.import.listing.idle() {
         assert!(
@@ -42,7 +42,7 @@ async fn settled(engine: &Engine) -> Listing {
 }
 
 /// The list looked at again, once read whole.
-async fn look(engine: &Engine) -> Listing {
+pub(super) async fn look(engine: &Engine) -> Listing {
     engine.import_list();
     let l = settled(engine).await;
     assert!(l.scanned && l.done);
@@ -50,7 +50,7 @@ async fn look(engine: &Engine) -> Listing {
 }
 
 /// The picked conversations imported, and the list once that is told.
-async fn pick(engine: &Engine, keys: &[&str]) -> Listing {
+pub(super) async fn pick(engine: &Engine, keys: &[&str]) -> Listing {
     let before = engine.import_listing();
     let seen = before.imported.as_ref().map_or(0, |i| i.n);
     let chosen = before
@@ -76,7 +76,7 @@ fn rollout(root: &Path, id: &str) -> PathBuf {
         .join(format!("rollout-2026-10-30T00-05-05-{id}.jsonl"))
 }
 
-fn row<'a>(l: &'a Listing, key: &str) -> &'a super::super::Found {
+pub(super) fn row<'a>(l: &'a Listing, key: &str) -> &'a super::super::Found {
     l.rows
         .iter()
         .find(|r| r.key == key)

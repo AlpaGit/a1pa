@@ -8,8 +8,8 @@ crate::texts! {
     pick_title { fr: "Importer des conversations", en: "Import conversations" }
     /// The foot's row, under its title: where conversations come from.
     pick_sources {
-        fr: "Claude Code, Codex, ChatGPT, Claude, mémoire JSONL",
-        en: "Claude Code, Codex, ChatGPT, Claude, JSONL memory",
+        fr: "Claude Code, Codex, Antigravity, ChatGPT, Claude, mémoire JSONL",
+        en: "Claude Code, Codex, Antigravity, ChatGPT, Claude, JSONL memory",
     }
     pick_filter { fr: "Filtrer par nom, projet ou source", en: "Filter by name, project or source" }
     pick_import { fr: "Importer", en: "Import" }
@@ -23,8 +23,8 @@ crate::texts! {
     pick_reading { fr: "Recherche des conversations…", en: "Looking for conversations…" }
     /// Nothing on this machine: what to do next (the action beside it adds an export).
     pick_none {
-        fr: "Aucune conversation de Claude Code ni de Codex sur cette machine. Un export de ChatGPT ou de Claude s'ajoute ici.",
-        en: "No Claude Code or Codex conversation on this machine. A ChatGPT or Claude export can be added here.",
+        fr: "Aucune conversation de Claude Code, de Codex ni d'Antigravity sur cette machine. Un export de ChatGPT ou de Claude s'ajoute ici.",
+        en: "No Claude Code, Codex or Antigravity conversation on this machine. A ChatGPT or Claude export can be added here.",
     }
     pick_no_match { fr: "Aucune conversation ne correspond.", en: "No conversation matches." }
     /// The terminal, which has no file picker: an export is added by its path.
@@ -44,6 +44,7 @@ crate::texts! {
     pick_messages_many { fr: "{n} messages", en: "{n} messages" }
     src_claude_code { fr: "Claude Code", en: "Claude Code" }
     src_codex { fr: "Codex", en: "Codex" }
+    src_antigravity { fr: "Antigravity", en: "Antigravity" }
     src_jsonl { fr: "Mémoire JSONL", en: "JSONL memory" }
     src_chatgpt { fr: "ChatGPT", en: "ChatGPT" }
     src_claude { fr: "Claude", en: "Claude" }
@@ -78,6 +79,7 @@ pub fn source(origin: Origin) -> &'static str {
     match origin {
         Origin::ClaudeCode => src_claude_code(),
         Origin::Codex => src_codex(),
+        Origin::Antigravity => src_antigravity(),
         Origin::Jsonl => src_jsonl(),
         Origin::ChatGpt => src_chatgpt(),
         Origin::Claude => src_claude(),

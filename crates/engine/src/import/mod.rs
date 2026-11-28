@@ -1,6 +1,7 @@
-//! Conversations from other apps (docs/MEMORY.md §9): Claude Code's and Codex's sessions on this
-//! computer, the JSONL memory format of docs/MEMORY.md §2.1, and the exports ChatGPT and Claude
-//! email (a zip, or its `conversations.json`).
+//! Conversations from other apps (docs/MEMORY.md §9): Claude Code's and Codex's sessions and
+//! Antigravity's conversations (its app's and its CLI's) on this computer, the JSONL memory format
+//! of docs/MEMORY.md §2.1, and the exports ChatGPT and Claude email (a zip, or its
+//! `conversations.json`).
 //!
 //! Each source conversation becomes one conversation, at its own dates and under its own title.
 //! Its messages are logged as they were, oldest first, `imported` (side 1 of the tree: they never
@@ -15,6 +16,8 @@
 //!
 //! - `logs`, `claude_code`, `codex`: the sessions' logs, read line by line from where the last
 //!   import stopped.
+//! - `antigravity`, `pb`: Antigravity's conversations, a SQLite database each, read step by step
+//!   from where the last import stopped (`pb`: their protobuf, read without its schema).
 //! - `export`, `zip`: the websites' exports, streamed one chat at a time.
 //! - `jsonl`: the JSONL memory format, copied whole: messages, tree and views.
 //! - `detect`: what this computer holds.
@@ -23,6 +26,7 @@
 //! - `listing`, `glance`: every conversation the import knows of, listed without importing any,
 //!   to pick some (`said`: the words of the list, the same in every interface).
 
+mod antigravity;
 mod claude_code;
 mod codex;
 mod detect;
@@ -33,6 +37,7 @@ mod jsonl;
 pub mod listing;
 mod logs;
 mod map;
+mod pb;
 mod run;
 pub mod said;
 pub mod worked;
@@ -61,6 +66,9 @@ pub enum Origin {
     ClaudeCode,
     /// Codex's sessions (`~/.codex/sessions`, `~/.codex/archived_sessions`).
     Codex,
+    /// Antigravity's conversations, its app's and its CLI's
+    /// (`~/.gemini/antigravity/conversations`, `~/.gemini/antigravity-cli/conversations`).
+    Antigravity,
     /// Conversations in the JSONL memory format of docs/MEMORY.md §2.1 (`~/.unii/projects`).
     Jsonl,
     /// A ChatGPT export.
@@ -71,13 +79,19 @@ pub enum Origin {
 
 impl Origin {
     /// The sources this computer may hold, in the order the settings list them.
-    pub const LOCAL: [Origin; 3] = [Origin::ClaudeCode, Origin::Codex, Origin::Jsonl];
+    pub const LOCAL: [Origin; 4] = [
+        Origin::ClaudeCode,
+        Origin::Codex,
+        Origin::Antigravity,
+        Origin::Jsonl,
+    ];
 
     /// The start of its conversations' keys in their metas.
     fn prefix(self) -> &'static str {
         match self {
             Origin::ClaudeCode => "cc",
             Origin::Codex => "codex",
+            Origin::Antigravity => "agy",
             Origin::Jsonl => "jsonl",
             Origin::ChatGpt => "chatgpt",
             Origin::Claude => "claude",
@@ -131,6 +145,8 @@ pub struct SourceView {
     pub found: usize,
     /// Those imported, with nothing new since.
     pub done: usize,
+    /// Those it holds that no import reads (Antigravity's older conversations, encrypted).
+    pub locked: usize,
 }
 
 impl SourceView {
@@ -277,7 +293,7 @@ impl Engine {
         }
     }
 
-    /// The folder holding `.claude`, `.codex` and `.unii` (the user's home unless
+    /// The folder holding `.claude`, `.codex`, `.gemini` and `.unii` (the user's home unless
     /// `A1PA_IMPORT_HOME` says otherwise): tests and demos point it at copies.
     pub fn set_import_home(&self, home: PathBuf) {
         *self.inner.import.home.write() = home;

@@ -13,10 +13,10 @@ use crate::port::Msg;
 fn row(key: &str, title: &str, folder: &str, days: i64, state: State) -> Found {
     let when = chrono::Local::now().timestamp_millis() - days * 86_400_000;
     Found {
-        origin: if key.starts_with("codex") {
-            Origin::Codex
-        } else {
-            Origin::ClaudeCode
+        origin: match key.split_once(':').map(|(source, _)| source) {
+            Some("codex") => Origin::Codex,
+            Some("agy") => Origin::Antigravity,
+            _ => Origin::ClaudeCode,
         },
         key: key.into(),
         path: format!("{key}.jsonl").into(),
@@ -49,7 +49,7 @@ fn listing() -> Listing {
                 State::Grown("y".into(), Some(12)),
             ),
             row("cc:d", "Landing page copy", "site", 3, State::Trashed),
-            row("cc:e", "Compost schedule", "garden", 40, State::New),
+            row("agy:e", "Compost schedule", "garden", 40, State::New),
         ],
         scanned: true,
         done: true,
@@ -94,7 +94,7 @@ fn the_list_says_each_rows_name_state_and_source() {
                 let (lines, _) = draw(&mut a, w, h);
                 show(&format!("{l:?} {w}x{h} import"), &lines);
                 assert!(has(&lines, "[x] Plan the vegetable beds"), "{lines:#?}");
-                for said in [imported, new, trash, button] {
+                for said in [imported, new, trash, button, "Antigravity, garden"] {
                     assert!(has(&lines, said), "{said}: {lines:#?}");
                 }
             }

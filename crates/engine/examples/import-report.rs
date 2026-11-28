@@ -2,13 +2,13 @@
 //! throwaway data folder, then reports how long it took and what it costs on disk.
 //!
 //! Usage:
-//!   import-report [home] [--tools] [--only cc|codex|jsonl] [--keep]
+//!   import-report [home] [--tools] [--only cc|codex|agy|jsonl] [--keep]
 //!
-//! `home` holds `.claude`, `.codex` and `.unii` (default: the user's home). The sources are only
-//! read. The copy goes to target/import-report/ (made anew unless --keep). For each source: the
-//! bytes of its logs, the time, the conversations and records made, the text logged, and the
-//! bytes on disk by part (journal, tree, indexes, views, metas), against the source and per
-//! record; then the search index once it caught up.
+//! `home` holds `.claude`, `.codex`, `.gemini` and `.unii` (default: the user's home). The
+//! sources are only read. The copy goes to target/import-report/ (made anew unless --keep). For
+//! each source: the bytes of its logs, the time, the conversations and records made, the text
+//! logged, and the bytes on disk by part (journal, tree, indexes, views, metas), against the
+//! source and per record; then the search index once it caught up.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -71,6 +71,13 @@ fn source_bytes(home: &Path, origin: Origin) -> u64 {
                     .map(|f| size(f))
                     .sum::<u64>()
         }
+        // Each conversation's database and its WAL, the app's and the CLI's.
+        Origin::Antigravity => ["antigravity", "antigravity-cli"]
+            .iter()
+            .flat_map(|r| ls(&home.join(".gemini").join(r).join("conversations")))
+            .filter(|f| named(f, &[".db", ".db-wal"]))
+            .map(|f| size(&f))
+            .sum(),
         _ => ls(&home.join(".unii").join("projects"))
             .iter()
             .flat_map(|p| ls(&p.join("users")))
@@ -184,6 +191,7 @@ fn main() {
     let origins = [
         ("cc", Origin::ClaudeCode),
         ("codex", Origin::Codex),
+        ("agy", Origin::Antigravity),
         ("jsonl", Origin::Jsonl),
     ];
     let mut total_src = 0;
@@ -218,6 +226,7 @@ fn main() {
                     s.key.starts_with(match origin {
                         Origin::ClaudeCode => "cc:",
                         Origin::Codex => "codex:",
+                        Origin::Antigravity => "agy:",
                         _ => "jsonl:",
                     })
                 })

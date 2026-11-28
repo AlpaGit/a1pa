@@ -631,7 +631,11 @@ modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (
   ne change qu'avec une nouvelle liste des connecteurs.
 - **Import et export** : le dialogue d'import liste ce que l'import connaît sans rien importer (l'import de masse
   reste dans les réglages) ; un export, en Markdown ou en JSON, est écrit en entier ou pas du tout, jamais avec des
-  pensées (a1pa n'en garde pas).
+  pensées (a1pa n'en garde pas). Les sources de la machine sont Claude Code, Codex, Antigravity (son app et son CLI
+  agy, une seule source : le même produit, le même format) et la mémoire JSONL ; un export de ChatGPT ou de Claude
+  s'y ajoute. Une conversation d'Antigravity sans titre prend les premiers mots de l'utilisateur, comme les autres ;
+  ses anciennes conversations, chiffrées, sont seulement comptées, sur la ligne de la source dans les réglages,
+  qui ne dit qu'elles, sans action, quand il n'y a qu'elles.
 - **Le téléphone dans la fenêtre** : la carte d'un téléphone qui attend ne prend ni le focus ni Entrée ; liste
   repliée, elle flotte sous la barre de titre (un composer étroit serait dessous), liste ouverte, au-dessus de la
   rangée du pied. La page du téléphone offre « Activer le relais » d'un clic quand il est coupé ; les modules du QR

@@ -71,7 +71,7 @@ async fn imported(engine: &Engine) -> ImportView {
 
 /// Imports `what`, and answers the view once it is done (its outcome may be the same as the
 /// last one's: what changes is seen through the engine's updates).
-async fn run(engine: &Engine, what: What) -> ImportView {
+pub(super) async fn run(engine: &Engine, what: What) -> ImportView {
     let mut told = engine.import_watch();
     told.borrow_and_update();
     engine.import(what);

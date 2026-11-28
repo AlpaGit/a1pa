@@ -10,7 +10,7 @@ use super::super::detect::{self, Unit};
 use super::super::glance::{self, Glance, Held, millis};
 use super::super::job::known;
 use super::super::write::Known;
-use super::super::{Origin, codex};
+use super::super::{Origin, antigravity};
 use super::{Found, Seen, State, emit};
 use crate::Inner;
 
@@ -28,7 +28,7 @@ struct Work {
     glance: bool,
     /// Count the messages after this byte.
     grown: Option<u64>,
-    /// Codex's name for the thread.
+    /// The name its source gave it (Codex's thread, Antigravity's title).
     name: Option<String>,
 }
 
@@ -131,21 +131,64 @@ fn lay_out(inner: &Arc<Inner>, rescan: bool) -> Vec<Work> {
         .filter(|m| m.src.is_some() && !m.title.is_empty())
         .map(|m| (m.id, m.title))
         .collect();
+    let knows = |k: &str| known.contains_key(k) || empty.contains_key(k);
     let units = (rescan || inner.import.listing.st.lock().units.is_empty()).then(|| {
         inner.import.measuring(|m| {
             Origin::LOCAL
                 .iter()
-                .flat_map(|&o| detect::units(&home, o, m))
+                .flat_map(|&o| detect::units(&home, o, m, &knows))
                 .collect::<Vec<Unit>>()
         })
     });
-    let names = codex::names(&detect::place(&home, Origin::Codex));
+    // Kept from the last look: the Antigravity conversations the import knows are looked at again
+    // (their files' stamps; a database opens only if it changed). One it got to know since
+    // (imported, maybe in part) was not measured then, and one goes on in place: the list would
+    // take them for imported whatever they hold.
+    let known_agy: Vec<(usize, PathBuf)> = match units {
+        Some(_) => Vec::new(),
+        // Allocated: their places and paths, outside the list's lock (looks run one at a time:
+        // the units stay as they are until the next lock).
+        None => inner
+            .import
+            .listing
+            .st
+            .lock()
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.origin == Origin::Antigravity && knows(&u.key))
+            .map(|(k, u)| (k, u.path.clone()))
+            .collect(),
+    };
+    let measures: Vec<(usize, PathBuf, u64, SystemTime)> = if known_agy.is_empty() {
+        Vec::new()
+    } else {
+        inner.import.measuring(|m| {
+            // Allocated: their lengths and dates, as many.
+            known_agy
+                .into_iter()
+                .map(|(k, p)| {
+                    let (stamp, modified) = antigravity::stamp(&p);
+                    let len = detect::agy_len(&p, stamp, m);
+                    (k, p, len, modified)
+                })
+                .collect()
+        })
+    };
+    let names = detect::names(&home, Origin::LOCAL);
     let mut st = inner.import.listing.st.lock();
     if let Some(units) = units {
         // What is no longer there is forgotten (the paths borrowed, a set for one look).
         let there: HashSet<&Path> = units.iter().map(|u| u.path.as_path()).collect();
         st.seen.retain(|path, _| there.contains(path.as_path()));
         st.units = units;
+    }
+    for (k, path, len, modified) in measures {
+        if let Some(u) = st.units.get_mut(k)
+            && u.path == path
+        {
+            (u.len, u.modified) = (len, modified);
+        }
     }
     // Allocated: the rows and what is left to read, made once per look.
     let mut rows: Vec<Found> = Vec::new();
@@ -287,6 +330,13 @@ fn read(w: Work, tools: bool) -> Read {
     let u = w.unit;
     let glance = w.glance.then(|| match u.origin {
         Origin::Jsonl => glance::memory(&u.path),
+        Origin::Antigravity => {
+            glance::steps(&u.path, tools, w.name.as_deref()).unwrap_or_else(|e| {
+                // A conversation that can't be read now shows untitled: importing it says why.
+                tracing::debug!("import list {}: {e:?}", u.key);
+                Glance::default()
+            })
+        }
         o => glance::log(&u.path, o, tools, w.name.as_deref()).unwrap_or_else(|e| {
             // A log that can't be read now shows untitled: importing it says why.
             tracing::debug!("import list {}: {e}", u.key);

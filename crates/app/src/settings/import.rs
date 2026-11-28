@@ -52,6 +52,7 @@ fn name(origin: Origin) -> &'static str {
     match origin {
         Origin::ClaudeCode => s::import_claude_code(),
         Origin::Codex => s::import_codex(),
+        Origin::Antigravity => s::import_antigravity(),
         Origin::Jsonl => s::import_jsonl(),
         Origin::ChatGpt | Origin::Claude => s::import_export(),
     }
@@ -180,6 +181,14 @@ impl Settings {
         for (k, src) in view.sources.iter().enumerate() {
             let what = What::Local(src.origin);
             let detail = progress(&view, |w| *w == what).unwrap_or_else(|| {
+                // Only conversations no import reads: said alone.
+                if src.found == 0 {
+                    return counted(
+                        src.locked as u64,
+                        s::import_locked_only_one(),
+                        s::import_locked_only_many(),
+                    );
+                }
                 let found = counted(
                     src.found as u64,
                     s::import_found_one(),
@@ -187,14 +196,23 @@ impl Settings {
                 );
                 let pending = src.pending();
                 // Allocated: the line's words, once per frame.
-                if pending == 0 {
+                let mut line = if pending == 0 {
                     format!("{found}, {}", s::import_all_done())
                 } else {
                     format!(
                         "{found}, {}",
                         s::import_pending().replace("{n}", &number(pending as u64))
                     )
+                };
+                if src.locked > 0 {
+                    line.push_str(", ");
+                    line.push_str(&counted(
+                        src.locked as u64,
+                        s::import_locked_one(),
+                        s::import_locked_many(),
+                    ));
                 }
+                line
             });
             let running = view.running.as_ref().is_some_and(|r| r.what == what);
             let action = if running {
@@ -211,6 +229,9 @@ impl Settings {
                     // Cloned: each click hands the engine its own source.
                     .on_click(move |_, _, cx| model.read(cx).engine.import(w.clone()))
                     .into_any_element()
+            } else if src.found == 0 {
+                // Nothing to import, nor to be up to date with.
+                div().into_any_element()
             } else {
                 Self::import_state(s::import_up_to_date(), cx)
             };

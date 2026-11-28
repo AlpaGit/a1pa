@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use parking_lot::Mutex;
 
@@ -14,7 +14,9 @@ use super::job::{emit, known};
 use super::logs::{self, LineMap};
 use super::map::{About, Msg, note};
 use super::write::{Known, Writer, busy};
-use super::{Chosen, Origin, Outcome, Problem, What, claude_code, codex, export, jsonl, zip};
+use super::{
+    Chosen, Origin, Outcome, Problem, What, antigravity, claude_code, codex, export, jsonl, zip,
+};
 use crate::Inner;
 
 /// Sessions imported at once.
@@ -40,7 +42,7 @@ struct Ctx {
     inner: Arc<Inner>,
     tools: bool,
     known: HashMap<String, Known>,
-    /// Codex's threads' names.
+    /// Codex's threads' names, Antigravity's titles (`detect::names`).
     names: HashMap<String, String>,
     stop: Arc<AtomicBool>,
     progress: Progress,
@@ -105,13 +107,9 @@ pub(super) async fn one(inner: &Arc<Inner>, what: &What) -> Outcome {
         tools,
         known: known(inner),
         names: match what {
-            What::Local(Origin::Codex) | What::File(_) => {
-                codex::names(&detect::place(&home, Origin::Codex))
-            }
-            What::Chosen(c) if c.iter().any(|c| c.origin == Origin::Codex) => {
-                codex::names(&detect::place(&home, Origin::Codex))
-            }
-            _ => HashMap::new(),
+            What::Local(origin) => detect::names(&home, [*origin]),
+            What::File(_) => detect::names(&home, [Origin::Codex]),
+            What::Chosen(c) => detect::names(&home, c.iter().map(|c| c.origin)),
         },
         stop: inner.import.stop_flag(),
         progress: Progress::default(),
@@ -172,8 +170,11 @@ async fn local(ctx: &Arc<Ctx>, home: &Path, origin: Origin) -> Result<(), Proble
     let units = {
         let (inner, home, ctx2) = (ctx.inner.clone(), home.to_path_buf(), ctx.clone());
         tokio::task::spawn_blocking(move || {
-            let units = inner.import.measuring(|m| detect::units(&home, origin, m));
             let empty = inner.import.empty();
+            let knows = |k: &str| ctx2.known.contains_key(k) || empty.contains_key(k);
+            let units = inner
+                .import
+                .measuring(|m| detect::units(&home, origin, m, &knows));
             units
                 .into_iter()
                 .filter(|u| !detect::done(u, &ctx2.known, &empty))
@@ -275,6 +276,7 @@ async fn picked(ctx: &Arc<Ctx>, chosen: Vec<Chosen>) -> Result<(), Problem> {
 fn unit_of(pick: &Chosen) -> Option<Unit> {
     let len = match pick.origin {
         Origin::Jsonl => jsonl::count(&pick.path),
+        Origin::Antigravity => antigravity::len(&pick.path).ok()?,
         _ => logs::text_len(&pick.path).ok()?,
     };
     Some(Unit {
@@ -297,11 +299,56 @@ fn session(ctx: &Ctx, u: &Unit) {
             return;
         }
     };
-    let result = match u.origin {
-        Origin::Jsonl => memory(ctx, &mut w, &u.path),
-        origin => log(ctx, &mut w, &u.path, origin),
+    let (result, len) = match u.origin {
+        Origin::Jsonl => (memory(ctx, &mut w, &u.path), u.len),
+        // Remembered as holding nothing (if it does) only as far as it was read: a step still
+        // being made before its first message is finished in place, and is read then.
+        Origin::Antigravity => match steps(ctx, &mut w, &u.path) {
+            Ok(reached) => (Ok(()), reached),
+            Err(p) => (Err(p), u.len),
+        },
+        origin => (log(ctx, &mut w, &u.path, origin), u.len),
     };
-    ctx.ended(&u.key, u.len, &w, result);
+    ctx.ended(&u.key, len, &w, result);
+}
+
+/// What logs each step of a conversation read, opened by the note the first time.
+fn logging<'a>(
+    ctx: &'a Ctx,
+    w: &'a mut Writer<'_>,
+    origin: Origin,
+) -> impl FnMut(Vec<Msg>, u64, &About) -> Result<bool, Problem> + 'a {
+    let mut noted = w.from() > 0;
+    move |mut msgs: Vec<Msg>, at: u64, about: &About| {
+        if !noted && let Some(first) = msgs.first() {
+            msgs.insert(0, note(origin, about, first.date));
+            noted = true;
+        }
+        ctx.write(w, msgs, at, about)?;
+        Ok(true)
+    }
+}
+
+/// An Antigravity conversation, read from where its conversation stopped; answers how far.
+fn steps(ctx: &Ctx, w: &mut Writer, path: &Path) -> Result<u64, Problem> {
+    // A step without a date is of the conversation's last change, as its list's row says.
+    let since = super::glance::millis(antigravity::stamp(path).1);
+    let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let title = ctx.names.get(id).map(String::as_str);
+    let mut map = antigravity::Steps::new(ctx.tools, since, title);
+    let (from, now, stopped) = (w.from(), SystemTime::now(), || ctx.stopped());
+    let reached = antigravity::read(
+        path,
+        from,
+        &mut map,
+        now,
+        &stopped,
+        &mut logging(ctx, w, Origin::Antigravity),
+    )?;
+    w.finish(map.about())?;
+    // Antigravity started writing it while it was read alone: like a conversation another
+    // process holds, it comes with the next import.
+    reached.ok_or_else(busy)
 }
 
 /// A log, read from where its conversation stopped.
@@ -311,6 +358,8 @@ fn log(ctx: &Ctx, w: &mut Writer, path: &Path, origin: Origin) -> Result<(), Pro
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as i64);
+    let from = w.from();
+    let stopped = || ctx.stopped();
     let mut map: Box<dyn LineMap> = match origin {
         Origin::Codex => {
             let id = codex::session_id(path).unwrap_or_default();
@@ -322,21 +371,12 @@ fn log(ctx: &Ctx, w: &mut Writer, path: &Path, origin: Origin) -> Result<(), Pro
         }
         _ => Box::new(claude_code::ClaudeCode::new(ctx.tools, since)),
     };
-    let mut noted = w.from() > 0;
-    let stopped = || ctx.stopped();
     logs::read(
         path,
-        w.from(),
+        from,
         map.as_mut(),
         &stopped,
-        &mut |mut msgs, at, about| {
-            if !noted && let Some(first) = msgs.first() {
-                msgs.insert(0, note(origin, about, first.date));
-                noted = true;
-            }
-            ctx.write(w, msgs, at, about)?;
-            Ok(true)
-        },
+        &mut logging(ctx, w, origin),
     )?;
     w.finish(map.about())
 }

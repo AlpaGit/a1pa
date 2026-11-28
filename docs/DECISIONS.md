@@ -265,6 +265,50 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   et les tests du §12 tournent Smart-Compact allumé, inchangés. Raison : choix de l'utilisateur (« mets le smart
   compact off par défaut »).
 
+- 2026-11-28 : Import d'Antigravity (`docs/MEMORY.md` §9, `alpaa_engine::import::antigravity`). Une seule source,
+  « Antigravity » (clé `agy:<id>`), pour `~/.gemini/antigravity/conversations` (l'app) et
+  `~/.gemini/antigravity-cli/conversations` (le CLI agy) : le même produit, le même format, des identifiants qui ne se
+  croisent pas, et la liste nomme déjà le projet de chaque conversation. Format lu : une base SQLite par conversation,
+  table `steps` (`idx`, `step_type`, `status`, `step_payload` en protobuf, lu sans schéma et sans dépendance ; les
+  numéros de champs sont ceux du schéma que porte le serveur de langage d'Antigravity). Étape 14 : les mots de
+  l'utilisateur (`user_response`, ou les textes de ses items quand Antigravity a vidé l'étape) ; 15 : la réponse
+  (`modified_response`, sinon `response`), jamais `thinking`, `raw_thinking` ni leurs signatures ; 132 : le résultat
+  d'un outil (`echo`), l'appel venant de la réponse, les deux seulement sur demande ; jamais les messages système
+  (rappels, avis de tâches, messages d'un autre agent), les erreurs, les points de contrôle ni les conversations des
+  sous-agents (un parent nommé, lu dans `trajectory_metadata_blob` : une conversation sans ces métadonnées n'en a
+  pas, toute autre erreur la laisse illisible pour cette fois). La position est l'index de l'étape suivante. Une
+  étape en cours (génération, exécution, attente, file) arrête la lecture : Antigravity la finit sur place, et
+  l'import suivant la lit alors. Une conversation va jusqu'à sa dernière étape finie, si bien que des étapes en cours
+  à sa fin la laissent à jour, et qu'elle grandit quand l'une d'elles finit. On ne franchit une étape en cours, lue
+  telle quelle, que si une étape finie la suit et que la conversation n'a pas bougé depuis 10 minutes (son app a été
+  coupée : elle ne finira plus) ; l'heure est passée en paramètre. Une conversation qui ne donne rien est retenue vide
+  jusqu'où elle a été lue, jamais au-delà d'une étape en cours. Le titre vient de `conversation_summaries.db` (la
+  plupart des conversations du CLI n'en ont pas : les premiers mots), le dossier du premier espace de travail, la
+  date de chaque message de son étape. Lecture sans gêner Antigravity, et sans écrire à côté des bases : avec un WAL
+  et sa mémoire partagée, `mode=ro` avec `readonly_shm=1`, qui lit le WAL sans écrire la mémoire partagée ; si
+  Antigravity ferme la base dans les quelques microsecondes entre le constat et l'ouverture, SQLite recrée un WAL et
+  une mémoire partagée vides, sans danger pour Antigravity, et c'est accepté (pas de VFS à nous). Un WAL qui contient
+  des trames sans sa mémoire partagée (Antigravity coupé, personne ne tient la base) : la base et son WAL sont copiés
+  dans le dossier temporaire, la copie est lue puis retirée. Sinon, `immutable=1` (ni verrou ni fichier), avec une
+  garde : avant chaque écriture dans a1pa, aucun WAL n'a grandi, aucune mémoire partagée n'est apparue, la taille et
+  la date de la base n'ont pas bougé depuis l'ouverture ; sinon le lot est jeté, la position n'avance pas et l'import
+  suivant reprend. Les 609 bases de cette machine sont en mode WAL (octets 18 et 19 de l'en-tête à 2, lus en octets) :
+  un écrivain passe d'abord par le WAL, que la garde voit. Une requête par 256 étapes, chacune sa propre transaction
+  de lecture, qui se ferme avant chaque écriture dans a1pa ; la connexion reste ouverte, inactive. Un lecteur
+  `mode=ro` seul crée `-wal` et `-shm` à côté d'une base qui n'en a pas (constaté pendant l'étude : ces fichiers
+  vides ont été retirés). Les anciennes conversations, en `.pb`, sont chiffrées (8 bits d'entropie par octet) :
+  laissées de côté, leur nombre dit sur la ligne de la source dans les réglages, seul quand il n'y a qu'elles.
+  `~/.gemini/antigravity-acp` est exclu (les tours qu'a1pa lance lui-même par agy, déjà dans a1pa), comme
+  `antigravity-backup` et `antigravity-ide` (des `.pb` seulement). Les étapes d'une base ne sont comptées que pour
+  une conversation que l'import connaît (importée, ou trouvée vide), puis gardées en mémoire tant que la base et son
+  WAL gardent leurs tailles et leurs dates : ouvrir les 609 bases de cette machine coûtait 0,6 s à chaque
+  lancement, pour des conversations dont la longueur ne sert qu'une fois importées. Celle qu'on ne peut pas compter
+  sur le moment reste à importer (l'import dit pourquoi elle échoue), et la liste, quand elle ne relit pas les
+  dossiers, regarde de nouveau celles qu'il connaît (leur date ; une base ne se rouvre que si elle a changé).
+  Mesuré sur une copie de 11 bases (164 Mo) : 10 conversations, 323 messages, 0,13 Mo sur le disque (0,081 %) ;
+  avec les étapes d'outils, 2 606 messages, 1,62 Mo (0,99 %). Protocole de l'hôte relevé à 139 (une origine de plus
+  dans la liste, que le test de forme parcourt toutes). Demande de l'utilisateur.
+
 ## Stockage et disque
 
 - 2026-11-07 : Modèle logique de la mémoire identique à la référence, mais **encodage physique propre et optimisé au maximum** (`docs/STORAGE.md`). Le format JSONL de référence sert seulement à l'import ; SQLite ne sert qu'aux index dérivés, sans dupliquer le texte. Demande explicite de l'utilisateur : l'optimisation du disque est ultra importante et mérite du temps. Le JSONL de référence (clés répétées, index de 16 octets, images en double) est loin de l'optimum.

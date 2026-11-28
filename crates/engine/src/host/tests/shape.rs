@@ -22,7 +22,7 @@ use crate::usage::{ConnectorUsage, Window};
 use crate::{ConnectorView, Failure, FailureKind, Link, Root};
 
 /// The print of the protocol's shape as `protocol!()` stands for it.
-const SHAPE: u64 = 0xf3ea_42df_4b46_9d4a;
+const SHAPE: u64 = 0x3ee4_f21a_6ec6_5d43;
 
 fn traffic() -> alpaa_core::Traffic {
     alpaa_core::Traffic {
@@ -1683,11 +1683,31 @@ fn listing() -> crate::import::Listing {
             Shelf::Reading | Shelf::Read(_) | Shelf::Failed(_) => {}
         }
     }
+    let origins = vec![
+        Origin::ClaudeCode,
+        Origin::Codex,
+        Origin::Antigravity,
+        Origin::Jsonl,
+        Origin::ChatGpt,
+        Origin::Claude,
+    ];
+    for o in &origins {
+        match o {
+            Origin::ClaudeCode
+            | Origin::Codex
+            | Origin::Antigravity
+            | Origin::Jsonl
+            | Origin::ChatGpt
+            | Origin::Claude => {}
+        }
+    }
     Listing {
         rows: states
             .into_iter()
-            .map(|state| Found {
-                origin: Origin::Codex,
+            .map(|state| (Origin::Codex, state))
+            .chain(origins.into_iter().map(|o| (o, State::New)))
+            .map(|(origin, state)| Found {
+                origin,
                 key: s(),
                 path: s().into(),
                 title: Some(s()),
