@@ -53,6 +53,7 @@ fn make_shop(dir: &Path) -> Option<()> {
     // The remote's `topic` holds no setup: copies on it run none (each step starts a shell).
     let ok = git(dir, &["init", "-q", "--bare", "remote.git"])
         && git(&repo, &["init", "-q", "-b", "main"])
+        && tempfile::keep_line_endings(&repo).is_ok()
         && git(&repo, &["add", "-A"])
         && git(&repo, &["commit", "-q", "-m", "init"])
         && git(&repo, &["remote", "add", "origin", &remote_s])

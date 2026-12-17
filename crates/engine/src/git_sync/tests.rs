@@ -183,7 +183,15 @@ fn make_apart(dir: &Path) -> Option<()> {
     git(&work, &["push", "--quiet", "-u", "origin", "main"])?;
     git(
         dir,
-        &["clone", "--quiet", &remote.to_string_lossy(), "other"],
+        // Line endings as written from its first checkout on, before `configure` says so.
+        &[
+            "clone",
+            "--quiet",
+            "--config",
+            "core.autocrlf=false",
+            &remote.to_string_lossy(),
+            "other",
+        ],
     )?;
     configure(&other)?;
     write(&other, "theirs");

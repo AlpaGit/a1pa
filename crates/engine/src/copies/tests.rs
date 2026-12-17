@@ -198,6 +198,7 @@ async fn a_forks_setup_waits_for_the_user_and_a_cut_removal_is_made_whole() {
     let remote_s = remote.to_string_lossy().to_string();
     let ok = git(dir.path(), &["init", "-q", "--bare", "remote.git"])
         && git(&repo, &["init", "-q", "-b", "main"])
+        && tempfile::keep_line_endings(&repo).is_ok()
         && git(&repo, &["add", "-A"])
         && git(&repo, &["commit", "-q", "-m", "init"])
         && git(&repo, &["remote", "add", "origin", &remote_s])

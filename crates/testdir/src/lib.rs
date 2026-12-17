@@ -66,6 +66,19 @@ pub fn named(name: &str) -> io::Result<PathBuf> {
     Ok(long::temp().join(format!("{}{name}", own()?.prefix)))
 }
 
+/// Line endings as a test writes them in the git repository at `repo` (made already), whatever
+/// the machine's git says: Git for Windows sets `core.autocrlf = true` for the whole system, and a
+/// file git checks out (a merge, a working copy) would read back with CRLF on one machine and LF
+/// on another. Written in the repository's own configuration, which wins over the system's and
+/// the user's, in one append: no git process more.
+pub fn keep_line_endings(repo: &Path) -> io::Result<()> {
+    use std::io::Write;
+    OpenOptions::new()
+        .append(true)
+        .open(repo.join(".git").join("config"))?
+        .write_all(b"[core]\n\tautocrlf = false\n")
+}
+
 /// Removes what this process made under its names, for a process that ends on its own (a bench
 /// with a `main` of its own, at its end); nothing before its first name.
 pub fn leave() {

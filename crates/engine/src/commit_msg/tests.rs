@@ -115,7 +115,7 @@ fn make_repo(dir: &Path) -> Option<()> {
     std::io::Write::write_all(
         &mut config,
         b"[user]\n\tname = Test\n\temail = test@example.com\n\
-          [core]\n\thooksPath = .git/no-hooks\n[commit]\n\tgpgsign = false\n\
+          [core]\n\tautocrlf = false\n\thooksPath = .git/no-hooks\n[commit]\n\tgpgsign = false\n\
           [maintenance]\n\tauto = false\n",
     )
     .ok()?;

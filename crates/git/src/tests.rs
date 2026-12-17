@@ -166,6 +166,9 @@ fn make() -> Fixtures {
     };
     let empty = at("empty");
     git_now(&empty, &["init", "--quiet", "--initial-branch=main"]);
+    // Line endings as the tests write them: every repository below starts from this one, but
+    // the clone `other`, which says so as it is made.
+    tempfile::keep_line_endings(&empty).expect("its line endings kept");
     let empty = tempfile::Tree::take(&empty, &empty);
 
     let repo = at("repo");
@@ -219,6 +222,10 @@ fn make() -> Fixtures {
         &[
             "clone",
             "--quiet",
+            // Line endings as written from its first checkout on, whatever the machine's git
+            // says (`tempfile::keep_line_endings`): kept in its configuration too.
+            "--config",
+            "core.autocrlf=false",
             &base.join("remote.git").to_string_lossy(),
             &other.to_string_lossy(),
         ],
