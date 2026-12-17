@@ -489,8 +489,7 @@ impl Wire for OpenAi {
                 // Exhausted quota is the key's: nothing resets it, only its owner can act; a
                 // prompt or an image the API will not take is the input's doing, it fails alike
                 // asked again; anything else (a server error, a rate limit, a code this does not
-                // know) passes, so a summary is never cut for what may be an outage
-                // (docs/MEMORY.md §4.4).
+                // know) can be transient.
                 let code = error["code"].as_str().unwrap_or_default();
                 let halt = if code == "insufficient_quota" {
                     Halt::Credit

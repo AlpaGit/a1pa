@@ -16,7 +16,7 @@ Two chats with contrasting views weigh the same question, then converge.
    question about files, prefer one with modes, or quote in the brief what matters of them.
 2. Give both the same neutral brief (the question, the facts, the files by their full path, the constraints) and a
    different stance each: one argues for the simplest change and one for the most robust, or one designs and one
-   attacks the design. Leave `context` out: this conversation's key points carry its reasoning. Neither changes files
+   attacks the design. Leave `context` out: this conversation's messages carry its reasoning. Neither changes files
    (mode `plan` when they work in folders), and each gives its position as its reply, without asking to leave plan
    mode.
 3. Start both with `start_chat` in the same turn, then end your turn: never wait for them and never poll them.

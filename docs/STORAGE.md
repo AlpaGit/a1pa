@@ -7,8 +7,7 @@
 > plus vite ailleurs.
 >
 > Ce document définit l'**encodage physique**. Le **modèle logique** (ce qui est stocké et ce que l'on
-> garantit) est celui de [`MEMORY.md`](MEMORY.md) §2, repris exactement de la référence. Son format
-> (JSONL par jour, index de 16 octets) n'est **pas** notre format : il reste lisible, uniquement pour l'import.
+> garantit) est celui de [`MEMORY.md`](MEMORY.md) §2. Le format JSONL par jour reste lisible à l'import.
 
 ---
 
@@ -17,20 +16,20 @@
 1. **Durabilité et intégrité.** Rien n'est jamais perdu ; un crash ne corrompt rien ; une corruption est
    détectée. Ce point n'est **jamais** sacrifié à la taille.
 2. **Taille minimale sur disque.**
-3. **Lectures rapides** (zoom, rendu de la vue, ouverture) et **écritures légères** (pas d'amplification).
+3. **Lectures rapides** (rappel des messages, ouverture) et **écritures légères** (pas d'amplification).
 4. **Peu de fichiers, peu de flushes.**
 5. **Évolutif sans friction** : format versionné, migration automatique en tâche de fond, jamais de question
    posée à l'utilisateur.
 
 ## 2. Invariants hérités de MEMORY.md (non négociables)
 
-- **Logiquement, on ne fait qu'ajouter** : un message ou un nœud enregistré ne change jamais de contenu.
-- Accès en O(1) à un message par `i` et à un nœud par `slot(l, i) = (2i + 1) × 2^l − 1`.
+- **Logiquement, on ne fait qu'ajouter**. Un message enregistré ne change jamais de contenu.
+- Accès en O(1) à la position d'un message par son identifiant `i`.
 - Group commit : un crash du processus ne perd rien, un crash machine perd au plus le dernier flush.
 - Une fin incomplète (enregistrement tronqué, somme de contrôle fausse) est détectée, ignorée et réparée
   automatiquement.
 - Un seul écrivain par conversation.
-- RAM bornée par les vues, pas par l'âge de la conversation.
+- Lecture à la demande avec un cache de taille bornée.
 
 **Seule réécriture physique autorisée : le réencodage d'un segment scellé** (§3.1, §5). Le nouveau fichier
 est écrit à côté, **vérifié** (son décodage redonne exactement le contenu d'origine, sommes de contrôle
@@ -41,7 +40,7 @@ comprises), flushé, puis mis en place par un renommage atomique ; l'ancien n'es
 
 ### 3.1 Des segments, pas un fichier par jour
 
-Pour chaque conversation, chaque flux (`main`, `tree`, puis `mind`, `agent/<Name>`) est une suite de
+Chaque conversation garde ses messages dans le journal `main`, une suite de
 segments `NNNNNN.seg` de taille cible fixe (de l'ordre de 8 à 64 Mio, à régler). La date est dans chaque
 enregistrement : découper par jour ne sert à rien et multiplie les fichiers.
 
@@ -55,16 +54,16 @@ enregistrement : découper par jour ne sert à rien et multiplie les fichiers.
 En-tête de segment : magic, version du format, identifiant du dictionnaire zstd (s'il y en a un).
 Enregistrement : `varint longueur` + `crc32c` + charge utile.
 
-| Champ | Message | Nœud |
-|---|---|---|
-| Identifiant | **implicite** (les messages sont denses et séquentiels) | `l` (u8), `i` (varint) |
-| Kind | u8 | |
-| Drapeaux | u8 : `imported`, `more`, `line`, `images` | |
-| Date | varint, delta en ms par rapport à l'enregistrement précédent | |
-| Texte | varint longueur + UTF-8 | varint longueur + UTF-8 |
-| `line` | si drapeau : varint + UTF-8 | |
-| Images | si drapeau : nombre + hash 128 bits chacun | |
-| `size` | **non stocké** (recalculé : octets de `show`) | **non stocké** |
+| Champ | Message |
+|---|---|
+| Identifiant | varint, après l'octet de type |
+| Kind | u8 |
+| Drapeaux | u8 avec `imported`, `more` et `images` |
+| Date | varint, millisecondes depuis l'époque Unix |
+| Texte | varint longueur + UTF-8 |
+| Ancien champ `line` | si le masque `0x04` est présent, sauter la longueur et les octets avant de lire les images |
+| Images | si drapeau, nombre + hash 128 bits chacun |
+| `size` | recalculé en octets de `show` |
 
 Jamais de clés répétées, jamais de JSON dans les journaux.
 
@@ -82,17 +81,20 @@ Jamais de clés répétées, jamais de JSON dans les journaux.
 - **Dérivés et reconstructibles** : un index absent ou incohérent est reconstruit automatiquement.
 - `main` : les messages étant séquentiels, un **index creux** (une entrée par frame : premier `i` et position)
   suffit probablement, ce qui ramène son coût à presque rien. À comparer avec un index dense compact.
-- `tree` : les nœuds sont écrits dans l'ordre où ils sont construits, pas dans l'ordre des emplacements, donc
-  l'index est dense : une entrée de 6 à 8 octets par emplacement (position logique dans le flux décodé ; la
-  longueur est dans l'en-tête de l'enregistrement), au lieu de 16 dans le format JSONL. On peut le mapper en mémoire.
 - La position logique se traduit en (segment, frame) grâce à de petites tables gardées en RAM.
 
-### 3.5 L'état des vues (de `view.json` à `view.bin`)
+### 3.5 Reprise de l'index
 
-Une vue couvre `[0, end)` de façon contiguë, et chaque nœud commence à un multiple de `2^l` : **le `i` de chaque
-ligne se déduit de la précédente.** On ne stocke donc que la suite des niveaux (1 octet par ligne, ou 5 bits),
-plus le drapeau `batch`, pour chacune des deux vues, plus les fins indexées et l'état de la conversation. On l'écrit
-de façon atomique (fichier temporaire, puis renommage). Une vue de 300 lignes pèse quelques centaines d'octets.
+`main.state` contient la signature `ALPJ`, la version 0, la fin logique indexée et le nombre de pages (varints),
+la longueur en varint et les octets de l'état opaque éventuel, puis le CRC-32C en petit-boutiste.
+L'écrivain publie le fichier entier par renommage et le confie au prochain lot de synchronisation.
+À l'ouverture, l'index reprend après cette position si elle est valide. Une reconstruction lit les identifiants
+des messages et écrit les positions par lots de 4 096 au plus.
+
+En l'absence de `main.state`, la lecture d'un ancien `view.bin` récupère seulement cette position et l'état
+opaque. Elle vérifie la somme de contrôle et saute les anciens champs sans les interpréter. Les anciens
+`tree/`, `tree.idx` et `summary.json` restent sur disque, sans lecture, réécriture ni entretien.
+Le journal `main/`, son index `main.idx` et les identifiants des messages gardent leur format.
 
 ### 3.6 Images
 
@@ -128,17 +130,27 @@ au prochain ajout du même contenu. Ce qu'un écrivain interrompu laisse à côt
 au bout d'une heure. Une image copiée en bitmap
 (Windows) est gardée en PNG, sans perte. La copie réduite pour un modèle est faite à chaque appel, en mémoire,
 jamais écrite. En attendant l'envoi, les fichiers du brouillon sont listés dans la méta de la conversation
-(`files`, `[id, nom]` chacun, rien quand il n'y en a pas), et ceux d'un message en file avec lui. Rien n'est retiré du
-magasin pour l'instant : aucune conversation n'est supprimée pour de bon (la corbeille garde tout). Restent sans
-référence un fichier retiré d'un brouillon avant l'envoi et la copie d'un fichier texte envoyé (ses mots sont dans
-le journal). Le ramassage viendra avec la suppression définitive : il lira les images des messages, les
-`files/<id>` de leurs textes, les brouillons, les files et les messages en route.
+(`files`, `[id, nom]` chacun, rien quand il n'y en a pas), et ceux d'un message en file avec lui. Un fichier que plus
+rien ne nomme (celui d'une conversation supprimée pour de bon, un fichier retiré d'un brouillon avant l'envoi, la copie
+d'un fichier texte envoyé) part au ramassage qui suit une suppression définitive (§8, « Corbeille et suppression
+définitive »), un jour au moins après qu'il a été gardé pour la dernière fois : garder de nouveau un fichier déjà
+gardé le date de nouveau (sa date de modification), si bien qu'un fichier en route vers un message, un brouillon ou une
+file n'est jamais pris.
 
 ### 3.7 Branches
 
-Une branche **référence** le préfixe `[0, k)` de son parent au lieu de le copier : ses flux sont « parent jusqu'à `k` »
-suivis de ses propres segments. Les journaux du parent ne font que grandir, donc ce préfixe est stable. Zéro octet
-dupliqué. Supprimer un parent qui a des branches ne supprime que ce qu'aucune branche ne référence.
+Une branche ne copie rien de son parent (2026-12-17, choix de l'utilisateur) : son dossier tient ses seules pages,
+écrites après la coupe et numérotées à partir de zéro dans son propre journal, et `base`, la coupe (8 octets, petit
+boutiste, écrit à côté, rendu durable puis renommé, avant toute page). Ses pages d'avant la coupe se lisent dans le
+journal de son parent, ouvert avec elle (une branche de branche lit à travers les deux) ; le verrou d'une branche est
+toujours pris avant celui de son parent, jamais l'inverse. Un parent qui n'est pas ouvert l'est en journal seul (aucun
+tour, aucune file ne se réveille ; il est scellé au repos comme les autres), et sa conversation reprend ce même journal
+si on l'ouvre ensuite. Avant d'écrire `base`, le journal du parent est rendu durable jusqu'à la coupe et la méta de la
+branche est écrite sur disque : une coupure de la machine ne laisse ni une coupe au-delà de ce que le parent a gardé,
+ni un journal de branche sans la méta qui nomme son parent. Seul, le journal d'une branche ne s'ouvre pas (ses numéros
+seraient faux). Une branche faite avant garde sa copie, lue comme avant. Un parent supprimé pour de bon pendant
+qu'une branche lit son passé garde son journal (§8, « Corbeille et suppression définitive »). Les fichiers des pièces
+jointes restent dédupliqués.
 
 ### 3.8 Index dérivés SQLite (recherche de l'UI)
 
@@ -226,15 +238,23 @@ même format (de 556,6 à 916,7 octets par message à quelques mots près, la ma
 deux dans des cycles plus courts qu'un long message) ; et, même figée, une marche faisait de chaque texte une fenêtre
 d'une seule période que tient presque une frame de 64 Kio, si bien que de plus grandes frames ou un dictionnaire
 auraient paru plusieurs fois meilleurs que sur un vrai texte. Repère du 2026-11-09 (CRC-32C `94138832`) :
-34 621 882 octets, 1 154,1 par message (messages 21 936 391, arbre 12 235 464, index 449 995, vues 32). On ne modifie
-ni la table ni le tirage ; un autre corpus s'ajoute à côté, sous son propre nom.
+34 621 882 octets, 1 154,1 par message (messages 21 936 391, arbre 12 235 464, index 449 995, vues 32).
+La table et le tirage des messages sont inchangés.
+
+Le 2026-12-12, le banc mesure les seuls messages (CRC-32C `586cc75c`). L'ancien CRC incluait les 59 993
+nœuds synthétiques retirés. Les empreintes SHA-256 de chacun des 54 fichiers de `main/` et de `main.idx`
+sont identiques avant et après. Le journal de 30 000 messages occupe toujours 21 936 391 octets, l'index
+150 000 et le fichier de reprise 17, soit **22 086 408 octets** au total (736,2 par message).
+Ce corpus neuf prend 36,2 % de moins que celui avec l'arbre. Les anciens fichiers restent en place lors
+d'une mise à jour. Mesures en release sur le poste de développement, ouverture en 1,4 ms, écriture en
+13,3 µs par message avant flush, lecture au p99 en 104 µs au hasard et 4,6 µs en cache.
 
 Le banc rapporte :
 
-- les octets sur disque, par composant (`main`, `tree`, index, vues, images, SQLite) et par message ;
+- les octets sur disque, par composant (`main`, index, état, images, SQLite) et par message ;
 - le rapport à la taille du format JSONL sur le même corpus ;
 - la latence d'écriture d'un message (p50, p99) ;
-- la latence d'un zoom à froid et à chaud (p50, p99) ;
+- la latence de lecture d'une page à froid et à chaud (p50, p99) ;
 - le temps d'ouverture, la RAM, le nombre de flushes.
 
 **Cibles initiales.** On les resserre après la première mesure, on ne les relâche jamais :
@@ -242,8 +262,8 @@ Le banc rapporte :
 | Mesure | Cible |
 |---|---|
 | Disque total | ≤ 30 % du format JSONL sur le même corpus |
-| Zoom à chaud, p99 | < 1 ms |
-| Zoom à froid, p99 | < 10 ms |
+| Lecture à chaud, p99 | < 1 ms |
+| Lecture à froid, p99 | < 10 ms |
 | Ouverture d'une conversation de 1 M de messages | < 100 ms |
 | Écriture d'un message (hors flush) | < 1 ms |
 
@@ -267,12 +287,57 @@ Dépendances candidates, soumises aux règles d'`AGENTS.md` et à vérifier au m
 
 ## 8. État de la v0 (provisoire, non gelée)
 
+**Corbeille et suppression définitive** (2026-12-17, `crates/engine/src/purge`, demande de l'utilisateur) : jusque-là,
+rien ne quittait le disque. Une famille rangée depuis `trash_settled_days` jours (7 par défaut, rien d'écrit au
+défaut ; 0 : jamais) va à la corbeille, et une conversation à la corbeille depuis `TRASH_DAYS` (30 jours) est supprimée
+pour de bon, quelques minutes après le démarrage puis toutes les 6 heures, hors des fils des interfaces, une passe à
+la fois ; « Vider la corbeille » le fait sur ce que la corbeille tenait au clic. Une conversation supprimée l'est en
+entier : retirée de la liste (les interfaces l'apprennent par `Metas.gone`), les écritures en attente sous son dossier
+abandonnées, son dossier déplacé d'un seul renommage dans `<data>/purging/<id>` puis effacé (un démarrage ne le liste
+plus ; ce qu'un plantage ou un fichier tenu ouvert y laisse part à la passe suivante), puis sa session d'agent effacée
+là où son CLI la garde, si aucune conversation restante ne la nomme : pour Claude Code, `<id>.jsonl` et `<id>/` dans
+les `projects` des comptes ; pour Codex, le fil par son propre serveur d'application (`thread/archive` puis
+`thread/delete`, jamais en écrivant dans sa base : il rend ses pages au disque lui-même par `incremental_vacuum`) ;
+pour agy, ses fichiers dans le dossier du compte Google, `brain/<id>` compris (ses artefacts appartiennent à la
+conversation supprimée). La source d'une conversation importée est ensuite tenue hors des imports : une entrée
+`"<clé>":18446744073709551615` dans `empty` d'`import.json` (une quarantaine d'octets par source). L'index de recherche
+est refait depuis les journaux quand le quart au moins des conversations part en une fois ; sinon ses lignes restent,
+jamais montrées. Enfin le ramassage des fichiers du magasin : chaque fichier gardé depuis plus d'un jour que rien ne
+nomme part, avec ses liens `<id>.<ext>` ; est lu tout ce qui peut nommer un fichier (le journal de chaque
+conversation, ses images et ses textes, les autres fichiers de son dossier, les fils des sous-agents décompressés, les
+fichiers du dossier de données et `worklists/`), et toute suite d'exactement 32 chiffres hexadécimaux compte pour un
+nom (un mot qui y ressemble garde un fichier, jamais l'inverse) ; un fichier illisible arrête le ramassage, qui ne
+retire rien. Le ramassage lit aussi les métas telles que la RAM les tient, après avoir écrit ce qui attendait de
+l'être. Chaque passe efface aussi les sessions d'agy qu'aucune conversation ne nomme (à la corbeille comprises) dans
+les dossiers Google qu'a1pa tient lui-même (`config_dir` absent), une fois leurs fichiers intouchés depuis un jour :
+celles des agents de passage, d'une session remplacée, d'une conversation supprimée avant cette règle. Aucun octet de plus au repos : rien n'est écrit pour une conversation rangée ou à la corbeille, la date
+de son rangement n'étant écrite nulle part (un rangement à la main compte depuis la dernière activité).
+Un ordre d'une fois, `<data>/delete-settled` (un fichier vide), fait supprimer pour de bon toutes les conversations
+rangées au démarrage suivant, sans attente à la corbeille (elles y passent un instant, pour que tout ce qu'elles font
+s'arrête comme pour une mise à la corbeille), avec ce qu'elles ont lancé ; le fichier part une fois la suppression
+faite, sessions et ramassage compris (un départ coupé avant le laisse, et le démarrage suivant reprend ce qui reste
+rangé). Posé le 2026-12-17 pour les rangées d'avant cette règle, à la demande de l'utilisateur.
+La mesure de l'espace disque (la section Conversations des réglages, `purge::measure`) lit seulement : le dossier de
+données par sorte, les dossiers des comptes ChatGPT et Claude, les sessions de Claude Code des conversations d'a1pa
+dans le dossier partagé (seulement celles-là) et les dossiers des comptes Google ; elle ne suit aucun lien et compte
+une fois un fichier et ses liens. Le `disk-report` ne change pas : le format des journaux n'est pas touché.
+
+**Journal gardé pour une branche** (2026-12-17, `purge::pasts`, `chat::past`) : une conversation supprimée pour de bon
+dont une branche qui reste lit le passé (directement, ou par une branche de branche) n'est pas déplacée : elle quitte la
+liste comme les autres, mais son dossier garde son journal (`main/`, `main.idx`, `main.state`, son `base` si elle-même
+est une branche, `lock`) et `past.json` à la place de sa méta (`{"parent":{"id":…,"at":…}}`, rien pour une conversation
+sans parent : de 2 à 70 octets), écrit et rendu durable avant que le reste du dossier parte. Lit son parent toute
+branche ou tout fork dont le dossier n'est pas un journal à lui : `base` présent, ou rien encore (son journal se fait à
+sa première ouverture). Aucune liste ne la montre
+(un dossier sans méta mais avec `past.json` n'est pas une méta perdue) ; le moteur l'ouvre en journal seul quand une
+branche le lit. À chaque passe qui supprime, ceux qu'aucune branche ne lit plus partent comme les autres.
+
 **Diagnostics de latence** (2026-11-17, demandés par l'utilisateur) : `a1pa-latency.log` et
 `a1pa-latency.old.log` ajoutent au plus 16 Mio de texte de diagnostic (8 Mio chacun), sans
 modifier les fichiers des conversations. Un lot est écrit et flushé toutes les 250 ms au plus
 quand des lignes arrivent, ou dès 64 Kio, hors du fil qui journalise. Les seules données
-conservées sont les étapes, durées, identifiants locaux et occupations de places des résumés
-et des CLI, sans contenu ni sortie brute. La mémoire du tampon est bornée ; les lignes
+conservées sont les étapes, durées, identifiants locaux et occupations de places des CLI,
+sans contenu ni sortie brute. La mémoire du tampon est bornée ; les lignes
 perdues si le disque prend du retard sont comptées. Le flush vise la lecture rapide du
 fichier et ne fait pas de synchronisation physique supplémentaire.
 
@@ -280,7 +345,7 @@ fichier et ne fait pas de synchronisation physique supplémentaire.
 disque. Le panneau et les outils gardent seulement leurs images courantes en mémoire, partagées
 dans le processus, encodées en base64 pour une interface distante. Le défaut n'écrit rien dans
 la config ; choisir le bureau habituel ajoute la ligne `agent_apps_on_desktop = true` (29 octets
-avec son saut de ligne). Les journaux, arbres, vues et magasins de fichiers ne changent pas.
+avec son saut de ligne). Les journaux et magasins de fichiers ne changent pas.
 Un seul bureau privé Windows est retenu pour l'application, indépendamment du nombre de
 conversations. UOI_HEAPSIZE rapporte 20 480 Kio sur ce poste (taille du tas de bureau annoncée
 par Windows, pas une mesure d'octets effectivement engagés). Les handles des processus d'une
@@ -316,8 +381,8 @@ d'utilisateur n'existait encore, le format a donc changé sans migration.
 - Scellement en zstd **niveau 9**, frames de 64 Kio avec somme de contrôle et taille, puis la table des frames et
   son crc en fin de fichier. Mesuré sur la vraie conversation de 232 Mo : niveau 9 = 22,2 % du JSONL en 2,2 s,
   niveau 19 = 21,4 % en 51 s.
-- `view.bin` garde aussi la position du dernier nœud et la longueur de l'index de l'arbre : l'ouverture vérifie
-  les deux index (longueur, dernier message, dernier nœud) et les reconstruit s'ils ne tiennent pas.
+- L'ouverture vérifie la longueur de `main.idx` et la position du dernier message indexé (§3.5).
+  Si la dernière frame est abîmée, une position valide préserve les numéros des pages perdues.
 
 **Réparation à l'ouverture** (rien de lisible n'est jamais supprimé ; `Store::open` ne refuse jamais, sauf le
 verrou d'un propriétaire vivant)
@@ -325,7 +390,7 @@ verrou d'un propriétaire vivant)
 - Seule une queue déchirée est coupée : des dégâts qui vont jusqu'à la fin du segment actif. Un enregistrement
   abîmé ailleurs est sauté et le parcours reprend au suivant (à la fin que dit sa longueur, sinon au premier
   enregistrement entier trouvé octet par octet). Sa lecture renvoie `InvalidData` ; le moteur le remplace par
-  `(unreadable: damaged on disk)`, nœud gratuit et journalisé, et l'arbre continue.
+  `(unreadable: damaged on disk)` à la lecture. Une branche garde cet emplacement et les identifiants suivants.
 - Un en-tête abîmé est réécrit sur place. Si l'enregistrement de base est perdu, la base est déduite du segment
   précédent et les index sont reconstruits.
 - Un `.zst` dont la table est abîmée est mis de côté en `.zst.damaged` ; ses frames encore lisibles (repérées par
@@ -346,8 +411,8 @@ et la prochaine ouverture par le moteur répare comme d'habitude. `ls` lit de m�
   flusher par le descripteur qui écrit fait attendre chaque écriture (mesuré : p99 de 88 à 107 ms, contre 10 à
   15 µs avec un descripteur à part). Un crash de la machine perd au plus les écritures des 500 dernières
   millisecondes et du lot en cours ; `Memory::flushed()` attend qu'elles soient sur disque.
-- `view.bin` n'est réécrit que quand une fusion change une vue, ou qu'un lot commence ou finit : les lignes
-  ajoutées à la fin sont des messages, et le chargement les restitue tout seul.
+- Une ouverture qui rattrape le journal, une branche et un import sur disque sauvegardent la position
+  indexée dans `main.state`. L'ajout d'un message ne demande aucune réécriture de ce fichier.
 - Le lot des petits fichiers (`saver` du moteur : méta, réglages, usage, fichiers d'état) écrit chacun en entier,
   à côté puis renommé. Un fichier que deux processus peuvent écrire (méta, réglages, usage) est relu juste avant,
   sous un verrou que les processus se passent, et fusionné avec ce qu'un autre y a écrit ; quand le disque tient
@@ -374,11 +439,14 @@ et la prochaine ouverture par le moteur répare comme d'habitude. `ls` lit de m�
 en plus du segment actif.
 
 **Maintenance au repos** : le moteur scelle les segments pleins d'une conversation au repos depuis 30 s (aucun
-tour, aucun résumé en cours), après avoir fermé son segment actif s'il dépasse 256 Kio. Le scellement tourne hors
+tour en cours), après avoir fermé son segment actif s'il dépasse 256 Kio. Le scellement tourne hors
 des threads du runtime.
 
-**Branches** : la v0 **copie** le préfixe du parent (messages et nœuds) dans les journaux de la branche, au lieu
-de le référencer (§3.7). La référence au parent est prévue pour le format gelé.
+**Branches**. Par référence au parent depuis le 2026-12-17 (§3.7) : une branche neuve coûte son fichier `base`
+(8 octets), l'en-tête de son segment, son index et son état, quelle que soit la longueur de son passé ; avant, elle
+copiait les pages de son parent par lots de 256 (une conversation de 213,9 Mo de texte en recopiait autant, compressé,
+à chaque branche). La coupe revient au début du message si elle tombe au milieu. Le verrou de la branche reste pris
+jusqu'à sa fermeture, celui du parent aussi tant qu'une branche le lit.
 
 **Écarts encore assumés** par rapport au §3 :
 
@@ -386,7 +454,7 @@ de le référencer (§3.7). La référence au parent est prévue pour le format 
   l'enregistrement précédent ; zstd absorbe la redondance des préfixes.
 - **Index des messages dense** (5 octets par message) plutôt que creux : 0,4 Mo pour 83 243 messages.
 
-Mesures du `disk-report` sur une vraie conversation (aujourd'hui 83 243 messages, 166 478 nœuds, 213,9 Mo de
+Mesures historiques du `disk-report` sur une vraie conversation (83 243 messages, 166 478 nœuds, 213,9 Mo de
 texte ; la mesure d'avant portait sur 82 620 messages) :
 
 | Mesure | v0 du 2026-11-07 (niveau 19) | v0 du 2026-11-08 (niveau 9) | Cible |
@@ -408,17 +476,14 @@ plus grands (moins de fichiers), fusion des petits segments, branches par réfé
 maintenance, tables des frames hors de la RAM pour les très longues conversations (24 octets par frame de 64 Kio
 aujourd'hui).
 
-**Smart-Compact coupé** (`MEMORY.md` §9 bis) : le format de la mémoire ne change pas (journal, arbre, `view.bin`) ;
-coupée, elle ne fait qu'écrire moins (aucun nœud). Deux petites choses s'ajoutent à côté de la méta de la
-conversation, aucune dans le journal :
+**Session native**. La clé historique `smart.session` dans la méta conserve la session du fournisseur
+(`[connecteur, id, jusqu'où, dossier]`, environ 80 octets avec un UUID et un dossier court).
+Les anciens choix de compactage sont ignorés. Une API relit les messages récents dans le journal. Un fork
+(`MEMORY.md` §8) y porte la session de l'originale avec `"fork":true` (12 octets) jusqu'à son premier appel, qui la
+copie et garde la sienne à la place.
 
-- `smart` dans la méta, absent tant que rien n'a changé : le choix de la conversation (`"on":false`, 11 octets),
-  chaque changement (`[à, actif]`, une douzaine d'octets), et la session native (`[connecteur, id, jusqu'où,
-  dossier]`, environ 80 octets avec un UUID et un dossier court). Mesuré par un test (`smart/tests.rs`) :
-  `{"on":false,"turned":[[12,false]],"session":["claude-1","8b7f",14,""]}`.
-- `summary.json`, pour une API seulement, quand la conversation a dépassé sa fenêtre : `{start, upto, text}`, le
-  résumé dont les tours repartent (quelques Ko, réécrit à chaque nouveau résumé, jamais en double). Il peut se
-  perdre sans dommage : le prochain tour en refait un.
+**Fork** (`MEMORY.md` §8) : `forked` dans la méta du fork seulement, `{"id":…,"at":…}` (une cinquantaine d'octets),
+l'originale et la coupe où son journal lit son passé ; rien dans l'originale.
 
 **Objectif d'une conversation** (`MEMORY.md` §7.3) : `goal` dans la méta, absent tant qu'aucun objectif n'est posé :
 `{id, by, text, state, round, at, checking?, why?, next?, limit?, from, limited?}`, environ 100 octets plus
@@ -459,8 +524,8 @@ l'utilisateur. Le choix de « Décisions auto » pour une conversation, `auto_an
 réponses elles-mêmes sont un message `user` du journal, sans format nouveau ; celle d'une question secrète n'y est
 jamais écrite (une phrase fixe à sa place).
 
-**Salons** (`MEMORY.md` §7.8) : un salon est une conversation, son fil un journal comme les autres (aucun format
-nouveau, aucun résumé : Smart-Compact coupé). Sa méta porte `room`, absent pour toute autre conversation :
+**Salons** (`MEMORY.md` §7.8). Un salon est une conversation et son fil utilise le format habituel du journal.
+Sa méta porte `room`, absent pour toute autre conversation :
 `{projects?, with?, without?, off?, read?}`, environ 60 octets pour un salon de projet
 (`{"projects":["C:\\work\\app"]}`), une trentaine par conversation mise dans le salon, retirée ou déconnectée, et
 autant par membre qui a lu (`read`, le nombre de messages du salon à sa dernière lecture). Rien n'est écrit pour un
@@ -633,7 +698,7 @@ voit aussi le WAL du profil source, puis les valeurs déchiffrées vivent seulem
 leur passage à CDP. Chromium les écrit dans son magasin normal de `browser/profile`, sans magasin
 parallèle. Les bilans sont des compteurs en RAM, sans noms de sites ou valeurs dans le protocole
 des interfaces. Les tests synthétiques vérifient le fichier source à l'octet près et l'absence de
-fichier de copie. Les journaux, arbres, index et vues de la mémoire ne changent pas.
+fichier de copie. Les journaux et leurs index ne changent pas.
 
 **Médias du navigateur partagé** : les JPEG d'affichage restent en RAM, un seul par onglet, sans
 cache historique. Les annotations et MP4 utilisent `files/` et `Meta::files`, avec le même adressage
@@ -769,13 +834,15 @@ le fichier ouvert à chaque lot. Debug et info ne vont que dans un anneau de 64 
 diagnostic ; `trace` n'est gardé nulle part. Les deux fichiers peuvent se perdre sans dommage.
 
 **Relevé de la consommation** (`crates/engine/src/tally`, la page Analytics) : ce que chaque appel a
-consommé, jour par jour, agrégé par (conversation, connecteur, modèle, vitesse, objet : tour, résumé de
-Smart-Compact, autre), le temps des agents ce jour-là, par part (`crates/engine/src/timing` : build et
+consommé, jour par jour, agrégé par conversation, connecteur, modèle, vitesse et objet (tour ou autre),
+le temps des agents ce jour-là, par part (`crates/engine/src/timing` : build et
 tests, écriture du code, lecture et recherche, autres commandes, réflexion et réponse), en tout et pour
 chaque conversation, et les revues qu'a1pa a lancées (`tally::Reviews`). Jamais de texte d'une conversation, seulement des nombres et des noms.
 
 - `tally/day.bin` : le jour en cours, réécrit en entier (écriture atomique) quelques secondes après les appels
   (`GATHER`, 2 s : les requêtes d'un tour font une écriture). Quelques centaines d'octets.
+- L'objet vaut 0 pour un tour et 2 pour les autres appels. À la lecture, les anciennes lignes d'objet 1
+  s'ajoutent à celles d'objet 2 avec les mêmes clés. Les totaux historiques restent ainsi complets.
 - `tally/<année>.bin` : les jours passés, un bloc par jour, ajouté une fois quand le jour suivant commence (au premier
   appel du nouveau jour, ou au démarrage), puis jamais réécrit. Flushé sur le disque à l'ajout (une fois par jour).
 - Un bloc : `varint longueur | crc32c | varint jour | zstd(niveau 9)(noms, lignes)`, le cadrage des journaux de la
@@ -810,8 +877,7 @@ chaque conversation, et les revues qu'a1pa a lancées (`tally::Reviews`). Jamais
 - Rien n'est estimé : un appel qui ne dit pas son usage n'ajoute rien. Rien ne quitte la machine. Le fichier peut
   se perdre sans dommage pour les conversations : seules les Analytics l'oublient.
 - Ce qu'une conversation a consommé, tel que le relevé l'a compté depuis sa création (ses tokens, la part lue depuis le cache, son coût là où un
-  appel avait un prix, ses tours et ses résumés à part : l'inspecteur de mémoire, le dialogue « Où part le
-  contexte » du terminal et sa feuille au téléphone) est lu dans ce relevé, des fichiers des années depuis sa
+  appel avait un prix) est lu dans ce relevé, des fichiers des années depuis sa
   création, à la demande et hors du fil de l'interface (`Engine::used`) : aucun octet de plus.
 - La dépense du mois d'une clé (Usage) est lue dans ce relevé : aucun octet de plus dans `usage.json`. Les resets
   en réserve d'un compte ChatGPT y sont gardés (`"resets":2`, une dizaine d'octets, seulement pour un compte qui en

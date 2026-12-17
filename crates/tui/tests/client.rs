@@ -22,7 +22,6 @@ fn options(dir: &std::path::Path) -> impl Fn() -> Options + Send + Sync + 'stati
         paths: Paths::in_dir(&dir),
         factory: demo::factory(Duration::ZERO, None),
         pricer: Arc::new(|_: &alpaa_core::Pick, _: &alpaa_core::Usage| 0),
-        features: Default::default(),
     }
 }
 

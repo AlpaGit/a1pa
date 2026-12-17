@@ -18,13 +18,11 @@ impl Composer {
         let model = self.model.read(cx);
         let id = self.draft_of.as_deref()?;
         let from = model
-            .list
-            .iter()
-            .find(|m| m.id == id)
+            .meta(id)
             .and_then(|m| m.carries_on.as_deref())
-            .and_then(|from| model.list.iter().find(|m| m.id == from))
+            .and_then(|from| model.meta(from))
             .filter(|m| m.trashed.is_none());
-        let next = alpaa_engine::fresh::next_of(&model.list, id);
+        let next = model.next_fresh(id);
         if from.is_none() && next.is_none() {
             return None;
         }
@@ -61,7 +59,7 @@ impl Composer {
         let model = self.model.read(cx);
         let id = self.draft_of.as_deref()?;
         // A child, or one of its branches: who started its family.
-        let (_, by) = alpaa_engine::subchats::track::launcher(&model.list, id)?;
+        let (_, by) = model.launcher(id)?;
         // Owned: the button keeps its parent's id past the model's borrow.
         let parent = by.id.clone();
         let title = by.title.trim();

@@ -1,4 +1,4 @@
-//! The user's settings: connectors, defaults, compactor order, automatic switch (AGENTS.md §5,
+//! The user's settings: connectors, defaults, automatic switch (AGENTS.md §5,
 //! docs/CONNECTORS.md). One TOML file; written whole, atomically, off the caller's thread.
 //!
 //! A file that can't be read is never written over as it is: it is kept aside first
@@ -145,6 +145,9 @@ pub struct ConnectorConfig {
 /// The text size by default, in percent; and after how many days a conversation is put away.
 pub const DEFAULT_TEXT_SCALE: u32 = 100;
 pub const DEFAULT_PUT_AWAY_DAYS: u32 = 7;
+/// After how many days among the settled ones a conversation goes to the trash on its own
+/// (`purge`): the user's choice of 2026-12-17.
+pub const DEFAULT_TRASH_SETTLED_DAYS: u32 = 7;
 /// The foot of the window's list: "Connect your phone" (or the phone icon once one is paired),
 /// the one row the user can hide (`Config::hidden_entries`); "Import conversations" always shows
 /// (the user's choice), an "import" an older build wrote there is kept and read as nothing.
@@ -164,6 +167,12 @@ impl Config {
     /// After how many days without activity a conversation is put away (0: never).
     pub fn put_away_days(&self) -> u32 {
         self.put_away_days.unwrap_or(DEFAULT_PUT_AWAY_DAYS)
+    }
+
+    /// After how many days among the settled ones a conversation goes to the trash (0: never).
+    pub fn trash_settled_days(&self) -> u32 {
+        self.trash_settled_days
+            .unwrap_or(DEFAULT_TRASH_SETTLED_DAYS)
     }
 
     /// How the conversation list is laid out: by project (the default), or flat.
@@ -189,13 +198,6 @@ impl Config {
         self.signature.clone().unwrap_or_default()
     }
 
-    /// Smart-Compact (docs/MEMORY.md §9 bis) for the conversations that follow the settings:
-    /// off unless the user turns it on (the user's choice of 2026-11-21). An earlier version wrote
-    /// only `false`, which reads as off too.
-    pub fn smart_compact(&self) -> bool {
-        self.smart_compact == Some(true)
-    }
-
     /// Whether a turn cut by a restart (a crash, a quit, an update) goes on by itself at the next
     /// start (`resume`): on unless the user turns it off.
     pub fn resume_turns(&self) -> bool {
@@ -203,15 +205,21 @@ impl Config {
     }
 
     /// Whether a1pa's own reviewer reads a turn's work (`review`), in the conversations that
-    /// follow the settings: on unless the user turns it off.
+    /// follow the settings: off unless the user turns it on.
     pub fn review(&self) -> bool {
-        self.review.unwrap_or(true)
+        self.review.unwrap_or(false)
     }
 
     /// Whether the API keys keep their cache an hour where the provider offers it (Anthropic's,
     /// docs/CONNECTORS.md §6.20): off unless the user turns it on.
     pub fn long_cache(&self) -> bool {
         self.long_cache == Some(true)
+    }
+
+    /// Whether a1pa looks for a newer version now and then and puts it in place (`update`): on
+    /// unless the user turns it off.
+    pub fn auto_update(&self) -> bool {
+        self.auto_update.unwrap_or(true)
     }
 
     /// Whether the system says, while a1pa is not in front, that a long turn ended or that a
@@ -233,8 +241,7 @@ impl Config {
         self.tidy_copies.unwrap_or(false)
     }
 
-    /// The bytes of earlier messages a new session of an agent is handed while Smart-Compact is
-    /// off (docs/MEMORY.md §9 bis): 16 000 unless the file says otherwise, 64 000 at most.
+    /// The bytes of earlier messages a new agent session receives, capped at 64 000.
     pub fn handoff(&self) -> usize {
         let bytes = self.handoff.unwrap_or(crate::chat::native::HANDOFF as u32) as usize;
         bytes.min(crate::chat::native::HANDOFF_MAX)
@@ -274,16 +281,11 @@ pub struct Config {
     /// (docs/CONNECTORS.md §6.2): full access by default, never written then.
     #[serde(default, skip_serializing_if = "alpaa_core::Mode::is_default")]
     pub default_mode: alpaa_core::Mode,
-    /// Smart-Compact for the conversations that follow the settings (`Config::smart_compact`);
-    /// None: off, the default, never written; on is written `true` (`false`, from an earlier
-    /// version, reads as off).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub smart_compact: Option<bool>,
     /// Turns cut by a restart go on by themselves (`Config::resume_turns`); None: on, the
     /// default, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_turns: Option<bool>,
-    /// The adversarial review (`Config::review`); None: on, the default, never written.
+    /// The adversarial review (`Config::review`); None: off, the default, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<bool>,
     /// The system's notifications (`Config::notifications`); None: off, the default, never
@@ -295,6 +297,10 @@ pub struct Config {
     /// the Memory section); None: off, the default, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_cache: Option<bool>,
+    /// a1pa's own updates (`Config::auto_update`); None: on, the default, never written (`false`
+    /// once turned off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_update: Option<bool>,
     /// The Auto mode of agents' questions (`Config::auto_answers`); None: off, the default,
     /// never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -330,15 +336,20 @@ pub struct Config {
     /// default. Written by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<u32>,
-    /// The user's own instructions, after the system prompt (docs/MEMORY.md §10).
+    /// The user's own instructions for the model.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rules: String,
-    /// What writes summaries, preferred first; empty, the light models of the connectors
-    /// (`compactor`); the turn's own pick is the last resort either way.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub compactor: Vec<Pick>,
     #[serde(default)]
     pub switch: SwitchConfig,
+    /// Permanent model redirection rules (`[[redirect]]`, `redirect`), in their order; empty by
+    /// default and omitted from disk while empty.
+    #[serde(
+        default,
+        rename = "redirect",
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::redirect::lenient"
+    )]
+    pub redirects: Vec<crate::redirect::ModelRedirect>,
     #[serde(default, rename = "connector")]
     pub connectors: Vec<ConnectorConfig>,
     /// The user's own prices, by model: they replace the built-in table for it.
@@ -366,6 +377,10 @@ pub struct Config {
     /// at the bottom (0: never); None: the default (`Config::put_away_days`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub put_away_days: Option<u32>,
+    /// After how many days among the settled ones a conversation goes to the trash on its own
+    /// (0: never); None: the default (`Config::trash_settled_days`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trash_settled_days: Option<u32>,
     /// How the conversation list is laid out (`sections`); None: by project, the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_grouping: Option<crate::sections::Grouping>,

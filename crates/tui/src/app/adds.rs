@@ -1,6 +1,6 @@
 //! What the terminal adds to a message beside its files (the window's "+" menu, here in the
 //! palette): another conversation's context (`ContextPick`: a conversation found by the words
-//! typed, then its key points or its whole view, joined as a text file), the folders the
+//! typed, then its messages, joined as a text file), the folders the
 //! conversation works in (`Folders`: its own, the recent ones, a path typed to add one, one
 //! untied), and
 //! Plan mode, a shortcut to the mode (`alpaa_engine::plus`).

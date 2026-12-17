@@ -1,5 +1,5 @@
-//! The coding agents' adversarial review (the built-in skill `adversarial-review`): on unless the
-//! user turns it off, for the conversations that follow the settings; each conversation can
+//! The coding agents' adversarial review (the built-in skill `adversarial-review`): off unless
+//! the user turns it on, for the conversations that follow the settings; each conversation can
 //! decide otherwise (its agent's mode menu, the palette). A row with its switch (`rows`).
 
 use alpaa_engine::config::Config;

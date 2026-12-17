@@ -121,10 +121,10 @@ async fn reasoning_text_and_usage() {
 
 #[tokio::test]
 async fn a_function_call_round_trip_with_a_message_handed_mid_call() {
-    let call = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "zoom", "arguments": "{\"id\":0,\"n\":2}", "status": "completed"});
+    let call = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"id\":0,\"n\":2}", "status": "completed"});
     let server = Server::start(vec![
         Reply::sse(&[
-            json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "zoom", "arguments": ""}}),
+            json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": ""}}),
             json!({"type": "response.function_call_arguments.delta", "delta": "{\"id\":0,"}),
             json!({"type": "response.function_call_arguments.delta", "delta": "\"n\":2}"}),
             completed("completed", json!([call.clone()]), usage(100, 0, 0, 20)),
@@ -149,7 +149,7 @@ async fn a_function_call_round_trip_with_a_message_handed_mid_call() {
     assert_eq!(
         entries(&events),
         vec![
-            (Kind::Tool, r#"zoom {"id":0,"n":2}"#.to_string()),
+            (Kind::Tool, r#"lookup {"id":0,"n":2}"#.to_string()),
             (Kind::Echo, "0+1|hello".to_string()),
             (Kind::Agent, "It says hello.".to_string()),
         ]
@@ -157,7 +157,7 @@ async fn a_function_call_round_trip_with_a_message_handed_mid_call() {
     let got = server.requests();
     assert_eq!(
         got[0].body["tools"][0],
-        json!({"type": "function", "name": "zoom", "description": "Open a line of the view.", "parameters": tools_schema()})
+        json!({"type": "function", "name": "lookup", "description": "Read a page of records.", "parameters": tools_schema()})
     );
     let input = got[1].body["input"].as_array().unwrap().clone();
     assert_eq!(
@@ -305,7 +305,7 @@ async fn an_unknown_speed_is_not_sent() {
 }
 
 #[tokio::test]
-async fn an_unknown_model_fails_a_turn_and_only_delays_a_compaction() {
+async fn an_unknown_model_fails_a_turn_and_only_delays_a_background_call() {
     let not_found = || {
         Reply::error(
             404,
@@ -323,7 +323,7 @@ async fn an_unknown_model_fails_a_turn_and_only_delays_a_compaction() {
     assert!(end.text.contains("does not exist"), "{}", end.text);
     assert_eq!(retries(&events), 0);
     let (end, events) = run(&connector(&server), ask("gpt-9", None), vec![]).await;
-    assert_eq!(end.stop, Some(Stop::Down), "a compaction: {end:?}");
+    assert_eq!(end.stop, Some(Stop::Down), "a background call: {end:?}");
     assert_eq!(retries(&events), 0);
     assert_eq!(server.requests().len(), 2, "each sent once");
 }
@@ -364,7 +364,7 @@ async fn a_base_url_that_is_none_is_never_asked_again() {
         assert_eq!(
             end.stop,
             Some(Stop::Down),
-            "{base}: a compaction is only delayed"
+            "{base}: a background call is only delayed"
         );
     }
 }
@@ -373,7 +373,7 @@ async fn a_base_url_that_is_none_is_never_asked_again() {
 async fn a_small_models_call_in_the_wrong_shape_is_mended() {
     // The arguments as a JSON string inside the JSON, and a number in quotes.
     let args = r#""{\"id\": 0, \"n\": \"2\"}""#;
-    let call = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "zoom", "arguments": args});
+    let call = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": args});
     let server = Server::start(vec![
         Reply::sse(&[completed("completed", json!([call]), usage(10, 0, 0, 5))]),
         reply("Read it."),
@@ -389,11 +389,11 @@ async fn a_small_models_call_in_the_wrong_shape_is_mended() {
     assert!(end.ok, "{end:?}");
     assert_eq!(
         tools.calls.lock().unwrap().clone(),
-        vec![("zoom".to_string(), json!({"id": 0, "n": 2}))]
+        vec![("lookup".to_string(), json!({"id": 0, "n": 2}))]
     );
     assert_eq!(
         entries(&events)[0],
-        (Kind::Tool, format!("zoom {args}")),
+        (Kind::Tool, format!("lookup {args}")),
         "the call is logged as the model wrote it"
     );
 }
@@ -430,7 +430,7 @@ async fn the_providers_web_search_is_offered_and_logged() {
         "action": {"type": "search", "query": "rust 1.96"}});
     let cited = json!({"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{"type": "output_text", "text": "Rust 1.95 is out.",
         "annotations": [{"type": "url_citation", "start_index": 0, "end_index": 9, "url": "https://blog.rust-lang.org/", "title": "Rust Blog"}]}]});
-    let call = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "zoom", "arguments": "{\"id\": 0, \"n\": 1}"});
+    let call = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "{\"id\": 0, \"n\": 1}"});
     let server = Server::start(vec![
         Reply::sse(&[
             json!({"type": "response.output_item.added", "output_index": 0, "item": {"type": "web_search_call", "id": "ws_1"}}),

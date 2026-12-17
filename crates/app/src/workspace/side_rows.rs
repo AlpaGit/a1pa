@@ -10,9 +10,10 @@ use std::path::PathBuf;
 
 use alpaa_engine::projects::Projects;
 use alpaa_engine::sections::{self, Choices, Grouping, Placed, Row, Section, Urgent};
+use alpaa_engine::subchats::track::Tracks;
 use alpaa_engine::unseen::Unseen;
 
-use crate::family::Family;
+use crate::family::{Family, FamilyRef};
 use crate::model::Model;
 use crate::strings as s;
 
@@ -81,12 +82,12 @@ pub(super) struct Layout<'a> {
 
 /// Each family's project: the one of its active branch's first folder; in a working copy, the
 /// repository it was made from.
-pub(super) fn projects_of(families: &[Family], model: &Model) -> Vec<Option<PathBuf>> {
+pub(super) fn projects_of(families: &[FamilyRef<'_>], model: &Model) -> Vec<Option<PathBuf>> {
     families
         .iter()
         // Owned: the placings borrow them while the families move on (a short path each).
         .map(|f| {
-            let meta = model.family_meta(f);
+            let meta = model.family_meta_ref(f);
             let folder = match meta.in_copy() {
                 Some(copy) => &copy.repo,
                 None => meta.folders.first()?,
@@ -97,47 +98,54 @@ pub(super) fn projects_of(families: &[Family], model: &Model) -> Vec<Option<Path
 }
 
 /// What the sections know of each family: its project (`projects`, in the same order), pin,
-/// activity, work, wait, snooze.
+/// activity, work, wait, snooze. Reuses the caller's `tracks`.
 pub(super) fn placed<'a>(
-    families: &'a [Family],
+    families: &'a [FamilyRef<'a>],
     projects: &'a [Option<PathBuf>],
     model: &'a Model,
+    tracks: &Tracks<'a>,
 ) -> Vec<Placed<'a>> {
-    let risen = risen(model);
-    let tracks = alpaa_engine::subchats::track::Tracks::new(&model.list);
-    // Borrowed visible launchers: a selected child keeps its parent above "Show more" too.
+    let risen = tracks.risen(&model.list, |m| crate::composer::state_of(model, m).calls());
+    // Borrowed visible launchers (at most a handful of open panes): a selected child keeps its
+    // parent above "Show more" too.
     let shown: HashSet<&str> = model
-        .list
-        .iter()
-        .filter(|m| model.current.as_ref() == Some(&m.id) || model.shown(&m.id))
-        .map(|m| tracks.top(&m.id))
+        .current
+        .as_deref()
+        .into_iter()
+        .chain(model.panes.convs())
+        .filter(|id| model.meta(id).is_some())
+        .map(|id| tracks.top(id))
         .collect();
+    // Allocated: one compact `Placed` descriptor per live family, required by `sections::rows`.
     families
         .iter()
         .zip(projects)
         .map(|(f, project)| Placed {
             project: project.as_deref(),
-            shown: f.members.iter().any(|m| shown.contains(m.as_str())),
+            shown: f.members.iter().any(|&m| shown.contains(m)),
             ..place_of(f, model, &risen)
         })
         .collect()
 }
 
-/// The conversations of the list under which something calls the user in a track, at any
-/// depth (a child's approval, a grandchild's blocked goal, a failure in a child's branch): made
-/// once per list laid out.
+/// The conversations of the list under which something calls the user in a track, at any depth:
+/// used by one-off lookups such as opening a row's context menu (`row_menu`).
 pub(super) fn risen(model: &Model) -> HashSet<&str> {
-    use alpaa_engine::subchats::track::Tracks;
     Tracks::new(&model.list).risen(&model.list, |m| crate::composer::state_of(model, m).calls())
 }
 
 /// What the sections know of one family, its project aside: pin, activity, work, wait, snooze,
-/// settling (its menu asks where it shows), a turn ended unseen, its working copy, whether it
-/// shows. `risen`: what calls the user in the tracks.
-pub(super) fn place_of<'a>(f: &'a Family, model: &'a Model, risen: &HashSet<&str>) -> Placed<'a> {
-    let threads = || f.members.iter().filter_map(|m| model.threads.get(m));
-    let target = model.family_member(f);
-    let meta = model.family_meta(f);
+/// a turn ended unseen, its working copy, whether it shows.
+/// `risen`: what calls the user in the tracks.
+pub(super) fn place_of<'a>(
+    f: &FamilyRef<'a>,
+    model: &'a Model,
+    risen: &HashSet<&str>,
+) -> Placed<'a> {
+    let members = f.members.as_slice();
+    let threads = || members.iter().filter_map(|&m| model.threads.get(m));
+    let target = model.family_member_ref(f);
+    let meta = model.family_meta_ref(f);
     let unseen = model.seen.of(target);
     // A question or a goal waiting on any branch calls the user from the row, whichever branch
     // it opens.
@@ -145,9 +153,9 @@ pub(super) fn place_of<'a>(f: &'a Family, model: &'a Model, risen: &HashSet<&str
         alpaa_engine::goal::waits_for_user(m.goal.as_ref())
             || alpaa_engine::questions::waits_for_user(m)
     };
-    let metas_ask = match f.members.len() {
+    let metas_ask = match members.len() {
         1 => asks(meta),
-        _ => f.members.iter().filter_map(|m| model.meta(m)).any(asks),
+        _ => members.iter().filter_map(|&m| model.meta(m)).any(asks),
     };
     Placed {
         project: None,
@@ -158,7 +166,7 @@ pub(super) fn place_of<'a>(f: &'a Family, model: &'a Model, risen: &HashSet<&str
         waiting: threads().any(|t| t.asks.waits() || t.failure.is_some())
             || metas_ask
             // What waits for the user in a track, not in the list, rises here.
-            || f.members.iter().any(|m| risen.contains(m.as_str())),
+            || members.iter().any(|&m| risen.contains(m)),
         snoozed: meta.snoozed,
         settled: meta.settled,
         back: meta.back,
@@ -166,10 +174,9 @@ pub(super) fn place_of<'a>(f: &'a Family, model: &'a Model, risen: &HashSet<&str
         failed_unseen: unseen == Some(Unseen::Failed),
         done_unseen: unseen == Some(Unseen::Finished),
         copy: meta.in_copy().map(|c| c.path.as_path()),
-        shown: f
-            .members
+        shown: members
             .iter()
-            .any(|m| model.current.as_ref() == Some(m) || model.shown(m)),
+            .any(|&m| model.current.as_deref() == Some(m) || model.shown(m)),
     }
 }
 
@@ -221,9 +228,9 @@ pub(super) fn unfolded(
 }
 
 /// The rows of `families` (with what the sections know of them, `placed`), as `layout` and
-/// the projects say.
+/// the projects say. Only rows that actually appear are materialized into owned `Family` values.
 pub(super) fn grouped(
-    families: &[Family],
+    families: &[FamilyRef<'_>],
     placed: &[Placed],
     projects: &Projects,
     layout: &Layout,
@@ -310,8 +317,8 @@ pub(super) fn grouped(
                         out.push(SideRow::Heading(label));
                     }
                 }
-                // Copied: the row keeps what it shows (the rows shown only, not the folded).
-                out.push(SideRow::Conversation(Box::new(f.clone())));
+                // Materialized: only rows actually shown clone their `Meta`, never folded ones.
+                out.push(SideRow::Conversation(Box::new(f.to_owned_family())));
             }
         }
     }

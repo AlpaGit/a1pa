@@ -24,7 +24,6 @@ mod git_panel;
 mod guard;
 mod hooks;
 mod import_pick;
-mod inspector;
 mod instance;
 mod joining;
 mod list_moves;
@@ -39,6 +38,8 @@ mod phone_code;
 mod progress_panel;
 mod providers;
 mod quitting;
+mod requests_panel;
+mod restart;
 mod screen;
 mod script;
 mod settings;
@@ -221,6 +222,8 @@ fn main() {
         Claimed::Later(knocking) => wait_then_open(paths, knocking, started),
     }
     quitting::finish_after_loop();
+    // "Restart" on a newer version: the program again, now that this process let its folder go.
+    restart::relaunch_if_asked();
     // A start that failed past the claim (the engine, the window) ends as a failure: a version
     // on trial that cannot start is never taken for a second launch.
     if START_FAILED.load(std::sync::atomic::Ordering::SeqCst) {

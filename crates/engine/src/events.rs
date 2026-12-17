@@ -152,8 +152,16 @@ impl ConnectorView {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum EngineEvent {
-    /// The list changed.
+    /// Full conversation list snapshot (startup, host welcome, or reconnect).
     Conversations(Vec<Meta>),
+    /// Incremental conversation list update: conversations created or changed (`set`), and
+    /// conversations removed (`gone`). Never serialized inside `Out::Event` (the host translates
+    /// it to `Out::Metas` on the wire, and clients translate `Out::Metas` back to this variant).
+    #[serde(skip)]
+    Metas {
+        set: Vec<Meta>,
+        gone: Vec<String>,
+    },
     /// The list's projects changed: a folder's was found, the user said something of one.
     Projects(crate::projects::Projects),
     /// A judgment of the rules a project keeps in one tool only ended (`tool_rules::judge`): what
@@ -235,10 +243,6 @@ pub enum EngineEvent {
         why: String,
     },
     Connectors(Vec<ConnectorView>),
-    /// The memory changed (summaries built): for the inspector.
-    Memory {
-        id: String,
-    },
     /// Where a turn's context goes (`context`): weighed when its call goes, then once more with
     /// what the provider counted.
     Context {
@@ -336,6 +340,8 @@ pub enum EngineEvent {
     /// Git Bash as the settings show it under the agents' shell, on Windows: a1pa's own copy
     /// being fetched or unpacked, a failed try, none (`own_git`).
     GitBash(crate::own_git::GitBash),
+    /// Where a1pa's own update stands (`update`).
+    Update(crate::update::Update),
     /// A conversation folder's repository: a look, or an action's progress. It stays with the
     /// front end that hosts the engine (the window's git panel): its types are not serialized.
     #[serde(skip)]
@@ -356,6 +362,16 @@ pub enum EngineEvent {
         connector: String,
         said: crate::resets::ResetSaid,
     },
+    /// External requests boards of every configured project (`requests`).
+    Requests(Vec<crate::requests::ProjectRequests>),
+    /// New pending requests arrived on a project (`requests`): the window notifies the user.
+    RequestsArrived(crate::requests::NewRequestNotice),
+    /// Progress of a technical rephrase side call for a request (`requests::rephrase`).
+    RequestRephrase {
+        project: std::path::PathBuf,
+        seq: u64,
+        update: crate::requests::RephraseUpdate,
+    },
 }
 
 impl EngineEvent {
@@ -363,6 +379,15 @@ impl EngineEvent {
     /// front end that hosts).
     pub fn travels(&self) -> bool {
         !matches!(self, EngineEvent::Git { .. } | EngineEvent::Phones(_))
+    }
+
+    /// Borrowed slice of conversations carried by a full snapshot (`Conversations`) or an
+    /// incremental update (`Metas`), or `None` for any other event.
+    pub fn metas(&self) -> Option<&[Meta]> {
+        match self {
+            EngineEvent::Conversations(list) | EngineEvent::Metas { set: list, .. } => Some(list),
+            _ => None,
+        }
     }
 }
 

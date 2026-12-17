@@ -34,7 +34,7 @@ pub(crate) const STRIP: [&str; 8] = [
 /// config dir, no IDE it would join (which one is open would change its tools from one turn to
 /// the next), and cache entries of 5 minutes (docs/MEMORY.md §6: no entry of an hour, whose
 /// writes cost twice; Claude Code would take an hour for a subscription, 5 minutes in overage).
-/// One TTL known in advance is also what lets the view's mark go with Claude Code's: the API
+/// One TTL known in advance is also what lets the supplied mark go with Claude Code's: the API
 /// refuses an entry of an hour after one of 5 minutes (`claude_session`).
 ///
 /// No system message in the middle of the conversation (`-mid_conv_system`, added to the
@@ -42,8 +42,8 @@ pub(crate) const STRIP: [&str; 8] = [
 /// environment, deferred tools, MCP servers, agents, skills: about 10 000 tokens in a folder)
 /// in a system message *after* our text, which each turn then writes anew, since our text ends
 /// with the turn. Without it, the same context goes before our text, as reminders, and the
-/// whole prefix up to the view's mark is read from the cache (measured: 47 % read before, 99 %
-/// after, in a folder). Outside a coding conversation (`coding`), nor the claude.ai connectors.
+/// prefix can be read from the cache. Outside a coding conversation (`coding`), the
+/// claude.ai connectors stay off.
 ///
 /// On Windows, the shell of its coding agent (docs/CONNECTORS.md §6.10): Git Bash alone (its
 /// PowerShell tool off) when the user keeps Bash and one is found, its PowerShell tool on when
@@ -183,7 +183,7 @@ mod tests {
             coding
                 .iter()
                 .any(|(k, v)| k == "FORCE_PROMPT_CACHING_5M" && v == "1"),
-            "entries of 5 minutes, as the view's mark"
+            "entries of 5 minutes, as the supplied mark"
         );
         assert!(
             coding

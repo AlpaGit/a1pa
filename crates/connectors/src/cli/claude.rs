@@ -119,7 +119,7 @@ impl Claude {
         }
     }
 
-    /// Smart-Compact off (docs/CONNECTORS.md §1.2): the store of the user's Claude Code sessions
+    /// The store of the user's Claude Code sessions
     /// linked into the account's folder when it has one of its own and no sessions of its own
     /// yet (`home::CLAUDE_SESSIONS`; one that had some joined it at a1pa's start). What could
     /// not be done is logged; the call goes on, and a session it does not find makes way for a
@@ -207,8 +207,12 @@ impl Provider for ClaudeCodeCli {
         &Mode::ALL
     }
 
-    // Its sessions are kept and resumed: with Smart-Compact off, it compacts its own context.
+    // Its sessions are kept and resumed: the agent manages its context.
     fn sessions(&self) -> bool {
+        true
+    }
+
+    fn forks(&self) -> bool {
         true
     }
 
@@ -222,35 +226,6 @@ impl Provider for ClaudeCodeCli {
         let lane = Lane::of(&ask);
         // Shared with the owned call future; borrowing cannot outlive this connector reference.
         Box::pin(Arc::clone(&self.inner).run((ask, lane), events, inbox, stop))
-    }
-
-    fn call_waited(
-        &self,
-        ask: Ask,
-        events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<alpaa_core::Input>,
-        stop: CancellationToken,
-    ) -> BoxFuture<'static, End> {
-        // Same request semantics, but an urgent summary may use room reserved for waiting calls.
-        // Shared with the owned call future instead of borrowing the connector.
-        Box::pin(Arc::clone(&self.inner).run((ask, Lane::Waiting), events, inbox, stop))
-    }
-
-    fn call_promotable(
-        &self,
-        ask: Ask,
-        events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<alpaa_core::Input>,
-        stop: CancellationToken,
-        admission: alpaa_core::Admission,
-    ) -> BoxFuture<'static, End> {
-        // Shared connector outlives this borrow; admission follows this summary's live priority
-        // and tells the memory while it waits for room.
-        Box::pin(Arc::clone(&self.inner).run((ask, Lane::Summary(admission)), events, inbox, stop))
-    }
-
-    fn room(&self) -> bool {
-        self.inner.account.has_room()
     }
 }
 

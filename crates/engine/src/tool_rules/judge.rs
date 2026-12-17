@@ -18,8 +18,8 @@ use parking_lot::Mutex;
 use super::ToolRule;
 use super::verdicts::Verdicts;
 use crate::Inner;
+use crate::auxiliary::Tier;
 use crate::commit_msg::ask_once;
-use crate::compactor::Tier;
 
 /// How long a judgment that found no model to answer waits before it is asked again.
 const AGAIN: Duration = Duration::from_secs(15 * 60);
@@ -170,7 +170,10 @@ impl Inner {
     /// the other connectors' (on a server of this machine, its own model alone: nothing of it
     /// leaves the machine), those at their limit aside. Chosen by the tier each catalog declares.
     fn rule_judges(&self, id: &str) -> Vec<Pick> {
-        let own = self.pick_of(id).map(|p| Pick { speed: None, ..p });
+        let own = self.pick_of(id).map(|p| {
+            let p = crate::redirect::resolve_inner(self, &p).unwrap_or(p);
+            Pick { speed: None, ..p }
+        });
         if self.on_machine(id) {
             return own.into_iter().collect();
         }
@@ -189,11 +192,15 @@ impl Inner {
             .into_iter()
             .chain(ids.iter().map(String::as_str).filter(|c| Some(*c) != first))
         {
-            if let Some(p) = self.tier_pick(c, Tier::Light)
-                && self.usable_for(&p)
-                && !picks.iter().any(|q| q.connector == p.connector)
-            {
-                picks.push(p);
+            if let Some(p) = self.tier_pick(c, Tier::Light) {
+                let p = crate::redirect::resolve_inner(self, &p).unwrap_or(p);
+                if self.usable_for(&p)
+                    && !picks
+                        .iter()
+                        .any(|q| q.connector == p.connector && q.model == p.model)
+                {
+                    picks.push(p);
+                }
             }
         }
         picks

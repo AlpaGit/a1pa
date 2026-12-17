@@ -25,11 +25,11 @@ fn round_trips_through_toml() {
             speed: None,
         }),
         default_mode: alpaa_core::Mode::Auto,
-        smart_compact: Some(false),
         resume_turns: Some(false),
         review: Some(false),
         notifications: Some(false),
         long_cache: Some(true),
+        auto_update: Some(false),
         tidy_copies: Some(true),
         auto_answers: Some(true),
         browser: crate::browser::preferences::Preferences(Some(toml::Value::Boolean(false))),
@@ -40,12 +40,19 @@ fn round_trips_through_toml() {
         },
         handoff: Some(20_000),
         rules: "I am Alpa.".into(),
-        compactor: vec![],
         switch: SwitchConfig {
             enabled: true,
             order: vec!["a".into(), "b".into()],
             ..Default::default()
         },
+        redirects: vec![crate::redirect::ModelRedirect {
+            from: "opus".into(),
+            connector: "a".into(),
+            model: "gemini-4-neon".into(),
+            effort: Some("xhigh".into()),
+            enabled: true,
+            more: toml::Table::new(),
+        }],
         connectors: vec![ConnectorConfig {
             id: "a".into(),
             kind: ConnectorKind::AnthropicApi,
@@ -69,6 +76,7 @@ fn round_trips_through_toml() {
         hidden_entries: vec!["phone".into()],
         text_scale: Some(110),
         put_away_days: Some(3),
+        trash_settled_days: Some(90),
         list_grouping: Some(crate::sections::Grouping::Status),
         thread_view: Some(crate::fold::ThreadView::Turns),
         commit_model: Some(Pick {

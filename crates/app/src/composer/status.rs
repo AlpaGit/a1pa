@@ -1,4 +1,4 @@
-//! The line reserved under the composer: what the field is doing (an edit, the memory settling,
+//! The line reserved under the composer: what the field is doing (an edit,
 //! what Enter allows, files being joined), else why the last call ran slower than the speed the
 //! conversation asks for, else the machine's memory almost full (a click opens the agents'
 //! processes), else the hint of the drafts put aside, else, in a window too narrow for
@@ -47,9 +47,6 @@ impl Composer {
         // One color, copied out of the theme: no copy of the theme itself.
         let faint = cx.theme().text_faint;
         let model = self.model.read(cx);
-        let settling = model
-            .thread_of(self.draft_of.as_deref())
-            .is_some_and(|t| matches!(t.turn, Some(alpaa_engine::TurnState::Settling)));
         // The last call ran slower than the speed the conversation still asks for: why.
         let asked = self.current_pick(cx).and_then(|p| p.speed);
         let slower = model
@@ -71,8 +68,6 @@ impl Composer {
             s::editing().into()
         } else if let Some(hint) = self.command_hint(cx) {
             hint.into()
-        } else if settling {
-            s::memory_settling().into()
         } else if empty
             && model
                 .asks_of(self.draft_of.as_deref())

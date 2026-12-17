@@ -26,7 +26,7 @@ comes back to you as a message when its turn ends.
    - Constraints: the rules to follow (the project's instruction files by path, what must not change).
    A connector listed without modes in folders cannot open files: on one, quote in the brief what matters of them.
 3. Start it with `start_chat`: a short title and the brief as its task. Leave folders out to keep yours. Pass mode
-   `plan` for an investigation. Pass `context: true` only when the key points of this conversation add what the brief
+   `plan` for an investigation. Pass `context: true` only when the messages from this conversation add what the brief
    cannot.
 4. Tell the user in one or two lines which chat took the task over, on which model, and that its report will come
    back here.

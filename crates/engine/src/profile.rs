@@ -47,7 +47,7 @@ pub fn about(p: &AgentProfileSettings) -> Option<String> {
 
 /// The profile a turn on connector `c` runs in for conversation choice `chosen`: the one chosen
 /// there while the agent lists it, else the one the agent said a session starts in. Always named,
-/// so a session gone on with (Smart-Compact off), or an agent that keeps the last profile chosen,
+/// so a session gone on with, or an agent that keeps the last profile chosen,
 /// runs what a1pa shows; the call asks for nothing when the session runs it already. None: the
 /// agent offers none, or said none. Owned: the turn's tools keep it.
 pub(crate) fn for_turn(c: &ConnectorConfig, chosen: Option<&(String, String)>) -> Option<String> {
@@ -194,7 +194,6 @@ mod tests {
                 paths: crate::config::Paths::in_dir(dir.path()),
                 factory: std::sync::Arc::new(|_, _| None),
                 pricer: std::sync::Arc::new(|_, _| 0),
-                features: Default::default(),
             },
         );
         e.add_connector(kiro());

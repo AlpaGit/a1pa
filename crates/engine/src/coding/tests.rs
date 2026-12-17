@@ -6,7 +6,7 @@ use super::{state, state_with};
 
 #[test]
 fn the_turns_state_tells_folders_and_mode_only_when_working() {
-    let chat = state(None, false);
+    let chat = state(None);
     assert!(
         chat.starts_with("Now: ") && chat.ends_with("\n\n"),
         "{chat:?}"
@@ -21,7 +21,7 @@ fn the_turns_state_tells_folders_and_mode_only_when_working() {
         Mode::Supervised,
     )
     .unwrap();
-    let coding = state(Some(&work), false);
+    let coding = state(Some(&work));
     assert!(
         coding.contains("Folders: D:/proj, D:/lib (the first is the working directory)\n"),
         "{coding:?}"
@@ -32,7 +32,7 @@ fn the_turns_state_tells_folders_and_mode_only_when_working() {
         "project captures are discoverable: {coding:?}"
     );
     assert!(coding.ends_with("\n\n"));
-    let noted = state_with(Some(&work), &[PathBuf::from("Z:/gone")], false);
+    let noted = state_with(Some(&work), &[PathBuf::from("Z:/gone")]);
     assert!(
         noted.contains("Unavailable folders (not found and could not be created): Z:/gone\n"),
         "{noted:?}"

@@ -4,8 +4,7 @@
 //! Pi asks nobody before a tool runs and takes no system prompt of a client's on the wire: a
 //! small extension of a1pa's (`extension`), loaded with `--extension`, gives it our system prompt,
 //! asks before what the conversation's mode does not let go (the answer is a1pa's, `ask`), and
-//! offers our memory's tools from the local MCP server. Each call is a process: a session of no
-//! file with Smart-Compact on; off, the conversation's own session file, gone on with.
+//! offers our memory's tools from the local MCP server. Each conversation keeps its session file across turns.
 
 mod extension;
 mod read;
@@ -19,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use read::read_pi;
 
-use crate::acp::{AcpConfig, CONTEXT, JOBS, MODES, TTL_MS};
+use crate::acp::{AcpConfig, CONTEXT, MODES, TTL_MS};
 
 /// Pi, as the user set it up (its program, arguments and variables: the same settings as an
 /// agent of the Agent Client Protocol).
@@ -49,7 +48,6 @@ impl Provider for PiAgent {
                 lookback: 0,
                 ttl_ms: TTL_MS,
             },
-            concurrency: JOBS,
             images: ImageCaps::ANY,
             pdf_bytes: 0,
         }
@@ -59,7 +57,7 @@ impl Provider for PiAgent {
         &MODES
     }
 
-    // Smart-Compact off: the conversation's own session file, gone on with.
+    // The conversation's own session file, gone on with.
     fn sessions(&self) -> bool {
         true
     }

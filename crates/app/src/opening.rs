@@ -88,8 +88,12 @@ fn on_shown(engine: &Engine, started: Instant, engine_ready: Duration) {
     engine.spend_resets(alpaa_engine::connect::reset_spender());
     // A ChatGPT account's images, made by its Codex when an agent asks for one.
     engine.make_images(alpaa_engine::connect::image_maker());
+    // The trash's upkeep, which erases the sessions of what it deletes for good.
+    engine.erase_sessions(alpaa_engine::connect::session_eraser());
     engine.check_accounts();
     engine.keep_git_bash();
+    // Knows when a newer version is put in place, and looks for one a while after this start.
+    engine.keep_updated();
     // The scratch folders of a1pa's calls that ended processes left behind, away.
     engine.tidy_scratch();
     if let Some(file) = std::env::var_os("A1PA_STARTUP") {
@@ -150,7 +154,6 @@ fn start_with(
         // The demo connector answers only on a demo scenario.
         factory: alpaa_engine::connect::factory(std::env::var_os("A1PA_SCENARIO").is_some()),
         pricer: alpaa_engine::connect::pricer(),
-        features: Default::default(),
     };
     let (engine, events) = match Engine::start(options) {
         Ok(e) => e,
@@ -166,13 +169,12 @@ fn start_with(
     if let Ok(s) = std::env::var("A1PA_SCENARIO") {
         demo::seed(&engine, &s);
     }
-    if let (Ok(folders), Some(latest)) = (
-        std::env::var("A1PA_FOLDER"),
-        engine
+    if let Ok(folders) = std::env::var("A1PA_FOLDER")
+        && let Some(latest) = engine
             .conversations()
             .into_iter()
-            .find(|m| m.trashed.is_none()),
-    ) {
+            .find(|m| m.trashed.is_none())
+    {
         for folder in folders.split(';').map(str::trim).filter(|f| !f.is_empty()) {
             engine.add_folder(&latest.id, folder.into());
         }

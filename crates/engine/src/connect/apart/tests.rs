@@ -108,6 +108,32 @@ async fn a_login_apart_takes_only_a_fresh_folder_it_signed_in() {
     assert_eq!(folder_of(&engine), Some(fresh));
 }
 
+/// Signing an account in again always runs its login, in its own folder, whatever its status
+/// file says (a revoked session still reads as signed in there), and it counts as connected
+/// only once that login ended signed in.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_again_always_runs_the_login_in_its_own_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::tests_without_disk_flush();
+    let engine = engine(dir.path());
+    engine.inner.link("acct", Link::Disconnected);
+    let given = Arc::new(Mutex::new(Vec::new()));
+    let g = Arc::clone(&given);
+    let fake: FakeLogin = Arc::new(move |there: ConnectorConfig| {
+        g.lock().unwrap().push(there.config_dir);
+        async { Ended::SignedIn }.boxed()
+    });
+    assert!(engine.inner.aparts.fake.set(fake).is_ok());
+
+    engine.login(account());
+    until("the login", || !given.lock().unwrap().is_empty()).await;
+    until("its end", || !engine.inner.aparts.runs("acct")).await;
+    assert_eq!(*given.lock().unwrap(), [None], "its own folder, unmoved");
+    assert_eq!(folder_of(&engine), None);
+    let link = engine.inner.links.lock().get("acct").copied();
+    assert_eq!(link, Some(Link::Connected));
+}
+
 /// Two gestures start one login, said under way in the account's view. The account removed
 /// meanwhile takes nothing of it, even once its id is given again, and its folder goes.
 #[tokio::test(flavor = "multi_thread")]

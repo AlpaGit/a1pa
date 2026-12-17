@@ -229,9 +229,8 @@ pub(crate) trait Wire: Send + Sync + 'static {
     /// The images `model` takes (`crate::images`).
     fn images(&self, model: &str) -> ImageCaps;
 
-    /// The agent's earlier reply as the API's own output, to replay a chat with Smart-Compact
-    /// off (docs/MEMORY.md §9 bis, `ToolHost::past`); None: replayed as the user's text, saying
-    /// whose it was.
+    /// Replay the agent's earlier reply as its own output. Without that API support, the
+    /// replay names the speaker in the text.
     fn said(&self, text: &str) -> Option<Vec<Value>> {
         let _ = text;
         None

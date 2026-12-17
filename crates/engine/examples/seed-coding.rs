@@ -25,7 +25,6 @@ fn main() {
         paths: Paths::in_dir(std::path::Path::new(&data)),
         factory: alpaa_engine::connect::factory(false),
         pricer: Arc::new(|_, _| 0),
-        features: Default::default(),
     }) {
         Ok(e) => e,
         Err(e) => {

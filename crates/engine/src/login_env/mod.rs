@@ -179,51 +179,6 @@ impl Provider for Gated {
             inner.call(ask, events, inbox, stop).await
         })
     }
-
-    fn call_waited(
-        &self,
-        ask: Ask,
-        events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<alpaa_core::Input>,
-        stop: CancellationToken,
-    ) -> BoxFuture<'static, End> {
-        // Shared across the async environment wait; borrowing cannot outlive this wrapper.
-        let inner = Arc::clone(&self.0);
-        // Boxed for the provider trait; do not create the call until the environment is ready.
-        Box::pin(async move {
-            tokio::select! {
-                () = ready() => {}
-                () = stop.cancelled() => {}
-            }
-            inner.call_waited(ask, events, inbox, stop).await
-        })
-    }
-
-    fn call_promotable(
-        &self,
-        ask: Ask,
-        events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<alpaa_core::Input>,
-        stop: CancellationToken,
-        admission: alpaa_core::Admission,
-    ) -> BoxFuture<'static, End> {
-        // Shared connector survives the environment wait without losing the live priority.
-        let inner = Arc::clone(&self.0);
-        // Boxed for the provider trait; environment readiness still precedes process launch.
-        Box::pin(async move {
-            tokio::select! {
-                () = ready() => {}
-                () = stop.cancelled() => {}
-            }
-            inner
-                .call_promotable(ask, events, inbox, stop, admission)
-                .await
-        })
-    }
-
-    fn room(&self) -> bool {
-        self.0.room()
-    }
 }
 
 /// Why a try gave no environment.

@@ -112,24 +112,51 @@ pub fn short_date(secs: u32) -> String {
     short_date_in(lang::current(), secs)
 }
 
+/// The months as a short date names them, in each language.
+const FR_MONTHS: [&str; 12] = [
+    "janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.",
+    "déc.",
+];
+const EN_MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
 fn short_date_in(l: Lang, secs: u32) -> String {
     use chrono::{Datelike, TimeZone};
-    const FR: [&str; 12] = [
-        "janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.",
-        "déc.",
-    ];
-    const EN: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let Some(at) = chrono::Local.timestamp_opt(i64::from(secs), 0).single() else {
         return String::new();
     };
     let month = at.month0() as usize;
     // The date as text, once per row shown.
     match l {
-        Lang::Fr => format!("{} {} {}", at.day(), FR[month], at.year()),
-        Lang::En => format!("{} {}, {}", EN[month], at.day(), at.year()),
+        Lang::Fr => format!("{} {} {}", at.day(), FR_MONTHS[month], at.year()),
+        Lang::En => format!("{} {}, {}", EN_MONTHS[month], at.day(), at.year()),
     }
+}
+
+/// When a message of the thread was logged (`ms`, milliseconds since the epoch), as a message
+/// shows it, in the system's time zone: "14:32" on the day of `now`, "Hier 14:32" the day
+/// before, "12 déc. 14:32" earlier that year, "12 déc. 2025 14:32" before. None for a message
+/// with no date.
+pub fn message_time(ms: i64, now: chrono::DateTime<chrono::Local>) -> Option<String> {
+    use chrono::{Datelike, TimeZone};
+    if ms <= 0 {
+        return None;
+    }
+    let at = chrono::Local.timestamp_millis_opt(ms).single()?;
+    let (day, today) = (at.date_naive(), now.date_naive());
+    let time = at.format("%H:%M");
+    let month = at.month0() as usize;
+    let this_year = day.year() == today.year();
+    // The few characters drawn, once per row laid out.
+    Some(match lang::current() {
+        _ if day == today => time.to_string(),
+        _ if today.pred_opt() == Some(day) => format!("{} {time}", super::yesterday_group()),
+        Lang::Fr if this_year => format!("{} {} {time}", at.day(), FR_MONTHS[month]),
+        Lang::En if this_year => format!("{} {}, {time}", EN_MONTHS[month], at.day()),
+        Lang::Fr => format!("{} {} {} {time}", at.day(), FR_MONTHS[month], at.year()),
+        Lang::En => format!("{} {}, {}, {time}", EN_MONTHS[month], at.day(), at.year()),
+    })
 }
 
 /// "Phone paired on 8 nov. 2026 at 14:32": the minute tells two phones of one day apart.
@@ -149,6 +176,50 @@ pub fn phone_paired_on(secs: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A message says its time alone the same day, "yesterday" the day before, its day and
+    /// month that year, its year before; a message with no date says nothing.
+    #[test]
+    fn a_message_time_reads_by_how_long_ago() {
+        use chrono::TimeZone;
+        let at = |y, mo, d, h, mi| {
+            chrono::Local
+                .with_ymd_and_hms(y, mo, d, h, mi, 0)
+                .earliest()
+                .expect("a time")
+        };
+        let now = at(2026, 12, 17, 9, 5);
+        let ms = |t: chrono::DateTime<chrono::Local>| t.timestamp_millis();
+        // This thread's language only: the tests beside it keep the process's.
+        let was = lang::tests_here(Some(Lang::Fr));
+        assert_eq!(
+            message_time(ms(at(2026, 12, 17, 0, 7)), now).as_deref(),
+            Some("00:07")
+        );
+        assert_eq!(
+            message_time(ms(at(2026, 12, 16, 23, 59)), now).as_deref(),
+            Some("Hier 23:59")
+        );
+        assert_eq!(
+            message_time(ms(at(2026, 3, 2, 14, 32)), now).as_deref(),
+            Some("2 mars 14:32")
+        );
+        assert_eq!(
+            message_time(ms(at(2025, 12, 31, 8, 0)), now).as_deref(),
+            Some("31 déc. 2025 08:00")
+        );
+        assert_eq!(message_time(0, now), None);
+        lang::tests_here(Some(Lang::En));
+        assert_eq!(
+            message_time(ms(at(2026, 3, 2, 14, 32)), now).as_deref(),
+            Some("Mar 2, 14:32")
+        );
+        assert_eq!(
+            message_time(ms(at(2026, 12, 16, 7, 1)), now).as_deref(),
+            Some("Yesterday 07:01")
+        );
+        lang::tests_here(was);
+    }
 
     #[test]
     fn a_date_reads_in_each_language() {

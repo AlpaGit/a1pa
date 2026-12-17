@@ -1,11 +1,10 @@
-//! Storage: round trips, sealing, crash repair and self-healing (docs/STORAGE.md §2, §3;
-//! docs/MEMORY.md §12.6, §12.11).
+//! Storage: round trips, sealing, crash repair and self-healing (docs/STORAGE.md §2, §3).
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 
-use alpaa_core::{Kind, Part};
-use alpaa_memory::store::{KeptView, MsgRecord, NodeRecord, Store, StoreError};
+use alpaa_core::Kind;
+use alpaa_memory::store::{MsgRecord, Store, StoreError};
 
 fn msg(k: u64) -> MsgRecord {
     MsgRecord {
@@ -19,7 +18,6 @@ fn msg(k: u64) -> MsgRecord {
             "message {k}: {}",
             "lorem ipsum dolor sit amet ".repeat((k % 7) as usize + 1)
         ),
-        line: None,
         images: vec![],
         imported: false,
         more: false,
@@ -27,35 +25,14 @@ fn msg(k: u64) -> MsgRecord {
 }
 
 #[test]
-fn messages_and_nodes_round_trip_across_reopen() {
+fn messages_round_trip_across_reopen() {
     let dir = tempfile::tempdir().unwrap();
     {
         let (mut s, saved, _) = Store::open(dir.path()).unwrap();
         assert!(saved.is_none());
         let msgs: Vec<_> = (0..500).map(msg).collect();
         s.append_messages(&msgs).unwrap();
-        s.append_nodes(&[
-            NodeRecord {
-                l: 1,
-                i: 3,
-                text: "merged".into(),
-            },
-            NodeRecord {
-                l: 0,
-                i: 9,
-                text: "leaf".into(),
-            },
-        ])
-        .unwrap();
-        s.save(
-            KeptView {
-                parts: vec![Part::new(0, 0)],
-                batch: false,
-            },
-            KeptView::default(),
-            b"state".to_vec(),
-        )
-        .unwrap();
+        s.save(b"state").unwrap();
         assert_eq!(s.message(42).unwrap(), Some(msg(42)));
     }
     let (s, saved, opening) = Store::open(dir.path()).unwrap();
@@ -67,9 +44,6 @@ fn messages_and_nodes_round_trip_across_reopen() {
         assert_eq!(s.message(k).unwrap(), Some(msg(k)));
     }
     assert_eq!(s.message(500).unwrap(), None);
-    assert_eq!(s.node(Part::new(1, 3)).unwrap().as_deref(), Some("merged"));
-    assert_eq!(s.node(Part::new(0, 9)).unwrap().as_deref(), Some("leaf"));
-    assert_eq!(s.node(Part::new(2, 0)).unwrap(), None);
 }
 
 #[test]
@@ -79,8 +53,7 @@ fn records_written_after_the_last_save_are_indexed_on_open() {
         let (mut s, _, _) = Store::open(dir.path()).unwrap();
         s.append_messages(&(0..10).map(msg).collect::<Vec<_>>())
             .unwrap();
-        s.save(KeptView::default(), KeptView::default(), vec![])
-            .unwrap();
+        s.save(&[]).unwrap();
         // Logged, not saved: a crash right after.
         s.append_messages(&(10..15).map(msg).collect::<Vec<_>>())
             .unwrap();
@@ -117,8 +90,7 @@ fn sealing_keeps_every_byte_and_shrinks_the_disk() {
         for k in [0, 1, 777, 3001, n - 1] {
             assert_eq!(s.message(k).unwrap(), Some(msg(k)));
         }
-        s.save(KeptView::default(), KeptView::default(), vec![])
-            .unwrap();
+        s.save(&[]).unwrap();
     }
     let (s, _, opening) = Store::open(dir.path()).unwrap();
     assert!(!opening.reindexed);
@@ -134,8 +106,7 @@ fn a_record_cut_by_a_crash_is_dropped_and_the_log_repaired() {
         let (mut s, _, _) = Store::open(dir.path()).unwrap();
         s.append_messages(&(0..5).map(msg).collect::<Vec<_>>())
             .unwrap();
-        s.save(KeptView::default(), KeptView::default(), vec![])
-            .unwrap();
+        s.save(&[]).unwrap();
     }
     // Half a record at the end, as a crash mid-write would leave.
     let seg = dir.path().join("main").join("000000.seg");
@@ -157,38 +128,27 @@ fn a_deleted_index_is_rebuilt() {
         let (mut s, _, _) = Store::open(dir.path()).unwrap();
         s.append_messages(&(0..50).map(msg).collect::<Vec<_>>())
             .unwrap();
-        s.append_nodes(&[NodeRecord {
-            l: 2,
-            i: 1,
-            text: "x".into(),
-        }])
-        .unwrap();
-        s.save(KeptView::default(), KeptView::default(), vec![])
-            .unwrap();
+        s.save(&[]).unwrap();
     }
     fs::remove_file(dir.path().join("main.idx")).unwrap();
-    fs::remove_file(dir.path().join("tree.idx")).unwrap();
     let (s, _, opening) = Store::open(dir.path()).unwrap();
     assert!(opening.reindexed);
     assert_eq!(s.logged(), 50);
     assert_eq!(s.message(33).unwrap(), Some(msg(33)));
-    assert_eq!(s.node(Part::new(2, 1)).unwrap().as_deref(), Some("x"));
 }
 
 #[test]
-fn a_damaged_view_file_never_blocks() {
+fn a_damaged_checkpoint_never_blocks() {
     let dir = tempfile::tempdir().unwrap();
     {
         let (mut s, _, _) = Store::open(dir.path()).unwrap();
         s.append_messages(&(0..20).map(msg).collect::<Vec<_>>())
             .unwrap();
-        s.save(KeptView::default(), KeptView::default(), vec![])
-            .unwrap();
+        s.save(&[]).unwrap();
     }
-    fs::write(dir.path().join("view.bin"), b"garbage").unwrap();
-    let (s, saved, opening) = Store::open(dir.path()).unwrap();
+    fs::write(dir.path().join("main.state"), b"garbage").unwrap();
+    let (s, saved, _) = Store::open(dir.path()).unwrap();
     assert!(saved.is_none());
-    assert!(opening.no_view);
     assert_eq!(s.logged(), 20);
     assert_eq!(s.message(19).unwrap(), Some(msg(19)));
 }

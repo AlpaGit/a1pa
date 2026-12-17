@@ -79,7 +79,7 @@ impl Workspace {
         // hijacks a click. Owned: the row's handlers keep it.
         let id = model.family_member(&family).clone();
         let meta = model.family_meta(&family);
-        // At work: a turn running or settling, not one waiting for a limit's end or a retry.
+        // At work: a turn running, not one waiting for a limit's end or a retry.
         let busy = family
             .members
             .iter()

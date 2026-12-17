@@ -48,7 +48,7 @@ impl ThreadView {
     /// anything changed.
     pub(super) fn follow_live(&mut self, cx: &mut Context<Self>) -> bool {
         let now = std::time::Instant::now();
-        let (generation, ready, change, thinking) = {
+        let (generation, ready, change, thought_ready, thought) = {
             let Some(t) = self.model.read(cx).thread_of(self.id.as_deref()) else {
                 return false;
             };
@@ -67,17 +67,35 @@ impl ThreadView {
             } else {
                 None
             };
-            (t.stream_gen, ready, change, t.thinking.len())
+            // The thought likewise, whole, up to what is whole: only the new piece is copied.
+            let thinking = &t.thinking;
+            let thought_ready = alpaa_engine::stream::ready_len(thinking);
+            let thought = if t.stream_gen != self.live_gen || thought_ready < self.thinking_len {
+                Some((true, thinking[..thought_ready].to_string()))
+            } else if thought_ready > self.thinking_len {
+                match thinking.get(self.thinking_len..thought_ready) {
+                    Some(piece) => Some((false, piece.to_string())),
+                    None => Some((true, thinking[..thought_ready].to_string())),
+                }
+            } else {
+                None
+            };
+            (t.stream_gen, ready, change, thought_ready, thought)
         };
-        let changed = change.is_some() || thinking != self.thinking_len;
+        let changed = change.is_some() || thought.is_some();
         match change {
             Some((true, text)) => self.live.update(cx, |m, cx| m.set_source(text, cx)),
             Some((false, piece)) => self.live.update(cx, |m, cx| m.push_str(&piece, cx)),
             None => {}
         }
+        match thought {
+            Some((true, text)) => self.thought.update(cx, |m, cx| m.set_source(text, cx)),
+            Some((false, piece)) => self.thought.update(cx, |m, cx| m.push_str(&piece, cx)),
+            None => {}
+        }
         self.live_len = ready;
         self.live_gen = generation;
-        self.thinking_len = thinking;
+        self.thinking_len = thought_ready;
         // What arrived is still being revealed: the next frame comes though nothing new does
         // (only while the reply is drawn: a window far from the end leaves it for later).
         if self.shows_live && self.pace.next_frame(now).is_some() {

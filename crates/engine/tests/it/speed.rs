@@ -57,7 +57,6 @@ fn priced(
             pricer: Arc::new(|p: &Pick, u: &Usage| {
                 u.output * if p.speed.is_some() { 100 } else { 1 }
             }),
-            features: Default::default(),
         },
     );
     engine.add_connector(conn("api", ConnectorKind::AnthropicApi));

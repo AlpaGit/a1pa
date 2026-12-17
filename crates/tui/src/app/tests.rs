@@ -34,6 +34,8 @@ pub struct FakePort {
     pub signature: RefCell<alpaa_engine::palette::Signature>,
     /// What the settings say of the automatic switch.
     pub switch: RefCell<alpaa_engine::config::SwitchConfig>,
+    /// Permanent model redirections, as the settings say them.
+    pub redirects: RefCell<Vec<alpaa_engine::redirect::ModelRedirect>>,
     /// What the settings say of the terminal's links (`[tui] links`).
     pub links: Cell<Option<bool>>,
     /// The user's presets, as the settings say them.
@@ -72,6 +74,9 @@ impl Port for FakePort {
     }
     fn continue_with_python(&self, id: &str, python_only: bool) {
         self.log(format!("python {id} {python_only}"));
+    }
+    fn fork(&self, id: &str, _through: Option<u64>) {
+        self.log(format!("fork {id}"));
     }
     fn notifications(&self) -> bool {
         self.notifications.get()
@@ -364,18 +369,6 @@ impl Port for FakePort {
     fn default_mode(&self) -> alpaa_core::Mode {
         alpaa_core::Mode::Full
     }
-    fn set_compact(&self, id: &str, on: Option<bool>) {
-        self.log(format!("compact {id} {on:?}"));
-    }
-    fn smart_compact(&self) -> bool {
-        true
-    }
-    fn smart_defaults(&self) -> alpaa_engine::smart::Defaults {
-        alpaa_engine::smart::Defaults::new(true, self.pick.as_ref())
-    }
-    fn set_smart_compact(&self, on: bool) {
-        self.log(format!("smart compact {on}"));
-    }
     fn review(&self) -> bool {
         true
     }
@@ -518,6 +511,9 @@ impl Port for FakePort {
     fn put_away_days(&self) -> u32 {
         7
     }
+    fn trash_settled_days(&self) -> u32 {
+        30
+    }
     fn wall_clock(&self) -> (i64, chrono::NaiveDate) {
         (at(10), today())
     }
@@ -576,6 +572,18 @@ impl Port for FakePort {
     }
     fn switch_change(&self, change: alpaa_engine::setting_list::SwitchChange) {
         self.log(format!("switch change {change:?}"));
+    }
+    fn redirects(&self) -> Vec<alpaa_engine::redirect::ModelRedirect> {
+        self.redirects.borrow().clone()
+    }
+    fn redirect_change(&self, change: alpaa_engine::redirect::RedirectChange) {
+        self.log(format!("redirect change {change:?}"));
+        let mut cfg = alpaa_engine::config::Config {
+            redirects: self.redirects.borrow().clone(),
+            ..Default::default()
+        };
+        change.apply(&mut cfg);
+        *self.redirects.borrow_mut() = cfg.redirects;
     }
     fn apply_setting(&self, change: alpaa_engine::setting_list::Change) {
         self.log(format!("setting {change:?}"));
@@ -713,7 +721,6 @@ pub fn root(i: u64, kind: Kind, text: &str) -> Root {
         date: at(9),
         images: vec![],
         imported: false,
-        line: None,
         more: false,
     }
 }

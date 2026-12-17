@@ -46,12 +46,7 @@ impl Model {
                 };
                 // The id is needed after the returned metadata moves into the list.
                 let id = meta.id.clone();
-                if let Some(old) = m.list.iter_mut().find(|old| old.id == id) {
-                    *old = meta;
-                } else {
-                    m.list.insert(0, meta);
-                }
-                m.list_rev += 1;
+                m.upsert_front(meta);
                 if m.current.as_deref() == Some(&from) {
                     m.select(&id, cx);
                 }

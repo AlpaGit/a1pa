@@ -160,6 +160,7 @@ impl Inner {
     fn resolve_picks(&self, conversation: Option<&str>) -> Vec<Pick> {
         let own = conversation
             .and_then(|id| self.pick_of(id))
+            .map(|p| crate::redirect::resolve_inner(self, &p).unwrap_or(p))
             .filter(|p| self.provider(&p.connector).is_some())
             .map(|p| Pick { speed: None, ..p });
         // A handful of picks, gathered once per resolution.

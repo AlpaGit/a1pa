@@ -12,7 +12,6 @@ crate::texts! {
         en: "Ask a question beside the conversation: it keeps nothing of it, unless you bring the answer back.",
     }
     side_placeholder { fr: "Ta question…", en: "Your question…" }
-    side_settling { fr: "Lecture de la conversation…", en: "Reading the conversation…" }
     side_answering { fr: "Réponse en cours…", en: "Answering…" }
     side_stop { fr: "Arrêter", en: "Stop" }
     side_bring { fr: "Ramener dans la conversation", en: "Bring back to the conversation" }

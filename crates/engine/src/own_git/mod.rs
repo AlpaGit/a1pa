@@ -147,6 +147,16 @@ impl Inner {
     /// missing where it is not and no try runs or failed. Outside Windows, nothing to say.
     pub(crate) fn look_for_bash(&self) {
         crate::shell::look(&self.paths.data);
+        self.tell_bash_found();
+    }
+
+    /// Startup variant reusing the `PATH` scan from `own_git::settle_at_start`.
+    pub(crate) fn look_for_bash_with(&self, users: Option<std::path::PathBuf>, git_on_path: bool) {
+        crate::shell::look_with(&self.paths.data, users, git_on_path);
+        self.tell_bash_found();
+    }
+
+    fn tell_bash_found(&self) {
         let keeper = &self.git_bash;
         if !cfg!(windows) || keeper.pretended.load(Ordering::SeqCst) {
             return;

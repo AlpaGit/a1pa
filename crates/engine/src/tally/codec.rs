@@ -202,7 +202,8 @@ impl Day {
                 },
                 micros: v[9],
             };
-            rows.insert(key, share);
+            // Old records with different auxiliary tags can now share a key.
+            rows.entry(key).or_insert_with(Share::default).add(share);
         }
         // The time, if the day has one: the parts this version knows, a later one's after them
         // read and left.

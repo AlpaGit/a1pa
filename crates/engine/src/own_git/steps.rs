@@ -402,14 +402,18 @@ pub(super) fn settle(data: &Path, users: bool) -> bool {
 }
 
 /// What the start does with it (Windows only: elsewhere, the agents keep their CLI's shell).
-pub(crate) fn settle_at_start(inner: &Inner) {
+/// Returns `(users_git_bash, git_on_path)` from the single `PATH` scan so `look_for_bash` reuses
+/// it instead of scanning `PATH` again.
+pub(crate) fn settle_at_start(inner: &Inner) -> (Option<PathBuf>, bool) {
     if !cfg!(windows) {
-        return;
+        return (None, false);
     }
     let data = &inner.paths.data;
-    if settle(data, crate::shell::users_git_bash(&home(data)).is_some()) {
+    let (users, git_on_path) = crate::shell::users_git_bash_and_path(&home(data));
+    if settle(data, users.is_some()) {
         // Copied: the blocking task owns it.
         let data = data.clone();
         inner.rt.spawn_blocking(move || empty_trash(&data));
     }
+    (users, git_on_path)
 }

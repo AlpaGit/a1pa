@@ -58,7 +58,7 @@ impl Inner {
                 TurnState::Idle => {
                     clocks.remove(id);
                 }
-                TurnState::Running | TurnState::Settling => match clocks.get_mut(id) {
+                TurnState::Running => match clocks.get_mut(id) {
                     Some(live) => {
                         live.waiting = false;
                         if !live.held() {

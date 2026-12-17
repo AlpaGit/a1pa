@@ -34,7 +34,7 @@ said! {
     plan_run_in { fr: "Exécuter le plan en mode {mode}", en: "Run the plan in {mode} mode" }
     plan_run_other { fr: "Exécuter le plan dans un autre mode", en: "Run the plan in another mode" }
     /// The message that carries the plan out: the user's words, in their language.
-    /// `{id}`: the plan's message, which the model may open whole (`zoom`).
+    /// `{id}`: the plan's message, which the model may open whole (`recall`).
     plan_run_message {
         fr: "Exécute le plan que tu viens de proposer (message {id}).",
         en: "Carry out the plan you just proposed (message {id}).",
@@ -43,24 +43,24 @@ said! {
     context_filter { fr: "Choisir une conversation", en: "Pick a conversation" }
     context_nothing { fr: "Aucune conversation trouvée", en: "No conversation found" }
     /// The two forms of a conversation's context, each with what it holds.
-    context_points { fr: "Points clés", en: "Key points" }
+    context_points { fr: "Extrait court", en: "Short excerpt" }
     context_points_body {
-        fr: "Les résumés les plus larges, quelques Ko",
-        en: "The broadest summaries, a few KB",
+        fr: "Messages entiers, jusqu’à 16 Ko",
+        en: "Whole messages, up to 16 KB",
     }
-    context_view { fr: "Toute la vue", en: "Whole view" }
+    context_view { fr: "Extrait long", en: "Long excerpt" }
     context_view_body {
-        fr: "Ce que la mémoire en garde, de 64 à 128 Ko",
-        en: "What the memory keeps of it, 64 to 128 KB",
+        fr: "Messages entiers, jusqu’à 64 Ko",
+        en: "Whole messages, up to 64 KB",
     }
     /// The context's file, as its chip names it: the conversation's title, then its form.
-    context_points_name { fr: "{title}, points clés.md", en: "{title}, key points.md" }
-    context_view_name { fr: "{title}, vue.md", en: "{title}, view.md" }
+    context_points_name { fr: "{title}, extrait court.md", en: "{title}, short excerpt.md" }
+    context_view_name { fr: "{title}, extrait long.md", en: "{title}, long excerpt.md" }
     context_untitled { fr: "Conversation sans titre", en: "Untitled conversation" }
-    /// Under the composer: the conversation picked has nothing summarized to give yet.
+    /// Under the composer: the conversation picked has no messages to give yet.
     context_empty {
-        fr: "Rien de résumé dans cette conversation pour l'instant.",
-        en: "Nothing summarized in that conversation yet.",
+        fr: "Aucun message à joindre dans cette conversation.",
+        en: "No messages to attach from that conversation.",
     }
     /// Under the composer while the context is read.
     context_reading { fr: "Lecture de la conversation…", en: "Reading the conversation…" }

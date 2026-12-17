@@ -193,23 +193,21 @@ impl Composer {
         if self.picks(cx).len() > 1 {
             col = col.child(picker_line(s::also_hint().to_string(), cx));
         }
-        col.child(div().flex_none().h(space::S1))
-            .children(self.render_smart_row(cx))
-            .child(
-                div().flex_none().px(space::S1).pb(space::S1).child(
-                    Button::new("picker-add", s::add_connector())
-                        .ghost()
-                        .small()
-                        .icon(IconName::Plus)
-                        .full_width()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_model_menus(window, cx);
-                            if let Some(f) = &this.on_settings {
-                                f(window, cx);
-                            }
-                        })),
-                ),
-            )
+        col.child(div().flex_none().h(space::S1)).child(
+            div().flex_none().px(space::S1).pb(space::S1).child(
+                Button::new("picker-add", s::add_connector())
+                    .ghost()
+                    .small()
+                    .icon(IconName::Plus)
+                    .full_width()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_model_menus(window, cx);
+                        if let Some(f) = &this.on_settings {
+                            f(window, cx);
+                        }
+                    })),
+            ),
+        )
     }
 }
 

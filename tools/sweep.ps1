@@ -19,10 +19,7 @@
 #                characters, HTML entities and escapes (Rust, JavaScript, CSS), in UTF-8 and UTF-16
 #                files, and as the bytes of Windows-1252 elsewhere. Quoted words that must stay as
 #                they are pass in a few files: escapes where a test spells a provider's words or
-#                needs such a character as data, and the compaction note's pointer, which
-#                docs/MEMORY.md §4.3 fixes word for word.
-#   prompt       the system prompt in crates/memory/src/prompt.rs is the one of docs/MEMORY.md §10,
-#                word for word (AGENTS.md §2).
+#                needs such a character as data.
 #   skills       each built-in skill (crates/engine/skills) opens with a header that names it as
 #                its file does, with a description, which the agents read to load it.
 #   icons        every icon is a 24 px SVG of the one set (AGENTS.md §4).
@@ -89,7 +86,7 @@ $escapesAllowed = @(
     "crates/engine/src/words.rs"
 )
 $extensions = @(".rs", ".md", ".toml", ".ps1", ".json", ".txt", ".svg", ".js", ".mjs", ".css", ".html", ".webmanifest",
-    ".sh", ".service", ".env", ".rc", ".desktop")
+    ".sh", ".service", ".env", ".rc", ".desktop", ".yml", ".iss")
 # A text file the rules read: one of these extensions, or a Dockerfile.
 function Test-TextFile([string]$path) {
     return ($extensions -contains [System.IO.Path]::GetExtension($path).ToLowerInvariant()) -or
@@ -97,7 +94,7 @@ function Test-TextFile([string]$path) {
 }
 
 $files = New-Object System.Collections.Generic.List[string]
-foreach ($dir in @("crates", "docs", "tools", "patches", "packaging")) {
+foreach ($dir in @("crates", "docs", "tools", "patches", "packaging", ".github")) {
     $full = Join-Path $repo $dir
     if (Test-Path $full) {
         Get-ChildItem -Path $full -Recurse -File | ForEach-Object { $files.Add($_.FullName) }
@@ -197,13 +194,6 @@ $charEscapesAllowed = @(
     "crates/memory/src/store/record.rs",
     "crates/ui/src/text_area/buffer/tests.rs"
 )
-# Words that must stay as they are: the arrow that points at the cut in the compaction's
-# "Too long" note (docs/MEMORY.md §4.3, word for word in the code).
-$pointer = "| " + [char]::ConvertFromUtf32(0x2190) + " LIMIT"
-$phrasesAllowed = @{
-    "docs/MEMORY.md" = @($pointer)
-    "crates/memory/src/text.rs" = @($pointer)
-}
 
 function Test-Banned([int]$cp) {
     foreach ($r in $bannedRanges) {
@@ -281,9 +271,6 @@ foreach ($path in $files) {
             continue
         }
     }
-    if ($phrasesAllowed.ContainsKey($rel)) {
-        foreach ($p in $phrasesAllowed[$rel]) { $text = $text.Replace($p, " " * $p.Length) }
-    }
     foreach ($m in $candidateRegex.Matches($text)) {
         $cp = [char]::ConvertToUtf32($text, $m.Index)
         if (-not (Test-Banned $cp)) { continue }
@@ -317,31 +304,6 @@ Add-Failure "machine-looking characters (AGENTS.md section 4)" @($characters.Key
 
 # --- Prompt -------------------------------------------------------------------------------------
 
-# The full prompt, as `prompt::system` builds it with every optional paragraph and no rules.
-$promptPath = Join-Path $repo "crates/memory/src/prompt.rs"
-$specPath = Join-Path $repo "docs/MEMORY.md"
-$code = [System.IO.File]::ReadAllText($promptPath).Replace("`r`n", "`n")
-$spec = [System.IO.File]::ReadAllText($specPath).Replace("`r`n", "`n")
-$parts = @{}
-foreach ($m in [regex]::Matches($code, '(?s)const (HEAD|AGENTS|DEVICES|TAIL): &str = r#"(.*?)"#;')) {
-    $parts[$m.Groups[1].Value] = $m.Groups[2].Value
-}
-$promptBad = $parts.Count -ne 4
-if (-not $promptBad) {
-    $built = $parts["HEAD"] + " " + $parts["AGENTS"] + "`n`n" + $parts["DEVICES"] + "`n`n" + $parts["TAIL"]
-    $start = $spec.IndexOf("You are a1pa, an AI agent")
-    $end = if ($start -ge 0) { $spec.IndexOf("`n" + '```', $start) } else { -1 }
-    if ($end -lt 0) {
-        $promptBad = $true
-    } else {
-        # The spec marks the optional paragraphs with angle brackets the prompt does not carry.
-        $expected = $spec.Substring($start, $end - $start).Replace([string][char]0x27E8, "").Replace([string][char]0x27E9, "")
-        $promptBad = $built -cne $expected
-    }
-}
-if ($promptBad) {
-    Add-Failure "prompt (differs from docs/MEMORY.md section 10)" @("crates/memory/src/prompt.rs", "docs/MEMORY.md")
-}
 
 # --- Built-in skills ----------------------------------------------------------------------------
 
@@ -519,14 +481,15 @@ $angle = '<!--'
 $openers = @{
     ".rs" = $slashes; ".js" = $slashes; ".mjs" = $slashes; ".css" = $slashes; ".rc" = $slashes
     ".ps1" = $hash; ".toml" = $hash; ".sh" = $hash; ".env" = $hash; ".service" = $hash
-    ".desktop" = $hash
+    ".desktop" = $hash; ".yml" = $hash; ".iss" = ';'
     ".md" = $angle; ".html" = $angle; ".svg" = $angle
 }
 $temps = New-Object System.Collections.Generic.List[string]
 foreach ($path in $files) {
     $rel = Get-Rel $path
     $listed = $rel.StartsWith("crates/") -or $rel.StartsWith("docs/") -or $rel.StartsWith("tools/") -or
-        $rel.StartsWith("patches/") -or $rel.StartsWith("packaging/") -or $rel -eq "Cargo.toml"
+        $rel.StartsWith("patches/") -or $rel.StartsWith("packaging/") -or $rel.StartsWith(".github/") -or
+        $rel -eq "Cargo.toml"
     if (-not $listed) { continue }
     $ext = [System.IO.Path]::GetExtension($path).ToLowerInvariant()
     $opener = if ([System.IO.Path]::GetFileName($path) -eq "Dockerfile") { $hash } else { $openers[$ext] }

@@ -23,8 +23,6 @@ pub(crate) enum Kit {
 /// A turn's tools in our loop. `Copy`: part of a `Kit`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Turn {
-    /// Smart-Compact on: zoom and date; off: recall.
-    pub compacts: bool,
     /// The `goal` tool.
     pub goal: bool,
     /// a1pa's own tools, for a model that takes them in our loop.
@@ -52,6 +50,10 @@ pub(crate) struct Ours {
     pub browser: bool,
     /// `show_image`.
     pub show: bool,
+    /// `discord`.
+    pub discord: bool,
+    /// `fork_chat`.
+    pub fork: bool,
 }
 
 /// What the local MCP server lists for a conversation (`mcp::listed` says what each switch
@@ -60,13 +62,14 @@ pub(crate) struct Ours {
 pub(crate) struct Served {
     pub bench: bool,
     pub show: bool,
+    pub discord: bool,
     pub end: bool,
-    pub compacts: bool,
     pub timed: bool,
     pub images: Option<u8>,
     pub scoped: bool,
     pub agents: bool,
     pub browser: bool,
+    pub fork: bool,
 }
 
 /// Each kit met so far and its list: a handful in a process (a few `Meta::prompt` versions, a
@@ -92,7 +95,7 @@ pub(crate) fn specs(kit: Kit) -> Arc<[ToolSpec]> {
 
 /// A turn's list, in a fixed order: the same bytes in every prefix.
 fn of_turn(kit: Turn) -> Vec<ToolSpec> {
-    let mut specs = super::specs_for(kit.compacts);
+    let mut specs = super::specs();
     if kit.goal {
         specs.push(crate::goal::prompt::spec());
     }
@@ -125,9 +128,15 @@ fn of_turn(kit: Turn) -> Vec<ToolSpec> {
         if o.browser {
             specs.extend(crate::browser::tools::specs());
         }
-        // Last: a conversation that began before keeps every byte of its list.
         if o.show {
             specs.push(crate::show_image::spec());
+        }
+        // Last: a conversation that began before keeps every byte of its list.
+        if o.discord {
+            specs.push(crate::discord::spec());
+        }
+        if o.fork {
+            specs.push(crate::subchats::prompt::fork_spec());
         }
     }
     specs
@@ -135,7 +144,7 @@ fn of_turn(kit: Turn) -> Vec<ToolSpec> {
 
 /// The local MCP server's list, in a fixed order.
 fn of_server(kit: Served) -> Vec<ToolSpec> {
-    let mut specs = super::specs_for(kit.compacts);
+    let mut specs = super::specs();
     specs.push(crate::goal::prompt::spec());
     specs.push(crate::skills::turn::spec());
     specs.extend(crate::subchats::prompt::specs_with_end(kit.agents, kit.end));
@@ -160,9 +169,16 @@ fn of_server(kit: Served) -> Vec<ToolSpec> {
     if kit.bench {
         specs.extend(crate::bench::tools::specs());
     }
-    // Images shown to the user in the chat, last: one that began before keeps its list whole.
     if kit.show {
         specs.push(crate::show_image::spec());
+    }
+    // Read-only Discord bridge, last: a conversation that began before keeps its list whole.
+    if kit.discord {
+        specs.push(crate::discord::spec());
+    }
+    // After every tool a conversation that began before had: its list stays whole.
+    if kit.fork {
+        specs.push(crate::subchats::prompt::fork_spec());
     }
     specs
 }

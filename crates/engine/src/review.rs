@@ -272,8 +272,14 @@ impl Inner {
             .lock()
             .get(&chat.id)
             .and_then(|m| m.folders.first().cloned());
-        let pick =
-            crate::chat::switch::started::account(self, &pick, first.as_deref()).unwrap_or(pick);
+        let (pick, redirected) = match crate::redirect::resolve_inner(self, &pick) {
+            Some(target) => (target, true),
+            None => (
+                crate::chat::switch::started::account(self, &pick, first.as_deref())
+                    .unwrap_or(pick),
+                false,
+            ),
+        };
         let child = {
             let _launch = self.subchats.launching.lock();
             self.admit_subagent(&chat.id).ok()?;
@@ -303,6 +309,9 @@ impl Inner {
                 r.mode = Some(Mode::Supervised);
                 r.review = Some(false);
                 r.reviewer = true;
+                if redirected {
+                    r.by_hand = true;
+                }
                 r.mail.push(crate::conversations::Mail::new(text));
             });
             // A scheduled run put away at the end of its turn comes back for the review's answer;

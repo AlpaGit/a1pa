@@ -209,7 +209,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.notice.is_none() && self.notice_place.leaving.is_none() {
+        if self.notice.is_none()
+            && self.notice_place.leaving.is_none()
+            && self.update_toast_hidden()
+        {
             return None;
         }
         let pointer = window.mouse_position();
@@ -331,6 +334,8 @@ impl Workspace {
                     }
                 }
             }
+            // No notice up, none leaving: the one that a newer version is in place, if any.
+            None if self.notice_place.leaving.is_none() => self.update_toast(cx)?,
             None => {
                 let (shown, _) = self.notice_place.leaving.as_ref()?;
                 // Its words, a share of the ones it showed, and its Undo's label, as they were.

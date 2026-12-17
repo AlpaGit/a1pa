@@ -53,10 +53,6 @@ impl Index {
         Ok(u64::from_le_bytes(b).checked_sub(1))
     }
 
-    pub fn set(&self, slot: u64, off: u64) -> io::Result<()> {
-        self.set_run(slot, &[off])
-    }
-
     /// Entries for consecutive slots from `first`, in one write.
     pub fn set_run(&self, first: u64, offs: &[u64]) -> io::Result<()> {
         if offs.is_empty() {

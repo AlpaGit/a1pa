@@ -102,7 +102,7 @@ fn agent_options_are_available_for_api_chats() {
             show(&format!("En {w}x{h} chat agent options"), &lines);
             assert!(has(&lines, alpaa_engine::python::said::options()));
             assert!(has(&lines, alpaa_engine::python::said::enter()));
-            assert!(has(&lines, "zoom and date"), "{lines:#?}");
+            assert!(has(&lines, "recall"), "{lines:#?}");
             assert!(!has(&lines, "Supervised"));
         }
         assert_eq!(a.port.count("mode "), 0);

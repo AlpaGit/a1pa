@@ -121,7 +121,7 @@ impl Call<'_> {
             input: p.clone(),
             covers,
         };
-        // A compaction has no tools, and never asks (its policy): refused if it does.
+        // A background call has no tools, and never asks (its policy): refused if it does.
         let answer = match &self.tools {
             Some(tools) => tools.approve(approval),
             None => Box::pin(async { Decision::Deny }),
@@ -188,7 +188,7 @@ impl Call<'_> {
             .collect();
         let tools = match &self.tools {
             Some(tools) if !asked.is_empty() => tools,
-            // A compaction never asks; questions it could not read are answered with none.
+            // A background call never asks; questions it could not read are answered with none.
             _ => {
                 self.rpc.respond(&id, json!({"answers": {}}));
                 return;

@@ -5,9 +5,7 @@
 //! throwaway subfolder (Claude Code). It spends a little of each plan: run it by hand only.
 //!
 //! `powershell -File tools/cargo.ps1 run -p connectors --example smoke [claude|codex] [what]`,
-//! `what` one of: nothing (the first run), `extra` (the paths it left out), `cache` (the prefix
-//! read from the cache turn after turn, in chat and in a folder; `SMOKE_ONLY=chat|coding` for one
-//! of them, `SMOKE_NO_KEY=1` for a fresh Codex thread a call, as before), `allow` and `context`
+//! `what` one of: nothing (the first run), `extra` (the paths it left out), `allow` and `context`
 //! (Claude Code: "allow for this turn", what it adds around our text), `noauto` (Claude Code with
 //! Auto turned off by a setting of the folder), `supervised` (Codex: an approved command writes),
 //! `question` (Claude Code: its own questions answered as a1pa's cards answer them, in a
@@ -34,7 +32,7 @@ mod more;
 mod plan;
 mod question;
 
-use more::{allow_turn, cache, context, extra, no_auto, supervised};
+use more::{allow_turn, context, extra, no_auto, supervised};
 
 /// The only folder the smoke test touches.
 const SMOKE: &str = r"C:\Users\Alpa\.claude\jobs\8570b95e\tmp\smoke";
@@ -130,14 +128,6 @@ impl ToolHost for Host {
 
     fn work(&self) -> Option<Work> {
         self.work.clone()
-    }
-
-    /// One conversation for the whole run (Codex resumes its thread id), unless
-    /// `SMOKE_NO_KEY` is set (a fresh thread a call, as before).
-    fn conversation(&self) -> Option<String> {
-        std::env::var_os("SMOKE_NO_KEY")
-            .is_none()
-            .then(|| "smoke-conversation".to_string())
     }
 
     fn ran_in(&self, mode: Mode) {
@@ -435,7 +425,6 @@ async fn main() {
             let p: &dyn Provider = &claude;
             match what.as_str() {
                 "extra" => extra("Claude Code", p, "haiku", &dir, true).await,
-                "cache" => cache("Claude Code", p, "haiku", &dir).await,
                 "allow" => allow_turn(p, "haiku", &dir).await,
                 "context" => context(p, "haiku", &dir).await,
                 "noauto" => no_auto(p, "haiku", &dir).await,
@@ -457,7 +446,6 @@ async fn main() {
             let p: &dyn Provider = &codex;
             match what.as_str() {
                 "extra" => extra("Codex", p, "gpt-6-luna", &dir, false).await,
-                "cache" => cache("Codex", p, "gpt-6-luna", &dir).await,
                 "supervised" => supervised(p, "gpt-6-luna", &dir).await,
                 _ => run("Codex", p, "gpt-6-luna", &dir, false).await,
             }

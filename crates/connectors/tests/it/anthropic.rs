@@ -156,7 +156,7 @@ async fn thinking_and_a_tool_round_trip_with_a_message_handed_mid_call() {
         block(0, json!({"type": "thinking", "thinking": ""})),
         delta(
             0,
-            json!({"type": "thinking_delta", "thinking": "Let me zoom."}),
+            json!({"type": "thinking_delta", "thinking": "Let me look that up."}),
         ),
         delta(0, json!({"type": "signature_delta", "signature": "sig-1"})),
         stop_block(0),
@@ -165,7 +165,7 @@ async fn thinking_and_a_tool_round_trip_with_a_message_handed_mid_call() {
         stop_block(1),
         block(
             2,
-            json!({"type": "tool_use", "id": "toolu_1", "name": "zoom", "input": {}}),
+            json!({"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {}}),
         ),
         delta(
             2,
@@ -195,26 +195,26 @@ async fn thinking_and_a_tool_round_trip_with_a_message_handed_mid_call() {
     assert!(end.ok, "{end:?}");
     assert_eq!(end.text, "It says hello.");
     assert!(end.left.is_empty());
-    assert_eq!(thoughts(&events), "Let me zoom.");
+    assert_eq!(thoughts(&events), "Let me look that up.");
     assert_eq!(
         entries(&events),
         vec![
             (Kind::Agent, "Looking.".to_string()),
-            (Kind::Tool, r#"zoom {"id":0,"n":2}"#.to_string()),
+            (Kind::Tool, r#"lookup {"id":0,"n":2}"#.to_string()),
             (Kind::Echo, "0+1|hello".to_string()),
             (Kind::Agent, "It says hello.".to_string()),
         ]
     );
     assert_eq!(
         tools.calls.lock().unwrap().clone(),
-        vec![("zoom".to_string(), json!({"id": 0, "n": 2}))]
+        vec![("lookup".to_string(), json!({"id": 0, "n": 2}))]
     );
     assert_eq!(usages(&events).len(), 2, "one usage per request");
 
     let got = server.requests();
     assert_eq!(got.len(), 2);
     let first_body = &got[0].body;
-    assert_eq!(first_body["tools"][0]["name"], "zoom");
+    assert_eq!(first_body["tools"][0]["name"], "lookup");
     assert_eq!(first_body["tools"][0]["eager_input_streaming"], true);
     let second = &got[1].body["messages"];
     assert_eq!(
@@ -224,7 +224,7 @@ async fn thinking_and_a_tool_round_trip_with_a_message_handed_mid_call() {
     assert_eq!(second[1]["role"], "assistant");
     assert_eq!(
         second[1]["content"][0],
-        json!({"type": "thinking", "thinking": "Let me zoom.", "signature": "sig-1"})
+        json!({"type": "thinking", "thinking": "Let me look that up.", "signature": "sig-1"})
     );
     assert_eq!(second[1]["content"][2]["input"], json!({"id": 0, "n": 2}));
     assert_eq!(second[2]["role"], "user");
@@ -486,7 +486,7 @@ async fn a_stream_reads_alike_however_its_lines_end_and_its_data_splits() {
 }
 
 #[tokio::test]
-async fn a_request_too_large_fails_a_turn_and_only_delays_a_compaction() {
+async fn a_request_too_large_fails_a_turn_and_only_delays_a_background_call() {
     let too_large = || {
         Reply::error(
             413,
@@ -504,7 +504,7 @@ async fn a_request_too_large_fails_a_turn_and_only_delays_a_compaction() {
     assert!(end.text.contains("maximum allowed"), "{}", end.text);
     assert_eq!(retries(&events), 0);
     let (end, events) = run(&connector(&server), ask("claude-opus-5-5", None), vec![]).await;
-    assert_eq!(end.stop, Some(Stop::Down), "a compaction: {end:?}");
+    assert_eq!(end.stop, Some(Stop::Down), "a background call: {end:?}");
     assert_eq!(retries(&events), 0);
     assert_eq!(server.requests().len(), 2, "each sent once");
 }
@@ -579,7 +579,7 @@ async fn a_tool_call_cut_by_the_output_limit_is_not_run_and_written_again() {
     first.extend([
         block(
             2,
-            json!({"type": "tool_use", "id": "toolu_1", "name": "zoom", "input": {}}),
+            json!({"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {}}),
         ),
         delta(
             2,
@@ -591,7 +591,7 @@ async fn a_tool_call_cut_by_the_output_limit_is_not_run_and_written_again() {
         start(5, 0, 1000),
         block(
             0,
-            json!({"type": "tool_use", "id": "toolu_2", "name": "zoom", "input": {}}),
+            json!({"type": "tool_use", "id": "toolu_2", "name": "lookup", "input": {}}),
         ),
         delta(
             0,
@@ -618,7 +618,7 @@ async fn a_tool_call_cut_by_the_output_limit_is_not_run_and_written_again() {
         entries(&events),
         vec![
             (Kind::Agent, "Zooming.".to_string()),
-            (Kind::Tool, r#"zoom {"id":0,"n":2}"#.to_string()),
+            (Kind::Tool, r#"lookup {"id":0,"n":2}"#.to_string()),
             (Kind::Echo, "0+1|hello".to_string()),
             (Kind::Agent, "Done.".to_string()),
         ],
@@ -716,8 +716,8 @@ async fn an_image_too_large_is_made_smaller_before_it_is_sent() {
 }
 
 #[tokio::test]
-async fn a_compaction_cut_by_the_output_limit_ends_at_once() {
-    // A compaction asks for one line, with no tools: it never goes on.
+async fn a_background_call_cut_by_the_output_limit_ends_at_once() {
+    // A title asks for one line, with no tools: it never goes on.
     let mut first = cut("A line that never");
     first.extend(end("max_tokens", 128_000));
     let server = Server::start(vec![Reply::sse(&first)]).await;
@@ -726,7 +726,7 @@ async fn a_compaction_cut_by_the_output_limit_ends_at_once() {
     assert_eq!(server.requests().len(), 1);
 }
 
-/// A chat with Smart-Compact off goes before the call's own blocks as messages: the user's as
+/// A chat goes before the call's own blocks as messages: the user's as
 /// theirs (the mark on their last), the agent's as its own text (docs/MEMORY.md §9 bis).
 #[tokio::test]
 async fn the_chat_so_far_goes_as_messages() {
@@ -946,7 +946,7 @@ async fn the_providers_web_search_is_offered_logged_and_sent_back() {
         stop_block(2),
         block(
             3,
-            json!({"type": "tool_use", "id": "toolu_1", "name": "zoom", "input": {}}),
+            json!({"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {}}),
         ),
         delta(
             3,

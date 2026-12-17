@@ -25,7 +25,6 @@ mod resolve;
 mod servers;
 mod settings_page;
 mod shortcuts;
-mod smart;
 mod texts;
 mod welcome;
 
@@ -64,7 +63,6 @@ pub use resolve::*;
 pub use servers::*;
 pub use settings_page::*;
 pub use shortcuts::*;
-pub use smart::*;
 pub use texts::*;
 pub use welcome::*;
 

@@ -174,6 +174,13 @@ impl Search {
         drop(self.db.lock().take());
     }
 
+    /// The index is made anew from the journals at its next step: many conversations were
+    /// deleted for good, their rows a large share of it (`purge`).
+    pub(crate) fn remake_soon(&self) {
+        self.damaged.store(true, Ordering::Relaxed);
+        self.wake.notify_one();
+    }
+
     /// The index's bytes on disk (docs/STORAGE.md §6; the diagnostic).
     pub fn disk_bytes(&self) -> u64 {
         db::Db::bytes(&self.path)

@@ -24,12 +24,6 @@ function named(reg, word) {
   return reg.find((c) => c.fr === w || c.en === w) || null;
 }
 
-/** Whether `cli` (`{ name, commands, smart }`) offers its command `name`: its `/compact` is
- * a1pa's while Smart-Compact is on. */
-function cliOffers(cli, name) {
-  return !(cli.smart && name === "compact");
-}
-
 /** Whether `word` runs command `c` of a CLI: its name, or another name of it (`review`). */
 function names(c) {
   return [c.name, ...(c.aliases || [])];
@@ -38,21 +32,14 @@ function names(c) {
 /** Whether `line` is one of the CLI's commands the list offers, typed whole: it goes as typed. */
 export function runs(cli, line) {
   const c = commandWord(line);
-  return !!c && cliOffers(cli, c.word) && cli.commands.some((x) => names(x).includes(c.word));
+  return !!c && cli.commands.some((x) => names(x).includes(c.word));
 }
 
-/**
- * The commands of the CLI connector `view` runs through (`{ name, commands, smart }`), in a
- * conversation working in `folders` (none: a chat) where Smart-Compact is `smart`: in folders,
- * those it announces there once read (`view.in_folders`: the user's own and the folders'), until
- * then and in a chat, those it announces at rest; Smart-Compact on, none (a turn starts with the
- * view, the CLI would read a command as words).
- */
-export function cliOf(view, smart, folders, name) {
+/** Prefer commands announced for these folders, falling back to the CLI's default list. */
+export function cliOf(view, folders, name) {
   const there = folders.length > 0 && (view.in_folders || []).find((f) => f.folders.length === folders.length && f.folders.every((d, i) => d === folders[i]));
   const commands = there ? there.commands : view.commands || [];
-  if (smart || commands.length === 0) return { name: "", commands: [], smart };
-  return { name, commands, smart };
+  return { name: commands.length ? name : "", commands };
 }
 
 /** A template's words with `words` put in: `$ARGUMENTS` all of them, `$1`, `$2` each. */
@@ -104,7 +91,7 @@ export function offered(field, reg, lang, about, templates, cli) {
   for (const t of templates) if (starts(t.name)) out.push({ name: t.name, about: t.about, kind: "template" });
   for (const c of cli.commands) {
     // By its name, else by another name it runs by, as typed (`/rev`: `review`).
-    const name = cliOffers(cli, c.name) && names(c).find(starts);
+    const name = names(c).find(starts);
     if (name) out.push({ name, about: c.description || "", kind: "cli", cli: cli.name });
   }
   // A name typed whole comes first (a stable sort keeps the rest in order).

@@ -43,6 +43,11 @@ pub enum Msg {
         from: String,
         made: Option<Box<Meta>>,
     },
+    /// A fork the host made of `from` (`alpaa_engine::fork`), None: it could not.
+    Forked {
+        from: String,
+        made: Option<Box<Meta>>,
+    },
     BrowserState {
         owner: String,
         tabs: Option<Vec<alpaa_engine::browser::interface::WireTab>>,
@@ -253,6 +258,8 @@ pub trait Port {
     /// The host's effective family limits, read off the screen's thread.
     fn read_subagent_limits(&self, _n: u64, _id: &str) {}
     fn continue_with_python(&self, _id: &str, _python_only: bool) {}
+    /// A fork of the conversation (`alpaa_engine::fork`), answered by `Msg::Forked`.
+    fn fork(&self, _id: &str, _through: Option<u64>) {}
     fn set_subagent_limits(
         &self,
         _id: &str,
@@ -386,14 +393,6 @@ pub trait Port {
     fn set_long_cache(&self, on: bool);
     /// The mode a conversation that names none works in (the settings').
     fn default_mode(&self) -> Mode;
-    /// Smart-Compact for the conversation; None: as the settings say.
-    fn set_compact(&self, id: &str, on: Option<bool>);
-    /// Smart-Compact in the settings, for the conversations that follow them.
-    fn smart_compact(&self) -> bool;
-    fn set_smart_compact(&self, on: bool);
-    /// What the settings say of Smart-Compact for a conversation that follows them: their
-    /// switch, and whether it suits the model of their pick (`alpaa_engine::smart::Defaults`).
-    fn smart_defaults(&self) -> alpaa_engine::smart::Defaults;
     /// The adversarial review in the settings, for the conversations that follow them.
     fn review(&self) -> bool;
     fn set_review_everywhere(&self, on: bool);
@@ -483,6 +482,8 @@ pub trait Port {
     fn set_project_dev(&self, key: &std::path::Path, dev: bool);
     /// After how many days without activity a conversation is put away (0: never).
     fn put_away_days(&self) -> u32;
+    /// After how many days among the settled ones a conversation goes to the trash (0: never).
+    fn trash_settled_days(&self) -> u32;
     /// The time on the wall clock (ms since the epoch) and the local day it falls in: what the
     /// list, the cards and a snooze's end are measured from. A test's port gives its fixtures'
     /// clock, so nothing it draws depends on the day it runs.
@@ -541,12 +542,18 @@ pub trait Port {
     fn switch(&self) -> alpaa_engine::config::SwitchConfig {
         alpaa_engine::config::SwitchConfig::default()
     }
+    /// Permanent model redirection rules (`alpaa_engine::redirect`); empty by default.
+    fn redirects(&self) -> Vec<alpaa_engine::redirect::ModelRedirect> {
+        Vec::new()
+    }
     /// A setting set at once, as the settings page sets it (the terminal's settings).
     fn apply_setting(&self, change: alpaa_engine::setting_list::Change);
     /// The automatic switch on or off, as the settings page turns it.
     fn set_switch(&self, on: bool);
     /// The automatic switch changed (its strategy, lines, rotation, order).
     fn switch_change(&self, change: alpaa_engine::setting_list::SwitchChange);
+    /// A permanent model redirect rule changed.
+    fn redirect_change(&self, change: alpaa_engine::redirect::RedirectChange);
     /// The order the connectors that make images are asked in; empty: automatic.
     fn set_image_order(&self, order: Vec<String>);
     /// The model that writes commit messages; None: automatic.

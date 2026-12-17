@@ -21,14 +21,14 @@ On ne les change pas sans sa demande. Un réglage resté à son défaut n'est pa
 | Liste des conversations | Par projet (`list_grouping`) ; « Par état » au choix (`"flat"` se lit ainsi). |
 | Taille du texte | 100 % (90, 100, 110 ou 125 %) : les cinq tailles suivent ensemble, les interlignes restent sur la grille de 4 px, espacements et contrôles inchangés. Ctrl et la molette, Ctrl+= (ou Ctrl+plus) et Ctrl+0 passent d'une taille à l'autre et reviennent à 100 %, sans Ctrl+moins (la sixième conversation sur un clavier français) ; la palette aussi. |
 | Gros collage replié | À partir de 32 Kio. |
+| Rangées à la corbeille | Après 7 jours (`trash_settled_days` absent ; 7, 30, 90 jours ou jamais), choix de l'utilisateur du 2026-12-17. La corbeille garde 30 jours, puis supprime pour de bon (`STORAGE.md` §8, « Corbeille et suppression définitive »). |
 | Garder le modèle de dictée chargé | 15 min (non, 2, 5, 15 min, 1 h, toujours). |
 
-Les défauts du moteur vivent dans leur doc : Smart-Compact coupé pour tous les modèles (allumé, il reste coupé sur un
-modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (`MEMORY.md` §7), l'accès complet et Bash pour les agents de code
-(`CONNECTORS.md` §6.2 et §6.10), la revue adversariale active (`CONNECTORS.md` §6.12), les décisions auto coupées
+Les défauts du moteur comprennent la reprise des sessions et des tours après redémarrage (`MEMORY.md` §7), l'accès complet et Bash pour les agents de code
+(`CONNECTORS.md` §6.2 et §6.10), la revue adversariale coupée (`CONNECTORS.md` §6.12), les décisions auto coupées
 (`MEMORY.md` §7.7), la bascule automatique désactivée (`CONNECTORS.md` §4), la recherche web proposée
 (`CONNECTORS.md` §6.18), le modèle d'image automatique (`CONNECTORS.md` §6.19), le relais du téléphone désactivé
-(`MOBILE.md` §3.1), le rangement des copies après fusion coupé (`GIT.md` §5).
+(`MOBILE.md` §3.1), le rangement des copies après fusion coupé (`GIT.md` §5), les mises à jour automatiques actives (§7).
 
 ## 2. Un seul moteur, plusieurs interfaces
 
@@ -47,7 +47,7 @@ modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (
 - **Diagnostic en direct** : `a1pa-tui debug --json` lit `debug_state` sur ce même canal local, avec le même jeton
   d'instance, sans port supplémentaire. La réponse porte le PID, la version du protocole, la date et les compteurs
   des conversations déjà ouvertes : tour occupé, appel en cours, réessai armé, messages en attente, âge du tour,
-  frontière attendue par la mémoire, feuilles manquantes et compactions de feuilles et de fusions en cours.
+  nombre de pages dans le journal.
   `call_running` inclut la préparation de l'appel et son attente d'admission ; les logs d'admission distinguent
   le temps en file du temps chez le fournisseur.
   Sans attente de mémoire, les feuilles manquantes comptent tout le travail du côté conversation. La file des nœuds
@@ -174,10 +174,15 @@ modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (
   atténué (`AGENTS.md` §4), avec une bande plus claire qui va et vient (`waiting::shimmer_at`), immobile sous «
   réduire les animations » et sans couleurs 24 bits. Un tour de plus de 10 s garde sa durée, lue dans le journal, au
   bout des actions de la réponse qui le finit ; jamais pour un tour importé.
+  Dans la fenêtre, la pensée du modèle s'affiche sous cette ligne, discrète, entière depuis son début, mot par mot et
+  en Markdown comme une réponse (la règle du streaming), jusqu'aux premiers mots de la réponse ; jamais une fin coupée
+  en plein mot.
 - **Étapes d'un tour** : une ligne (« 4 fichiers lus, 2 fichiers modifiés, 1 commande ») lue dans les appels
-  journalisés (`alpaa_engine::activity`, la même règle pour chaque interface) ; dépliées, une ligne par appel, puis
-  chaque fichier modifié (`alpaa_engine::changes`, lu dans les appels qui écrivent, sans lire un fichier ni lancer git
-  ; 200 lignes par fichier et 400 par tour au plus). Un refus, un échec ou une interruption se disent ; un chemin se
+  journalisés (`alpaa_engine::activity`, la même règle pour chaque interface) ; dépliées, une ligne par appel, chacune
+  suivie de ce que cet appel a modifié, fichier par fichier, dans l'ordre où c'est arrivé (`alpaa_engine::changes`, lu
+  dans les appels qui écrivent, sans lire un fichier ni lancer git ; 200 lignes par fichier et 400 par tour au plus) :
+  une commande en cours reste sous les modifications faites avant elle. Le chemin d'un fichier n'est pas répété quand
+  la ligne de son appel le nomme déjà. Un refus, un échec ou une interruption se disent ; un chemin se
   coupe par son début.
   Dans la fenêtre, les lignes d'un fichier modifié se sélectionnent, se copient et se citent comme le texte d'une
   réponse, un fichier à la fois ; le signe de chaque ligne (+, −) est dessiné dans une marge, hors de la sélection et
@@ -220,13 +225,9 @@ modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (
   français et en anglais, sans accent, l'un ou l'autre nom quelle que soit la langue, jamais envoyées ni journalisées
   ; sans mots, elles ouvrent le choix qu'elles concernent. Les modèles de prompts de l'utilisateur (`commands/` à côté
   de la config, `.a1pa/commands` des dossiers de la conversation, celui du dossier l'emporte) sont relus à chaque
-  usage, envoyés développés et journalisés tels qu'envoyés. Les commandes du CLI de la conversation ne sont proposées
-  que Smart-Compact coupé. Jamais bloquant : une ligne qui ne nomme rien de connu part comme un message, une commande
+  usage, envoyés développés et journalisés tels qu'envoyés. Les commandes du CLI sont proposées dans la conversation. Une ligne inconnue part comme un message, une commande
   sans mots ne se lance que seule, `//` envoie un `/`.
-- **`@` et le menu « + »** : le contexte d'une autre conversation (ses points clés, la vue des compactions, ou toute
-  sa vue) est joint comme un fichier texte, un message de l'utilisateur comme un autre, sans écart à `MEMORY.md` ; que
-  le modèle lise lui-même une autre conversation attend les mesures du §12 de `MEMORY.md` et l'accord de
-  l'utilisateur. Le menu « + » ne montre que ce qui s'applique (`alpaa_engine::plus`) ; le bouton du mode ouvre un
+- **`@` et le menu « + »** : `@` joint l’« Extrait court » (16 Ko) d’une autre conversation. Le menu propose aussi l’« Extrait long » (64 Ko). Les deux fichiers texte contiennent des messages entiers, dans l’ordre du journal. Le bouton du mode ouvre un
   menu, il ne fait plus tourner les modes. Les commandes `!` : `MEMORY.md` §7.13.
 - **`@` et les fichiers** (`alpaa_engine::plus::files`) : dans une conversation liée à des dossiers, `@` propose
   d'abord leurs fichiers (git les liste, sinon une marche qui saute les dossiers de build, 20 000 au plus ; par genre
@@ -327,6 +328,9 @@ modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (
   et ne s'affiche pas pour autant. La barre du fil passe sous la recherche, la ligne de la demande et « Aller en bas ».
   Une liste de GPUI se compte en lignes, comme le fil en messages : elle ne mesure que les lignes que la vue a
   approchées, et ses pixels diraient qu'elle tient.
+- **Heure des messages** (fenêtre) : discrète, sous chaque message envoyé, à droite, et au bout de la ligne d'actions
+  de chaque réponse, après la durée d'un long tour : « 14:32 » le jour même, « Hier 14:32 », « 12 déc. 14:32 » dans
+  l'année, « 12 déc. 2025 14:32 » avant (`strings::message_time`, l'heure du système). Rien pour un message sans date.
 - **Ta demande en haut du fil** (`thread/request.rs`) : quand le message de l'utilisateur qui a ouvert ce qu'on lit
   est sorti par le haut (ou n'y montre plus que sa fin), une ligne calme en haut du fil en donne les mots, sur une
   ligne coupée par « … » (« Ma demande » pour des fichiers seuls) ; un clic ramène le fil à son début. Alt+↑ remonte
@@ -373,7 +377,15 @@ modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (
   travaille, attend, n'est pas vu et la conversation montrée, « Voir plus » pour le reste ; par état : À toi, Échecs,
   À relire, Au travail, Fini. Veille et rangement sont dans la méta (rien d'écrit au repos), effacés par un message de
   l'utilisateur ; ce qui attend l'utilisateur n'est jamais caché (ni en veille, ni rangé, ni replié), et ce qui
-  travaille n'est jamais rangé pour son inactivité. Une ligne finit par son état (l'attente de l'utilisateur, seul
+  travaille n'est jamais rangé pour son inactivité. Une famille rangée depuis le délai du réglage « Rangées à la
+  corbeille » y va seule (comptée depuis sa dernière activité, et celle des conversations qu'elle a lancées, qui
+  partent avec elle), jamais ce qui travaille, attend l'utilisateur, a un réveil, un objectif ou un message en route,
+  ni une famille épinglée ou un salon ; la palette « Mettre les rangées à la corbeille » les y met toutes d'un coup, avec
+  Annuler. La page Corbeille dit que ce qui y est depuis 30 jours part pour de bon, et « Vider la corbeille » (la page
+  et la palette) la montre vide aussitôt, avec Annuler pendant le temps de la notice ; la suppression se fait quand la
+  notice s'en va sans avoir servi, sur ce que la corbeille tenait au clic. La section Conversations des réglages
+  montre l'espace disque par sorte (`alpaa_engine::purge::measure`), mesuré hors du fil de la fenêtre à chaque
+  ouverture de la section, au plus une fois par minute. Une ligne finit par son état (l'attente de l'utilisateur, seul
   état en couleur ; un échec qu'a1pa répare ou réessaie seul, atténué ; au travail ; échec ou fin pas vus,
   atténués), sinon par le moment de sa dernière activité (rien
   pendant sa première minute), dans une place de largeur fixe. Sa ligne d'infos ne dit que ce qui est propre à la
@@ -453,7 +465,7 @@ modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (
 - **Python seul** (`PYTHON.md`) : le menu Agent et la palette des trois interfaces proposent « Continuer avec
   Python seul », puis le retour aux outils habituels. Une conversation non vide ouvre la branche réellement
   renvoyée par le moteur ; une conversation vide garde son identifiant. Une demande répétée attend le premier
-  résultat. Le choix explique l'accès complet, la mémoire Smart-Compact active et le noyau neuf sans rejeu.
+  résultat. Le choix explique l'accès complet, la lecture du journal avec recall et le noyau neuf sans rejeu.
   Les permissions Plan et Supervisé ne sont pas proposées pour ce noyau. Un compte ChatGPT affiche aussi
   l'exception exec et wait comme transport vers Python. Les textes français et anglais viennent de `python::said`.
 - **États** (`alpaa_engine::unseen`) : au travail, fini pas vu, échec pas vu, les mêmes dans les trois interfaces, en
@@ -474,6 +486,16 @@ modèle GPT, `MEMORY.md` §9 bis), la reprise des tours après un redémarrage (
   (Cmd+Option+Retour arrière sous macOS) agit sur la ligne sélectionnée. Le sélecteur se ferme et la notice
   « Annuler » permet de récupérer la branche. Les autres branches restent disponibles et poursuivent leurs
   réponses. Si la branche retirée occupait le dernier volet, une autre branche de la famille s'ouvre.
+- **Forker une conversation** (`alpaa_engine::fork`, `MEMORY.md` §8, demande de l'utilisateur du 2026-12-17) :
+  « Forker la conversation » dans la palette et le menu d'une conversation de la liste, « Forker jusqu'à ce message »
+  dans le menu d'un message, offerts pour toute conversation qui tient quelque chose, jamais un salon
+  (`fork::offered`). Le fork se fait hors du fil de la fenêtre, puis s'ouvre, en tête de la liste, sur sa propre
+  ligne (ce n'est pas une branche de la famille), au même modèle et dans les mêmes dossiers, le brouillon vide, titré
+  aussitôt « Fork : Titre » (« Fork: Titre » en anglais, une seule fois pour le fork d'un fork). La notice « Conversation
+  forkée » propose Annuler 5 s (Ctrl+Z) : le fork va à la corbeille et l'originale revient. Un fork qui n'a pas pu se
+  faire le dit en une ligne, rien ne s'ouvre. Le terminal offre « Forker la conversation » dans sa palette, avec la
+  même notice et Ctrl+Z ; il n'a pas de menu de message. Un fork fait par un agent (`fork_chat`) est une
+  sous-conversation : sa piste et l'arbre de la liste le montrent comme les autres enfants.
 - **Volets** : jusqu'à quatre, une conversation ouverte une fois ; Alt+1 à 4 (Ctrl sous macOS) vont au volet N
   (validé), Ctrl+1 à 9 restant la N-ième conversation de la liste ; 360 px de large et 320 px de haut au moins par
   volet, sinon des onglets ; la disposition dans `panes.json`, rien pour un seul volet. Le terminal n'a pas de volets.
@@ -966,6 +988,62 @@ ne peut viser une fenêtre d'une autre conversation, même en donnant son identi
   à la place de l'ancienne, garde la précédente dans `previous\` et la remet toute seule si la nouvelle ne démarre pas
   (`crates/engine/src/versions.rs`), qu'on l'ait lancée ou que la ligne de commande l'ait lancée en arrière-plan
   (elle a démarré une fois qu'elle héberge) ; le pare-feu, le raccourci et les épingles visent toujours le même chemin.
+- **Mise à jour prête** (`alpaa_engine::update`) : dès qu'une version plus récente est posée à la place de celle
+  qui tourne (par `tools/install.ps1`, l'installeur ou l'updater), le moteur le sait sans rien relire en boucle
+  (Windows : une notification du système sur le dossier du programme réveille un fil endormi ; après 750 ms de
+  calme, le fichier au chemin de départ n'est plus celui qui tourne et la marque d'essai, écrite en dernier, est
+  là). La fenêtre montre alors une notice calme à la place de la notice « Annuler », jamais par-dessus une action à
+  annuler, sans prendre le focus ni Entrée, d'une seule phrase du début à la fin, avec « Redémarrer » ; elle reste
+  15 s comptées fenêtre active, ou jusqu'à sa fermeture, puis un discret « Mise à jour prête » dans la barre de
+  titre garde le redémarrage à portée sans rien couvrir. Pas sur les réglages, dont À propos offre « Redémarrer ».
+  La palette propose « Redémarrer pour mettre à jour », et le terminal le dit en une ligne (relancer a1pa quand il
+  héberge, sinon redémarrer la fenêtre puis lui). Redémarrer quitte comme Quitter (brouillons écrits, place de
+  lecture de chaque volet gardée, moteur lâché, tours repris au démarrage suivant, `MEMORY.md` §7), sans dire aux
+  interfaces servies que l'utilisateur est parti (une commande qui attend attend l'hôte suivant), puis relance le
+  programme depuis son chemin une fois le dossier de données lâché ; la nouvelle fenêtre ne passe devant que si
+  elle part dans les 10 s du geste (une attente du banc la fait partir derrière), et rouvrir a1pa pendant cette
+  attente annule le redémarrage avec le départ. L'essai et le retour arrière de `versions.rs` s'appliquent à la
+  version relancée.
+- **Updater** : seulement pour une version qui porte son numéro (`A1PA_VERSION`, posé par la CI et par
+  `tools/install.ps1`), sous Windows, installée là où l'installeur pose a1pa (`%LOCALAPPDATA%\Programs\a1pa`, ou un
+  dossier qui a déjà son `uninstall\`) : jamais depuis un dossier de build de cargo, une copie dézippée ailleurs ni
+  un dossier donné à `install.ps1 -Dir` (l'installeur y prendrait la place de la vraie installation), que À propos
+  nomme. Un build de main (`X.Y.Z-dev.N`, N le nombre de commits) suit la pré-release roulante `dev`, comparé par N
+  seul ; une release (`X.Y.Z`) suit la dernière release : les deux lignes ne se croisent jamais. Un premier regard
+  2 min après l'ouverture de la fenêtre, puis toutes les 4 h (10 min après un regard qui n'a trouvé aucune release,
+  une fois), jamais sur le fil de l'interface ni sur ceux du moteur pour ce qui bloque. Chaque regard lit la release
+  publique de sa ligne par l'API REST de GitHub (`releases/tags/dev` ou `releases/latest`), sans compte ni jeton,
+  avec un User-Agent « a1pa » et aucun en-tête qui dise qui demande, et seulement si elle a changé (`If-None-Match`,
+  l'ETag de la dernière réponse qui n'offrait rien, gardé en mémoire : GitHub ne compte pas ces demandes, dans sa
+  limite de 60 par heure sans compte). Une réponse 404 (pas encore de release, dépôt pas encore public, `dev` en
+  train d'être refaite) veut dire « rien de nouveau », en silence ; une limite atteinte (403, 429) ou une panne de
+  GitHub se disent en une ligne. Une version plus récente : son installeur (écrit sur le disque au fil de l'eau,
+  jamais plus gros que ce que dit la release) et `SHA256SUMS.txt` téléchargés dans `update/` du dossier de données
+  de la machine, la somme SHA-256 vérifiée sur le disque juste avant de lancer l'installeur en silence dans le
+  dossier du programme (il passe par `tools/install.ps1` : la précédente gardée, la nouvelle à l'essai ; a1pa qui
+  quitte pendant ce temps le laisse finir), puis le dossier retiré, quoi qu'il arrive. La version posée est notée
+  (`update-installed`, quelques octets) : une version qui n'a pas démarré (la précédente est revenue) n'est jamais
+  reproposée, une plus récente l'est. Un regard qui échoue ne casse rien : une ligne dans Réglages, À propos, et le
+  suivant vient à son heure. Réglage « Mises à jour automatiques », actif par défaut (`auto_update = false` écrit
+  quand on le coupe, un regard tout de suite quand on le rallume) ; « Rechercher une mise à jour » dans À propos et
+  la palette, réglage coupé compris. Une fois une version posée, plus aucun regard jusqu'au redémarrage.
+- **Releases** : `.github/workflows/release.yml` construit et publie a1pa sur GitHub, sur deux canaux. Chaque push sur
+  main (hors changement des seules docs) remplace l'unique pré-release `dev` (son tag déplacé sur le commit, ses
+  fichiers ceux du commit), en version `X.Y.Z-dev.N` : `X.Y.Z` la version du workspace (`Cargo.toml`), `N` le nombre
+  de commits jusqu'à celui-ci. Chaque tag `vX.Y.Z` publie une release en version `X.Y.Z` (un tag avec un tiret,
+  `v1.2.0-rc.1`, une pré-release). Les programmes portent leur version par `A1PA_VERSION` à la build. Les fichiers
+  gardent des noms stables, que la mise à jour d'a1pa lit : `a1pa-<version>-windows-x64-setup.exe`, l'installeur
+  (`packaging/windows/a1pa.iss`, Inno Setup), qui lance `tools/install.ps1` sur les fichiers qu'il porte et installe
+  donc exactement la même chose au même endroit, pour l'utilisateur seul, sans droits administrateur ;
+  `a1pa-<version>-windows-x64.zip`, une copie portable des mêmes fichiers ; `a1pa-<version>-linux-x64.tar.xz`, les
+  deux programmes et les bibliothèques de la dictée à côté d'eux ; `SHA256SUMS.txt`, au format de `sha256sum`. En
+  silencieux, un échec de l'installation fait sortir l'installeur avec le code 7, sans rien enregistrer ni lancer.
+  Une build Linux ratée ne retient pas les fichiers Windows, et la release dit ce qui manque. Lancé à la main, le
+  workflow construit les mêmes fichiers sans rien publier. La désinstallation retire le dossier et le raccourci,
+  jamais les données. Chaque push sur main et chaque PR passent `cargo fmt`, clippy et `cargo test --workspace` sous
+  Windows (`.github/workflows/check.yml`), sauf un changement des seules docs. Seul main enregistre un cache de build.
+  Pas de macOS tant qu'un build n'a pas été essayé sur un Mac et qu'il n'y a pas de certificat pour signer et
+  notariser. Les programmes ne sont pas signés : SmartScreen avertit au premier lancement de l'installeur.
 
 Les sous-agents dont le travail se termine normalement sont archivés automatiquement, tout en restant
 lisibles et réutilisables. Une attente, une erreur, un arrêt temporaire, des messages à traiter, un objectif

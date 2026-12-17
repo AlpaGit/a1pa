@@ -16,7 +16,6 @@ fn engine() -> (tokio::runtime::Runtime, tempfile::TempDir, Engine) {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     e.tests_without_search_index();
@@ -207,7 +206,6 @@ fn ending_a_descendant_is_durable_preserves_unsent_words_and_prevents_agent_rest
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     reopened.tests_without_search_index();
@@ -234,7 +232,6 @@ fn simultaneous_launches_cannot_take_the_same_last_slot() {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     e.tests_without_search_index();
@@ -336,7 +333,6 @@ fn an_automatic_continuation_without_a_slot_keeps_its_words_and_tells_its_parent
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     reopened.tests_without_search_index();
@@ -560,7 +556,6 @@ fn an_ended_sending_receipt_is_settled_without_replay_after_a_real_reopen() {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     e.tests_without_search_index();

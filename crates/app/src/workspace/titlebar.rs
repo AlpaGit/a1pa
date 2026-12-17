@@ -32,7 +32,6 @@ impl Workspace {
             let m = self.model.read(cx);
             match self.page {
                 Page::Settings => s::settings().into(),
-                Page::Memory => s::memory().into(),
                 Page::Trash => s::trash().into(),
                 Page::Phone => s::connect_phone().into(),
                 Page::Analytics => alpaa_engine::tally::said::title().into(),
@@ -123,6 +122,20 @@ impl Workspace {
                         ),
                 )
             })
+            // A newer version in place, once its notice went: the restart at hand, discreetly.
+            .when(
+                self.page == Page::Thread
+                    && self.update_shown == super::update_notice::UpdateShown::Button,
+                |d| {
+                    d.child(
+                        Button::new("update-ready", alpaa_engine::update::said::ready_short())
+                            .ghost()
+                            .small()
+                            .tooltip(alpaa_engine::update::said::restart_to_update())
+                            .on_click(cx.listener(|this, _, _, cx| this.restart_to_update(cx))),
+                    )
+                },
+            )
             .children(self.render_git_chip(buttons, cx))
             .when(self.bench.read(cx).waiting, |d| {
                 d.child(

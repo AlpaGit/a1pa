@@ -1,6 +1,6 @@
 //! The goal's reviewer: when a turn ends with the goal on, a fresh call with no tool reads the
 //! chat (the view up to the latest messages, then those whole) and answers one line of JSON. It
-//! runs on the compactions' path: an outage only delays it, a reply it can't read is asked again
+//! runs in the background: an outage only delays it, a reply it can't read is asked again
 //! with a note, and when no reviewer gives a verdict, the agent's own word stands for it.
 
 use std::sync::Arc;
@@ -12,9 +12,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{GoalState, edit, forget_met, log, pause, prompt, relaunch};
 use crate::Inner;
+use crate::auxiliary::Tier;
 use crate::chat::Chat;
 use crate::commit_msg::{Failure, ask_once};
-use crate::compactor::Tier;
 use crate::context::{Call, Part, Spread, Weighed};
 use crate::conversations::now_ms;
 
@@ -234,26 +234,8 @@ async fn review(inner: &Arc<Inner>, chat: &Arc<Chat>, goal: i64) -> Option<Verdi
     // agent read it, the latest messages, the task.
     let mut spread = Spread::of(Call::Review, 0);
     spread.add(Part::State, block.len());
-    let (system, mut blocks) = if inner.compacts(id) {
-        let from = chat.mem.whole(opened.min(end));
-        // The summaries before them, as a turn waits for them (seconds).
-        if chat.mem.settle(from).await.is_err() {
-            return None;
-        }
-        let mut blocks = chat.mem.view(from);
-        spread.add_view(&blocks);
-        // The goal as the agent read it, then the latest messages, marked: what the reviewer
-        // reads next time starts the same.
-        blocks.push(Block::new(block, false));
-        let latest = latest(&chat.mem, from, end);
-        // Allocated: the block, once per review.
-        let latest = format!("{}{latest}", prompt::REVIEW_HEAD);
-        spread.add(Part::Messages, latest.len());
-        blocks.push(Block::new(latest, true));
-        (inner.system(id), blocks)
-    } else {
-        // Smart-Compact off: the history's budgeted selection, as a side question gets it (it
-        // leaves out tool steps), then the turn's messages whole, its evidence included.
+    let (system, mut blocks) = {
+        // History before the turn (without tool steps), then the whole turn with evidence.
         let (system, budget): (Arc<str>, usize) = {
             let config = inner.config.read();
             (config.rules.as_str().into(), config.handoff())
@@ -423,6 +405,7 @@ impl Inner {
         // the same model).
         let mut seen: Vec<Pick> = Vec::new();
         for p in picks {
+            let p = crate::redirect::resolve_inner(self, &p).unwrap_or(p);
             let met = seen
                 .iter()
                 .any(|s| s.connector == p.connector && s.model == p.model);

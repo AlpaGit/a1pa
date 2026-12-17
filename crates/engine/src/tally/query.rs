@@ -1,7 +1,7 @@
 //! What the Analytics page shows, from the tally: every day of the year shown (the grid and
 //! the chart), and for the chosen period its totals by model and connector, the conversations
-//! that consumed most (or whose agents built and tested the longest), what turns, Smart-Compact
-//! summaries and the rest each took, where the agents' time went, each conversation's own
+//! that consumed most (or whose agents built and tested the longest), what turns,
+//! and other calls each took, where the agents' time went, each conversation's own
 //! share too, as the engine counted them (`timing`), and the reviews a1pa started (`reviews`).
 
 use std::collections::HashMap;
@@ -89,13 +89,10 @@ pub struct Analytics {
     #[serde(default)]
     pub rank: Rank,
     pub turns: Share,
-    pub summaries: Share,
     pub other: Share,
     /// Whether any tokens of each purpose in the period came from a model with no known price.
     #[serde(default)]
     pub turns_unpriced: bool,
-    #[serde(default)]
-    pub summaries_unpriced: bool,
     #[serde(default)]
     pub other_unpriced: bool,
     /// The agents' time in the period, by part (`timing`).
@@ -300,10 +297,6 @@ impl Tally {
                     Purpose::Turn => {
                         out.turns.add(eff);
                         out.turns_unpriced |= row_unpriced;
-                    }
-                    Purpose::Summary => {
-                        out.summaries.add(eff);
-                        out.summaries_unpriced |= row_unpriced;
                     }
                     Purpose::Other => {
                         out.other.add(eff);

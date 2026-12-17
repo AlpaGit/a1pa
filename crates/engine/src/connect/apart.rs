@@ -138,10 +138,10 @@ impl Aparts {
 }
 
 impl Engine {
-    /// Signs account `id` in again in a folder of its own (docs/CONNECTORS.md §1.2 and §3): one
-    /// that follows its CLI's sign-in on this computer (`follows_cli`) signs in in a folder made
-    /// for it and moves there; another (signed in as another account's identity) signs in again
-    /// in its own. It keeps answering meanwhile; a login left unfinished changes nothing; once
+    /// Signs account `id` in again (docs/CONNECTORS.md §1.2, §3 and §5.3): one that follows its
+    /// CLI's sign-in on this computer (`follows_cli`) signs in in a folder made for it and moves
+    /// there; another signs in again in its own (signed out, or signed in as another account's
+    /// identity). It keeps answering meanwhile; a login left unfinished changes nothing; once
     /// signed in, who it is is read at once. One per account: a gesture while it runs starts
     /// nothing. Never blocks.
     pub fn sign_in_apart(&self, id: &str) {
@@ -151,7 +151,12 @@ impl Engine {
             .config
             .read()
             .connector(id)
-            .filter(|c| default_account_dir(c.kind, &self.inner.paths).is_some())
+            .filter(|c| {
+                matches!(
+                    c.kind,
+                    ConnectorKind::AnthropicAccount | ConnectorKind::ChatgptAccount
+                )
+            })
             .cloned()
         else {
             return;

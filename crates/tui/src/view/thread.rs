@@ -39,10 +39,7 @@ fn folds_of<P: Port>(app: &mut App<P>, id: &str, unfolded: bool) -> Vec<alpaa_en
     let Some(t) = app.threads.get(id) else {
         return Vec::new();
     };
-    let at_work = matches!(
-        t.turn,
-        Some(TurnState::Running | TurnState::Settling | TurnState::Waiting { .. })
-    );
+    let at_work = matches!(t.turn, Some(TurnState::Running | TurnState::Waiting { .. }));
     if app.thread_view != ThreadView::Turns && !at_work {
         return Vec::new();
     }
@@ -146,11 +143,6 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>, cache: &m
         decisions,
         queued,
     } = ends(app, &id, width);
-    // Cloned: the changes are placed once the thread is borrowed, a dozen bytes each.
-    let turned = app
-        .meta(&id)
-        .map(|m| m.smart.turned.clone())
-        .unwrap_or_default();
     // Laid out before the list and the threads are borrowed apart below.
     let steps_open = app.steps_open;
     let folds = folds_of(app, &id, steps_open);
@@ -208,7 +200,7 @@ pub fn render<P: Port>(buf: &mut Buffer, area: Rect, app: &mut App<P>, cache: &m
     for item in &t.items {
         cache.item(item, &around, width);
     }
-    let notes = notes_of(t, &turned, width);
+    let notes = notes_of(t, width);
 
     // The line in place of a finished turn's details, folded: drawn once per drawing that folds
     // a turn, shared by each.

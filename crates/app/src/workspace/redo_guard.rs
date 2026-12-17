@@ -52,6 +52,7 @@ impl Redo {
             }),
             // Put back under another name, one of its name come meanwhile: not this one.
             Redo::Preset(kept) => config.presets.iter().any(|p| p == &**kept),
+            Redo::Redirect(kept) => config.redirects.iter().any(|r| r == &**kept),
             Redo::Rest { id, before, .. } => seen(id).is_some_and(|s| s.rest == *before),
             _ => true,
         }

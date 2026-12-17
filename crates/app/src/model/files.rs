@@ -256,7 +256,7 @@ impl Model {
 
     /// The draft's files as the list shows them, until the engine's list comes back.
     fn show_files(&mut self, id: &str, files: Vec<Attachment>, cx: &mut Context<Model>) {
-        if let Some(m) = self.list.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self.meta_mut(id) {
             m.files = files;
         }
         // Copied: the event names its conversation.

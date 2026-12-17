@@ -146,8 +146,7 @@ impl Chat {
     }
 
     /// A server's error, by its code (an HTTP status, for those that give one) or its words; one
-    /// that says nothing known may pass, so a summary is never cut for what may be an outage
-    /// (docs/MEMORY.md §4.4). Its words as it wrote them: its message, the error itself when it
+    /// that says nothing known may pass. Use the server's own words when the error
     /// is text, else the error as JSON.
     fn error(err: &Value) -> (Halt, String) {
         let raw;

@@ -1,0 +1,56 @@
+# The checks of AGENTS.md §11 for each push to main and each pull request, on Windows, the
+# platform a1pa is developed on: formatting, clippy without a warning, the whole test suite. A
+# change to the docs alone runs nothing. A newer push to the same branch cancels the run before it.
+
+name: Check
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "*.md"]
+  pull_request:
+    paths-ignore: ["docs/**", "*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Nothing to reuse from one run to the next, and a third of the cache saved.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      # The toolchain of rust-toolchain.toml (rustfmt and clippy with it), without the
+      # documentation (a minute on Windows).
+      - name: Rust
+        run: |
+          rustup set profile minimal
+          rustup toolchain install
+
+      # Saved from main only: the 10 GB a repository gets are not spent on branches, which start
+      # from main's.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      # The same selection everywhere (AGENTS.md §5): another one would resolve other features and
+      # build the dependencies again.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace --locked

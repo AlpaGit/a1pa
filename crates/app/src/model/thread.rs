@@ -72,8 +72,7 @@ pub struct Thread {
     /// reason (`EngineEvent::SpeedRan`); the line under the composer says it while the
     /// conversation still asks for that speed.
     pub slower: Option<(String, Option<String>)>,
-    /// Where the context of its last call of each kind went (`EngineEvent::Context`), for the
-    /// inspector, and the turn's for the model's button.
+    /// Latest turn's context for the model button. The shared container stays empty until then.
     pub spreads: alpaa_engine::context::Last,
     /// What its coding agent runs in the background now (`EngineEvent::Jobs`).
     pub jobs: Vec<alpaa_core::Job>,
@@ -95,16 +94,16 @@ impl Thread {
         self.loaded_from == 0 && !self.windowed()
     }
 
-    /// A turn running or settling: what the list shows at work (one waiting for a limit's end or a
+    /// A turn running: what the list shows at work (one waiting for a limit's end or a
     /// retry waits, possibly for hours).
     pub fn at_work(&self) -> bool {
-        matches!(self.turn, Some(TurnState::Running | TurnState::Settling))
+        matches!(self.turn, Some(TurnState::Running))
     }
 
     pub fn running(&self) -> bool {
         matches!(
             self.turn,
-            Some(TurnState::Running | TurnState::Settling | TurnState::Waiting { .. })
+            Some(TurnState::Running | TurnState::Waiting { .. })
         )
     }
 

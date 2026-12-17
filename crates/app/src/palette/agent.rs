@@ -15,8 +15,7 @@ fn run(icon: IconName, label: String, shortcut: Option<&'static str>, a: impl Ac
     entry(icon, label, shortcut, Does::Run(Box::new(a)))
 }
 
-/// Adds them to `entries`: the answers first (what the agent waits on), Smart-Compact, the
-/// modes last.
+/// The answers come first, the modes last.
 pub(super) fn add(entries: &mut Vec<Entry>, model: &Model) {
     if let Some(ask) = model.asks().and_then(|a| a.first_waiting()) {
         let what = ask
@@ -70,7 +69,6 @@ pub(super) fn add(entries: &mut Vec<Entry>, model: &Model) {
         }
     }
     decisions(entries, model);
-    smart(entries, model);
     review(entries, model);
     web(entries, model);
     cutover(entries, model);
@@ -224,39 +222,6 @@ fn decisions(entries: &mut Vec<Entry>, model: &Model) {
             None,
             // Owned: the entry outlives the list's borrow.
             Does::Decide(m.id.clone()),
-        ));
-    }
-}
-
-/// Smart-Compact for the conversation shown (docs/MEMORY.md §9 bis): turned the other way, and
-/// back to the settings' once it chose.
-fn smart(entries: &mut Vec<Entry>, model: &Model) {
-    let Some(id) = model.current.as_deref() else {
-        return;
-    };
-    if model.python_only(id) {
-        return;
-    }
-    let (on, source) = model.smart_of(id);
-    let chosen = source == alpaa_engine::smart::Source::Own;
-    let flip = if on {
-        s::smart_turn_off_here()
-    } else {
-        s::smart_turn_on_here()
-    };
-    // Allocated: each entry owns its label, as the palette lists them.
-    entries.push(run(
-        IconName::Settings,
-        flip.to_string(),
-        None,
-        SmartCompactFlip,
-    ));
-    if chosen {
-        entries.push(run(
-            IconName::Settings,
-            s::smart_follow_settings().to_string(),
-            None,
-            SmartCompactAsSettings,
         ));
     }
 }

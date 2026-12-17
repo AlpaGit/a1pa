@@ -83,7 +83,7 @@ async fn a_days_calls_add_up_and_come_back_after_a_restart() {
     t.add_on(
         day,
         &Spent {
-            purpose: Purpose::Summary,
+            purpose: Purpose::Other,
             micros: 700,
             ..spent(Some("c2"), "key", "sonnet", usage(100, 0, 10))
         },
@@ -96,8 +96,7 @@ async fn a_days_calls_add_up_and_come_back_after_a_restart() {
     assert_eq!(a.total.tokens.total(), 15 + 3000 + 70 + 110);
     assert_eq!(a.total.micros, 700);
     assert_eq!(a.turns.tokens.cache_read, 3000);
-    assert_eq!(a.summaries.tokens.total(), 110);
-    assert_eq!(a.other, Share::default());
+    assert_eq!(a.other.tokens.total(), 110);
     let models: Vec<(&str, &str, u64)> = a
         .by_model
         .iter()
@@ -416,7 +415,7 @@ async fn read_time_valuation_prices_accounts_by_day_and_speed_and_keeps_keys_exa
     t.add_on(
         nov30,
         &Spent {
-            purpose: Purpose::Summary,
+            purpose: Purpose::Other,
             ..spent(
                 Some("c2"),
                 "google-acct",
@@ -443,7 +442,7 @@ async fn read_time_valuation_prices_accounts_by_day_and_speed_and_keeps_keys_exa
     t.add_on(
         dec01,
         &Spent {
-            purpose: Purpose::Summary,
+            purpose: Purpose::Other,
             ..spent(
                 Some("c2"),
                 "google-acct",
@@ -512,11 +511,9 @@ async fn read_time_valuation_prices_accounts_by_day_and_speed_and_keeps_keys_exa
     assert!(a.unpriced);
     assert!(a.year_cost_detail);
     assert!(a.turns_unpriced);
-    assert!(!a.summaries_unpriced);
     assert!(!a.other_unpriced);
     assert_eq!(a.turns.micros, 123_456 + 100_000 + 11_200_000 + 8_000_000);
-    assert_eq!(a.summaries.micros, 6_000_000);
-    assert_eq!(a.other.micros, 20_000);
+    assert_eq!(a.other.micros, 6_020_000);
 
     // Days in the grid carry the same valued costs.
     assert_eq!(a.days.len(), 2);
@@ -796,7 +793,7 @@ fn shades_follow_the_quartiles_of_the_days_used() {
 }
 
 /// A busy year stays small on disk: 300 days of work, twenty conversations a day on three
-/// connectors and five models, turns, summaries and titles, and the agents' time in each part,
+/// connectors and five models, turns, other calls and titles, and the agents' time in each part,
 /// shared by the day's twenty conversations (what `docs/STORAGE.md` §8 reports).
 #[tokio::test]
 async fn a_busy_year_stays_small() {
@@ -824,7 +821,7 @@ async fn a_busy_year_stays_small() {
                 0x01a1_0000_0000_0000u64 + (day as u64 * 7 + c) % 400
             );
             let (connector, model) = models[next(5) as usize];
-            for purpose in [Purpose::Turn, Purpose::Summary] {
+            for purpose in [Purpose::Turn, Purpose::Other] {
                 let u = usage(next(40_000), next(3_000_000), next(30_000));
                 let micros = if connector == "key" {
                     next(2_000_000)
@@ -914,7 +911,7 @@ async fn what_changes_nothing_is_not_written_again() {
 }
 
 /// A conversation's own calls add up over its days, across a year's end and a restart, its
-/// turns and summaries apart; another conversation's are not its own unless it started it (its
+/// turns counted separately from other calls. It includes conversations it started (its
 /// sub-conversations and reviewers, in its total and apart), and its cost says something only
 /// where a call had a price.
 #[tokio::test]
@@ -931,7 +928,7 @@ async fn a_conversations_calls_add_up_over_its_days() {
     t.add_on(
         next,
         &Spent {
-            purpose: Purpose::Summary,
+            purpose: Purpose::Other,
             micros: 300,
             ..spent(Some("c1"), "key", "sonnet", usage(100, 0, 10))
         },
@@ -943,7 +940,7 @@ async fn a_conversations_calls_add_up_over_its_days() {
     let c1 = back.used(&own("c1"), first, next);
     assert_eq!(c1.total.tokens.total(), 105 + 110);
     assert_eq!(c1.turns.tokens.total(), 105);
-    assert_eq!(c1.summaries.micros, 300);
+    assert_eq!(c1.other.micros, 300);
     assert!(c1.priced);
     // 90 read from the cache of 200 tokens of input.
     assert_eq!(c1.cached_percent(), Some(45));
@@ -965,7 +962,7 @@ async fn a_conversations_calls_add_up_over_its_days() {
         said::used(&c1, cost),
         "Used: 215 tokens, 45% read from the cache, 300 micro-USD for what has a price"
     );
-    assert_eq!(said::used_parts(&c1), "Turns: 105, Summaries: 110");
+    assert_eq!(said::used_parts(&c1), "Turns: 105, Other: 110");
     assert_eq!(
         said::used(&c2, cost),
         "Used: 3 tokens, 50% read from the cache"
@@ -973,7 +970,7 @@ async fn a_conversations_calls_add_up_over_its_days() {
     assert_eq!(said::used_parts(&c2), "");
     assert_eq!(
         said::used_parts(&both),
-        "Turns: 105, Summaries: 110, Reviews: 3"
+        "Turns: 105, Other: 110, Reviews: 3"
     );
     assert_eq!(said::used(&Used::default(), cost), "Nothing used yet.");
 }

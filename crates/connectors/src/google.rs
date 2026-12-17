@@ -61,7 +61,6 @@ const fn gemini(
             speeds: &[],
             default_effort: Some(default_effort),
             context: WINDOW,
-            recalls_from: None,
         },
         max_output: OUT,
         vision: true,

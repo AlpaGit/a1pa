@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 const { answers, at, named, offered, others, pathOf, spelled, written } = await import("../mention.js");
 
 const titled = (id, title, updated, trashed) => ({ id, title, updated, trashed: trashed ? 5 : undefined });
-const nameOf = (title) => `${title.trim()}, key points.md`;
+const nameOf = (title) => `${title.trim()}, short excerpt.md`;
 
 test("the other conversations are found by their words, newest first", () => {
   const list = [
@@ -45,7 +45,7 @@ test("an @ offers conversations until one is named whole", () => {
   assert.equal(ids("@coeur", []), "d", "a ligature spelled out");
   assert.equal(ids("@plan de", []), "a", "a longer title typed");
   assert.equal(ids("@Plan ", []), "b a", "a longer title may follow");
-  const plan = ["Plan, key points.md"];
+  const plan = ["Plan, short excerpt.md"];
   assert.equal(ids("@Plan ", plan), null);
   assert.equal(ids("@Plan", plan), null);
   assert.equal(ids("@Plan de", plan), null, "words written after it");

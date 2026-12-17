@@ -186,7 +186,6 @@ fn a_light_model_judges_once_which_rules_the_shared_file_lacks() {
             paths: crate::config::Paths::in_dir(&dir.path().join("a1pa")),
             factory: Arc::new(move |_, _| Some(Arc::clone(&provider))),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     let claude = dir.path().join("claude");

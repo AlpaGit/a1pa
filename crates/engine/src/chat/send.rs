@@ -184,9 +184,10 @@ async fn send(
                 inner.logged_calls.lock().add(from);
             }
         });
+        inner.emit_conversations();
         return true;
     }
-    let chat = inner.chat(id).await;
+    let chat = inner.chat_urgent(id).await;
     if inner.leaving() {
         return false;
     }
@@ -278,6 +279,7 @@ async fn send(
                 arrived(m, at, &out);
             });
             drop(launch);
+            inner.emit_conversations();
             inner.emit(EngineEvent::Failure {
                 id: id.to_string(),
                 failure: Failure {
@@ -398,15 +400,24 @@ fn arrived(m: &mut crate::conversations::Meta, at: Option<u64>, out: &Out) -> Op
 impl Inner {
     /// What a run that stopped (a crash) left on its way to `id`'s journal: those the journal
     /// holds are done, the others go again, in order, once. `mem`: its journal.
-    pub(crate) fn unsent(&self, id: &str, mem: &Memory) -> Vec<Out> {
+    /// Leftover sending receipts from a prior run: returns the messages still to log, plus
+    /// whether `Meta::sending` changed in `convs` (e.g., already-logged or returned receipts
+    /// cleared on recovery).
+    pub(crate) fn unsent(&self, id: &str, mem: &Memory) -> (Vec<Out>, bool) {
         // Those this run posted since are on their way here, behind them.
         let left = self.waits.take_sending(id);
         if left == 0 {
-            return Vec::new();
+            return (Vec::new(), false);
         }
+        // Allocated: messages that still need logging after crash recovery.
         let mut unsent = Vec::new();
+        let mut changed = false;
         self.convs.lock().update(id, |m| {
             let left = left.min(m.sending.len());
+            if left == 0 {
+                return;
+            }
+            changed = true;
             let ours = m.sending.split_off(left);
             for s in std::mem::take(&mut m.sending) {
                 if s.returned {
@@ -439,7 +450,7 @@ impl Inner {
         if !unsent.is_empty() {
             tracing::info!("conversation {id}: {} messages sent again", unsent.len());
         }
-        unsent
+        (unsent, changed)
     }
 }
 

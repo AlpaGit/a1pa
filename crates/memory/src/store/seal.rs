@@ -211,7 +211,6 @@ mod tests {
                 kind: Kind::User,
                 date: 1_762_550_000_000 + i as i64,
                 text: format!("message {i} {}", "abc ".repeat((i % 50) as usize)),
-                line: None,
                 images: vec![],
                 imported: false,
                 more: false,

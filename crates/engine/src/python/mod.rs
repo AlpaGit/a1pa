@@ -71,7 +71,7 @@ pub fn specs() -> Arc<[ToolSpec]> {
     }))
 }
 
-const DESCRIPTION: &str = "Execute Python in this chat's persistent, full-access interpreter. Variables and functions persist while a1pa runs; a fresh kernel after restart or Stop is announced, and old cells are never replayed. Use standard Python for files, search, computation and subprocesses. Print only the information you need in context; large values may stay in variables. Preimported helpers: zoom(id,n=1,at=0) opens a memory line (n=1 gives the whole message and images), date(id); display_image(path) attaches an image; background(argv,cwd=None,shell=False) runs a command whose end wakes this chat, job_output(id), stop_job(id); mcp.tools(server=None,tool=None) discovers configured servers and schemas, mcp.call(server,tool,input={}); ask(questions=[],next=None) returns immediately and shows user cards (each question has question, context, options[{label,detail,recommended}], multiple, blocks); goal(objective=None,status=None,reason=None) uses this chat's goal and its reviewer, set only at the user's request, complete only with evidence, paused only at the user's request, blocked only when the user is needed; set_wake(name,every,instruction,runs=None,until=None), remove_wake(name). A wake's cadence is 10m, 2h, 1d or five-field cron; end your turn meanwhile. No subagents are preimported. Read help(helper) for details. Memory is accessible only by zoom and date, never by reading or searching its storage. Full access applies to every cell: Python can write, use the network and launch programs.";
+const DESCRIPTION: &str = "Execute Python in this chat's persistent, full-access interpreter. Variables and functions persist while a1pa runs; a fresh kernel after restart or Stop is announced, and old cells are never replayed. Use standard Python for files, search, computation and subprocesses. Print only the information you need in context; large values may stay in variables. Preimported helpers: recall(id) reads journal pages from message id; display_image(path) attaches an image; background(argv,cwd=None,shell=False) runs a command whose end wakes this chat, job_output(id), stop_job(id); mcp.tools(server=None,tool=None) discovers configured servers and schemas, mcp.call(server,tool,input={}); ask(questions=[],next=None) returns immediately and shows user cards (each question has question, context, options[{label,detail,recommended}], multiple, blocks); goal(objective=None,status=None,reason=None) uses this chat's goal and its reviewer, set only at the user's request, complete only with evidence, paused only at the user's request, blocked only when the user is needed; set_wake(name,every,instruction,runs=None,until=None), remove_wake(name). A wake's cadence is 10m, 2h, 1d or five-field cron; end your turn meanwhile. No subagents are preimported. Read help(helper) for details. Memory is accessible only by recall, never by reading or searching its storage. Full access applies to every cell: Python can write, use the network and launch programs.";
 
 impl Inner {
     pub(crate) fn python_state(&self, id: &str) -> &'static str {
@@ -252,11 +252,6 @@ impl Engine {
             };
             m.mode = Some(alpaa_core::Mode::Full);
             m.plan = None;
-            // Python-only deliberately keeps Smart-Compact, including when continued from native mode.
-            m.smart = crate::smart::Smart {
-                on: Some(true),
-                ..Default::default()
-            };
             if branch.is_some() {
                 // Cloned: the continuation keeps the chosen connector's profile independently.
                 m.profile = parent.profile.clone();

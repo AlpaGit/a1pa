@@ -22,7 +22,7 @@ pub struct Conversation {
     pub retry_armed: bool,
     pub waiting_messages: usize,
     pub turn_age_ms: Option<i64>,
-    pub memory: alpaa_memory::Status,
+    pub messages: u64,
 }
 
 impl Engine {
@@ -59,7 +59,7 @@ impl Engine {
                     retry_armed,
                     waiting_messages,
                     turn_age_ms,
-                    memory: chat.mem.status(),
+                    messages: chat.mem.count(),
                 }
             })
             .collect();

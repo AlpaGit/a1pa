@@ -40,15 +40,16 @@ impl Workspace {
     /// (`attention`), each a row with the list's warning disc.
     fn tally(&self, cx: &Context<Self>) -> Tally {
         let model = self.model.read(cx);
-        let risen = super::attention::risen(model);
-        // The list's conversations, by family of branches: the children of a track are not.
-        // Allocated: made once per reading, at most one per `SETTLE` after a change; the list's
-        // rows hold only the families they show (a folded project or "Show more" hides some).
-        let families = model.families();
+        let tracks = alpaa_engine::subchats::track::Tracks::new(&model.list);
+        let risen = super::attention::risen_with_tracks(model, &tracks);
+        // Borrowed top-level families: the badge counts every family (including folded ones)
+        // without cloning `Meta` records.
+        let (families, _) =
+            crate::family::split_with_tracks(&model.list, &tracks, |id| model.meta(id));
         Tally::of(
             families
                 .iter()
-                .map(|f| super::attention::of_family(model, f, |m| risen.contains(m)) > 0),
+                .map(|f| super::attention::of_family_ref(model, f, |m| risen.contains(m)) > 0),
         )
     }
 }

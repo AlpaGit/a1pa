@@ -283,6 +283,20 @@ impl Book {
         self.list.lock().clone()
     }
 
+    /// When the soonest task runs, resolved in O(log N) per task directly against `convs`,
+    /// borrowing the schedule list under its leaf lock without cloning it.
+    pub(crate) fn soonest_in_convs(
+        &self,
+        convs: &crate::conversations::Conversations,
+    ) -> Option<i64> {
+        let list = self.list.lock();
+        soonest_run(&list, |by| {
+            convs
+                .get(by)
+                .is_some_and(|m| m.trashed.is_none() && !m.ended)
+        })
+    }
+
     /// Changes the tasks by `f`, written off the caller's thread when it says they changed; the
     /// file gone when none is left.
     fn change<R>(&self, f: impl FnOnce(&mut Vec<Schedule>) -> (bool, R)) -> R {
@@ -330,16 +344,6 @@ impl Inner {
         };
         self.emit(EngineEvent::Schedules(list));
         self.arm_schedules(soonest);
-    }
-
-    /// When the soonest task runs, by the list of conversations `metas` about to be told.
-    pub(crate) fn soonest_task(&self, metas: &[crate::conversations::Meta]) -> Option<i64> {
-        let list = self.schedules.list.lock();
-        soonest_run(&list, |by| {
-            metas
-                .iter()
-                .any(|m| m.id == by && m.trashed.is_none() && !m.ended)
-        })
     }
 
     /// Arms the alarm for `soonest` (a time already past runs at once: one missed while a1pa
@@ -477,14 +481,21 @@ impl Inner {
                 .map(|p| self.offered_pick(&cfg, p.clone()))
         };
         let pick = pick.or_else(|| self.pick_in(&s.folders));
-        // An agent's run is a child: which of the user's accounts of that provider runs it is
-        // a1pa's choice, made as the run starts (`chat::switch::started`).
-        let pick = match (pick, s.by.as_deref()) {
-            (Some(p), Some(_)) => {
-                let first = s.folders.first().map(std::path::PathBuf::as_path);
-                Some(crate::chat::switch::started::account(self, &p, first).unwrap_or(p))
-            }
-            (pick, _) => pick,
+        // Permanent model redirects run first and pin the exact target account; otherwise an
+        // agent's scheduled run picks among the provider's accounts (`chat::switch::started`).
+        let (pick, redirected) = match pick {
+            Some(p) => match crate::redirect::resolve_inner(self, &p) {
+                Some(target) => (Some(target), true),
+                None if s.by.is_some() => {
+                    let first = s.folders.first().map(std::path::PathBuf::as_path);
+                    (
+                        Some(crate::chat::switch::started::account(self, &p, first).unwrap_or(p)),
+                        false,
+                    )
+                }
+                None => (Some(p), false),
+            },
+            None => (None, false),
         };
         // Agent-owned runs are children: execution permissions, bounded by the parent now.
         let mode = match s.by.as_deref() {
@@ -512,6 +523,9 @@ impl Inner {
                 m.mode = mode;
                 // Owned: the child keeps who scheduled it.
                 m.launched_by = s.by.clone();
+                if redirected {
+                    m.by_hand = true;
+                }
                 // Its task in its meta from its first write: a crash never leaves the run (its
                 // receipt) made without it. An agent's as its child's task, the user's as their
                 // message, queued (a queue left on disk goes at the next start).

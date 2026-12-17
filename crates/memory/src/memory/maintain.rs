@@ -25,24 +25,19 @@ impl Memory {
     /// that fails is left raw (nothing lost) and the others go on.
     pub async fn maintain(&self, roll: u64) -> std::io::Result<Maintenance> {
         let pending = {
-            let mut st = self.shared().state.lock();
+            let mut st = self.state.lock();
             st.store.roll(roll)?;
             st.store.unsealed()
         };
         let mut report = Maintenance::default();
-        for (log, raw) in pending {
+        for raw in pending {
             let before = std::fs::metadata(&raw).map_or(0, |m| m.len());
             let done = tokio::task::spawn_blocking(move || crate::store::seal_file(&raw))
                 .await
                 .map_err(std::io::Error::other)?;
             let installed = done.and_then(|path| {
                 let after = std::fs::metadata(&path).map_or(0, |m| m.len());
-                let removed = self
-                    .shared()
-                    .state
-                    .lock()
-                    .store
-                    .install_sealed(log, &path)?;
+                let removed = self.state.lock().store.install_sealed(&path)?;
                 Ok((after, removed))
             });
             match installed {
@@ -58,15 +53,16 @@ impl Memory {
                 }
                 Err(e) => {
                     tracing::warn!("sealing a segment: {e}; left raw");
+                    // The report keeps the error across threads after this pass.
                     report.failed.push(e.to_string());
                 }
             }
         }
         // What stays as it is: what was sealed before this pass, and the active segments.
-        if let Ok(b) = self.shared().state.lock().store.disk_bytes() {
-            let sealed = b.main_sealed + b.tree_sealed;
+        if let Ok(b) = self.state.lock().store.disk_bytes() {
+            let sealed = b.main_sealed;
             report.kept_sealed = sealed.saturating_sub(report.written);
-            report.kept_raw = b.main_raw + b.tree_raw;
+            report.kept_raw = b.main_raw;
         }
         Ok(report)
     }

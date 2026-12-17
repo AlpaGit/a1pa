@@ -85,8 +85,7 @@ pub struct Routes {
 /// A model as the phone's picker lists it: its name, what its provider says of it
 /// (`Offering::about`), the other ids that name it there (an alias a conversation's pick may
 /// hold, as `opus`), the speeds it runs at beyond its normal one, its effort levels and the one
-/// it runs at when none is chosen (`Offering::default_effort`), and the one from which it searches
-/// a conversation's memory on its own (`Offering::recalls_from`); none written when it has none.
+/// it runs at when none is chosen.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct ModelLine {
     pub id: String,
@@ -101,8 +100,6 @@ pub struct ModelLine {
     pub efforts: Vec<EffortLine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recall: Option<String>,
 }
 
 /// An effort level of a model, named in the PC's language (`effort::word`).
@@ -421,7 +418,6 @@ pub(crate) fn sample_lines() -> Vec<String> {
                     label: "H".into(),
                 }],
                 effort: Some("high".into()),
-                recall: Some("high".into()),
             }],
         )]
         .into(),

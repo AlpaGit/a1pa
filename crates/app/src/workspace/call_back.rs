@@ -105,6 +105,34 @@ impl Workspace {
         .detach();
     }
 
+    /// Notifies the user when new pending requests arrive on a project.
+    pub(super) fn requests_arrived(
+        &mut self,
+        notice: &alpaa_engine::requests::NewRequestNotice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let body = if notice.count <= 1 {
+            s::requests_arrived_one()
+                .replace("{id}", &notice.first_id.to_string())
+                .replace("{title}", &notice.first_title)
+        } else {
+            s::requests_arrived_many()
+                .replace("{n}", &notice.count.to_string())
+                .replace("{id}", &notice.first_id.to_string())
+                .replace("{title}", &notice.first_title)
+        };
+        if self.window_active {
+            self.notify(&format!("{} : {body}", notice.project_name), None, cx);
+            return;
+        }
+        if !self.model.read(cx).engine.notifications() {
+            return;
+        }
+        let target = format!("requests:{}", notice.project.display());
+        crate::notify::show(window, &notice.project_name, &body, &target);
+    }
+
     /// The notifications the user clicks: each brings the window forward on its conversation
     /// (the system raised it already), unless it went to the trash meanwhile. And the one left
     /// in the notification area goes as the app quits.
@@ -122,6 +150,10 @@ impl Workspace {
                 let opened = this.update_in(cx, |this, window, cx| {
                     // Hidden while a1pa worked behind it: shown again, its sign gone.
                     crate::background::reopen(window, cx);
+                    if let Some(path) = id.strip_prefix("requests:") {
+                        this.show_requests(std::path::PathBuf::from(path), window, cx);
+                        return;
+                    }
                     let there = this
                         .model
                         .read(cx)

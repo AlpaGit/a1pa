@@ -46,6 +46,20 @@ pub struct ProjectState {
     /// written then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sync_off: bool,
+    /// Conversation designated as this project's orchestrator (`requests`): receives new project
+    /// requests and handles delegation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<String>,
+    /// External requests endpoint URL overriding `.a1pa/worktree.toml` (`requests`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_url: Option<String>,
+    /// Local bearer token for this project's requests endpoint (`requests`, kept out of Git).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests_token: Option<String>,
+    /// Automatic forwarding of new pending requests to the project's orchestrator turned off:
+    /// enabled by default when an orchestrator is linked, not written then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub requests_auto_relay_off: bool,
 }
 
 impl ProjectState {
@@ -225,6 +239,7 @@ impl Inner {
                 .collect();
             inner.projects.found(keys);
             inner.emit(EngineEvent::Projects(inner.projects.get()));
+            inner.requests.wake_poller();
         });
     }
 }
@@ -270,6 +285,7 @@ impl Engine {
             }
             self.inner
                 .emit(EngineEvent::Projects(self.inner.projects.get()));
+            self.inner.requests.wake_poller();
         }
     }
 }
@@ -328,6 +344,10 @@ mod tests {
             icon: None,
             dev: true,
             sync_off: true,
+            orchestrator: None,
+            requests_url: None,
+            requests_token: None,
+            requests_auto_relay_off: false,
         };
         assert!(book.set(key, named.clone()));
         assert!(

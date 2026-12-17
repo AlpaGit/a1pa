@@ -24,7 +24,8 @@ impl Workspace {
         self.notify(&line, Some(Undoable::Reset { connector }), cx);
     }
 
-    /// The notice went unused: the resets it held are spent now.
+    /// The notice went unused: the resets it held are spent now, and the trash it emptied is
+    /// deleted for good.
     pub(super) fn spend_resets(
         &mut self,
         undos: Vec<(gpui::SharedString, Undoable)>,
@@ -32,8 +33,10 @@ impl Workspace {
     ) {
         let engine = &self.model.read(cx).engine;
         for (_, undo) in undos {
-            if let Undoable::Reset { connector } = undo {
-                engine.use_reset(&connector);
+            match undo {
+                Undoable::Reset { connector } => engine.use_reset(&connector),
+                Undoable::EmptyTrash { ids } => engine.empty_trash(ids),
+                _ => {}
             }
         }
     }

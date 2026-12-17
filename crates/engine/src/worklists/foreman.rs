@@ -286,6 +286,10 @@ fn make_child(
                 .unwrap_or_else(|| (own, crate::ready::mode_of(&cfg, worker)))
         }
     };
+    let (pick, redirected) = match crate::redirect::resolve_inner(inner, &pick) {
+        Some(target) => (target, true),
+        None => (pick, false),
+    };
     let base_mode = inner.mode_of(coordinator);
     let mode = crate::subchats::launch_mode(base_mode, chosen);
     let child = crate::conversations::new_id();
@@ -305,6 +309,9 @@ fn make_child(
         m.launched_by = Some(coordinator.to_string());
         // Explicit: later settings cannot switch a worker back to Plan.
         m.mode = Some(mode);
+        if redirected {
+            m.by_hand = true;
+        }
         m.mail.push(crate::conversations::Mail::new(text));
     });
     Some(child)

@@ -134,7 +134,6 @@ fn main() {
         // The demo connector answers only on a demo scenario.
         factory: connect::factory(on_demo),
         pricer: connect::pricer(),
-        features: Default::default(),
     };
     let (tx, rx) = mpsc::channel();
     let sink = tx.clone();

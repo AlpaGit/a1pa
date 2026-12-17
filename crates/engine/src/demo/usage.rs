@@ -243,28 +243,6 @@ pub(super) fn usage(engine: &Engine) {
                 Purpose::Turn,
                 u,
             );
-            // The memory's summaries, on a cheaper model, now and then.
-            if dice.next() < 0.5 {
-                let s = Usage {
-                    input: scale(3_000.0, dice.next()),
-                    cache_read: scale(60_000.0, dice.next()),
-                    cache_write: scale(6_000.0, dice.next()),
-                    output: scale(1_500.0, dice.next()),
-                    web_searches: 0,
-                    cache_write_long: 0,
-                };
-                spend(
-                    engine,
-                    day,
-                    today,
-                    conv,
-                    "claude-perso",
-                    "claude-haiku-5-5",
-                    None,
-                    Purpose::Summary,
-                    s,
-                );
-            }
         }
         if dice.next() < 0.2 {
             let t = Usage {
@@ -414,4 +392,70 @@ pub(super) fn switch(engine: &Engine) {
             ..Default::default()
         },
     );
+}
+
+/// The switch scene with two permanent model redirections configured (one active with a fixed
+/// effort, one paused) and a thread mark showing a model redirect, for Settings and thread captures.
+pub(super) fn redirects(engine: &Engine) {
+    switch(engine);
+    // Give the demo Google account realistic discovered models and efforts as `agy` reports them.
+    engine.set_config(|c| {
+        if let Some(g) = c.connectors.iter_mut().find(|v| v.id == "google") {
+            g.agent = Some(crate::config::AgentSettings {
+                preset: None,
+                command: "agy".into(),
+                registry: None,
+                protocol: None,
+                args: Vec::new(),
+                env: Default::default(),
+                sensitive: Vec::new(),
+                models: vec![
+                    crate::config::AgentModelSettings {
+                        id: "gemini-4-neon".into(),
+                        name: Some("Gemini 4 Neon".into()),
+                        efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+                    },
+                    crate::config::AgentModelSettings {
+                        id: "gemini-4-hydrogen".into(),
+                        name: Some("Gemini 4 Hydrogen".into()),
+                        efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+                    },
+                ],
+                images: None,
+                profiles: Vec::new(),
+                profile: None,
+            });
+        }
+    });
+    engine.redirect_change(crate::redirect::RedirectChange::Add(
+        crate::redirect::ModelRedirect {
+            from: "opus".into(),
+            connector: "google".into(),
+            model: "gemini-4-neon".into(),
+            effort: Some("high".into()),
+            enabled: true,
+            more: toml::Table::new(),
+        },
+    ));
+    engine.redirect_change(crate::redirect::RedirectChange::Add(
+        crate::redirect::ModelRedirect {
+            from: "fable".into(),
+            connector: "chatgpt-travail".into(),
+            model: "gpt-6-astra".into(),
+            effort: None,
+            enabled: false,
+            more: toml::Table::new(),
+        },
+    ));
+    if let Some(meta) = engine.conversations().into_iter().next() {
+        engine.inner.convs.lock().update(&meta.id, |m| {
+            m.marks.push(crate::marks::Mark {
+                at: 1,
+                from: ("claude-perso".into(), "claude-opus-5-5".into()),
+                to: ("google".into(), "gemini-4-neon".into()),
+                why: crate::redirect::WHY.into(),
+            });
+        });
+        engine.inner.emit_conversations();
+    }
 }

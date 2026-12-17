@@ -16,7 +16,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 /// How long a call waits on a leader whose response has not begun, at most.
-pub const WAIT: Duration = Duration::from_secs(8);
+pub(crate) const WAIT: Duration = Duration::from_secs(8);
 
 static SHARED: LazyLock<Arc<Flights>> = LazyLock::new(|| Flights::new(WAIT));
 
@@ -70,7 +70,7 @@ impl Cache {
 /// A request's place in single flight: its response began, or it ended. Dropped, it ends: a
 /// leader dropped at once frees its waiters before writing anything.
 #[must_use]
-pub struct Flight {
+pub(crate) struct Flight {
     lead: Option<Lead>,
 }
 
@@ -194,10 +194,8 @@ impl Flights {
         }
     }
 
-    /// A request's place in single flight, taken right before it is sent: the API connectors'
-    /// way in, and a fake provider's (the engine's cache test runs this one, docs/MEMORY.md
-    /// §12.2).
-    pub async fn enter(self: &Arc<Self>, prefix: &Prefix, ttl: Duration) -> Flight {
+    /// A request's place in single flight, taken right before the API sends it.
+    pub(crate) async fn enter(self: &Arc<Self>, prefix: &Prefix, ttl: Duration) -> Flight {
         self.wait(&prefix.0, ttl).await
     }
 
@@ -248,7 +246,7 @@ impl Flights {
 
 /// A call's prefix as single flight keys it (`keys`): made once per call, entered before each
 /// of its requests (`Flights::enter`).
-pub struct Prefix(Vec<u64>);
+pub(crate) struct Prefix(Vec<u64>);
 
 impl Prefix {
     pub fn of(ask: &Ask, tools: &[ToolSpec]) -> Prefix {
@@ -298,9 +296,7 @@ pub(crate) fn keys(ask: &Ask, tools: &[ToolSpec]) -> Vec<u64> {
 }
 
 /// `bytes` hashed after `seed`, eight bytes at a time, each word folded in by a full 64 by 64 bit
-/// multiply (the high half xored into the low), its length last. A call's prefix is hashed whole
-/// at each call, a view of up to 128 KB: SipHash, which keys hash maps against crafted inputs,
-/// took a tenth of the engine's cache test (docs/MEMORY.md §12.2) in a debug build. A prefix's
+/// multiply (the high half xored into the low), its length last. A prefix's
 /// keys never leave the process, and two prefixes that met on a key (a page a tool read, made
 /// to) would only cost a wait bounded by `WAIT` or a cache entry not read.
 fn chain(seed: u64, bytes: &[u8]) -> u64 {

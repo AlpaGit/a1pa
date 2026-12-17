@@ -4,7 +4,7 @@
 //! by the conversation's model from what it holds, as a side question is (docs/MEMORY.md §8 bis:
 //! a hidden branch at its end, no tool, nothing logged), then shown to the user, who may change
 //! it before anything is made. The new conversation opens with a `note` (the kind imports open
-//! with), takes the old one's folders, model and account, mode and Smart-Compact, is titled at
+//! with), takes the old one's folders, model and account, mode and is titled at
 //! once from the old one's title ("Continued: …", no model call), and names the conversation it
 //! carries on from (`Meta::carries_on`); the old one is left as it is.
 
@@ -46,15 +46,6 @@ pub const BRIEF: &str = concat!(
     "character counts 2 to 4). Answer with the brief alone, no preamble. ",
     crate::words::plain_writing!()
 );
-
-/// What comes before the latest messages, given whole after the instruction.
-const LATEST: &str = "\n\nThe chat's latest messages, whole, for where things stand:\n\n";
-
-/// How many bytes of the latest messages go whole: the last ones, never cut, within this.
-const LATEST_BYTES: usize = 32 * 1024;
-
-/// How many of the latest messages are looked at, at most.
-const LATEST_LOOKED: usize = 400;
 
 /// The drafts' writer of a brief that could not open its conversation (`fresh_start`): none of
 /// the interfaces', so each merges it with its field.
@@ -132,50 +123,6 @@ pub fn next_of<'a>(list: &'a [Meta], id: &str) -> Option<&'a Meta> {
         .max_by_key(|m| m.created)
 }
 
-/// The latest messages of `mem`, whole, each as the view writes one (`kind: text`), apart by a
-/// blank line, oldest first: as many as fit in `LATEST_BYTES`, never one cut. Empty: none fits.
-fn latest(mem: &alpaa_memory::Memory) -> String {
-    // Allocated: the messages read, kind and text, a few per brief.
-    let mut taken: Vec<(Kind, String)> = Vec::new();
-    let (mut size, mut looked) = (0, 0);
-    let mut last = mem.count();
-    // The conversation's own words only (a tool's steps and results are left out, as a handoff
-    // leaves them); one too large to fit is passed over, never cut; a few hundred looked at most.
-    while last > 0 && looked < LATEST_LOOKED && size < LATEST_BYTES {
-        looked += 1;
-        let mut first = last - 1;
-        while first > 0 && mem.message(first - 1).is_some_and(|r| r.more) {
-            first -= 1;
-        }
-        let Some(kind) = mem.message(first).map(|r| r.kind) else {
-            break;
-        };
-        let at = (first, last);
-        last = first;
-        if matches!(kind, Kind::Tool | Kind::Echo) {
-            continue;
-        }
-        let text = mem.say(at.0, at.1).0;
-        let more = text.len() + kind.tag().len() + 4;
-        if size + more > LATEST_BYTES {
-            continue;
-        }
-        size += more;
-        taken.push((kind, text));
-    }
-    // Allocated: the messages joined, once per brief.
-    let mut out = String::new();
-    for (kind, text) in taken.iter().rev() {
-        if !out.is_empty() {
-            out.push_str("\n\n");
-        }
-        out.push_str(kind.tag());
-        out.push_str(": ");
-        out.push_str(text);
-    }
-    out
-}
-
 fn tell(inner: &Inner, id: &str, update: BriefUpdate) {
     inner.emit(EngineEvent::Brief {
         // Copied into the event, which crosses to the front ends.
@@ -186,9 +133,7 @@ fn tell(inner: &Inner, id: &str, update: BriefUpdate) {
 
 impl Engine {
     /// Writes the brief of conversation `id` for a fresh start, told as it comes
-    /// (`EngineEvent::Brief`): the conversation as a side question reads it, then, with
-    /// Smart-Compact on, its latest messages whole. Asked again, the one before it stops; one that
-    /// passes `MAX` is cut there and stops.
+    /// through the side question path. A replacement stops the previous request.
     pub fn fresh_brief(&self, id: &str) {
         // TEMP: the phone's own dialog to write and change the brief (waits for: the
         // coordinator's call on the phone's share of item 56; the page shows the note and its
@@ -198,27 +143,11 @@ impl Engine {
         // Owned: the task outlives the call.
         let id = id.to_string();
         self.inner.rt.spawn(async move {
-            // The latest messages whole, after the instruction: a view holds them only summarized
-            // (with Smart-Compact off, the history handed over has them whole already).
-            // Read off the runtime's threads: up to 32 KB from the journal's files.
-            let chat = match inner.compacts(&id) {
-                true => inner.chat(&id).await,
-                false => None,
-            };
-            let tail = match chat {
-                Some(c) => tokio::task::spawn_blocking(move || latest(&c.mem))
-                    .await
-                    .ok(),
-                None => None,
-            };
             // The work left waiting in its folders (its TEMP markers), for the brief to carry:
             // right after the ask, before the latest messages, never read as one of them.
             let marks = inner.unfinished_block(&id, true, false).unwrap_or_default();
             // Allocated: the call's messages, once per brief.
-            let turn = match tail.filter(|t| !t.is_empty()) {
-                Some(tail) => format!("{HEAD}{BRIEF}{marks}{LATEST}{tail}"),
-                None => format!("{HEAD}{BRIEF}{marks}"),
-            };
+            let turn = format!("{HEAD}{BRIEF}{marks}");
             let told = Mutex::new(None::<std::time::Instant>);
             // What a brief past its bound came to, kept when it is cut there.
             let over: Mutex<Option<String>> = Mutex::new(None);
@@ -244,7 +173,7 @@ impl Engine {
                 tell(&inner, &id, BriefUpdate::Text(ready.to_string()));
             };
             let history = crate::side::History::Widest;
-            let written = crate::side::aside(&inner, &id, turn, history, &|_| {}, &send);
+            let written = crate::side::aside(&inner, &id, turn, history, &send);
             let answer = tokio::select! {
                 a = written => Some(a),
                 _ = stop.cancelled() => None,
@@ -272,7 +201,7 @@ impl Engine {
     }
 
     /// A new conversation that carries on from `id`, opened by `brief` in a note: the old one's
-    /// folders, model and account (chosen by hand or not), mode, Smart-Compact, review, automatic
+    /// folders, model and account (chosen by hand or not), mode, review, automatic
     /// answers and the agent's profile, and its link to it. The old one is left as it is, even in
     /// the trash. None: no such conversation, or an empty brief.
     pub fn fresh_start(&self, id: &str, brief: String) -> Option<Meta> {
@@ -289,9 +218,8 @@ impl Engine {
             // Copied: the new conversation takes these from the old one (a few short values),
             // and its note names the old one by its title.
             let (pick, folders, title) = (old.pick.clone(), old.folders.clone(), old.title.clone());
-            let (mode, on, review, answers, by_hand, unreleased, web, subagents) = (
+            let (mode, review, answers, by_hand, unreleased, web, subagents) = (
                 old.mode,
-                old.smart.on,
                 old.review,
                 old.auto_answers,
                 old.by_hand,
@@ -311,7 +239,6 @@ impl Engine {
             let meta = convs.update(&made.id, |m| {
                 m.mode = mode;
                 m.plan = plan;
-                m.smart.on = on;
                 m.review = review;
                 // The user's word on the provider's web search goes on too.
                 m.web = web;

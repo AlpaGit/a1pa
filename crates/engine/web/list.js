@@ -149,8 +149,8 @@ const goalWaits = (m) => !!(m && m.goal && m.goal.state === "blocked") || questi
 /** A question the agent waits on, not answered (`questions::waits_for_user`). */
 const questionWaits = (m) => !!(m && (m.questions || []).some((s) => (s.questions || []).some((q) => !q.answer && q.question && q.question.blocks)));
 
-// At work: running or settling, never a turn waiting for a limit's end or a retry.
-const atWork = (th) => th.turn === "Running" || th.turn === "Settling";
+// At work: running, never a turn waiting for a limit's end or a retry.
+const atWork = (th) => th.turn === "Running";
 
 /** At work: the waiting line's asterisk, small, turning a step at a time (still under reduced
  * motion). Never a dot (AGENTS.md §4). */
@@ -303,7 +303,7 @@ function laidOut(fams, onOpen) {
       created: Math.min(...[f.root, ...f.members].map((id) => S.list.get(id)).filter(Boolean).map((x) => x.created || 0)),
       updated: m.updated,
       // A turn of it under way, waiting for a limit's end included (as the window's and the
-      // terminal's sections); the row's mark says at work for running or settling only.
+      // terminal's sections); the row's mark says at work for running only.
       working: ths.some((th) => !!th.turn),
       // A goal waiting on any branch calls the user from the row, whichever branch it opens.
       waiting:

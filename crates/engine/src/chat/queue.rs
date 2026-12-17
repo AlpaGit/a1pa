@@ -80,7 +80,7 @@ impl Inner {
         if let Some((out, also)) = at_rest {
             // Register both the old queue and this explicit user send before an end can pass
             // their admission decision. No later post can accidentally reopen an ended chat.
-            self.release_queue_locked(id);
+            let _ = self.release_queue_locked(id);
             self.post_also_locked(id, out, from, also);
         }
         drop(launch);
@@ -91,42 +91,52 @@ impl Inner {
     }
 
     /// Sends what was queued, in order: the turn ended, the user sends again, or the
-    /// conversation opens with a queue an earlier run left.
-    pub(crate) fn release_queue(self: &Arc<Self>, id: &str) {
+    /// conversation opens with a queue an earlier run left. Returns true when it broadcast an
+    /// updated `Conversations` list (via question settlement or queue release).
+    pub(crate) fn release_queue(self: &Arc<Self>, id: &str) -> bool {
         // Held by another a1pa process: the queue waits for it (or for this one to open it).
         // Letting the folder go: the next engine sends it.
         if self.shared.is_elsewhere(id) || self.leaving() {
-            return;
+            return false;
         }
-        if self.convs.lock().get(id).is_some_and(|m| m.ended) {
-            return;
+        let (ended, settle_questions) = {
+            let convs = self.convs.lock();
+            match convs.get(id) {
+                Some(m) => (
+                    m.ended,
+                    !m.questions.is_empty() && self.questions_need_settle(id, m),
+                ),
+                None => (false, false),
+            }
+        };
+        if ended {
+            return false;
         }
         // The answers to the agent's questions given meanwhile that no call took go too
         // (`questions`).
-        if self
-            .convs
-            .lock()
-            .get(id)
-            .is_some_and(|m| !m.questions.is_empty())
-        {
+        if settle_questions {
             self.settle(id);
         }
         // Queued no more and on their way, in one write: a crash never finds them in neither.
-        {
+        let released = {
             let _launch = self.subchats.launching.lock();
-            self.release_queue_locked(id);
+            self.release_queue_locked(id)
+        };
+        if released {
+            self.emit_conversations();
         }
-        self.emit_conversations();
+        settle_questions || released
     }
 
     /// The caller holds `launching`; no question settlement here can recursively send.
-    fn release_queue_locked(self: &Arc<Self>, id: &str) {
+    /// Returns true when at least one queued message moved into its lane and changed meta.
+    fn release_queue_locked(self: &Arc<Self>, id: &str) -> bool {
         // Owned messages move to their lanes in the same write as their persistent receipts.
         let mut outs: Vec<(Out, Vec<Pick>)> = Vec::new();
         {
             let mut convs = self.convs.lock();
             if convs.get(id).is_none_or(|m| m.ended || m.queue.is_empty()) {
-                return;
+                return false;
             }
             convs.update(id, |m| {
                 for mut q in std::mem::take(&mut m.queue) {
@@ -150,43 +160,55 @@ impl Inner {
                 self.lane(id, out, also);
             }
         }
+        true
     }
 
     /// The conversations whose queue an earlier run left (it closed, or crashed, during a turn),
     /// or messages waiting for their answer (`waits`): each one opens, and opening sends its
     /// queue and asks what waited, as that run would have.
     pub(crate) fn resume_queues(self: &Arc<Self>) {
-        let mut queued: Vec<String> = self
-            .convs
-            .lock()
-            .list()
-            .into_iter()
-            .filter(|m| {
+        // Borrowed iteration avoids cloning every Meta at startup; only the few ids with pending
+        // work are owned past the lock and ordered most-recent-first as `list()` does.
+        let mut by_recency: Vec<(i64, String)> = Vec::new();
+        // Allocated: only conversations with leftover `sending` receipts (usually zero).
+        let mut sending: Vec<(String, usize)> = Vec::new();
+        {
+            let convs = self.convs.lock();
+            for m in convs.iter() {
                 // A goal left on goes on too, as a cut turn does.
                 let goal_on = m
                     .goal
                     .as_ref()
                     .is_some_and(|g| g.state == crate::goal::GoalState::On);
-                m.trashed.is_none()
-                    && (goal_on
+                if m.trashed.is_some()
+                    || !(goal_on
                         || !(m.queue.is_empty() && m.sending.is_empty() && m.mail.is_empty()))
-            })
-            .map(|m| {
-                if !m.sending.is_empty() {
-                    self.waits.sending_left(&m.id, m.sending.len());
+                {
+                    continue;
                 }
-                m.id
-            })
-            .collect();
-        for id in self.waits.ids() {
-            // In the trash, it waits there: asked again once restored and opened.
-            let trashed = self
-                .convs
-                .lock()
-                .get(&id)
-                .is_some_and(|m| m.trashed.is_some());
-            if !trashed && !queued.contains(&id) {
-                queued.push(id);
+                if !m.sending.is_empty() {
+                    // Cloned: id outlives the conversations lock for `waits.sending_left`.
+                    sending.push((m.id.clone(), m.sending.len()));
+                }
+                // Cloned: id moves to the spawned task that opens this conversation.
+                by_recency.push((m.updated, m.id.clone()));
+            }
+        }
+        by_recency.sort_by_key(|b| std::cmp::Reverse(b.0));
+        // Owned: sorted ids of conversations to resume; reused directly when adding waited ids.
+        let mut queued: Vec<String> = by_recency.into_iter().map(|(_, id)| id).collect();
+        for (id, count) in sending {
+            self.waits.sending_left(&id, count);
+        }
+        let waited = self.waits.ids();
+        if !waited.is_empty() {
+            let convs = self.convs.lock();
+            for id in waited {
+                // In the trash, it waits there: asked again once restored and opened.
+                let trashed = convs.get(&id).is_some_and(|m| m.trashed.is_some());
+                if !trashed && !queued.contains(&id) {
+                    queued.push(id);
+                }
             }
         }
         for id in queued {

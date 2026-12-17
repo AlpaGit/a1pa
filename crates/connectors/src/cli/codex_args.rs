@@ -1,15 +1,11 @@
 //! How Codex is started: its arguments, its environment, what its status command says.
 //!
-//! Codex's app server (`codex app-server`, verified with `codex app-server --help` and the app
-//! server's protocol schema), for every call: our system prompt in place of Codex's
-//! (`model_instructions_file`), without its permission, app, collaboration or environment
-//! sections (no folder, no mode, no date before the view: a stable prefix), the account's
-//! subscription whatever its config says (`model_provider`), and no memory of its own across
-//! sessions (a second continuity beside the view).
+//! Codex's app server keeps its own instructions for native sessions. An auxiliary
+//! call uses `model_instructions_file` and omits the standard environment sections.
 //!
 //! A coding conversation: the account's own setup (its `config.toml`, rules, AGENTS.md, MCP
 //! servers, hooks, skills), Codex's own tools with its plan, and each mode's policies
-//! (`policy`). A chat and a compaction: Codex's own tools, web search and project instructions
+//! (`policy`). A chat and a background call: Codex's own tools, web search and project instructions
 //! off, never asking (`chat_policy`), our MCP server only for a chat; a chat and a coding turn keep
 //! the code mode (`CODE_MODE`), and our tools are tools of their own beside it, never deferred;
 //! the app server reads the account's `config.toml` all the same (it has no option to leave it
@@ -46,7 +42,7 @@ pub(crate) const STRIP: [&str; 7] = [
     "CODEX_THREAD_ID",
 ];
 
-/// Codex features that bring tools of its own, off in a chat and a compaction: none may run
+/// Codex features that bring tools of its own, off in a chat and a background call: none may run
 /// beside ours. Its code mode is one (`CODE_MODE`), on wherever a tool must be reached through it.
 /// Turned off by `--disable`, which Codex refuses for a name it does not know: only names every
 /// version a1pa runs knows (the others go by `LATER_TOOLS`).
@@ -70,7 +66,7 @@ const OWN_TOOLS: [&str; 17] = [
     "memories",
 ];
 
-/// More of Codex's own tools, off in a chat and a compaction by its config (`features.<name>`),
+/// More of Codex's own tools, off in a chat and a background call by its config (`features.<name>`),
 /// which a version that does not know a name leaves as it is: tools still being built (asking
 /// for permissions, waiting for an environment, a message to the user, a new context window, a
 /// search of its own, its second way of starting agents), off by default in 0.166 and turned on
@@ -87,7 +83,7 @@ const LATER_TOOLS: [&str; 7] = [
 ];
 
 /// Codex features off in every call, a coding turn's included, by its config as `LATER_TOOLS`:
-/// tools of a third party made searchable again in its code mode (`zoom` among them, deferred
+/// tools of a third party made searchable again in its code mode (`recall` among them, deferred
 /// behind a search), MCP tools named without their server (`mcp__a1pa` would no longer name
 /// ours), and the time told to the model at each turn (a date in the request, which no cache
 /// keeps). Each off by default in 0.166, turned on by the account's `config.toml` or a later
@@ -100,11 +96,11 @@ const NEVER_ON: [&str; 3] = [
 
 /// Codex's code mode. Codex 0.166 lists all its models but one as `code_mode_only` (its model
 /// list), and such a model sees only the code mode's `exec` and `wait`, each tool a function
-/// inside `exec` (`tools.mcp__a1pa__zoom(…)`), whether the code-mode host runs or not. Without
+/// inside `exec` (`tools.mcp__a1pa__recall(…)`), whether the code-mode host runs or not. Without
 /// the host, `exec` fails ("Code mode will fail closed", its source): the model of a chat reached
-/// neither `zoom` nor any other tool of ours (seen at a real trial on 2026-11-12). For such a
+/// neither `recall` nor any other tool of ours (seen at a real trial on 2026-11-12). For such a
 /// model the host on or off leaves the request as it is (the same tools, the same words): a chat
-/// and a coding turn keep it on, a compaction (no tool to reach) off, their prefixes and caches
+/// and a coding turn keep it on, a background call (no tool to reach) off, their prefixes and caches
 /// unchanged. A model listed without a tool mode (`gpt-5.5`) calls its tools directly, unless the
 /// account's `config.toml` turns on `code_mode` itself: then through `exec`, which the host serves
 /// (without it, such a model falls back to calling them directly).
@@ -174,15 +170,15 @@ pub(crate) fn their_servers(config: &str) -> Vec<String> {
 }
 
 /// The arguments of Codex's app server for one call. The model, its effort and the mode's
-/// policies go with the thread and its turns. `chat`: a chat or a compaction, with Codex's own
+/// policies go with the thread and its turns. `chat`: a chat or a background call, with Codex's own
 /// tools, web search, project instructions, its notify program and the account's MCP servers
 /// (`chat` names them) off, never asking: what the app server lets us turn off of the account's
 /// setup, as it reads its `config.toml` all the same. An override is merged into that file, so
 /// a server goes off by its own `enabled`. A chat (our server, `mcp`) and a coding turn keep
 /// the code mode on (`CODE_MODE`), turned on in so many words: the account's `config.toml` may
-/// turn it off, and no tool, `zoom` included, is reached without it.
+/// turn it off, and no tool, `recall` included, is reached without it.
 ///
-/// `prompt` None: Smart-Compact off (docs/MEMORY.md §9 bis), Codex's own prompt with its
+/// `prompt` None: Codex's own prompt with its
 /// sections (folder, date, permissions) on the conversation's own thread, as a session of its
 /// own has them (the user's instructions go with the thread, `developerInstructions`).
 ///
@@ -194,7 +190,7 @@ pub(crate) fn app_args(
     chat: Option<&[String]>,
     outside: bool,
 ) -> Vec<String> {
-    // A compaction has no tool to reach; a chat reaches ours, a coding turn every tool.
+    // A background call has no tool to reach; a chat reaches ours, a coding turn every tool.
     let on: &[&str] = if chat.is_some() && mcp.is_none() {
         &[]
     } else {
@@ -235,7 +231,7 @@ pub(crate) fn browser_args() -> &'static [&'static str] {
 }
 
 /// `app_args`, with `on` among Codex's own tools turned on in so many words (in a chat or a
-/// compaction, the others off).
+/// background call, the others off).
 fn args_with(
     prompt: Option<&Path>,
     mcp: Option<&str>,
@@ -251,8 +247,7 @@ fn args_with(
                 "model_instructions_file={}",
                 toml_str(&prompt.display().to_string())
             ),
-            // The folder, the mode, the date and the account's apps are the turn's state: they
-            // go after the view, never before it.
+            // These sections do not apply to a standalone auxiliary request.
             "include_permissions_instructions=false".to_string(),
             "include_apps_instructions=false".into(),
             "include_collaboration_mode_instructions=false".into(),
@@ -305,7 +300,7 @@ fn args_with(
         config.extend(our_server(url));
         // Our tools as tools of their own, beside `exec` and `wait`: never deferred behind a
         // search of Codex's (its 0.166 defers every MCP tool for a model that can search), nor
-        // only inside its code mode. The model sees `zoom` the way any provider's model does.
+        // only inside its code mode. The model sees `recall` the way any provider's model does.
         config.push(format!(
             "features.code_mode.direct_only_tool_namespaces=[\"mcp__{SERVER}\"]"
         ));
@@ -348,7 +343,7 @@ pub(crate) fn image_args(prompt: &Path, theirs: &[String]) -> Vec<String> {
     )
 }
 
-/// A chat's or a compaction's policies: never asking, nothing written (it has no tools of
+/// A chat's or a background call's policies: never asking, nothing written (it has no tools of
 /// Codex's own anyway).
 pub(crate) fn chat_policy() -> Policy {
     Policy {

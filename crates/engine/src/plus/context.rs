@@ -1,8 +1,6 @@
-//! Context from another conversation, joined to the message being written: what that
-//! conversation's memory says of it, read without a model call, as a text file of the draft.
-//! Its key points are the highest summaries built, down from its roots (a few KB that cover it
-//! whole); its whole view is the view its turns read (64 to 128 KB). The file goes as any text
-//! file does: whole in a turn, by its path to a coding agent past the size it reads by path
+//! A selection of whole messages from another conversation, read from the journal.
+//! The short excerpt uses up to 16 KB and the long one up to 64 KB.
+//! Journal excerpts travel as an ordinary text file, whole or by path for large files
 //! (`attach::BY_PATH`). It is an ordinary message of the user's, logged as it is: the memory of
 //! the conversation it goes to does not change its ways (docs/MEMORY.md).
 
@@ -15,13 +13,13 @@ use crate::Engine;
 use crate::conversations::Meta;
 use crate::search::fold;
 
-/// Which of a conversation's memory goes. Copied: a plain tag; its name travels to the host.
+/// Excerpt size. The host and phone use the original wire names for compatibility.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Shape {
-    /// The highest summaries built: a few lines a tree level apart, over the whole conversation.
+    /// A short selection of messages.
     Points,
-    /// The view its turns read.
+    /// A larger selection.
     View,
 }
 
@@ -36,10 +34,12 @@ pub struct Taken {
 fn head(shape: Shape, title: &str) -> String {
     match shape {
         Shape::Points => format!(
-            "Key points of the conversation \"{title}\", from its memory, oldest first:\n\n"
+            "Short excerpt from the conversation \"{title}\", selected whole messages, oldest first:\n\n"
         ),
         Shape::View => {
-            format!("The conversation \"{title}\" as its memory holds it, oldest first:\n\n")
+            format!(
+                "Long excerpt from the conversation \"{title}\", selected whole messages, oldest first:\n\n"
+            )
         }
     }
 }
@@ -95,10 +95,8 @@ pub(super) fn name(shape: Shape, title: &str) -> String {
     name.replace("{title}", &titled(title).replace(['/', '\\'], " "))
 }
 
-/// The file made of `lines`, the memory's lines of conversation `title`; None when they say
-/// nothing (nothing summarized yet, or Smart-Compact off, which builds nothing).
 pub fn file(shape: Shape, title: &str, lines: &[String]) -> Option<Taken> {
-    if lines.is_empty() {
+    if lines.iter().all(String::is_empty) {
         return None;
     }
     // Allocated: the file's words, once, handed to the store.
@@ -113,9 +111,20 @@ pub fn file(shape: Shape, title: &str, lines: &[String]) -> Option<Taken> {
     })
 }
 
+/// Both attachment sizes share the provider handoff's whole-message selection.
+pub(crate) fn from_journal(mem: &alpaa_memory::Memory, shape: Shape, title: &str) -> Option<Taken> {
+    use crate::chat::native::{HANDOFF, HANDOFF_MAX, Reader, handoff};
+    let budget = match shape {
+        Shape::Points => HANDOFF,
+        Shape::View => HANDOFF_MAX,
+    };
+    let text = handoff(mem, 0, mem.count(), budget, Reader::Aside);
+    file(shape, title, &[text])
+}
+
 impl Engine {
     /// Conversation `from`'s context in `shape`, read on the engine's runtime (the conversation
-    /// opened if it is not yet); None: it is gone, or its memory says nothing yet. The answer
+    /// opened if it is not yet); None: it is gone, or no whole message fits. The answer
     /// comes through the future, which any executor may wait on.
     pub fn context(
         &self,
@@ -129,9 +138,7 @@ impl Engine {
             // Copied: the title outlives the list's lock.
             let title = inner.convs.lock().get(&from).map(|m| m.title.clone());
             let taken = match (title, inner.chat(&from).await) {
-                (Some(title), Some(chat)) => {
-                    file(shape, &title, &chat.mem.lines_for(shape == Shape::Points))
-                }
+                (Some(title), Some(chat)) => from_journal(&chat.mem, shape, &title),
                 _ => None,
             };
             let _ = tx.send(taken);

@@ -1,4 +1,4 @@
-//! Codex for a chat or a compaction, through its app server: our tools only, its limits, its
+//! Codex for a chat or a background call, through its app server: our tools only, its limits, its
 //! failures, its plan windows.
 
 use std::time::Duration;
@@ -19,7 +19,7 @@ pub async fn codex_tools() {
     assert_eq!(
         entries(&events),
         vec![
-            (Kind::Tool, r#"zoom {"id":0,"n":2}"#.to_string()),
+            (Kind::Tool, r#"lookup {"id":0,"n":2}"#.to_string()),
             (Kind::Echo, "0+1|hello".to_string()),
             (Kind::Agent, "codex reply".to_string()),
         ]
@@ -56,8 +56,8 @@ pub async fn codex_chat_setup() {
     assert!(end.ok, "{end:?}");
     assert_eq!(
         entries(&events).first(),
-        Some(&(Kind::Tool, r#"zoom {"id":0,"n":2}"#.to_string())),
-        "our zoom reached"
+        Some(&(Kind::Tool, r#"lookup {"id":0,"n":2}"#.to_string())),
+        "our lookup reached"
     );
     let turn = work::recorded(&cfg.config_dir, "turn.json");
     assert_eq!(turn["serviceTier"], "default");
@@ -171,7 +171,7 @@ pub async fn codex_rejected() {
     assert_eq!(end.stop, Some(Stop::Fail), "a turn: {end:?}");
     assert!(end.text.contains("not supported"), "{}", end.text);
     let (end, _) = call(&p, ask("gpt-6.1-sol", "reject", false), |_, _| {}).await;
-    assert_eq!(end.stop, Some(Stop::Down), "a compaction: {end:?}");
+    assert_eq!(end.stop, Some(Stop::Down), "a background call: {end:?}");
 }
 
 pub async fn codex_windows() {

@@ -18,16 +18,13 @@ const PULSE: Duration = Duration::from_secs(5);
 pub(super) enum Stage {
     /// The places of calls nobody waits on.
     Background = 0,
-    /// The places of all the account's summaries.
-    Slots = 1,
-    Authentication = 2,
+    Authentication = 1,
 }
 
 impl Stage {
     fn name(self) -> &'static str {
         match self {
             Stage::Background => "background_slots",
-            Stage::Slots => "account_slots",
             Stage::Authentication => "authentication",
         }
     }
@@ -40,7 +37,7 @@ pub(super) fn account_id() -> u64 {
 /// The account's calls waiting, by stage, and when its next line is due.
 #[derive(Default)]
 pub(super) struct Queue {
-    waiting: [AtomicUsize; 3],
+    waiting: [AtomicUsize; 2],
     due: Mutex<Option<Instant>>,
 }
 
@@ -55,14 +52,11 @@ impl Queue {
             }
             *due = Some(now + PULSE);
         }
-        let [background, slots, authentication] =
-            [0, 1, 2].map(|i| self.waiting[i].load(Ordering::Relaxed));
+        let [background, authentication] = [0, 1].map(|i| self.waiting[i].load(Ordering::Relaxed));
         tracing::debug!(
             account = account.id,
             waiting_background = background,
-            waiting_slots = slots,
             waiting_authentication = authentication,
-            occupied = CLI_JOBS.saturating_sub(account.all.available_permits()),
             background_occupied = BACKGROUND.saturating_sub(account.background.available_permits()),
             work_running = account.work.load(Ordering::Relaxed),
             "account latency: queue"
@@ -113,15 +107,6 @@ pub(super) struct Admission {
     initial_waited: bool,
 }
 
-pub(super) fn promotion(admission: u64, account: u64, claude_call: Option<u64>) {
-    tracing::debug!(
-        admission,
-        account,
-        ?claude_call,
-        "account latency: priority promoted while queued"
-    );
-}
-
 impl Admission {
     pub(super) fn new(account: &Account, claude: Option<u64>, waited: bool) -> Self {
         let now = Instant::now();
@@ -138,17 +123,11 @@ impl Admission {
         timing
     }
 
-    pub(super) fn id(&self) -> u64 {
-        self.id
-    }
-
     fn log(&self, account: &Account, state: &'static str, priority: bool) {
         tracing::debug!(admission = self.id, claude_call = ?self.claude,
-            summary_call = ?crate::latency::summary_id(),
             account = self.account, phase = self.phase, state, initial_waited = self.initial_waited,
             priority, elapsed_ms = self.start.elapsed().as_millis(),
             phase_ms = self.phase_started.elapsed().as_millis(),
-            occupied = CLI_JOBS.saturating_sub(account.all.available_permits()),
             background_occupied = BACKGROUND.saturating_sub(account.background.available_permits()),
             work_running = account.work.load(Ordering::Relaxed),
             auth_fresh = account.gate.fresh(), "account latency: admission");

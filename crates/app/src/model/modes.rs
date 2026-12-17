@@ -59,7 +59,7 @@ impl Model {
         };
         // The list's copy follows at once, Plan's record with it: the picker shows it before the
         // engine tells it.
-        if let Some(m) = self.list.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self.meta_mut(&id) {
             m.plan = alpaa_engine::plus::plan::on_mode(m.plan, m.mode, mode);
             m.mode = mode;
         }

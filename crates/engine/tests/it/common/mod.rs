@@ -10,7 +10,6 @@ use alpaa_core::{
 };
 use alpaa_engine::config::{ConnectorConfig, ConnectorKind, Paths};
 use alpaa_engine::{Engine, EngineEvent, FailureKind, Options, TurnState};
-use alpaa_memory::prompt::Features;
 use futures::FutureExt;
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -71,13 +70,12 @@ async fn giving_back(
 
 pub type Script = Box<dyn Fn(Call) -> BoxFuture<'static, End> + Send + Sync>;
 
-/// A provider that answers turns as its script says and compactions with a short line (unless
-/// told to fail them), and records every call.
+/// A scripted provider that records every call and can answer goal reviews separately.
 pub struct Fake {
     turns: Script,
-    compactions: Option<Script>,
+    reviews: Option<Script>,
     pub calls: AtomicUsize,
-    pub compacted: AtomicUsize,
+    reviewed: AtomicUsize,
     pub asks: Mutex<Vec<Ask>>,
     /// Works in folders with its own tools, like a CLI's coding agent (`Provider::modes`).
     pub works: AtomicBool,
@@ -95,29 +93,25 @@ impl Fake {
     pub fn new(
         turns: impl Fn(Call) -> BoxFuture<'static, End> + Send + Sync + 'static,
     ) -> Arc<Fake> {
-        Arc::new(Fake {
-            turns: Box::new(turns),
-            compactions: None,
-            calls: AtomicUsize::new(0),
-            compacted: AtomicUsize::new(0),
-            asks: Mutex::new(Vec::new()),
-            works: AtomicBool::new(false),
-            no_auto: AtomicBool::new(false),
-            sees: AtomicBool::new(false),
-            pdfs: AtomicBool::new(false),
-            context: AtomicU64::new(200_000),
-        })
+        Self::scripted(turns, None)
     }
 
-    pub fn compacting(
+    pub fn reviewing(
         turns: impl Fn(Call) -> BoxFuture<'static, End> + Send + Sync + 'static,
-        compactions: impl Fn(Call) -> BoxFuture<'static, End> + Send + Sync + 'static,
+        reviews: impl Fn(Call) -> BoxFuture<'static, End> + Send + Sync + 'static,
+    ) -> Arc<Fake> {
+        Self::scripted(turns, Some(Box::new(reviews)))
+    }
+
+    fn scripted(
+        turns: impl Fn(Call) -> BoxFuture<'static, End> + Send + Sync + 'static,
+        reviews: Option<Script>,
     ) -> Arc<Fake> {
         Arc::new(Fake {
             turns: Box::new(turns),
-            compactions: Some(Box::new(compactions)),
+            reviews,
             calls: AtomicUsize::new(0),
-            compacted: AtomicUsize::new(0),
+            reviewed: AtomicUsize::new(0),
             asks: Mutex::new(Vec::new()),
             works: AtomicBool::new(false),
             no_auto: AtomicBool::new(false),
@@ -150,7 +144,6 @@ impl Provider for Fake {
                 lookback: 20,
                 ttl_ms: 300_000,
             },
-            concurrency: 8,
             images: alpaa_core::ImageCaps::ANY,
             pdf_bytes: if self.pdfs.load(Ordering::SeqCst) {
                 1 << 20
@@ -179,17 +172,22 @@ impl Provider for Fake {
     ) -> BoxFuture<'static, End> {
         self.asks.lock().push(ask.clone());
         if ask.tools.is_none() {
-            let n = self.compacted.fetch_add(1, Ordering::SeqCst) + 1;
-            return match &self.compactions {
-                Some(script) => script(Call {
+            if let Some(script) = &self.reviews
+                && ask
+                    .blocks
+                    .iter()
+                    .any(|b| b.text.starts_with("Goal review: this call"))
+            {
+                let n = self.reviewed.fetch_add(1, Ordering::SeqCst) + 1;
+                return script(Call {
                     n,
                     ask,
                     events,
                     inbox: Inbox(Arc::new(Mutex::new(inbox))),
                     stop,
-                }),
-                None => async { End::ok("a short summary line") }.boxed(),
-            };
+                });
+            }
+            return async { End::ok("A title") }.boxed();
         }
         let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         let inbox = Arc::new(Mutex::new(inbox));
@@ -222,8 +220,6 @@ pub fn reply(events: &UnboundedSender<Event>, text: &str) -> End {
 pub fn ok(text: &'static str) -> impl Fn(Call) -> BoxFuture<'static, End> + Send + Sync {
     move |c: Call| async move { reply(&c.events, text) }.boxed()
 }
-
-pub const HEAD: &str = "Turn: the user's new message:\n\n";
 
 /// The turn's messages, as the call got them.
 pub fn turn_text(ask: &Ask) -> String {
@@ -303,18 +299,14 @@ pub fn start(
     alpaa_engine::tests_without_card_guard();
     // A test's folder sits in the system's temporary folder: git looks in it alone.
     alpaa_engine::unfinished::tests_with_own_repos_only();
-    let (engine, rx) = Engine::start_on(
+    Engine::start_on(
         tokio::runtime::Handle::current(),
         Options {
             paths: Paths::in_dir(dir),
             factory,
             pricer: Arc::new(|_, u| u.output * 15),
-            features: Features::default(),
         },
-    );
-    // a1pa's summaries, which these tests check, are off by default (docs/MEMORY.md §9 bis).
-    engine.set_smart_compact(true);
-    (engine, rx)
+    )
 }
 
 /// An engine whose connectors are the given fakes, by id, the first one picked (if any).

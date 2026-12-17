@@ -2,7 +2,6 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use alpaa_connectors::EFFORTS;
-use alpaa_memory::prompt::Features;
 
 use super::*;
 use crate::config::Paths;
@@ -97,7 +96,6 @@ fn engine_with(dir: &std::path::Path, factory: Factory) -> Engine {
             paths: Paths::in_dir(dir),
             factory,
             pricer: Arc::new(|_, _| 0),
-            features: Features::default(),
         },
     );
     engine.add_connector(key());

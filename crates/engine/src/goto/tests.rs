@@ -18,7 +18,6 @@ fn start() -> (tempfile::TempDir, Engine) {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     (dir, engine)

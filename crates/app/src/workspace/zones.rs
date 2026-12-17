@@ -1,5 +1,5 @@
 //! F6 and Shift+F6 go from zone to zone: the conversation list, the page shown (each pane's
-//! thread and composer, or the settings and their index, the memory, the trash), the git panel
+//! thread and composer, or the settings and their index, the trash), the git panel
 //! (the ones shown), each zone getting back the focus it had when it was left (AGENTS.md §3:
 //! keyboard first). Reaching a pane makes it the active one.
 
@@ -16,7 +16,7 @@ pub(super) enum Zone {
     List,
     /// The index of the settings' sections, while they are shown.
     Index,
-    /// A page other than the conversation (settings, memory, trash).
+    /// A page other than the conversation (settings, trash).
     Page,
     /// The thread and the composer of the pane of this key: its focus kept while the panes
     /// before it close.

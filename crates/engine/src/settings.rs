@@ -18,8 +18,7 @@ impl Engine {
         config
     }
 
-    /// The connector of the default pick, and whether Smart-Compact is on by default, read in
-    /// place: asked at each change of the list (the commands a reply offers).
+    /// The default connector for the commands a reply offers, read at each list change.
     pub fn default_connector(&self) -> Option<String> {
         // Copied: the one id, out of the lock.
         self.inner
@@ -28,9 +27,6 @@ impl Engine {
             .default_pick
             .as_ref()
             .map(|p| p.connector.clone())
-    }
-    pub fn smart_defaults(&self) -> crate::smart::Defaults {
-        self.inner.smart_defaults()
     }
 
     /// Whether the agents' questions take their recommended choice on their own, as the
@@ -160,6 +156,8 @@ impl Engine {
             s.paid.retain(|x| x != id);
             s.window.remove(id);
             s.daily_micros.remove(id);
+            // Nor permanent model redirects targeting it.
+            cfg.redirects.retain(|r| r.connector != id);
             // Nor its place in who makes images: an order left with none is automatic again.
             cfg.image_order.retain(|x| x != id);
         });
@@ -187,27 +185,22 @@ impl Engine {
 
 impl Inner {
     pub(crate) fn set_config(self: &Arc<Self>, f: impl FnOnce(&mut Config)) {
-        let (before, phone, mode, long, smart, after) = {
+        let (before, phone, mode, long, after) = {
             let mut c = self.config.write();
             let before = c.connectors.clone();
             // Compared after the change: the phones' routes follow their settings.
             let phone = c.phone.clone();
             let mode = c.default_mode;
             let long = c.long_cache;
-            let smart = crate::smart::Defaults::of(&c);
             f(&mut c);
             c.default_mode = Mode::Full;
             // A connector added or changed takes its place among its provider's.
             crate::providers::group(&mut c.connectors);
             // Queued under the lock: never after a write from a newer RAM (`Merge::written`).
             self.save_config(&c);
-            (before, phone, mode, long, smart, c.clone())
+            // The checks below need this snapshot after releasing the write lock.
+            (before, phone, mode, long, c.clone())
         };
-        // Its switch, or the model of its pick: the conversations that follow it follow, out of
-        // its lock (`smart_check` reads it).
-        if smart != crate::smart::Defaults::of(&after) {
-            self.smart_check_all();
-        }
         // The keys keep their cache as long as the settings now say (`Config::long_cache`).
         if long != after.long_cache && before == after.connectors {
             self.rebuild_providers();
@@ -294,6 +287,8 @@ impl Inner {
         crate::providers::group(&mut c.connectors);
         // Queued under the lock: never after a write from a newer RAM (`Merge::written`).
         self.save_config(&c);
+        self.config_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// The connectors as the interfaces are sent them, in the settings' order, each with its

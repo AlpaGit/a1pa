@@ -15,6 +15,7 @@ mod browser_import;
 mod connectors;
 mod dictation;
 mod dictation_sheet;
+mod disk;
 mod env_rows;
 mod images;
 mod import;
@@ -33,6 +34,7 @@ mod phone;
 mod prefs;
 mod presets;
 mod ready;
+mod redirects;
 mod registry;
 mod resume;
 mod review;
@@ -46,7 +48,6 @@ mod shortcuts;
 pub(crate) mod signature;
 mod signed;
 mod skills;
-mod smart;
 mod switch;
 
 pub use nav::SettingsNav;
@@ -99,6 +100,8 @@ pub enum SettingsEvent {
     RemovePhone(String),
     /// A preset to remove (`presets`): the window removes it and offers to undo it.
     RemovePreset(String),
+    /// A permanent model redirect to remove by its `from` key: the window removes it and offers undo.
+    RemoveRedirect(String),
     /// A ready-made agent back to a1pa's (`ready`): the window does it and offers to undo it.
     ReadyBack(alpaa_engine::ready::Agent),
     /// A scheduled task to remove (`schedules`): the window removes it and offers to undo it.
@@ -158,6 +161,8 @@ pub struct Settings {
     rules_save: Option<Task<()>>,
     /// The presets' fields (`presets`).
     presets: presets::PresetRows,
+    /// Inline form state while adding a permanent model redirect (`redirects`).
+    redirect_draft: redirects::RedirectDraft,
     /// The ready-made agents' card: the one opened, its note (`ready`).
     ready: ready::ReadyRows,
     subagents: Entity<crate::subagent_limits::Editor>,
@@ -223,6 +228,8 @@ pub struct Settings {
     pub(super) open_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The Shortcuts section: its actions, and the one listening for keys.
     shortcuts: shortcuts::Shortcuts,
+    /// The Conversations section's "Disk space" card (`disk`).
+    disk: disk::Disk,
     _subs: Vec<Subscription>,
 }
 
@@ -294,7 +301,11 @@ impl Settings {
                 }
                 if matches!(
                     ch,
-                    Change::Connectors | Change::Import | Change::Phones | Change::GitBash
+                    Change::Connectors
+                        | Change::Import
+                        | Change::Phones
+                        | Change::GitBash
+                        | Change::Update
                 ) {
                     cx.notify();
                 }
@@ -341,6 +352,7 @@ impl Settings {
             rules,
             rules_save: None,
             presets: Default::default(),
+            redirect_draft: Default::default(),
             ready: Default::default(),
             subagents,
             tasks: Default::default(),
@@ -374,6 +386,7 @@ impl Settings {
             reveal_target: None,
             open_bounds: Rc::default(),
             shortcuts: Default::default(),
+            disk: Default::default(),
             _subs: subs,
         };
         this.sync_presets(window, cx);
@@ -423,15 +436,29 @@ impl Settings {
             self.read_skills(cx);
             self.read_mcp(cx);
             self.read_previous(cx);
+            if self.section == Section::Conversations {
+                self.measure_disk(cx);
+            }
         } else {
             // The dictation's sheet does not outlive the page, nor where the keys were before
             // it; nor does listening for an action's keys.
             self.dictation.sheet = false;
             self.dictation.back = None;
             self.shortcuts = Default::default();
+            self.redirect_draft.reset();
         }
 
         self.model.update(cx, |m, cx| m.show_providers(shown, cx));
+    }
+
+    /// Closes an open inline form in Settings before Escape leaves the Settings page.
+    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.redirect_draft.open {
+            self.redirect_draft.reset();
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     /// Opens the imports (the palette's "Import conversations"): the sources found, once the

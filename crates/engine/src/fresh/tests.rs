@@ -16,7 +16,7 @@ use crate::{EngineEvent, Options};
 pub(crate) const HOLD: &str = "[hold]";
 
 /// A model hearing each call, answering a turn of a hidden branch with `reply` in two pieces (or
-/// never, for `HOLD`), anything else (a compaction) with a short line.
+/// never, for `HOLD`), anything else (an auxiliary call) with a short line.
 pub(crate) struct Briefer {
     asks: Arc<Mutex<Vec<(Ask, bool)>>>,
     reply: Arc<Mutex<String>>,
@@ -125,11 +125,8 @@ pub(crate) fn start_with(
                 }) as Arc<dyn Provider>)
             }),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
-    // The brief reads the view a1pa's summaries make, off by default (docs/MEMORY.md §9 bis).
-    e.set_smart_compact(true);
     (rt, e, rx)
 }
 
@@ -229,20 +226,17 @@ fn a_brief_reads_the_conversation_is_bounded_and_logs_nothing() {
             .find(|(a, _)| a.blocks.last().is_some_and(|b| b.text.starts_with(HEAD)))
             .expect("the brief's call");
         assert!(!tools && ask.foreground);
-        assert_eq!(*ask.system, *e.inner.system(&id));
+        assert_eq!(*ask.system, *e.inner.config.read().rules.as_str());
         let texts: Vec<&str> = ask.blocks.iter().map(|b| b.text.as_str()).collect();
         assert!(texts.iter().any(|t| t.contains("public API as it is")));
         let last = texts.last().copied().unwrap_or_default();
-        assert!(
-            last.starts_with(&format!("{HEAD}{BRIEF}{LATEST}")),
-            "{last}"
-        );
-        assert!(
-            last.ends_with("user: We keep the public API as it is.\n\na1pa: Noted: the API stays."),
-            "{last}"
-        );
+        assert!(last.starts_with(&format!("{HEAD}{BRIEF}")), "{last}");
     }
-    assert_eq!(e.snapshot(&id).map(|s| s.count), Some(2), "nothing logged");
+    assert_eq!(
+        e.inner.chats.lock().get(&id).map(|c| c.mem.count()),
+        Some(2),
+        "nothing logged"
+    );
 
     *reply.lock() = HOLD.into();
     e.fresh_brief(&id);
@@ -253,7 +247,7 @@ fn a_brief_reads_the_conversation_is_bounded_and_logs_nothing() {
 }
 
 /// A fresh start makes a conversation with the old one's folders, model and account, mode and
-/// Smart-Compact, titled from the old one's title, opened by a note that names the old one and
+/// titled from the old one's title, opened by a note that names the old one and
 /// holds the brief; the old one is left as it is and names the new one back from the list. An
 /// empty brief makes nothing.
 #[test]
@@ -269,7 +263,6 @@ fn a_fresh_start_carries_the_settings_and_links_both_ways() {
     e.rename(&old, "Worker plan".into());
     e.set_mode(&old, Some(Mode::Edits));
     e.set_mode(&old, Some(Mode::Plan));
-    e.set_compact(&old, Some(false));
     e.set_review(&old, Some(false));
     e.set_auto_answers(&old, Some(true));
     e.seed(
@@ -297,7 +290,6 @@ fn a_fresh_start_carries_the_settings_and_links_both_ways() {
     assert_eq!(new.pick, before.pick);
     assert_eq!(new.mode, Some(Mode::Full));
     assert_eq!(new.plan, None);
-    assert_eq!(new.smart.on, Some(false));
     assert_eq!((new.review, new.auto_answers), (Some(false), Some(true)));
     // Titled at once from the old one, no model asked; a continuation of a continuation keeps one
     // head, and an untitled one is titled as any.
@@ -323,12 +315,12 @@ fn a_fresh_start_carries_the_settings_and_links_both_ways() {
         next_of(&list, &old).map(|m| m.id.as_str()),
         Some(new.id.as_str())
     );
-    // As it was (where its Smart-Compact went off is noted as its memory opens, on its own).
-    let mut after = list.iter().find(|m| m.id == old).cloned().unwrap();
-    let mut before = before;
-    (after.smart.turned, before.smart.turned) = (Vec::new(), Vec::new());
+    let after = list.iter().find(|m| m.id == old).cloned().unwrap();
     assert_eq!(after, before, "the old one as it was");
-    assert_eq!(e.snapshot(&old).map(|s| s.count), Some(2));
+    assert_eq!(
+        e.inner.chats.lock().get(&old).map(|c| c.mem.count()),
+        Some(2)
+    );
     // Its link goes with it to the trash.
     e.trash(&new.id);
     assert!(next_of(&e.conversations(), &old).is_none());

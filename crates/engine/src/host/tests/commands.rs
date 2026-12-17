@@ -41,7 +41,6 @@ fn a_command_sent_again_after_its_host_went_runs_once() {
                 paths: Paths::in_dir(dir.path()),
                 factory: Arc::new(|_, _| None),
                 pricer: Arc::new(|_, _| 0),
-                features: Default::default(),
             },
         )
     };

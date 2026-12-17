@@ -70,6 +70,8 @@ pub enum Undo {
     },
     /// Child `id` detached from the track of `from`: back in it.
     Detached { id: String, from: String },
+    /// Fork `id` of conversation `from`: to the trash, `from` shown again.
+    Fork { id: String, from: String },
     /// A scheduled task removed, at its place: back. Boxed: larger than most.
     Schedule {
         at: usize,
@@ -341,6 +343,7 @@ impl<P: Port> App<P> {
             Undo::Goal { id, goal, .. } => self.port.goal_restore(&id, Some(*goal)),
             Undo::Tidied { parent, ids, .. } => self.port.untidy(&parent, ids),
             Undo::Detached { id, from } => self.port.reattach(&id, &from),
+            Undo::Fork { id, from } => self.trash_fork(&id, &from),
             Undo::Wake { id, at, wake } => self.port.put_wake(&id, at, *wake),
             Undo::Schedule { at, schedule } => self.port.put_schedule(at, *schedule),
             Undo::Preset(kept) => {

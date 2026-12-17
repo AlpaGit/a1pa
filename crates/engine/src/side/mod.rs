@@ -32,8 +32,6 @@ pub enum SideUpdate {
     /// The side chat as kept, its last exchange's answer empty while it is written. Told when
     /// asked for (`side_chat`) and after every change, in their order.
     Kept(Vec<Aside>),
-    /// The question asked at `at` waits a moment for the conversation's summaries.
-    Settling { at: i64 },
     /// The answer to the question asked at `at`, as far as it came (whole words); empty when
     /// the wait is over, or a new attempt starts over.
     Text { at: i64, text: String },
@@ -84,8 +82,6 @@ pub struct SideChat {
     /// The answer being written, as far as it came (whole words), and to which question.
     pub live: String,
     live_at: i64,
-    /// The question waits a moment for the conversation's summaries.
-    pub settling: bool,
     /// Why the last question got no answer.
     pub failed: Option<SideFailure>,
     /// The questions this front end asked that are not answered yet: only they come back to it.
@@ -115,18 +111,13 @@ impl SideChat {
                 if asked != Some(self.live_at) {
                     self.live.clear();
                 }
-                if asked.is_none() {
-                    self.settling = false;
-                }
                 // Answered: no longer waiting to come back.
                 self.mine
                     .retain(|q| !kept.iter().any(|a| a.q == *q && !a.a.is_empty()));
                 self.kept = kept;
             }
-            SideUpdate::Settling { at } => self.settling = self.asking() == Some(at),
             SideUpdate::Text { at, text } => {
                 if self.asking() == Some(at) {
-                    self.settling = false;
                     self.failed = None;
                     self.live = text;
                     self.live_at = at;
@@ -138,7 +129,6 @@ impl SideChat {
                     return;
                 };
                 self.mine.remove(k);
-                self.settling = false;
                 self.failed = why;
                 // Two that came back before a field took them: both kept, one after the other.
                 self.back = Some(match self.back.take() {
@@ -176,12 +166,8 @@ impl SideChat {
         self.back.take()
     }
 
-    /// The quiet line of the dialog: waiting on the summaries, answering, or why the last
-    /// question got no answer.
+    /// Shows progress until the first words arrive, or why the last question got no answer.
     pub fn state(&self) -> Option<Cow<'static, str>> {
-        if self.settling {
-            return Some(Cow::Borrowed(said::side_settling()));
-        }
         if self.answering() && self.live.is_empty() {
             return Some(Cow::Borrowed(said::side_answering()));
         }

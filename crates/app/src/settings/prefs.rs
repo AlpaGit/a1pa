@@ -19,6 +19,8 @@ use crate::strings as s;
 
 /// The days after which a conversation is put away, the last never.
 const PUT_AWAY: [u32; 4] = [3, 7, 30, 0];
+/// The days after which a settled conversation goes to the trash, the last never.
+const TRASH_SETTLED: [u32; 4] = [7, 30, 90, 0];
 
 /// Sets the text size (in percent of the default), kept in the settings.
 pub fn set_text_scale(percent: u32, model: &Entity<Model>, cx: &mut App) {
@@ -222,6 +224,37 @@ impl Settings {
                 // Allocated: the menu's four items, each time it opens.
                 .collect()
         });
+        let trash_now = config.trash_settled_days();
+        let weak = cx.entity().downgrade();
+        let trash_settled =
+            Dropdown::new("trash-settled", put_away_label(trash_now)).entries(move |_, _| {
+                TRASH_SETTLED
+                    .iter()
+                    .map(|&days| {
+                        // A weak handle per item (a count): each item's handler owns one.
+                        let weak = weak.clone();
+                        MenuEntry::Item(
+                            MenuItem::new(put_away_label(days))
+                                .checked(days == trash_now)
+                                .on_select(move |_, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        // A share of the engine (a count), past the borrow.
+                                        let engine = Arc::clone(&this.model.read(cx).engine);
+                                        engine.apply_setting(Change::TrashSettled(days));
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    })
+                    // Allocated: the menu's four items, each time it opens.
+                    .collect()
+            });
+        let trash_settled_row = rows::row(
+            s::trash_settled_setting(),
+            Some(s::trash_settled_body()),
+            trash_settled,
+            cx,
+        );
         let grouping_row = rows::row(
             s::list_grouping(),
             Some(s::list_grouping_body()),
@@ -234,11 +267,13 @@ impl Settings {
             put_away,
             cx,
         );
-        // Allocated: the card's three rows, once per frame.
+        // Allocated: the card's four rows, once per frame.
         let parts = vec![
             self.tagged(Setting::ListGrouping, grouping_row)
                 .into_any_element(),
             self.tagged(Setting::PutAway, put_away_row)
+                .into_any_element(),
+            self.tagged(Setting::TrashSettled, trash_settled_row)
                 .into_any_element(),
             self.tagged(Setting::Notifications, self.render_notifications(cx))
                 .into_any_element(),

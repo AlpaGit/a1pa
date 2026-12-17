@@ -80,16 +80,6 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
             left.push(Span::raw("   "));
             left.extend(hint(texts::key_esc(), texts::stop()));
         }
-        Some(TurnState::Settling) => {
-            left.push(Span::styled(
-                format!(" {} ", spinner(app.frame())),
-                theme::faint(),
-            ));
-            left.push(Span::styled(
-                format!(" {}", texts::settling()),
-                theme::faint(),
-            ));
-        }
         Some(TurnState::Waiting {
             limit: true, until, ..
         }) => {
@@ -171,6 +161,7 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
                     | Undo::Room { said, .. },
                 ) => said.as_str(),
                 Some(Undo::Detached { .. }) => alpaa_engine::subchats::track::track_detached(),
+                Some(Undo::Fork { .. }) => alpaa_engine::fork::said::fork_made(),
                 Some(Undo::Wake { .. }) => alpaa_engine::wake::said::wake_stopped(),
                 Some(Undo::Schedule { .. }) => alpaa_engine::schedules::said::schedule_removed(),
                 Some(Undo::Preset(kept)) if kept.len() > 1 => {
@@ -289,6 +280,17 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
                 theme::faint(),
             ));
         }
+        // A newer version of a1pa in place: start it again to use it.
+        _ if app.update_ready => {
+            let line = match app.hosting {
+                true => alpaa_engine::update::said::terminal_ready(),
+                false => alpaa_engine::update::said::terminal_ready_client(),
+            };
+            left.push(Span::styled(
+                format!("{}{line}", " ".repeat(INSET)),
+                theme::faint(),
+            ));
+        }
         _ => {
             if let Some(folder) = app.folders().first() {
                 left.push(Span::styled(
@@ -305,9 +307,7 @@ pub(super) fn status_line<P: Port>(app: &App<P>, width: usize) -> Line<'static> 
     let calling = t.is_some_and(|t| {
         matches!(
             t.turn,
-            Some(
-                TurnState::Running | TurnState::Settling | TurnState::Waiting { in_call: true, .. }
-            )
+            Some(TurnState::Running | TurnState::Waiting { in_call: true, .. })
         )
     });
     // A card that waits on the user takes a message as its answer: Enter sends it then, and

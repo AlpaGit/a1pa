@@ -1,7 +1,7 @@
 //! Agents through the Agent Client Protocol, against the fake agent of `fake_cli::acp` (this
 //! binary, run as `<exe> acp`): a turn with a tool call and its permission in each kind of
 //! conversation, the model and the system prompt, a sign-in asked, a stop, a message handed
-//! during a prompt, the conversation's own session loaded with Smart-Compact off, and the models
+//! during a prompt, the conversation's own session loaded, and the models
 //! read without a prompt.
 
 use std::path::PathBuf;
@@ -30,19 +30,11 @@ pub const TESTS: &[Test] = &[
         || Box::pin(agy::shared()),
     ),
     (
-        "agy: a conversation's session goes on while its view grows at its end",
+        "agy: successive turns resume the native conversation",
         || Box::pin(agy::kept()),
     ),
-    (
-        "agy: a session stopped before its first prompt is not kept",
-        || Box::pin(agy::stopped_before_its_prompt()),
-    ),
-    (
-        "agy: a session holds no more than the view's ceiling",
-        || Box::pin(agy::bounded()),
-    ),
-    ("agy: a compaction runs a1pa's agent without tools", || {
-        Box::pin(agy::compaction())
+    ("agy: a title runs a1pa's agent without tools", || {
+        Box::pin(agy::background_call())
     }),
     (
         "agy: its quota, said in its reply, is a plan's limit, never shown as a reply",
@@ -98,7 +90,7 @@ pub const TESTS: &[Test] = &[
         || Box::pin(handed()),
     ),
     (
-        "acp: Smart-Compact off loads the conversation's session, its history not logged again",
+        "acp: a turn loads the conversation's session, its history not logged again",
         || Box::pin(loaded()),
     ),
     ("acp: the models are read without a prompt", || {
@@ -435,6 +427,7 @@ async fn handed() {
 async fn loaded() {
     let native = Native {
         resume: Some("s9".into()),
+        fork: false,
         command: false,
     };
     let host = Host::new(None, Decision::Allow, Some(native));
@@ -453,12 +446,26 @@ async fn loaded() {
         Decision::Allow,
         Some(Native {
             resume: None,
+            fork: false,
             command: false,
         }),
     );
     let (end, _) = run(&fresh, "default", "start").await;
     assert_eq!(end.text, "prompt 1, m1, system first: start");
     assert_eq!(*fresh.told.lock().expect("told"), [Some("s1".to_string())]);
+    // An agent that forks no session tells the fork's as gone: the engine starts a new one.
+    let fork = Host::new(
+        None,
+        Decision::Allow,
+        Some(Native {
+            resume: Some("s9".into()),
+            fork: true,
+            command: false,
+        }),
+    );
+    let (end, _) = run(&fork, "default", "elsewhere").await;
+    assert!(!end.ok);
+    assert_eq!(*fork.told.lock().expect("told"), [None]);
 }
 
 fn modern_agent() -> AcpConfig {
@@ -473,15 +480,29 @@ async fn modern() {
     let p = AcpAgent::new(modern_agent());
     let (end, _) = call(&p, ask("m2", "hello", &host), |_, _| {}).await;
     assert_eq!(end.text, "prompt 1, m2, system replaced: hello");
-    // Smart-Compact off: the session goes on, its history not replayed.
+    // The session goes on, its history not replayed.
     let native = Native {
         resume: Some("s9".into()),
+        fork: false,
         command: false,
     };
     let host = Host::new(None, Decision::Allow, Some(native));
     let (end, _) = call(&p, ask("default", "go on", &host), |_, _| {}).await;
     assert_eq!(end.text, "prompt 1, m1, no system: go on");
     assert_eq!(*host.told.lock().expect("told"), [Some("s9".to_string())]);
+    // A fork goes on in a new session from its history, the session it copies left as it is.
+    let native = Native {
+        resume: Some("s9".into()),
+        fork: true,
+        command: false,
+    };
+    let host = Host::new(None, Decision::Allow, Some(native));
+    let (end, _) = call(&p, ask("default", "elsewhere", &host), |_, _| {}).await;
+    assert_eq!(end.text, "prompt 1, m1, no system: elsewhere");
+    assert_eq!(
+        *host.told.lock().expect("told"),
+        [Some("s9-fork".to_string())]
+    );
     let facts = read_agent(&modern_agent()).await.expect("the models");
     let ids: Vec<&str> = facts.models.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["m1", "m2"], "grouped options read flat");

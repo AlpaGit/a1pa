@@ -1,6 +1,6 @@
 //! A coding turn's steps, for the screenshots: files read and changed (one far from any folder,
 //! its path long), a change refused, a search, a command run in the background (words written
-//! while it ran, before its result), the memory looked up; then a turn at work, its command still
+//! while it ran, before its result), a message recalled; then a turn at work, its command still
 //! running.
 
 use alpaa_core::Kind;
@@ -43,7 +43,10 @@ pub(super) fn steps(engine: &Engine) {
             r#"Bash {"command":"cargo test -p parse"}"#,
             Some("test result: ok"),
         ),
-        (r#"zoom {"id":3}"#, Some("…")),
+        (
+            r#"recall {"id":3}"#,
+            Some("3|tool: Read {\"file_path\":\"src/lib.rs\"}"),
+        ),
     ];
     let mut msgs = vec![NewMsg::new(
         Kind::User,

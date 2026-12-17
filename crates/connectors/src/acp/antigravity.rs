@@ -7,14 +7,14 @@
 //!   (`FILE_TOKEN_STORAGE_ENV`) keeps agy's sign-in in
 //!   `<dir>/antigravity-cli/antigravity-oauth-token` instead of the OS keyring, so multiple Google
 //!   accounts run concurrently without colliding with each other or the user's terminal `agy`.
-//! - A call with Smart-Compact on runs one of a1pa's agents (`Role`): no prompt of agy's own
+//! - A temporary call runs one of a1pa's agents (`Role`): no prompt of agy's own
 //!   (`excludeDefaultComponents`, an empty body), our system prompt word for word in the
 //!   session's opening (`_meta.antigravity.systemPrompt.append`), agy's working tools without
 //!   its subagents, and the memory's tools from the MCP server the session names (`a1pa`).
 //!   Measured with agy 1.5.13 on 2026-11-21: the model then sees our prompt alone, verbatim,
 //!   where an agent's body would have its `#` titles turned into tags.
 //! - Each session leaves its history in the folder (about 400 KB): forgotten once no call goes
-//!   on with it; a conversation's turns go on in one (`kept`).
+//!   on with it; a conversation keeps its native session.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -63,7 +63,7 @@ pub(crate) enum Role {
     Turn,
     /// A turn without the MCP server (it could not start): agy's tools only.
     Solo,
-    /// A compaction or a side question: no tools at all.
+    /// An auxiliary call: no tools at all.
     Bare,
 }
 
@@ -102,7 +102,7 @@ impl Role {
             ),
             Role::Bare => concat!(
                 head!(),
-                "name: a1pa-bare\ndescription: a1pa's compactions and side questions.\n",
+                "name: a1pa-bare\ndescription: a1pa's auxiliary calls.\n",
                 "tools: []\n"
             ),
         }
@@ -285,8 +285,8 @@ pub(super) fn kept(dir: &Path, id: &str) -> Option<[PathBuf; 6]> {
 const LETTING_GO: Duration = Duration::from_secs(3);
 const AGAIN: Duration = Duration::from_millis(100);
 
-/// Forgets session `id` of a1pa's agents once no call goes on with it (`kept`): its history is
-/// a1pa's journal, never agy's. One agy keeps for a conversation (Smart-Compact off) stays.
+/// Forgets session `id` of a1pa's temporary agent: its history is
+/// a1pa's journal, never agy's. One agy keeps for a conversation stays.
 pub(crate) async fn forget(dir: &Path, id: &str) {
     // Owned: the blocking task outlives these borrows.
     let (dir, id) = (dir.to_path_buf(), id.to_string());
@@ -336,6 +336,33 @@ pub(super) fn remove(dir: &Path, id: &str, patience: Duration) -> bool {
         tracing::debug!("agy: {left} file(s) of a session stay until the next call");
     } else {
         // Its files gone, no agy runs it: its line in agy's list of sessions goes too.
+        super::summaries::forget(dir, id);
+    }
+    left == 0
+}
+
+/// Erases session `id` of account folder `dir` for good: the conversation of a1pa's it served is
+/// deleted for good (the engine's `purge`), its artifacts with it (the user deleted what they
+/// belong to), then its line in agy's list. Whether nothing of it stays.
+pub fn erase(dir: &Path, id: &str) -> bool {
+    let Some(paths) = kept(dir, id) else {
+        return true;
+    };
+    let mut left = 0;
+    for p in &paths {
+        let done = if p.is_dir() {
+            std::fs::remove_dir_all(p)
+        } else {
+            std::fs::remove_file(p)
+        };
+        if let Err(e) = done
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::debug!("agy: erasing a session: {e}");
+            left += 1;
+        }
+    }
+    if left == 0 {
         super::summaries::forget(dir, id);
     }
     left == 0

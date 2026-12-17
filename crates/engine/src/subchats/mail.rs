@@ -174,11 +174,18 @@ async fn deliver(inner: &Arc<Inner>, to: &str) {
 fn delivered(inner: &Arc<Inner>, to: &str, placed: Option<u64>) {
     // Shared: the chat, read before the deliveries' lock (it is open: the delivery opened it).
     let chat = inner.chats.lock().get(to).map(Arc::clone);
-    let left = {
+    let (left, changed) = {
         let mut delivering = inner.subchats.delivering.lock();
         let look = delivering.remove(to).unwrap_or(false);
-        look && chat.is_some_and(|chat| recover_now(inner, &chat, placed))
+        if look {
+            chat.map_or((false, false), |chat| recover_now(inner, &chat, placed))
+        } else {
+            (false, false)
+        }
     };
+    if changed {
+        inner.emit_conversations();
+    }
     if left {
         arm(inner, to, Duration::ZERO);
     }
@@ -253,9 +260,10 @@ async fn deliver_now(inner: &Arc<Inner>, to: &str) -> Option<u64> {
                 texts
                     .iter()
                     .map(|t| {
-                        if found_nothing(t) || inner.worklist_report(to, t) {
-                            How::Quiet
-                        } else if crate::bang::prompt::read(t).is_some() {
+                        if found_nothing(t)
+                            || inner.worklist_report(to, t)
+                            || crate::bang::prompt::read(t).is_some()
+                        {
                             How::Waits
                         } else {
                             How::Opens
@@ -350,9 +358,7 @@ fn found_nothing(text: &str) -> bool {
 enum How {
     /// It waits whole for the next turn, and opens one.
     Opens,
-    /// The next turn reads it in its view; it opens none.
-    Quiet,
-    /// It waits whole for the next turn, and opens none (a command the user ran).
+    /// It waits whole for the next turn, and opens none.
     Waits,
 }
 
@@ -401,10 +407,6 @@ fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[How])
         };
         if given {
             st.sent.push(range);
-        } else if how == How::Quiet {
-            // In the journal: the next turn reads it in its view, never in a session a
-            // provider kept, which no one told.
-            st.last_turn = None;
         } else if how == How::Waits {
             // Whole with the next call, whatever starts it; it starts none itself.
             st.carry.push(range);
@@ -425,33 +427,38 @@ fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[How])
 /// the place written for it is done, the rest goes (at once: its quiet passed long ago). A
 /// delivery of this run may be under way already (it found the conversation open before this):
 /// the places it wrote are its own, not an earlier run's, so the look waits for its end.
-pub(crate) fn recover(inner: &Arc<Inner>, chat: &Arc<Chat>) {
+/// Returns true when `Meta::mail` was modified here.
+pub(crate) fn recover(inner: &Arc<Inner>, chat: &Arc<Chat>) -> bool {
     let id = &chat.id;
     let mut delivering = inner.subchats.delivering.lock();
     if let Some(look) = delivering.get_mut(id) {
         *look = true;
-        return;
+        return false;
     }
     // Held through the look: a delivery that starts now waits for it (`deliver`).
-    let left = recover_now(inner, chat, None);
+    let (left, changed) = recover_now(inner, chat, None);
     drop(delivering);
     if left {
         arm(inner, id, Duration::ZERO);
     }
+    changed
 }
 
-/// `recover`'s look, no delivery of this run under way: whether mail is left to deliver. The mail
+/// `recover`'s look, no delivery of this run under way: returns `(left, changed)` where `left`
+/// means mail remains to deliver and `changed` means `Meta::mail` was modified. The mail
 /// this run's last delivery logged at `own` stays to its wait for the journal's flush, which
 /// takes it out once the journal holds it for good.
-fn recover_now(inner: &Inner, chat: &Chat, own: Option<u64>) -> bool {
+fn recover_now(inner: &Inner, chat: &Chat, own: Option<u64>) -> (bool, bool) {
     let id = &chat.id;
     let mut left = false;
+    let mut changed = false;
     {
         let mut convs = inner.convs.lock();
         if convs.get(id).is_none_or(|m| m.mail.is_empty()) {
-            return false;
+            return (false, false);
         }
         convs.update(id, |m| {
+            let before = m.mail.len();
             m.mail.retain_mut(|x| match x.at {
                 Some(at) if Some(at) == own && logged_since(&chat.mem, at, &x.text) => true,
                 Some(at) if logged_since(&chat.mem, at, &x.text) => {
@@ -463,14 +470,18 @@ fn recover_now(inner: &Inner, chat: &Chat, own: Option<u64>) -> bool {
                     false
                 }
                 _ => {
-                    x.at = None;
+                    if x.at.is_some() {
+                        x.at = None;
+                        changed = true;
+                    }
                     left = true;
                     true
                 }
             });
+            changed |= m.mail.len() != before;
         });
     }
-    left
+    (left, changed)
 }
 
 /// Whether `text` was logged as a `work` message from `at` on.

@@ -100,6 +100,64 @@ pub fn reset_spender() -> crate::resets::ResetSpender {
     )
 }
 
+/// Each account's CLI erasing the sessions of conversations deleted for good (`purge`): Claude
+/// Code's in the store the Claude accounts share (and an account's own, not joined yet), Codex's
+/// threads through its own app server, agy's in the Google account's folder. Other connectors
+/// keep no session.
+pub fn session_eraser() -> crate::purge::SessionEraser {
+    Arc::new(
+        |c: &ConnectorConfig,
+         paths: &Paths,
+         ids: Vec<String>|
+         -> BoxFuture<'static, Result<usize, String>> {
+            match c.kind {
+                ConnectorKind::AnthropicAccount => {
+                    // Owned: the folders go to the blocking task.
+                    let mut stores: Vec<PathBuf> = super::default_account_dir(c.kind, paths)
+                        .map(|user| user.join("projects"))
+                        .into_iter()
+                        .collect();
+                    let own = super::account_dir(c, paths).join("projects");
+                    if std::fs::symlink_metadata(&own).is_ok_and(|m| m.is_dir()) {
+                        stores.push(own);
+                    }
+                    Box::pin(async move {
+                        tokio::task::spawn_blocking(move || {
+                            let mut gone = 0;
+                            for store in &stores {
+                                gone += alpaa_connectors::erase_claude_sessions(store, &ids)
+                                    .map_err(|e| e.to_string())?;
+                            }
+                            Ok(gone)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    })
+                }
+                ConnectorKind::ChatgptAccount => {
+                    let cli = CodexCli::new(cli_config(c, paths));
+                    Box::pin(
+                        async move { cli.delete_threads(ids).await.map_err(|e| e.to_string()) },
+                    )
+                }
+                ConnectorKind::GoogleAccount => {
+                    let dir = super::account_dir(c, paths);
+                    Box::pin(async move {
+                        tokio::task::spawn_blocking(move || {
+                            ids.iter()
+                                .filter(|id| alpaa_connectors::antigravity::erase(&dir, id))
+                                .count()
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                    })
+                }
+                _ => Box::pin(async { Ok(0) }),
+            }
+        },
+    )
+}
+
 /// Has a ChatGPT account's Codex make an image (`CodexCli::make_image`, docs/CONNECTORS.md
 /// §6.19).
 pub type ImageMaker = Arc<
@@ -130,7 +188,7 @@ pub fn factory(demo: bool) -> Factory {
         |c: &ConnectorConfig, paths: &Build| -> Option<Arc<dyn Provider>> {
             let api = |key: &String| {
                 // Anthropic's hour only: OpenAI's twelve hours, measured, cost more than its
-                // thirty minutes for the compactions (docs/CONNECTORS.md §6.20).
+                // thirty minutes for background calls (docs/CONNECTORS.md §6.20).
                 let long = c.kind == ConnectorKind::AnthropicApi && paths.long_cache;
                 let cfg = ApiConfig::new(key.clone()).with_long_cache(long);
                 match &c.base_url {

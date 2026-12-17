@@ -9,14 +9,14 @@
 //! - [`ServerApi`] runs the same loop against a server of the user's own: Chat Completions,
 //!   Responses or Messages, at its own base URL, with its own headers and model settings.
 //! - [`ClaudeCodeCli`] and [`CodexCli`] drive the official, unmodified CLIs of a signed-in
-//!   account: a fresh session per call, our system prompt, our tools only through the local MCP
+//!   account: a native session per conversation, our tools through the local MCP
 //!   server, an environment stripped of API keys, one config dir per account, and a single
 //!   flight of authentication per account ([`AuthGate`], docs/CONNECTORS.md §5.1).
 //!
 //! Failures are sorted into [`alpaa_core::Stop`]: `Auth` (never retried like an outage),
 //! `Limit` (a usage limit or exhausted credit), `Down` (the provider or network, after
 //! retries), `Fail` (the model's answer failed: its input's doing), `Lost` (stopped). A request
-//! the provider rejects for good fails a turn and only delays a compaction (`classify`).
+//! the provider rejects for good fails a turn or another foreground call (`classify`).
 //!
 //! No GPUI, no storage. Everything runs on the engine's tokio runtime.
 
@@ -32,7 +32,6 @@ mod gate;
 pub mod google;
 pub mod image_gen;
 mod images;
-pub mod latency;
 mod limits;
 mod listed;
 pub mod mcp_client;
@@ -52,7 +51,7 @@ pub use acp::{
     ReadFailure, read_agent, sign_in as sign_in_agent,
 };
 pub use anthropic::AnthropicApi;
-pub use classify::too_long;
+pub use classify::{signed_out, too_long};
 pub use cli::answer::{Answer, version_answer};
 pub use cli::claude::ClaudeCodeCli;
 pub use cli::codex::CodexCli;
@@ -65,9 +64,9 @@ pub use cli::{
     AccountStatus, CliConfig, HOOK_ARG, HOOK_DIR, INSIDE, LoginCommand, OUTSIDE, Shell as CliShell,
     plain_output, scratch_settled, tidy_scratch,
 };
-pub use cli::{Joined, join_claude_sessions};
-pub use fetch::{fetch, fetch_each};
-pub use flight::{Flight, Flights, Prefix, WAIT as FLIGHT_WAIT};
+pub use cli::{Joined, erase_claude_sessions, join_claude_sessions};
+pub use fetch::{Conditional, fetch, fetch_each, get_bearer, get_if_changed, put_json_bearer};
+pub use flight::Flights;
 pub use gate::AuthGate;
 pub use listed::ListFailure;
 pub use models::{ANTHROPIC, CLAUDE_CODE, CODEX, EFFORTS, Model, OPENAI};

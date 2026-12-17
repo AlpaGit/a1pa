@@ -14,19 +14,17 @@ core = { path = "../core" }
 crc32c = "0.6"
 # Sealed segments are zstd frames (docs/STORAGE.md §3.3).
 zstd = "0.13"
-futures = "0.3"
-# Local dates for the date tool (docs/MEMORY.md §7.1).
+# Timestamp journal writes and read dates from JSONL in the disk benchmarks.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
-tokio-util = "0.7"
+tokio = { version = "1", features = ["rt", "sync"] }
 tracing = "0.1"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "test-util"] }
+tokio = { version = "1", features = ["rt", "sync", "macros", "time"] }
 # The tests' folders, named for their process and swept once it ends (AGENTS.md §9):
 # `tempfile::tempdir()` and `TempDir` as before, under a1pa's rule (crates/testdir).
 tempfile = { package = "testdir", path = "../testdir" }

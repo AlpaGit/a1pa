@@ -356,6 +356,9 @@ mod tests {
                 .cost(1_000_000, 0, 0, 0),
             4_000_000
         );
+        // Historical ChatGPT rows can name a dated snapshot.
+        let astra = rate_on("chatgpt", "gpt-6.3-astra-2026-12-12", None, after).unwrap();
+        assert_eq!(astra.cost(1_000, 10_000, 2_000, 500), 52_000);
         // Fable alias and GPT-6.2 Sol Ultrafast promo (3x through 2027-02-28, 6x from 2027-03-01).
         let fable = rate_on("claude-perso", "fable", None, before).unwrap();
         assert_eq!(fable.cost(1_000_000, 1_000_000, 0, 0), 8_200_000);
@@ -429,7 +432,6 @@ mod tests {
                 paths: crate::config::Paths::in_dir(dir.path()),
                 factory: Arc::new(|_, _| None),
                 pricer: Arc::new(|_, _| 7),
-                features: Default::default(),
             },
         );
         let pick = |model: &str| Pick {

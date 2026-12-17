@@ -9,7 +9,6 @@ fn root(i: u64, kind: Kind, text: &str, date: i64) -> Root {
         date,
         images: vec![],
         imported: false,
-        line: None,
         more: false,
     }
 }

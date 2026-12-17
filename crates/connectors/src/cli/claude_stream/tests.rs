@@ -24,8 +24,8 @@ impl alpaa_core::ToolHost for NoTools {
     }
 }
 
-/// A compaction's input: no tools at all.
-fn compaction() -> Ask {
+/// A background call's input: no tools at all.
+fn background_call() -> Ask {
     Ask {
         pick: alpaa_core::Pick {
             connector: "c".into(),
@@ -46,7 +46,7 @@ fn turn() -> Ask {
     Ask {
         tools: Some(std::sync::Arc::new(NoTools)),
         foreground: true,
-        ..compaction()
+        ..background_call()
     }
 }
 
@@ -80,14 +80,14 @@ fn its_task_list_is_told_as_it_stands_and_a_subagents_is_not() {
 
 /// Lines as Claude Code 2.1 writes them for a turn with one tool call.
 const TURN: &[&str] = &[
-    r#"{"type":"system","subtype":"init","session_id":"s","tools":["mcp__a1pa__zoom"],"mcp_servers":[{"name":"a1pa","status":"connected"}],"model":"claude-opus-5-5"}"#,
+    r#"{"type":"system","subtype":"init","session_id":"s","tools":["mcp__a1pa__recall"],"mcp_servers":[{"name":"a1pa","status":"connected"}],"model":"claude-opus-5-5"}"#,
     r#"{"type":"stream_event","event":{"type":"message_start","message":{"usage":{"input_tokens":3,"cache_creation_input_tokens":1000,"cache_read_input_tokens":20000,"output_tokens":1}}},"parent_tool_use_id":null,"session_id":"s"}"#,
     r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}},"parent_tool_use_id":null}"#,
     r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Let me look."}},"parent_tool_use_id":null}"#,
-    r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"mcp__a1pa__zoom","input":{}}},"parent_tool_use_id":null}"#,
+    r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"mcp__a1pa__recall","input":{}}},"parent_tool_use_id":null}"#,
     r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"id\":0,\"n\":2}"}},"parent_tool_use_id":null}"#,
     r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Let me look.","signature":"x"}]},"parent_tool_use_id":null,"session_id":"s"}"#,
-    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__a1pa__zoom","input":{"id":0,"n":2}}]},"parent_tool_use_id":null,"session_id":"s"}"#,
+    r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__a1pa__recall","input":{"id":0,"n":2}}]},"parent_tool_use_id":null,"session_id":"s"}"#,
     r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":40}},"parent_tool_use_id":null}"#,
     r#"{"type":"stream_event","event":{"type":"message_stop"},"parent_tool_use_id":null}"#,
     r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":4102444800,"rateLimitType":"five_hour","utilization":0.42,"isUsingOverage":false},"uuid":"u","session_id":"s"}"#,
@@ -130,7 +130,7 @@ fn a_turn_with_a_tool_call() {
         vec![
             Event::Entry {
                 kind: Kind::Tool,
-                text: r#"zoom {"id":0,"n":2}"#.into()
+                text: r#"recall {"id":0,"n":2}"#.into()
             },
             Event::Entry {
                 kind: Kind::Echo,
@@ -253,9 +253,9 @@ fn failures_are_sorted() {
     let out = s.line(r#"{"type":"result","subtype":"success","is_error":true,"result":"API Error: 400 prompt is too long"}"#).unwrap().unwrap();
     assert_eq!(s.stop(&out.errors, &turn()), Stop::Fail, "a turn shows it");
     assert_eq!(
-        s.stop(&out.errors, &compaction()),
+        s.stop(&out.errors, &background_call()),
         Stop::Down,
-        "a compaction is only delayed"
+        "a background call is only delayed"
     );
 }
 
@@ -530,10 +530,10 @@ fn the_speed_a_turn_ran_at_is_told() {
 }
 
 /// Claude Code at the output limit: all it wrote stands, said as such for a turn (never a
-/// refusal); a compaction stops as it did.
+/// refusal); a background call stops as it did.
 #[test]
 fn the_output_limit_is_a_cut_for_a_turn() {
-    for (ask, want) in [(turn(), Stop::Cut), (compaction(), Stop::Fail)] {
+    for (ask, want) in [(turn(), Stop::Cut), (background_call(), Stop::Fail)] {
         let (mut s, _rx) = stream(false);
         s.line(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"API Error: Claude's response exceeded the 32000 output token maximum."}]},"error":"max_output_tokens","parent_tool_use_id":null}"#).unwrap();
         let out = s.line(r#"{"type":"result","subtype":"success","is_error":true,"result":"API Error: Claude's response exceeded the 32000 output token maximum."}"#).unwrap().unwrap();

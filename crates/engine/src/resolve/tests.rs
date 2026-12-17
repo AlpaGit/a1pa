@@ -34,7 +34,6 @@ impl Provider for Resolver {
                 lookback: 0,
                 ttl_ms: 0,
             },
-            concurrency: 4,
             images: alpaa_core::ImageCaps::ANY,
             pdf_bytes: 0,
         }
@@ -86,7 +85,6 @@ fn engine(
                 Some(Arc::new(Resolver { leave, hang }) as Arc<dyn alpaa_core::Provider>)
             }),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     e.add_connector(demo::connector());

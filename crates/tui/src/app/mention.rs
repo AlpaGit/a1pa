@@ -5,7 +5,7 @@
 //! file picked is named in the field (`@src/main.rs`, a range typed in the word kept:
 //! `@src/main.rs#20-45`) and, unless a coding agent works in the folders (it reads the file
 //! itself, by a path it resolves), joins the draft as a text file named by its path. A
-//! conversation picked is named (`@Title`) and its key points join the draft as a text file, as
+//! conversation picked is named (`@Title`) and its short excerpt joins the draft as a text file, as
 //! the palette's context does (`read_context`).
 //!
 //! The offer is read after each key or paste, never on a drawing: its rows stay where they are

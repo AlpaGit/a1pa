@@ -26,9 +26,26 @@ static BASH: parking_lot::Mutex<Option<PathBuf>> = parking_lot::Mutex::new(None)
 /// in place): true if it changed. Where git is on no PATH, the git panel runs the Git for
 /// Windows found here (`alpaa_git::set_program`).
 pub(crate) fn look(data: &Path) -> bool {
-    let found = if cfg!(windows) { git_bash(data) } else { None };
+    let (users, git_on_path) = if cfg!(windows) {
+        users_git_bash_and_path(&crate::own_git::home(data))
+    } else {
+        (None, false)
+    };
+    look_with(data, users, git_on_path)
+}
+
+/// Same as `look`, reusing an earlier `users_git_bash_and_path` scan so startup walks `PATH` once.
+pub(crate) fn look_with(data: &Path, users: Option<PathBuf>, git_on_path: bool) -> bool {
+    let found = if cfg!(windows) {
+        users.or_else(|| {
+            let own = crate::own_git::home(data).join("bin").join("bash.exe");
+            own.is_file().then_some(own)
+        })
+    } else {
+        None
+    };
     if cfg!(windows) {
-        alpaa_git::set_program(git_beside(found.as_deref(), on_path("git.exe")));
+        alpaa_git::set_program(git_beside(found.as_deref(), git_on_path));
     }
     let mut known = BASH.lock();
     let changed = *known != found;
@@ -84,12 +101,20 @@ pub fn git_bash(data: &Path) -> Option<PathBuf> {
 /// `bash.exe` (System32), and never a1pa's copy at `own` (an a1pa started by an agent finds it
 /// named in its environment).
 pub fn users_git_bash(own: &Path) -> Option<PathBuf> {
+    users_git_bash_and_path(own).0
+}
+
+/// Single `PATH` scan returning both the user's own Git Bash (if any) and whether `git.exe` was
+/// found on `PATH`, avoiding repeated filesystem walks over `PATH` at startup.
+pub(crate) fn users_git_bash_and_path(own: &Path) -> (Option<PathBuf>, bool) {
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     // Allocated: a handful of paths, looked at once, in order.
     let mut candidates: Vec<PathBuf> = env("CLAUDE_CODE_GIT_BASH_PATH").into_iter().collect();
+    let mut git_on_path = false;
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             if dir.join("git.exe").is_file() {
+                git_on_path = true;
                 // `…\Git\cmd` or `…\Git\bin`: Bash is in `…\Git\bin`.
                 if let Some(root) = dir.parent() {
                     candidates.push(root.join("bin").join("bash.exe"));
@@ -103,15 +128,10 @@ pub fn users_git_bash(own: &Path) -> Option<PathBuf> {
     candidates.extend(
         env("LOCALAPPDATA").map(|b| b.join("Programs").join("Git").join("bin").join("bash.exe")),
     );
-    candidates
+    let found = candidates
         .into_iter()
-        .find(|p| p.is_file() && !in_system32(p) && !p.starts_with(own))
-}
-
-/// Whether a program of this name is in a folder of the PATH.
-fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+        .find(|p| p.is_file() && !in_system32(p) && !p.starts_with(own));
+    (found, git_on_path)
 }
 
 /// The git that goes with Git Bash at `bash` (`<root>\bin\bash.exe`), for the git panel, where

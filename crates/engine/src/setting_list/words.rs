@@ -7,6 +7,9 @@ crate::texts! {
     inactive_setting { fr: "Conversations inactives", en: "Inactive conversations" }
     inactive_after { fr: "Après {n} jours", en: "After {n} days" }
     inactive_never { fr: "Jamais", en: "Never" }
+    /// After how many days a settled conversation goes to the trash (`Config::trash_settled_days`);
+    /// its values are those of the inactive conversations.
+    trash_settled_setting { fr: "Rangées à la corbeille", en: "Settled to the trash" }
     /// How the conversation list is laid out (`Config::list_grouping`).
     list_grouping { fr: "Liste des conversations", en: "Conversation list" }
     list_by_project { fr: "Par projet", en: "By project" }
@@ -24,7 +27,6 @@ crate::texts! {
         fr: "Automatique (un modèle intermédiaire)",
         en: "Automatic (a middle model)",
     }
-    smart_compact { fr: "Smart-Compact", en: "Smart-Compact" }
     /// The coding agents' default mode.
     coding_agents { fr: "Agents de code", en: "Coding agents" }
     /// A setting on or off, where nothing names it beside (agrees with any title).

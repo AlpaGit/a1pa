@@ -6,53 +6,229 @@
 //! app showing it. A fork that fails sets its unfinished files aside, so the next opening forks
 //! again from scratch.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use alpaa_memory::Memory;
 use alpaa_memory::store::StoreError;
 
 use super::Chat;
-use crate::compactor::Compactor;
-use crate::conversations::{Parent, now_ms};
+use crate::drafts::{LOCAL, Writer};
 use crate::rest::rest;
 use crate::{EngineEvent, Failure, FailureKind, Inner};
 
+pub(super) type OpenPermit = Option<tokio::sync::OwnedSemaphorePermit>;
+
+/// Scheduling priority for opening or loading a conversation's memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenPriority {
+    /// Bulk remote opens (bridges), startup queue resumption, and retries.
+    Background,
+    /// Interactive front-end opens, page loads, sends, forks, regenerations, and resumes.
+    Urgent,
+}
+
+/// Per-conversation opening mutex with priority inheritance: an arriving `Urgent` caller raises
+/// `urgent` so an in-progress `Background` opener re-acquires from `urgent_open_permits` if it
+/// retries on `StoreError::Locked` or recursively forks its parent.
+#[derive(Default)]
+pub(crate) struct OpenGate {
+    turn: Arc<tokio::sync::Mutex<()>>,
+    pub(super) urgent: AtomicBool,
+}
+
+impl OpenGate {
+    pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.turn.lock().await
+    }
+
+    pub(crate) fn blocking_lock_owned(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        // Shared handle: owned mutex guard outlives the borrow for blocking import writes.
+        Arc::clone(&self.turn).blocking_lock_owned()
+    }
+}
+
+/// Maximum simultaneous in-flight opens a remote `Writer` can run at `Urgent` priority before
+/// spilling onto `Background`: interactive remote UIs (`a1pa-tui`, phone) stay instant while bulk
+/// callers (such as a bridge opening hundreds of channels) automatically fall back to `Background`.
+const WRITER_URGENT_CAP: usize = 2;
+
+/// RAII guard decrementing a remote `Writer`'s in-flight open count when the task finishes.
+pub(crate) struct WriterOpenGuard {
+    inner: Arc<Inner>,
+    writer: Writer,
+}
+
+impl Drop for WriterOpenGuard {
+    fn drop(&mut self) {
+        let mut map = self.inner.writer_opens.lock();
+        if let Some(n) = map.get_mut(&self.writer) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                map.remove(&self.writer);
+            }
+        }
+    }
+}
+
 impl Inner {
-    /// The conversation's chat, its memory opened (or forked) on first use.
+    /// Classifies `open_as` / `load_as` for writer `w`: `LOCAL` is always `Urgent`; remote writers
+    /// stay `Urgent` for their first `WRITER_URGENT_CAP` concurrent calls and spill bulk floods
+    /// onto `Background`.
+    pub(crate) fn open_priority_for(
+        self: &Arc<Self>,
+        w: Writer,
+    ) -> (OpenPriority, Option<WriterOpenGuard>) {
+        if w == LOCAL {
+            return (OpenPriority::Urgent, None);
+        }
+        let in_flight = {
+            let mut map = self.writer_opens.lock();
+            let entry = map.entry(w).or_insert(0);
+            *entry += 1;
+            *entry
+        };
+        let priority = if in_flight <= WRITER_URGENT_CAP {
+            OpenPriority::Urgent
+        } else {
+            OpenPriority::Background
+        };
+        (
+            priority,
+            Some(WriterOpenGuard {
+                // Shared handle: guard decrements `writer_opens` when the open/load task exits.
+                inner: Arc::clone(self),
+                writer: w,
+            }),
+        )
+    }
+
+    /// The conversation's chat, its memory opened (or forked) on first use at `Background`
+    /// priority. Never holds a semaphore permit while blocked on the per-conversation gate.
     pub(crate) async fn chat(self: &Arc<Self>, id: &str) -> Option<Arc<Chat>> {
+        self.chat_with(id, OpenPriority::Background).await
+    }
+
+    /// Interactive UI open: uses dedicated `urgent_open_permits` so opening, loading, sending,
+    /// branching, or resuming a conversation never sits behind hundreds of background opens.
+    pub(crate) async fn chat_urgent(self: &Arc<Self>, id: &str) -> Option<Arc<Chat>> {
+        self.chat_with(id, OpenPriority::Urgent).await
+    }
+
+    pub(crate) async fn acquire_open_permit(&self, priority: OpenPriority) -> OpenPermit {
+        let sem = match priority {
+            OpenPriority::Urgent => &self.urgent_open_permits,
+            OpenPriority::Background => &self.open_permits,
+        };
+        // Shared semaphore handle: owned permit moves into blocking disk closures.
+        Arc::clone(sem).acquire_owned().await.ok()
+    }
+
+    pub(crate) async fn chat_with(
+        self: &Arc<Self>,
+        id: &str,
+        priority: OpenPriority,
+    ) -> Option<Arc<Chat>> {
         if let Some(c) = self.chats.lock().get(id) {
-            return Some(c.clone());
+            // Shared handle: already open, zero permits or disk IO.
+            return Some(Arc::clone(c));
         }
-        let gate = self
-            .opening
-            .lock()
-            .entry(id.to_string())
-            .or_default()
-            .clone();
-        let _turn = gate.lock().await;
-        if let Some(c) = self.chats.lock().get(id) {
-            return Some(c.clone());
-        }
+        // Shared gate handle: coordinates concurrent openings for `id` out of the registry lock.
+        let gate = Arc::clone(self.opening.lock().entry(id.to_string()).or_default());
+        // Acquire `(turn, permit)` without EVER holding a semaphore permit while blocked on
+        // `gate.turn.lock().await`: prevents deadlock on `fork()` / `Locked` retries and keeps
+        // duplicate background callers for the same conversation from wasting permits.
+        let (_turn, mut permit) = loop {
+            if let Some(c) = self.chats.lock().get(id) {
+                return Some(Arc::clone(c));
+            }
+            match priority {
+                OpenPriority::Urgent => {
+                    gate.urgent.store(true, Ordering::Release);
+                    let turn = gate.turn.lock().await;
+                    if let Some(c) = self.chats.lock().get(id) {
+                        gate.urgent.store(false, Ordering::Release);
+                        return Some(Arc::clone(c));
+                    }
+                    let permit = self.acquire_open_permit(OpenPriority::Urgent).await;
+                    break (turn, permit);
+                }
+                OpenPriority::Background => {
+                    let permit = self.acquire_open_permit(OpenPriority::Background).await;
+                    if let Some(c) = self.chats.lock().get(id) {
+                        return Some(Arc::clone(c));
+                    }
+                    if let Ok(turn) = gate.turn.try_lock() {
+                        break (turn, permit);
+                    }
+                    // Another task already holds `gate`: release the background permit BEFORE
+                    // waiting on `gate` so blocked waiters hold zero permits.
+                    drop(permit);
+                    let _waited = gate.turn.lock().await;
+                }
+            }
+        };
         // Letting the folder go: the next engine opens it (`leave`).
         if self.leaving() {
+            gate.urgent.store(false, Ordering::Release);
             return None;
         }
-        let parent = self.convs.lock().get(id)?.parent.clone();
+        // Its journal opened alone as a branch's past (`chat::past`): adopted as it is.
+        let adopted = self.pasts.lock().remove(id);
+        // The journal its past is read in: a branch's parent, or what a fork was forked from.
+        let parent = {
+            let convs = self.convs.lock();
+            let meta = convs.get(id)?;
+            // Cloned: a short id and a number, out of the list's lock.
+            meta.parent.clone().or_else(|| meta.forked.clone())
+        };
         let parent = parent.filter(|p| p.id != id);
         let dir = self.paths.conversations().join(id);
-        // A fork the app did not finish (a crash, a full disk) left its marker: what it wrote is
-        // set aside and the branch is forked again from its parent.
-        let unforked = parent.is_some()
-            && (!exists(dir.join("main")).await || exists(dir.join(FORKING)).await);
-        let opened = match parent {
-            Some(p) if unforked => self.fork(&p, id, &dir).await,
-            _ => self.open_memory(id, &dir).await,
+        // A branch reads its past in its parent's journal (docs/MEMORY.md §8): forked on its
+        // first opening, then opened with its parent's every time. One made before keeps its copy.
+        let journal = if adopted.is_some() {
+            super::past::Journal::Own
+        } else if parent.is_some() {
+            // Cloned: path moved into the blocking check.
+            let (found, p) = self.journal_of(dir.clone(), permit).await;
+            permit = p;
+            match found {
+                Ok(v) => v,
+                Err(e) => {
+                    drop(permit);
+                    gate.urgent.store(false, Ordering::Release);
+                    tracing::error!("checking branch {id}: {e}");
+                    self.emit(EngineEvent::Failure {
+                        id: id.to_string(),
+                        failure: Failure {
+                            kind: FailureKind::Unreadable,
+                            text: e,
+                            connector: None,
+                        },
+                    });
+                    return None;
+                }
+            }
+        } else {
+            super::past::Journal::Own
+        };
+        let (opened, permit) = match (adopted, parent, journal) {
+            (Some(m), _, _) => (Ok(m), permit),
+            (None, Some(p), super::past::Journal::Fork) => {
+                self.fork(&p, &dir, priority, &gate, permit).await
+            }
+            (None, Some(p), super::past::Journal::OnParent) => {
+                self.open_on_parent(&p, &dir, priority, &gate, permit).await
+            }
+            _ => self.open_memory(&dir, None, priority, &gate, permit).await,
         };
         let mem = match opened {
             Ok(m) => m,
             Err(e) => {
+                drop(permit);
+                gate.urgent.store(false, Ordering::Release);
                 // Held by another a1pa process: expected, said calmly by the app, tried again.
                 let elsewhere = e == StoreError::Locked.to_string();
                 self.shared.set_elsewhere(id, elsewhere);
@@ -78,8 +254,9 @@ impl Inner {
         };
         self.shared.set_elsewhere(id, false);
         // Its meta as the previous owner left it (another process may have held it), merged
-        // with this process's copy before anything reads its queue or writes it.
-        self.reread_meta(id).await;
+        // with this process's copy before anything reads its queue or writes it. Reuses our
+        // existing permit and releases it immediately after the blocking disk read finishes.
+        self.reread_meta_with_permit(id, permit).await;
         let chat = Chat::new(id, mem);
         {
             // Checked as it is inserted: `leave` sets `leaving` before it takes the chats, so a
@@ -87,13 +264,14 @@ impl Inner {
             let mut chats = self.chats.lock();
             if self.leaving() {
                 drop(chats);
-                chat.mem.close().await;
+                gate.urgent.store(false, Ordering::Release);
+                chat.mem.close();
                 return None;
             }
-            chats.insert(id.to_string(), chat.clone());
+            // Shared handle: registry keeps one Arc while this call returns the other.
+            chats.insert(id.to_string(), Arc::clone(&chat));
         }
-        // A change of Smart-Compact while it was closed (the setting) is kept where it falls.
-        self.smart_check(id);
+        gate.urgent.store(false, Ordering::Release);
         // Messages an earlier engine left waiting for their answer are asked first, before the
         // messages it was logging and its queue (`waits`); what its log does not hold (cut since)
         // is not. Taken under the chat's lock: `leave` keeps them again from there, never between
@@ -124,20 +302,26 @@ impl Inner {
         // Messages an earlier run was logging when it stopped: those its journal does not hold
         // go again (behind any this run sent before it opened), the others are done
         // (`Meta::sending`).
-        for text in self.unsent(id, &chat.mem) {
+        let (unsent, mut meta_changed) = self.unsent(id, &chat.mem);
+        for text in unsent {
             self.lane(id, text, Vec::new());
         }
         // Reports and messages of other conversations an earlier run had not logged go now; those
         // its journal holds are done (`Meta::mail`).
-        crate::subchats::mail::recover(self, &chat);
+        meta_changed |= crate::subchats::mail::recover(self, &chat);
         // Commands an earlier run had at work for clients' calls ended with it (`Meta::ran`).
-        self.commands_left(id);
+        meta_changed |= self.commands_left(id);
         // What earlier sessions left raw gets sealed once the conversation rests.
         rest(self, &chat);
         // A queue an earlier run left (it closed, or crashed, during a turn) has no turn coming
         // to end and send it: it goes now. Messages being logged start a turn whose end sends it.
-        if !self.at_work(id) {
-            self.release_queue(id);
+        let emitted = if !self.at_work(id) {
+            self.release_queue(id)
+        } else {
+            false
+        };
+        if meta_changed && !emitted {
+            self.emit_conversations();
         }
         // A check an earlier run was making when it stopped is not one now; a goal it left on is
         // reviewed again (unless a turn runs: its end does it), as a cut turn resumes, unless the
@@ -149,68 +333,59 @@ impl Inner {
         Some(chat)
     }
 
-    fn host(self: &Arc<Self>, id: &str) -> Arc<Compactor> {
-        Arc::new(Compactor {
-            inner: Arc::downgrade(self),
-            id: id.to_string(),
-        })
-    }
-
-    async fn open_memory(self: &Arc<Self>, id: &str, dir: &Path) -> Result<Memory, String> {
-        // An imported conversation opens and reads without a call: its import's summaries wait
-        // for the first message written in it (docs/MEMORY.md §9).
-        let imported = self.convs.lock().get(id).is_some_and(|m| m.src.is_some());
-        // Off, it summarizes nothing from the start (docs/MEMORY.md §9 bis).
-        let summaries = self.summaries_of(id);
+    /// The journal in `dir`, with `base`, the parent's a branch reads its past in, if any.
+    pub(super) async fn open_memory(
+        self: &Arc<Self>,
+        dir: &Path,
+        base: Option<Memory>,
+        priority: OpenPriority,
+        gate: &OpenGate,
+        mut permit: OpenPermit,
+    ) -> (Result<Memory, String>, OpenPermit) {
         // Another process may hold the lock for a moment only (a read for its search index):
         // tried again for a while before the conversation counts as held elsewhere.
         let until = Instant::now() + LOCKED_WAIT;
         loop {
-            let (dir, host) = (dir.to_path_buf(), self.host(id));
-            let open = move || Memory::open_as(&dir, host, imported, summaries);
-            match tokio::task::spawn_blocking(open).await {
-                Ok(Ok(m)) => return Ok(m),
-                Ok(Err(StoreError::Locked)) if Instant::now() < until => {
+            // Owned by the blocking task while the caller retains its path.
+            let dir = dir.to_path_buf();
+            // Owned permit moves into the blocking task (cancellation-safe) and returns with the
+            // result so `reread_meta` reuses it without re-entering the FIFO queue.
+            // Shared: the parent's journal, kept by the branch for its life.
+            let base = base.clone();
+            let opened = tokio::task::spawn_blocking(move || {
+                let res = match &base {
+                    Some(parent) => Memory::open_on(&dir, parent),
+                    None => Memory::open(&dir),
+                };
+                (res, permit)
+            })
+            .await;
+            match opened {
+                Ok((Ok(m), p)) => return (Ok(m), p),
+                Ok((Err(StoreError::Locked), p)) if Instant::now() < until => {
+                    drop(p);
                     tokio::time::sleep(LOCKED_AGAIN).await;
+                    let eff = if gate.urgent.load(Ordering::Acquire) {
+                        OpenPriority::Urgent
+                    } else {
+                        priority
+                    };
+                    permit = self.acquire_open_permit(eff).await;
                 }
-                Ok(Err(e)) => return Err(e.to_string()),
-                Err(e) => return Err(e.to_string()),
+                Ok((Err(e), p)) => return (Err(e.to_string()), p),
+                Err(e) => return (Err(e.to_string()), None),
             }
         }
     }
-
-    /// A branch's memory: its parent's, forked before `at`.
-    async fn fork(self: &Arc<Self>, p: &Parent, id: &str, dir: &Path) -> Result<Memory, String> {
-        let parent = Box::pin(self.chat(&p.id))
-            .await
-            .ok_or_else(|| format!("its parent {} could not be opened", p.id))?;
-        let (pmem, at, d, host) = (parent.mem.clone(), p.at, dir.to_path_buf(), self.host(id));
-        let summaries = self.summaries_of(id);
-        let forked = tokio::task::spawn_blocking(move || {
-            // Begun: the marker stays until the fork is whole, so a fork cut short is never
-            // opened as the branch.
-            if d.join("main").exists() || d.join(FORKING).exists() {
-                set_aside(&d);
-            }
-            std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-            std::fs::write(d.join(FORKING), b"").map_err(|e| e.to_string())?;
-            let m = pmem
-                .fork_as(at, &d, host, summaries)
-                .map_err(|e| e.to_string())?;
-            std::fs::remove_file(d.join(FORKING)).map_err(|e| e.to_string())?;
-            Ok::<Memory, String>(m)
-        })
-        .await;
-        let why = match forked {
-            Ok(Ok(m)) => return Ok(m),
-            Ok(Err(e)) => e.to_string(),
-            Err(e) => e.to_string(),
-        };
-        let d = dir.to_path_buf();
-        let _ = tokio::task::spawn_blocking(move || set_aside(&d)).await;
-        Err(format!("forking it from {} failed ({why})", p.id))
-    }
 }
+
+/// Concurrent background/remote blocking disk opens and meta rereads allowed at once: saturates
+/// SSD random IO without letting a burst of opens explode Tokio's blocking thread pool.
+pub(crate) const OPEN_CONCURRENCY: usize = 8;
+
+/// Dedicated permits for interactive UI opens (`OpenPriority::Urgent`), isolated from
+/// `OPEN_CONCURRENCY`.
+pub(crate) const URGENT_OPEN_CONCURRENCY: usize = 4;
 
 /// How long a conversation another process holds is tried again before it counts as held
 /// elsewhere (a quarter of it in tests, where another engine lets go at once), and how often.
@@ -221,41 +396,10 @@ const LOCKED_WAIT: Duration = if cfg!(test) {
 };
 const LOCKED_AGAIN: Duration = Duration::from_millis(100);
 
-/// In a branch's folder while its fork is under way.
-const FORKING: &str = "forking";
-
-async fn exists(path: PathBuf) -> bool {
-    tokio::task::spawn_blocking(move || path.exists())
-        .await
-        .unwrap_or(true)
-}
-
-/// Moves what an unfinished fork wrote into a folder of its own, beside the conversation's meta:
-/// kept, and out of the way of the next fork.
-fn set_aside(dir: &Path) {
-    let aside = dir.join(format!("unfinished-{}", now_ms()));
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    if let Err(e) = std::fs::create_dir_all(&aside) {
-        tracing::error!("setting aside an unfinished fork in {}: {e}", dir.display());
-        return;
-    }
-    for e in entries.flatten() {
-        let name = e.file_name();
-        if name == "meta.json" || name.to_string_lossy().starts_with("unfinished-") {
-            continue;
-        }
-        if let Err(err) = std::fs::rename(e.path(), aside.join(&name)) {
-            tracing::error!("setting aside {}: {err}", e.path().display());
-        }
-    }
-}
-
 /// Regenerate: the last message before the branch's cut that opened a turn (the user's, or a
 /// report of another conversation), answered anew.
 pub(crate) async fn regenerate(inner: &Arc<Inner>, branch: &str) {
-    let Some(chat) = inner.chat(branch).await else {
+    let Some(chat) = inner.chat_urgent(branch).await else {
         return;
     };
     let mem = &chat.mem;

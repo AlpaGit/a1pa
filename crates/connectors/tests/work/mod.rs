@@ -30,6 +30,10 @@ pub const TESTS: &[Test] = &[
         "claude: a conversation's folders, in each mode's permission mode",
         || Box::pin(claude::in_folders()),
     ),
+    (
+        "claude: Python alone runs its turn in a conversation's folders",
+        || Box::pin(claude::python_alone()),
+    ),
     ("claude: an approval asked and granted", || {
         Box::pin(claude::granted())
     }),
@@ -137,17 +141,6 @@ pub const TESTS: &[Test] = &[
         || Box::pin(codex::credit()),
     ),
     (
-        "codex: a conversation's calls resume one thread of their own, opening only",
-        || Box::pin(codex::resumed()),
-    ),
-    ("codex: a resume refused starts a fresh thread", || {
-        Box::pin(codex::resume_refused())
-    }),
-    (
-        "codex: a thread resumed with turns of its own gives way to a fresh one",
-        || Box::pin(codex::resume_with_turns()),
-    ),
-    (
         "codex: its own sub-agents' threads are taken off once the call is over",
         || Box::pin(codex::sub_agents_tidied()),
     ),
@@ -198,14 +191,14 @@ pub struct Coding {
     /// The modes the CLI told it ran in, in place of the conversation's.
     ran: Mutex<Vec<Mode>>,
     gone: Arc<AtomicBool>,
-    /// The conversation's key, for a provider whose cache follows a session.
-    conversation: Option<String>,
     /// Each set of background work the CLI told, with its control.
     jobs: Mutex<Vec<Told>>,
     /// The reports of work that ended by itself after its turn.
     reports: Mutex<Vec<String>>,
     /// What the CLI's own subagents told.
     subagents: Mutex<Vec<alpaa_core::Subagent>>,
+    /// Python alone: the CLI's own tools give way to a1pa's python tool.
+    python: bool,
 }
 
 impl Coding {
@@ -229,10 +222,10 @@ impl Coding {
             questioned: Mutex::new(Vec::new()),
             ran: Mutex::new(Vec::new()),
             gone: Arc::new(AtomicBool::new(false)),
-            conversation: None,
             jobs: Mutex::default(),
             reports: Mutex::default(),
             subagents: Mutex::default(),
+            python: false,
         })
     }
 
@@ -249,17 +242,17 @@ impl Coding {
             questioned: Mutex::new(Vec::new()),
             ran: Mutex::new(Vec::new()),
             gone: Arc::new(AtomicBool::new(false)),
-            conversation: None,
             jobs: Mutex::default(),
             reports: Mutex::default(),
             subagents: Mutex::default(),
+            python: false,
         })
     }
 
-    /// The same, in a conversation whose calls share `key`.
-    pub fn of(folders: &[PathBuf], mode: Mode, key: &str) -> Arc<Coding> {
+    /// A conversation in Python alone, in full access as that mode always is.
+    pub fn python_alone(folders: &[PathBuf]) -> Arc<Coding> {
         Arc::new(Coding {
-            work: Work::new(folders.to_vec(), mode).expect("a folder"),
+            work: Work::new(folders.to_vec(), Mode::Full).expect("a folder"),
             answer: Some(Decision::Allow),
             delay: Duration::ZERO,
             never: None,
@@ -267,10 +260,10 @@ impl Coding {
             questioned: Mutex::new(Vec::new()),
             ran: Mutex::new(Vec::new()),
             gone: Arc::new(AtomicBool::new(false)),
-            conversation: Some(key.to_string()),
             jobs: Mutex::default(),
             reports: Mutex::default(),
             subagents: Mutex::default(),
+            python: true,
         })
     }
 
@@ -343,6 +336,10 @@ impl ToolHost for Coding {
         Some(self.work.clone())
     }
 
+    fn python_only(&self) -> bool {
+        self.python
+    }
+
     fn ran_in(&self, mode: Mode) {
         self.ran.lock().expect("the modes").push(mode);
     }
@@ -362,10 +359,6 @@ impl ToolHost for Coding {
 
     fn subagent(&self, told: alpaa_core::Subagent) {
         self.subagents.lock().expect("the subagents").push(told);
-    }
-
-    fn conversation(&self) -> Option<String> {
-        self.conversation.clone()
     }
 
     fn ask_user(&self, questions: Questions) -> BoxFuture<'static, Option<Vec<Answer>>> {

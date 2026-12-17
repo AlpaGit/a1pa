@@ -357,8 +357,7 @@ mod tests {
         c
     }
 
-    /// Pro lists no Flash-Lite: its compactions run on 3.8 Flash, the cheapest it lists, as
-    /// its middle tier does; a plan that lists Flash-Lite compacts on it.
+    /// Pro offers Flash as its lightest model when Flash-Lite is unavailable.
     #[test]
     fn a_plans_tiers_are_googles_among_what_it_lists() {
         let pro = listing(&["gemini-4-neon", "gemini-3.8-flash", "claude-opus-5-5"]);

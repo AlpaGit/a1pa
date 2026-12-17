@@ -9,7 +9,6 @@ use super::super::{INSET, cards};
 use super::cache::{quiet_linked, quiet_text};
 use super::{shown_failure, thought_line};
 use crate::app::{App, Focus, Thread, mode_label};
-use crate::items::Item;
 use crate::markdown::Links;
 use crate::port::Port;
 use crate::texts;
@@ -65,7 +64,7 @@ pub(super) fn turn_lines(
     (now_ms, frame, still): (i64, usize, bool),
     width: usize,
 ) -> (Vec<Line<'static>>, Links) {
-    let at_work = matches!(t.turn, Some(TurnState::Running | TurnState::Settling));
+    let at_work = matches!(t.turn, Some(TurnState::Running));
     let mut thinking = match at_work && !approval && no_reply {
         true => super::super::waiting::line(id, &t.roots, t.began, now_ms, frame, still),
         false => Vec::new(),
@@ -96,21 +95,8 @@ pub(super) fn elsewhere_lines(t: &Thread, queued: bool, width: usize) -> Vec<Lin
     lines
 }
 
-/// Notes said before a message, by its index, in their order: the last automatic switch, a mode
-/// the agent fell back to, where Smart-Compact went off or on (`turned`), before the message
-/// sent next (docs/MEMORY.md §9 bis).
-pub(super) fn notes_of(
-    t: &Thread,
-    turned: &[alpaa_engine::smart::Turned],
-    width: usize,
-) -> Vec<(u64, (Vec<Line<'static>>, Links))> {
-    let turned = alpaa_engine::smart::placed(turned, t.loaded_from, |at| {
-        let k = t.items.partition_point(|i| i.first() < at);
-        t.items[k..]
-            .iter()
-            .find(|i| matches!(i, Item::User { .. }))
-            .map(Item::first)
-    });
+/// Notes before a message, by index: the last automatic switch and a fallback mode.
+pub(super) fn notes_of(t: &Thread, width: usize) -> Vec<(u64, (Vec<Line<'static>>, Links))> {
     // Owned: a few notes, their lines kept for this drawing.
     let mut notes: Vec<(u64, (Vec<Line<'static>>, Links))> = Vec::new();
     if let Some((at, line)) = &t.switched {
@@ -119,14 +105,6 @@ pub(super) fn notes_of(
     if let Some((at, mode)) = t.ran_in {
         let line = texts::ran_in().replace("{mode}", mode_label(mode));
         notes.push((at, quiet_linked("◇", &line, width)));
-    }
-    for &(at, on) in &turned {
-        let line = if on {
-            texts::smart_turned_on()
-        } else {
-            texts::smart_turned_off()
-        };
-        notes.push((at, quiet_linked("◇", line, width)));
     }
     // Under a window around a far message, what is said past it is not drawn.
     if let Some(to) = t.loaded_to {

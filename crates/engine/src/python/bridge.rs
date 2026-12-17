@@ -10,17 +10,12 @@ use crate::Inner;
 
 pub(super) async fn call(inner: &Arc<Inner>, id: &str, name: &str, input: &Value) -> Say {
     match name {
-        "zoom" | "date" => {
+        "recall" => {
             let Some(chat) = inner.chat(id).await else {
                 return Say::text("This chat is gone.");
             };
             let text = crate::tools::answer(&chat.mem, &inner.files, name, input);
-            let imgs = if name == "zoom" && crate::attach::Reader::for_chat(inner, id).vision {
-                crate::tools::zoomed_images(&chat.mem, &inner.files, input)
-            } else {
-                Vec::new()
-            };
-            Say { text, imgs }
+            Say::text(text)
         }
         "goal" => Say::text(inner.goal_tool(id, input)),
         "ask" => Say::text(inner.ask_tool(id, input)),

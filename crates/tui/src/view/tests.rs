@@ -30,6 +30,7 @@ mod dictation;
 mod editor;
 mod export;
 mod folds;
+mod fork;
 mod fresh;
 mod goal;
 mod goto;
@@ -50,6 +51,7 @@ mod python;
 mod ready;
 mod recall;
 mod recent;
+mod redirects;
 mod rooms;
 mod rules;
 mod scripts;
@@ -60,7 +62,6 @@ mod settings;
 mod side;
 mod skills;
 mod slash;
-mod smart;
 mod speeds;
 mod spread;
 mod steps;
@@ -395,7 +396,7 @@ fn the_queue_above_the_composer() {
         let mut a = app();
         a.apply(EngineEvent::Turn {
             id: "a".into(),
-            state: TurnState::Settling,
+            state: TurnState::Running,
             began: None,
         });
         let mut list = a.list.clone();
@@ -408,13 +409,15 @@ fn the_queue_above_the_composer() {
         a.apply(EngineEvent::Conversations(list));
         type_text(&mut a, "Une dernière chose");
         let (lines, cursor) = draw(&mut a, 80, 24);
-        show("fr 80x24 queue while the memory settles", &lines);
+        show("fr 80x24 queue during a turn", &lines);
         let q = row_of(&lines, "┃  › Oui, et garde la même API publique.").expect("queue");
         assert!(lines[q + 1].contains("› Ajoute aussi un test de charge"));
         assert!(lines[q + 3].contains("et 1 de plus"));
         assert!(lines[q + 6].contains("┃  Une dernière chose"));
-        assert!(lines[23].contains("Mémoire…"));
-        assert!(lines[23].ends_with("Entrée mettre en file   Ctrl+S envoyer maintenant"));
+        assert!(lines[23].ends_with("Entrée mettre en file"));
+        let (wide, _) = draw(&mut a, 150, 40);
+        show("fr 150x40 queue during a turn", &wide);
+        assert!(wide[39].ends_with("Entrée mettre en file   Ctrl+S envoyer maintenant"));
         // After the column's margin and the card's bar and air.
         assert_eq!(cursor, Some((2 + 3 + 18, (q + 6) as u16)));
     });
@@ -547,6 +550,44 @@ fn a_host_of_another_build_is_said_in_one_line() {
                 show(&format!("{l:?} {w}x{h} another build"), &lines);
                 assert!(has(&lines, line));
             }
+        });
+    }
+}
+
+#[test]
+fn a_newer_version_in_place_is_said_in_one_line() {
+    for (l, host, client) in [
+        (
+            Lang::Fr,
+            "Nouvelle version prête : relance a1pa pour l'utiliser.",
+            "Nouvelle version prête : redémarre la fenêtre, puis ce terminal.",
+        ),
+        (
+            Lang::En,
+            "New version ready: start a1pa again to use it.",
+            "New version ready: restart the window, then this terminal.",
+        ),
+    ] {
+        in_lang(l, || {
+            let mut a = app();
+            a.apply(alpaa_engine::EngineEvent::Update(
+                alpaa_engine::update::Update::Fetching {
+                    version: "0.1.0-dev.12".into(),
+                },
+            ));
+            assert!(!has(&draw(&mut a, 120, 40).0, client));
+            a.apply(alpaa_engine::EngineEvent::Update(
+                alpaa_engine::update::Update::Ready { version: None },
+            ));
+            // A client of the window: the window restarts first.
+            for (w, h) in [(80, 24), (120, 40)] {
+                let (lines, _) = draw(&mut a, w, h);
+                show(&format!("{l:?} {w}x{h} update ready"), &lines);
+                assert!(has(&lines, client));
+            }
+            // The host: this terminal starts again.
+            a.hosting = true;
+            assert!(has(&draw(&mut a, 80, 24).0, host));
         });
     }
 }

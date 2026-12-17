@@ -340,9 +340,6 @@ pub struct Cli<'a> {
     /// Its name, as each line says it (`Claude Code`).
     pub name: &'a str,
     pub commands: &'a [alpaa_connectors::OfferedCommand],
-    /// Smart-Compact is on in the conversation: the CLI's `/compact` is left out, its context
-    /// being a1pa's to compact (docs/MEMORY.md §9 bis).
-    pub smart: bool,
 }
 
 impl Cli<'_> {
@@ -350,16 +347,14 @@ impl Cli<'_> {
     pub const NONE: Cli<'static> = Cli {
         name: "",
         commands: &[],
-        smart: true,
     };
 
     /// The commands of the CLI connector `view` runs through (none for another connector),
-    /// in a conversation working in `folders` (none: a chat) where Smart-Compact is on or not:
+    /// in a conversation working in `folders` (none: a chat):
     /// in folders, those it announces there once read (`folders`: the user's own and the
     /// folders' among them), until then and in a chat, those it announces at rest.
     pub fn of<'a>(
         view: Option<&'a crate::ConnectorView>,
-        smart: bool,
         folders: &[std::path::PathBuf],
     ) -> Cli<'a> {
         let Some(v) = view.filter(|v| v.config.kind.is_account()) else {
@@ -370,28 +365,19 @@ impl Cli<'_> {
             .iter()
             .find(|f| !folders.is_empty() && f.folders == folders);
         let commands = there.map_or(v.commands.as_slice(), |f| f.commands.as_slice());
-        // Smart-Compact on, a turn is a fresh call that starts with the view: the CLI would read
-        // a command as words, so none is offered.
-        if commands.is_empty() || smart {
+        if commands.is_empty() {
             return Cli::NONE;
         }
         Cli {
             name: crate::providers::said::cli_name(v.config.kind),
             commands,
-            smart,
         }
-    }
-
-    /// Whether the list offers `command`.
-    fn offers(&self, command: &str) -> bool {
-        !(self.smart && command == "compact")
     }
 
     /// Whether `line` is one of the CLI's commands the list offers, typed whole (`/review 12`):
     /// it goes to the CLI as typed (`Engine::command_next`).
     pub fn runs(&self, line: &str) -> bool {
-        command_word(line)
-            .is_some_and(|(word, _)| self.offers(word) && self.commands.iter().any(|c| c.is(word)))
+        command_word(line).is_some_and(|(word, _)| self.commands.iter().any(|c| c.is(word)))
     }
 }
 
@@ -456,7 +442,7 @@ pub fn offered(field: &str, templates: &[Template], cli: Cli) -> Option<Vec<Offe
             kind: Kind::Template,
         });
     }
-    for c in cli.commands.iter().filter(|c| cli.offers(&c.name)) {
+    for c in cli.commands {
         // By its name, else by another name it runs by, as typed (`/rev`: `review`).
         let Some(name) = std::iter::once(&c.name)
             .chain(&c.aliases)
@@ -515,7 +501,7 @@ impl crate::Engine {
 
     /// The next message of conversation `id` with exactly the words `text` is a command of its
     /// CLI (`Cli::runs`), sent to it as typed: in a turn on the agent's own session that sends
-    /// that message alone (Smart-Compact off, docs/MEMORY.md §9 bis), the CLI runs it as its own
+    /// that message alone, the CLI runs it as its own
     /// command; else it goes as the user's words, as any message. Called right before the
     /// message is sent; one line `//` turned into a message never is.
     pub fn command_next(&self, id: &str, text: &str) {

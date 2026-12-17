@@ -11,6 +11,7 @@ use super::PREFETCH;
 use super::REMEMBERED;
 use super::ThreadView;
 use super::shape::Row;
+use crate::model::Item;
 
 /// A place the user stopped scrolling at is kept on disk this long after (a crash keeps it too).
 const KEEP_PLACE_AFTER: Duration = Duration::from_secs(1);
@@ -80,6 +81,48 @@ impl ThreadView {
         self.list.splice(range.clone(), count);
         if reading && top.item_ix < range.start + count {
             self.list.scroll_to(top);
+        }
+    }
+
+    /// What a row of an item shows, as far as its height goes: its text's length, or for steps
+    /// their last message. None for a row whose item is not loaded.
+    pub(super) fn item_shape(&self, first: u64, cx: &App) -> Option<u64> {
+        let t = self.model.read(cx).thread_of(self.id.as_deref())?;
+        Some(match &t.items[t.item_index(first)?] {
+            Item::User { text, .. } | Item::Agent { text, .. } | Item::Other { text, .. } => {
+                text.len() as u64
+            }
+            Item::Steps { last, .. } => *last,
+        })
+    }
+
+    /// Rows above the view whose item changed since they were measured (a turn's steps that
+    /// gained calls, a reply that gained a page) are told to the list. GPUI keeps the height it
+    /// measured for a row out of view and measures it again only once it shows, after it placed
+    /// the view: a row that grew meanwhile would throw the reader up by what it grew. Only the
+    /// rows just above the view: what changes in place is the turn at work.
+    pub(super) fn remeasure_above(&mut self, cx: &App) {
+        /// The rows above the view looked at: a turn's own, and more.
+        const NEAR: usize = 64;
+        let Some(top) = self.drawn.first() else {
+            return;
+        };
+        for ix in top.saturating_sub(NEAR)..top {
+            let Some(Row::Item(first)) = self.rows.get(ix) else {
+                continue;
+            };
+            let now = self.item_shape(first, cx);
+            if now.is_some()
+                && self
+                    .measured_as
+                    .get(&first)
+                    .is_some_and(|was| Some(*was) != now)
+            {
+                // Measured again when it is next laid out (in the list's overdraw, above the
+                // view: the reader stays where they are).
+                self.measured_as.remove(&first);
+                self.splice_rows(ix..ix + 1, 1);
+            }
         }
     }
 

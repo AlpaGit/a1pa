@@ -18,7 +18,6 @@ fn root(i: u64, kind: Kind, text: &str, more: bool) -> (u64, Root) {
             date: 0,
             images: vec![],
             imported: false,
-            line: None,
             more,
         },
     )

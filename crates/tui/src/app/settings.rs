@@ -22,6 +22,8 @@ use crate::texts;
 
 /// The days after which a conversation is put away, the last never (as on the page).
 const PUT_AWAY: [u32; 4] = [3, 7, 30, 0];
+/// The days after which a settled conversation goes to the trash, the last never.
+const TRASH_SETTLED: [u32; 4] = [7, 30, 90, 0];
 
 /// The settings' dialog: the list of the sections, or one section's lines.
 // Copied: the dialog is kept aside while a dialog it opened shows, then put back.
@@ -102,6 +104,12 @@ impl<P: Port> App<P> {
                         alpaa_engine::rotation::said::auto_switch(),
                         on_off(self.switch.enabled),
                         Some(Act::Action(Action::Switch)),
+                    ));
+                    out.push(line(
+                        alpaa_engine::redirect::said::title(),
+                        // Owned: formatted count summary for this drawing.
+                        Cow::Owned(alpaa_engine::redirect::count_summary(&self.redirects)),
+                        Some(Act::Action(Action::Redirects)),
                     ));
                 }
             }
@@ -220,6 +228,22 @@ impl<P: Port> App<P> {
                     },
                     Some(Act::Change(Change::PutAway(next))),
                 ));
+                let days = self.port.trash_settled_days();
+                let next = TRASH_SETTLED
+                    .iter()
+                    .position(|d| *d == days)
+                    .map_or(TRASH_SETTLED[0], |k| {
+                        TRASH_SETTLED[(k + 1) % TRASH_SETTLED.len()]
+                    });
+                out.push(line(
+                    words::trash_settled_setting(),
+                    match days {
+                        0 => Cow::Borrowed(words::inactive_never()),
+                        // Allocated: the value's words, once per drawing.
+                        n => Cow::Owned(words::inactive_after().replace("{n}", &n.to_string())),
+                    },
+                    Some(Act::Change(Change::TrashSettled(next))),
+                ));
                 let on = self.port.notifications();
                 out.push(line(
                     words::notifications(),
@@ -316,15 +340,6 @@ impl<P: Port> App<P> {
                 Some(Act::Action(Action::Skills)),
             )),
             Section::Memory => {
-                let smart = self.port.smart_compact();
-                out.push(line(
-                    words::smart_compact(),
-                    on_off(smart),
-                    Some(Act::Action(match smart {
-                        true => Action::SmartOffEverywhere,
-                        false => Action::SmartOnEverywhere,
-                    })),
-                ));
                 let long = self.port.long_cache();
                 out.push(line(
                     alpaa_engine::setting_list::said::long_cache(),

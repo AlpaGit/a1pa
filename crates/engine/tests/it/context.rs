@@ -1,5 +1,5 @@
 //! Where each call's context goes (item 41): a turn's spread at the model's rate, the rate
-//! learned on what a key's provider counts, a compaction's and a title's own parts.
+//! learned on what a key's provider counts, an auxiliary call's and a title's own parts.
 
 use crate::common;
 use std::time::Duration;
@@ -45,7 +45,7 @@ fn spreads(evs: &[EngineEvent], call: Call) -> Vec<Spread> {
 }
 
 /// A key's turn is weighed at 3.3 bytes a token, then its count teaches the model its rate,
-/// which the next turn is weighed at; a compaction tells its source and its task apart, and a
+/// which the next turn is weighed at; an auxiliary call tells its source and its task apart, and a
 /// title the exchange it reads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn each_call_tells_its_spread_and_a_key_teaches_the_rate() {
@@ -80,20 +80,16 @@ async fn each_call_tells_its_spread_and_a_key_teaches_the_rate() {
     let mut seen = evs;
     let has = |seen: &[EngineEvent], call| !spreads(seen, call).is_empty();
     for _ in 0..2 {
-        if has(&seen, Call::Compaction) && has(&seen, Call::Title) {
+        if has(&seen, Call::Title) {
             break;
         }
         seen.extend(
             until(&mut rx, Duration::from_secs(15), |e| {
                 matches!(e, EngineEvent::Context { spread, .. }
-                    if matches!(spread.call, Call::Compaction | Call::Title))
+                    if matches!(spread.call, Call::Title))
             })
             .await,
         );
-    }
-    let compaction = &spreads(&seen, Call::Compaction)[0];
-    for p in [Part::System, Part::Task, Part::Source] {
-        assert!(compaction.bytes_of(p) > 0, "{p:?}: {compaction:?}");
     }
     let title = &spreads(&seen, Call::Title)[0];
     assert!(title.bytes_of(Part::Messages) > 0 && title.bytes_of(Part::Task) > 0);

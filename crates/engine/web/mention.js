@@ -1,8 +1,8 @@
 // `@` in the composer, as the engine has it (`crates/engine/src/plus/mention.rs` and
 // `plus/context.rs`), read one for one: an `@` at the start of a word offers the other
 // conversations found by what follows it, the most recent first (the "+" menu's list finds them
-// the same way), and the one picked is named in the field while its key points join the draft as
-// a text file. A mention made stays made: once its key points are joined, or once words follow a
+// the same way), and the one picked is named in the field while its short excerpt joins the draft as
+// a text file. A mention made stays made: once its short excerpt is joined, or once words follow a
 // whole title that no longer title begins, the list does not come back for it. In a conversation
 // tied to folders, the files the PC finds come first (`plus/files.rs`): `named` and `spelled` read
 // and write their ranges as the engine does.
@@ -65,7 +65,7 @@ function ends(rest) {
 
 /**
  * What the list offers while the caret types after an `@`, in a draft whose files are named
- * `joined` (`nameOf(title)`: a conversation's key points' name in a draft): `{ replaced: { start,
+ * `joined` (`nameOf(title)`: the short excerpt’s name in a draft): `{ replaced: { start,
  * end }, found }`, or null when nothing is found or the mention there is made.
  */
 export function offered(list, here, text, caret, joined, nameOf) {

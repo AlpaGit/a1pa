@@ -381,14 +381,11 @@ fn log(ctx: &Ctx, w: &mut Writer, path: &Path, origin: Origin) -> Result<(), Pro
     w.finish(map.about())
 }
 
-/// A JSONL memory: its messages from where they stopped, then (the first time) its tree and its
-/// views.
+/// A legacy JSONL journal, from the first unread page.
 fn memory(ctx: &Ctx, w: &mut Writer, dir: &Path) -> Result<(), Problem> {
     let mut about = jsonl::about(dir);
-    // Its tree comes once its messages are in: nobody opens it in between.
-    w.hold();
     let stopped = || ctx.stopped();
-    let records = jsonl::messages(dir, w.from(), &stopped, &mut |recs, at| {
+    jsonl::messages(dir, w.from(), &stopped, &mut |recs, at| {
         for r in &recs {
             about.first = Some(about.first.map_or(r.date, |d| d.min(r.date)));
             about.last = Some(about.last.map_or(r.date, |d| d.max(r.date)));
@@ -398,16 +395,9 @@ fn memory(ctx: &Ctx, w: &mut Writer, dir: &Path) -> Result<(), Problem> {
         ctx.progress
             .records
             .fetch_add(w.records - before, Ordering::Relaxed);
-        Ok(true)
+        Ok(())
     })?;
-    if ctx.stopped() {
-        return w.finish(&about);
-    }
-    let views = jsonl::views(dir, records);
-    let nodes = |each: &mut dyn FnMut(Vec<alpaa_memory::store::NodeRecord>)| {
-        jsonl::nodes(dir, records, each)
-    };
-    w.finish_memory(&about, records, &nodes, views)
+    w.finish(&about)
 }
 
 /// A file the user picked: an export, or one session's log.

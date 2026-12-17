@@ -45,6 +45,9 @@ impl Port for FrontPort {
     fn continue_with_python(&self, id: &str, python_only: bool) {
         self.python_asked(id, python_only);
     }
+    fn fork(&self, id: &str, through: Option<u64>) {
+        self.fork_asked(id, through);
+    }
     fn set_subagent_limits(
         &self,
         id: &str,
@@ -262,18 +265,6 @@ impl Port for FrontPort {
     fn default_mode(&self) -> Mode {
         self.front.settings().default_mode
     }
-    fn set_compact(&self, id: &str, on: Option<bool>) {
-        self.front.set_compact(id.to_string(), on);
-    }
-    fn smart_compact(&self) -> bool {
-        self.front.settings().smart_compact()
-    }
-    fn set_smart_compact(&self, on: bool) {
-        self.front.set_smart_compact(on);
-    }
-    fn smart_defaults(&self) -> alpaa_engine::smart::Defaults {
-        alpaa_engine::smart::Defaults::of(&self.front.settings())
-    }
     fn review(&self) -> bool {
         self.front.settings().review()
     }
@@ -450,6 +441,9 @@ impl Port for FrontPort {
     fn put_away_days(&self) -> u32 {
         self.front.settings().put_away_days()
     }
+    fn trash_settled_days(&self) -> u32 {
+        self.front.settings().trash_settled_days()
+    }
     fn list_grouping(&self) -> alpaa_engine::sections::Grouping {
         self.front.settings().list_grouping()
     }
@@ -551,6 +545,12 @@ impl Port for FrontPort {
     }
     fn switch_change(&self, change: alpaa_engine::setting_list::SwitchChange) {
         self.front.switch_change(change);
+    }
+    fn redirects(&self) -> Vec<alpaa_engine::redirect::ModelRedirect> {
+        self.front.settings().redirects
+    }
+    fn redirect_change(&self, change: alpaa_engine::redirect::RedirectChange) {
+        self.front.redirect_change(change);
     }
     fn read_skills(&self, id: &str, n: u64) {
         self.skills_read(id, n);

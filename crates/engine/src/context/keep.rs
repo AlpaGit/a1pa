@@ -1,6 +1,5 @@
 //! What is kept of the spreads in memory: the last of each kind of call (front ends, the host),
-//! and a conversation's sums for the averages, with what teaches a CLI's rate and what holds back
-//! a burst of compactions.
+//! and running sums for per-conversation averages.
 
 use super::{Call, Share, Spread};
 
@@ -66,10 +65,6 @@ pub struct Sums {
     /// What the CLI's own part depends on (its connector, model, mode, folder), the bytes
     /// weighed and the tokens counted, of the last turn counted.
     pub(crate) last: Option<(String, u64, u64)>,
-    /// When a compaction's spread was last told, and the one held back since (a burst of
-    /// compactions tells one a second).
-    pub(crate) told: Option<tokio::time::Instant>,
-    pub(crate) held: Option<Spread>,
 }
 
 impl Sums {

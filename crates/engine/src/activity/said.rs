@@ -220,7 +220,7 @@ mod tests {
             "a turn no longer at work"
         );
         let mut memory = Activity::default();
-        memory.call(r#"zoom {"id":1}"#);
+        memory.call(r#"recall {"id":1}"#);
         memory.result("ok");
         memory.call(r#"Grep {"pattern":"x"}"#);
         memory.result("ok");

@@ -1,6 +1,6 @@
 //! Context from another conversation joined to the draft (`alpaa_engine::plus::context`): read
 //! off the UI thread, then joined as any text file is (`files`), with a line under the composer
-//! while it is read, and one when that conversation has nothing summarized yet. And a file of the
+//! while it is read, and one when that conversation has no messages. And a file of the
 //! conversation's folders named after an `@` (`alpaa_engine::plus::files`), joined the same way.
 
 use alpaa_engine::clip::Clip;

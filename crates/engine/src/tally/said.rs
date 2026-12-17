@@ -44,7 +44,6 @@ words! {
     part_output { fr: "Sortie", en: "Output" }
     /// What the tokens went to.
     purpose_turns { fr: "Tours", en: "Turns" }
-    purpose_summaries { fr: "Smart-Compact", en: "Smart-Compact" }
     purpose_other { fr: "Autres", en: "Other" }
     purpose_other_about {
         fr: "Titres, questions à côté, messages de commit",
@@ -113,7 +112,6 @@ words! {
     used_tokens { fr: "Consommé : {n} tokens", en: "Used: {n} tokens" }
     used_cached { fr: "{n} lus depuis le cache", en: "{n} read from the cache" }
     used_none { fr: "Rien de consommé pour l'instant.", en: "Nothing used yet." }
-    used_summaries { fr: "Résumés", en: "Summaries" }
     /// The conversations it started, and a1pa's reviews of its turns.
     used_subchats { fr: "Sous-conversations", en: "Sub-conversations" }
     used_reviews { fr: "Relectures", en: "Reviews" }
@@ -144,13 +142,11 @@ pub fn used(t: &super::Used, cost: impl Fn(u64) -> String) -> String {
     out
 }
 
-/// Where a conversation's tokens went, in one line: its turns, its summaries, the rest, the
-/// conversations it started and its reviews, those that took any ("Tours : 1,2 M, Résumés :
-/// 80 k, Relectures : 40 k"). Empty when only its turns took any.
+/// Shows the token split across turns, other calls, child conversations and reviews.
+/// Empty when only turns took tokens.
 pub fn used_parts(t: &super::Used) -> String {
     let parts = [
         (purpose_turns(), t.turns),
-        (used_summaries(), t.summaries),
         (purpose_other(), t.other),
         (used_subchats(), t.subchats),
         (used_reviews(), t.reviewers),

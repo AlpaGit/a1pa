@@ -163,14 +163,14 @@ impl Thread {
     pub fn running(&self) -> bool {
         matches!(
             self.turn,
-            Some(TurnState::Running | TurnState::Settling | TurnState::Waiting { .. })
+            Some(TurnState::Running | TurnState::Waiting { .. })
         )
     }
 
-    /// At work: running or settling, never a turn waiting for a limit's end or a retry (the
+    /// At work: running, never a turn waiting for a limit's end or a retry (the
     /// list's mark, as the window's and the phone's).
     pub fn at_work(&self) -> bool {
-        matches!(self.turn, Some(TurnState::Running | TurnState::Settling))
+        matches!(self.turn, Some(TurnState::Running))
     }
 
     pub(super) fn clear_stream(&mut self) {

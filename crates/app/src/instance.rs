@@ -108,7 +108,6 @@ mod tests {
             paths: paths.clone(),
             factory: demo::factory(Duration::from_millis(1), None),
             pricer: Arc::new(|_: &alpaa_core::Pick, _: &alpaa_core::Usage| 0),
-            features: Default::default(),
         };
         let (engine, _events) = Engine::start(options).unwrap();
         let engine = Arc::new(engine);

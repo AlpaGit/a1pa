@@ -20,7 +20,7 @@ pub(crate) const REST: Duration = Duration::from_secs(30);
 pub(crate) const ROLL: u64 = 256 << 10;
 
 /// Maintenance at rest (docs/STORAGE.md §5): once the conversation has been idle for a while
-/// (no turn, no summary building), its full segments are sealed, off the runtime's threads. A
+/// (no turn), its full segments are sealed, off the runtime's threads. A
 /// turn coming meanwhile puts it off.
 pub(crate) fn rest(inner: &Arc<Inner>, chat: &Arc<Chat>) {
     let planned = {
@@ -32,16 +32,11 @@ pub(crate) fn rest(inner: &Arc<Inner>, chat: &Arc<Chat>) {
     let chat = chat.clone();
     let inner = inner.clone();
     inner.clone().rt.spawn(async move {
-        loop {
-            tokio::time::sleep(after).await;
-            {
-                let st = chat.st.lock();
-                if st.rests != planned || st.busy {
-                    return;
-                }
-            }
-            if chat.mem.idle() {
-                break;
+        tokio::time::sleep(after).await;
+        {
+            let st = chat.st.lock();
+            if st.rests != planned || st.busy {
+                return;
             }
         }
         let pass = match chat.mem.maintain(roll).await {
@@ -64,5 +59,23 @@ pub(crate) fn rest(inner: &Arc<Inner>, chat: &Arc<Chat>) {
         }
         let now = crate::conversations::now_ms();
         inner.cleanup.lock().add(&chat.id, now, pass);
+    });
+}
+
+/// Maintenance of a journal opened alone, a branch's past (`chat::past`): as `rest`, once, after
+/// the same while: nothing is written to it there, so one pass seals what was left raw.
+pub(crate) fn rest_journal(inner: &Arc<Inner>, id: &str, mem: &alpaa_memory::Memory) {
+    let (after, roll) = *inner.maintenance.lock();
+    // Shared with the pass, and owned: the journal and its id outlive this call.
+    let (inner, mem, id) = (Arc::clone(inner), mem.clone(), id.to_string());
+    inner.clone().rt.spawn(async move {
+        tokio::time::sleep(after).await;
+        match mem.maintain(roll).await {
+            Ok(pass) => inner
+                .cleanup
+                .lock()
+                .add(&id, crate::conversations::now_ms(), pass),
+            Err(e) => tracing::debug!("journal {id}: maintenance at rest: {e}"),
+        }
     });
 }

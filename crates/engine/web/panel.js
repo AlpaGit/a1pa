@@ -7,10 +7,10 @@
 // context went in one line, which opens it whole (`context.js`). It stays open while it changes: each
 // change is drawn again in place, the focus kept on the control that had it.
 
-import { S, compactsOf, modelsTouched, pickOf, setPick, setProfile } from "./state.js";
+import { S, modelsTouched, pickOf, setPick, setProfile } from "./state.js";
 import { closeSheet, openPicker, openSheet } from "./sheet.js";
 import { contextLine, openContext } from "./context.js";
-import { capitalized, clean, effortInForce, effortsOf, el, fill, icon, modelLabel, recallOf, speedIcon, speedsOf, t } from "./ui.js";
+import { capitalized, clean, effortInForce, effortsOf, el, fill, icon, modelLabel, speedIcon, speedsOf, t } from "./ui.js";
 
 /** The controls that keep the focus across a redraw, by their class. */
 const KEEP = ["panel-slider", "panel-speed", "panel-reset", "panel-model", "panel-profile"];
@@ -199,15 +199,10 @@ function fillPanel(id, body) {
       )
     : null;
   const names = profile ? el("div.panel-names", null, name, profile) : name;
-  // From which effort the model searches its memory on its own, when the PC knows: said
-  // whatever the level, so moving it never moves the slider.
-  // Smart-Compact off, there is no memory to search: nothing said.
-  const floor = compactsOf(id) ? recallOf(pick.connector, pick.model) : null;
-  const recall = floor ? el("p.panel-recall", { text: t("effort_recall", { effort: capitalized(floor.label) }) }) : null;
   // Where the last turn's context went, in one line that opens it whole.
   const said = contextLine(id);
   const context = said ? el("button.panel-context", { type: "button", onclick: () => openContext(id) }, said) : null;
-  fill(body, el("div.panel-top", null, bolt, word, reset), names, slider, recall, context);
+  fill(body, el("div.panel-top", null, bolt, word, reset), names, slider, context);
   // The control that had the focus has it again (a keyboard's next step goes on from there).
   if (had) {
     const again = body.querySelector("." + had);

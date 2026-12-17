@@ -182,9 +182,20 @@ pub(crate) struct Waiters(Mutex<HashMap<Waiting, oneshot::Sender<Vec<Answer>>>>)
 
 impl Waiters {
     fn waits(&self, id: &str, n: u32) -> bool {
-        // Owned: the key names the conversation.
-        self.0.lock().contains_key(&(id.to_string(), n))
+        let waiters = self.0.lock();
+        // Zero allocation: only active CLI question prompts live here (0 to a couple of entries).
+        waiters.keys().any(|(k, m)| *m == n && k == id)
     }
+}
+
+/// Whether set `s` was asked by another conversation, is answered whole, and still has answers
+/// not yet told to its asker.
+fn asked_from_ready(s: &Set) -> bool {
+    s.from.is_some()
+        && s.open() == 0
+        && s.questions
+            .iter()
+            .any(|q| q.answer.as_ref().is_some_and(|t| !t.told))
 }
 
 /// Lets a set go from the waiters when its call stops waiting, answered or not: the set stays
@@ -418,51 +429,64 @@ impl Inner {
         }
     }
 
+    /// Whether `settle(id)` has any answered set to hand to a waiting call, send back to another
+    /// conversation, or tell to this conversation's agent. Checked under the list's lock so
+    /// opening an idle conversation with open or already-told questions writes and emits nothing.
+    pub(crate) fn questions_need_settle(&self, id: &str, m: &Meta) -> bool {
+        m.questions.iter().any(|s| {
+            (s.cli && s.open() == 0 && self.questions.waits(id, s.n)) || asked_from_ready(s)
+        }) || self.answers_ready(id, m)
+    }
+
     /// The sets of conversation `id` that another conversation's agent asked (a work list's item,
     /// `Set::from`), answered whole: their answers go to that conversation as the user's message,
     /// and to the item's journal; they stay here as quiet lines until the user writes here.
     fn settle_asked_from(self: &Arc<Self>, id: &str) {
         // Allocated: per set answered, where it goes, its message and its answers' words (a few).
         let mut out: Vec<(Asker, u32, String, Vec<String>)> = Vec::new();
-        self.convs.lock().update(id, |m| {
-            for s in m.questions.iter_mut().filter(|s| {
-                s.from.is_some()
-                    && s.open() == 0
-                    && s.questions
-                        .iter()
-                        .any(|q| q.answer.as_ref().is_some_and(|t| !t.told))
-            }) {
-                let Some(from) = s.from.clone() else {
-                    continue;
-                };
-                // Borrowed: the message is made from the questions before they are marked told.
-                let untold: Vec<(&Question, &Answer, Option<&str>)> = s
-                    .questions
-                    .iter()
-                    .filter_map(|q| {
-                        let t = q.answer.as_ref().filter(|t| !t.told)?;
-                        let was = q.was.as_deref().filter(|_| !q.question.secret);
-                        Some((&q.question, &t.answer, was))
-                    })
-                    .collect();
-                let message = prompt::message(&untold);
-                // The item's journal keeps each answer's words (never a secret's).
-                let words = untold
-                    .iter()
-                    .map(|(q, a, _)| match q.secret {
-                        true => prompt::SECRET.to_string(),
-                        false => a.words(q),
-                    })
-                    .collect();
-                out.push((from, s.n, message, words));
-                for q in &mut s.questions {
-                    q.was = None;
-                    if let Some(t) = q.answer.as_mut() {
-                        t.told = true;
+        {
+            let mut convs = self.convs.lock();
+            // Read first: sets without `from`, partly answered, or already told write nothing.
+            if convs
+                .get(id)
+                .is_some_and(|m| m.questions.iter().any(asked_from_ready))
+            {
+                convs.update(id, |m| {
+                    for s in m.questions.iter_mut().filter(|s| asked_from_ready(s)) {
+                        // Cloned: asker metadata travels past the conversations lock to send answers.
+                        let Some(from) = s.from.clone() else {
+                            continue;
+                        };
+                        // Borrowed: the message is made from the questions before they are marked told.
+                        let untold: Vec<(&Question, &Answer, Option<&str>)> = s
+                            .questions
+                            .iter()
+                            .filter_map(|q| {
+                                let t = q.answer.as_ref().filter(|t| !t.told)?;
+                                let was = q.was.as_deref().filter(|_| !q.question.secret);
+                                Some((&q.question, &t.answer, was))
+                            })
+                            .collect();
+                        let message = prompt::message(&untold);
+                        // The item's journal keeps each answer's words (never a secret's).
+                        let words = untold
+                            .iter()
+                            .map(|(q, a, _)| match q.secret {
+                                true => prompt::SECRET.to_string(),
+                                false => a.words(q),
+                            })
+                            .collect();
+                        out.push((from, s.n, message, words));
+                        for q in &mut s.questions {
+                            q.was = None;
+                            if let Some(t) = q.answer.as_mut() {
+                                t.told = true;
+                            }
+                        }
                     }
-                }
+                });
             }
-        });
+        }
         for (from, n, text, words) in out {
             self.worklist_answered(&from, n, &words);
             // The user answered: what reached the asker after a Stop flows again.
@@ -808,14 +832,14 @@ impl Inner {
     /// The settings' Auto mode changed: each conversation with questions waiting takes their
     /// recommended choices if it now follows an Auto mode that is on.
     pub(crate) fn auto_everywhere(self: &Arc<Self>) {
-        // Copied: the ids, apart from the list's lock, each settled on its own.
+        // Borrowed scan avoids cloning every Meta; only ids with open questions are cloned out of
+        // the lock so each conversation settles on its own.
         let ids: Vec<String> = self
             .convs
             .lock()
-            .list()
-            .into_iter()
+            .iter()
             .filter(|m| open(&m.questions) > 0)
-            .map(|m| m.id)
+            .map(|m| m.id.clone())
             .collect();
         for id in ids {
             self.auto_now(&id);

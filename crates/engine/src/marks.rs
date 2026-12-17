@@ -204,6 +204,7 @@ pub fn switch_why(why: &str) -> std::borrow::Cow<'static, str> {
         (Lang::Fr, "back to the preferred account") => "retour au compte préféré",
         (Lang::Fr, "back to the project's account") => "retour au compte du projet",
         (Lang::Fr, "the project's account") => "c'est le compte du projet",
+        (Lang::Fr, "model redirect") => "redirection de modèle",
         (Lang::Fr, _) => "indisponible",
         (Lang::En, "signed out") => "signed out",
         (Lang::En, "at its usage limit") => "usage limit reached",
@@ -212,6 +213,7 @@ pub fn switch_why(why: &str) -> std::borrow::Cow<'static, str> {
         (Lang::En, "back to the preferred account") => "back to the preferred account",
         (Lang::En, "back to the project's account") => "back to the project's account",
         (Lang::En, "the project's account") => "it is the project's account",
+        (Lang::En, "model redirect") => "model redirect",
         (Lang::En, _) => "unavailable",
     })
 }

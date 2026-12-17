@@ -388,11 +388,9 @@ pub fn analytics<P: Port>(f: &mut Frame, area: Rect, app: &App<P>, a: &Analytics
         None,
         Line::styled(
             format!(
-                "{} {}   {} {}   {} {}",
+                "{} {}   {} {}",
                 asaid::purpose_turns(),
                 asaid::tokens(data.turns.tokens.total()),
-                asaid::purpose_summaries(),
-                asaid::tokens(data.summaries.tokens.total()),
                 asaid::purpose_other(),
                 asaid::tokens(data.other.tokens.total())
             ),

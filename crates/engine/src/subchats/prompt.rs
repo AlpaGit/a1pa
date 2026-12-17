@@ -13,10 +13,29 @@ pub const LIST: &str = "list_chats";
 pub const READ: &str = "read_chat";
 pub const STOP: &str = "stop_chat";
 pub const MODELS: &str = "list_models";
+pub const FORK: &str = "fork_chat";
 
 /// Whether `name` is one of these tools.
 pub fn is_ours(name: &str) -> bool {
-    matches!(name, START | MESSAGE | LIST | READ | STOP | MODELS)
+    matches!(name, START | MESSAGE | LIST | READ | STOP | MODELS | FORK)
+}
+
+/// `fork_chat`, for a conversation that began with it (`conversations::FORK_TOOL`): its agent
+/// forks its own conversation (`subchats::fork`).
+pub fn fork_spec() -> ToolSpec {
+    ToolSpec {
+        name: FORK.into(),
+        description: "Fork this chat to explore another path in the background: a new chat that knows everything said here so far, works on its task with your model and folders, and goes on from your own session where the agent can copy it. Returns its id at once. Its report reaches you as a message starting \"[title]\": never wait or poll for it; go on with your work.".into(),
+        schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "title": { "type": "string", "description": "A few words naming the path it explores, shown to the user." },
+                "task": { "type": "string", "description": "What the fork does from here." }
+            },
+            "required": ["title", "task"]
+        }),
+    }
 }
 
 /// `start_chat` as a conversation that began before `agent` reads it (`AGENT_PARAM`), byte for
@@ -46,7 +65,7 @@ pub fn specs_with_end(agents: bool, end: bool) -> Vec<ToolSpec> {
             "effort": { "type": "string", "description": "A reasoning effort the model takes." },
             "mode": { "type": "string", "enum": ["plan", "supervised", "edits", "auto", "full"], "description": "How freely it acts in its folders: never more freely than you (a freer mode runs as yours)." },
             "folders": { "type": "array", "items": { "type": "string" }, "description": "Absolute paths it works in, the first its working directory." },
-            "context": { "type": "boolean", "description": "Also hand it this chat's key points, from its memory." }
+            "context": { "type": "boolean", "description": "Also send a short excerpt of whole messages from this chat (up to 16 KB)." }
         },
         "required": ["title", "task"]
     });
@@ -138,9 +157,21 @@ pub fn started(id: &str, title: &str, connector: &str, model: &str) -> String {
 /// (`chat::switch::started`): a parent that checks what its chat runs on finds nothing to fix.
 pub const ACCOUNT: &str = "a1pa takes the account itself among the user's accounts of that provider: this one is right, leave the chat on it.";
 
+/// Said after `started` when the user's permanent model redirect chose the account and model
+/// (`redirect::resolve_inner`): a parent that checks what its chat runs on finds nothing to fix.
+pub const REDIRECTED: &str = "The user's model redirect chose this account and model: this one is right, leave the chat on it.";
+
 /// Said by `list_models` after the connectors when a provider has several accounts: the agent
 /// reads it before it names one, and can tell a user who asks for a precise account how.
 pub const ACCOUNTS: &str = "Several accounts of one provider run the same models: name any of them, and a1pa takes the account itself for a chat you start or schedule. A precise account is the user's to set, by hand in that chat.\n";
+
+pub fn forked(id: &str, title: &str, connector: &str, model: &str) -> String {
+    let t = name(title);
+    // Allocated: the answer, once per call.
+    format!(
+        "Forked this chat into chat {id} (\"{t}\") on {connector} {model}. Its report reaches you as a message starting \"[{t}]\": don't wait or poll for it."
+    )
+}
 
 pub fn sent(id: &str, title: &str) -> String {
     let t = name(title);
@@ -162,6 +193,7 @@ pub fn a_room(id: &str) -> String {
 
 pub const NOT_SELF: &str = "That is this chat's own id: write in your reply instead.";
 pub const NEEDS: &str = "start_chat takes a title and a task.";
+pub const NEEDS_FORK: &str = "fork_chat takes a title and a task.";
 pub const NEEDS_ID: &str = "This tool takes a chat's id, from list_chats.";
 pub const NEEDS_TEXT: &str = "message_chat takes an id and a text.";
 pub const STOPPED: &str = "Stopped.";
@@ -193,11 +225,21 @@ pub fn bad_folder(folder: &str) -> String {
 
 // The messages a chat gets from another, kind `work`.
 
-/// The head of a child's first message, after "[Title] Chat <id> ": where the work comes from,
-/// and that it is a turn, so that work worded as a summary ("a one-line plan of...") is never
-/// taken for a compaction (the system prompt's two kinds of call, docs/MEMORY.md §10, which
-/// stays word for word). It never says "task": the system prompt calls a compaction's input so.
-pub const TASK: &str = "launched this chat for the work below. This is a turn, not a compaction: do the work, and when your turn ends, your last reply goes back to that chat as your report.\n\n";
+/// Introduce delegated work and explain where the final report goes.
+pub const TASK: &str = "launched this chat for the work below. Do the work, and when your turn ends, your last reply goes back to that chat as your report.\n\n";
+
+/// Introduce a fork's task: what it knows, and where its report goes.
+pub const FORK_TASK: &str = "forked this chat for the work below: everything above came before the fork, and that chat goes on with its own work. Do the work, and when your turn ends, your last reply goes back to that chat as your report.\n\n";
+
+/// The first message of a fork an agent made: its task, and what goes back.
+pub fn fork_task(from_title: &str, from: &str, task: &str) -> String {
+    // Allocated: the logged text, once.
+    format!(
+        "[{}] Chat {from} {FORK_TASK}{}",
+        name(from_title),
+        task.trim()
+    )
+}
 
 /// The first message of a chat another started: the task, and what goes back.
 pub fn task(from_title: &str, from: &str, task: &str, context: Option<&str>) -> String {

@@ -11,7 +11,7 @@ use gpui::{Context, ListOffset, px};
 use super::Workspace;
 use super::side_rows::{Layout, grouped, placed, projects_of, unfolded};
 use super::sidebar::SideRow;
-use crate::family::Family;
+use crate::family::FamilyRef;
 
 /// A digest of what places the list's rows beyond their records: each conversation at work,
 /// waiting on an approval, showing a failure, or marked unseen. A streamed word changes none of
@@ -25,7 +25,7 @@ fn facts(model: &crate::model::Model) -> u64 {
         .map(|(id, t)| {
             (
                 id.as_str(),
-                t.at_work(),
+                t.running(),
                 t.asks.waits(),
                 t.failure.is_some(),
             )
@@ -47,53 +47,141 @@ fn facts(model: &crate::model::Model) -> u64 {
     h.finish()
 }
 
+/// Digest of thread-side states that can change the taskbar badge (`attention::of_thread`):
+/// routine `Logged` tool events leave this digest unchanged, skipping full-archive `Tracks::new`
+/// and `split_with_tracks` badge tallies.
+pub(super) fn badge_facts(model: &crate::model::Model) -> u64 {
+    use std::hash::{Hash, Hasher};
+    // Allocated: only threads currently carrying attention-relevant state.
+    let mut states: Vec<(&str, usize, bool, bool)> = model
+        .threads
+        .iter()
+        .map(|(id, t)| {
+            (
+                id.as_str(),
+                t.asks.waiting(),
+                alpaa_engine::notify::turn_calls_user(t.turn.as_ref()),
+                t.failure
+                    .as_ref()
+                    .is_some_and(|f| alpaa_engine::notify::failure_calls_user(f.kind)),
+            )
+        })
+        .filter(|&(_, w, u, f)| w > 0 || u || f)
+        .collect();
+    states.sort_unstable();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    states.hash(&mut h);
+    h.finish()
+}
+
 impl Workspace {
     /// A thread changed: when what places the rows changed with it (`facts`), the list is laid
     /// out again; held under the pointer, it keeps its order and takes the projects' new marks.
-    pub(super) fn follow_side_facts(&mut self, cx: &mut Context<Self>) {
+    /// Returns `true` when `side_facts` changed and `relist` ran.
+    pub(super) fn follow_side_facts(&mut self, cx: &mut Context<Self>) -> bool {
         let now = facts(self.model.read(cx));
         if now != self.side_facts {
             self.side_facts = now;
             self.relist(cx);
+            return true;
         }
+        false
     }
 
-    /// What calls the user in the tracks, risen to the conversations of the list, made again.
-    pub(super) fn follow_risen(&mut self, cx: &mut Context<Self>) {
+    /// Recomputes whether the top-level launcher of attached conversation `id` still carries an
+    /// attention call from its track, short-circuiting in O(1) for non-track conversations and
+    /// scanning `side_tops` only for attached subchats. Returns `true` if `side_risen` changed.
+    pub(super) fn refresh_risen(&mut self, id: &str, cx: &Context<Self>) -> bool {
+        let Some(top) = self.side_tops.get(id) else {
+            return false;
+        };
         let model = self.model.read(cx);
-        let tracks = alpaa_engine::subchats::track::Tracks::new(&model.list);
-        // Owned: the few ids outlive the model's borrow, until the next change.
-        self.side_risen = super::attention::risen(model)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        // Owned: as above, the children of the tracks and where each shows.
-        self.side_tops = tracks
-            .tops()
-            .map(|(m, top)| (m.to_string(), top.to_string()))
-            .collect();
+        let now = self.side_tops.iter().any(|(child, t)| {
+            t == top
+                && model.meta(child).is_some_and(|m| {
+                    m.trashed.is_none() && super::attention::of_conversation(model, m) > 0
+                })
+        });
+        let had = self.side_risen.contains(top.as_str());
+        if now == had {
+            return false;
+        }
+        if now {
+            // Owned: the few top ids outlive the model borrow until the next change.
+            self.side_risen.insert(top.clone());
+        } else {
+            self.side_risen.remove(top.as_str());
+        }
+        true
     }
 
     /// Rows from the model's list. Rows that stayed keep their measured height and the scroll
     /// position holds: only the changed stretch is replaced.
     pub(super) fn relist(&mut self, cx: &mut Context<Self>) {
-        self.follow_risen(cx);
-        let families = self.model.read(cx).families();
-        self.reveal_tree_project(&families, cx);
+        // Opening an attached child from search also reveals its launcher's folded project. Short-
+        // circuits when no project is closed, and otherwise walks only the child's launcher chain
+        // via `list_index` (no second full-archive `Tracks` pass).
+        let reveal_project = {
+            let model = self.model.read(cx);
+            if model.current != self.listed_current
+                && model.projects.states.values().any(|s| s.closed)
+                && let Some(cur) = model.current.as_deref()
+                && let Some(top) = model.top_of(cur)
+            {
+                super::side_tree::closed_project_for_top(model, top)
+            } else {
+                None
+            }
+        };
+        if let Some((key, state)) = reveal_project {
+            self.model.update(cx, |model, _| {
+                // Both copies keep their existing project choice; no tree state is persisted.
+                model.projects.states.insert(key.clone(), state.clone());
+                model.engine.set_project(&key, state);
+            });
+        }
         let model = self.model.read(cx);
+        // Built once per relist and shared by risen/tops, family splitting, placement, and tree.
+        let tracks = alpaa_engine::subchats::track::Tracks::new(&model.list);
+        self.side_risen.clear();
+        // Owned: the few ids outlive the model's borrow, until the next change.
+        self.side_risen.extend(
+            super::attention::risen_with_tracks(model, &tracks)
+                .into_iter()
+                .map(str::to_string),
+        );
+        self.side_tops.clear();
+        // Owned: the attached children of the tracks and where each shows.
+        self.side_tops.extend(
+            tracks
+                .tops()
+                .map(|(m, top)| (m.to_string(), top.to_string())),
+        );
+        let (families, children) =
+            crate::family::split_with_tracks(&model.list, &tracks, |id| model.meta(id));
         let now = chrono::Utc::now().timestamp_millis();
         let config = model.engine.config();
+        // Owned: `current` survives dropping the model borrow when updating `listed_current`.
         let current = model.current.clone();
-        let children = crate::family::track_families(&model.list);
-        let branches = current.as_ref().and_then(|id| {
+        let branches = current.as_deref().and_then(|id| {
             families
                 .iter()
                 .chain(&children)
                 .find(|f| f.members.len() > 1 && f.members.contains(id))
         });
         match branches {
-            // Owned: the title bar and picker use these ids after the families move into rows.
-            Some(f) if f.members != self.branch_family => self.branch_family.clone_from(&f.members),
+            Some(f)
+                if !self
+                    .branch_family
+                    .iter()
+                    .map(String::as_str)
+                    .eq(f.members.iter().copied()) =>
+            {
+                self.branch_family.clear();
+                // Owned: the title bar and picker use these ids past the model borrow.
+                self.branch_family
+                    .extend(f.members.iter().map(|&m| m.to_string()));
+            }
             None => self.branch_family.clear(),
             _ => {}
         }
@@ -104,13 +192,13 @@ impl Workspace {
         // The user just made or opened a conversation the list does not show yet (a project's
         // "+" is pressed under the pointer): the list is laid out afresh, where it belongs.
         let arrived = list_current.is_some_and(|c| {
-            families.iter().any(|f| f.members.iter().any(|m| m == c))
+            families.iter().any(|f| f.members.contains(c))
                 && !self.side_rows.iter().any(
                     |r| matches!(r, SideRow::Conversation(f) if f.members.iter().any(|m| m == c)),
                 )
         });
         let projects = projects_of(&families, model);
-        let placed = placed(&families, &projects, model);
+        let placed = placed(&families, &projects, model, &tracks);
         let layout = Layout {
             grouping: config.list_grouping(),
             days: config.put_away_days(),
@@ -122,13 +210,13 @@ impl Workspace {
         // section or a closed project hides, so that they are not taken for new ones.
         let rows = grouped(&families, &placed, &model.projects, &layout);
         let rows = if self.side_held && !self.side_rows.is_empty() && !arrived {
-            held(&self.side_rows, families, &rows, list_current)
+            held(&self.side_rows, &families, &rows, list_current)
         } else {
             // A conversation opened from elsewhere (the palette, a search, the key to the next
             // one ended unseen) that a folded section hides: that section opens, so its row shows.
             let changed = current != self.listed_current;
             let hidden = list_current.is_some_and(|c| {
-                families.iter().any(|f| f.members.iter().any(|m| m == c))
+                families.iter().any(|f| f.members.contains(c))
                     && !rows
                         .iter()
                         .any(|r| matches!(r, SideRow::Conversation(f) if f.members.iter().any(|m| m == c)))
@@ -138,7 +226,7 @@ impl Workspace {
                     let c = list_current?;
                     unfolded(&placed, &model.projects, &layout)
                         .into_iter()
-                        .find(|&(k, _)| families[k].members.iter().any(|m| m == c))
+                        .find(|&(k, _)| families[k].members.contains(c))
                         .and_then(|(_, s)| s)
                 })
                 .flatten();
@@ -165,8 +253,8 @@ impl Workspace {
             (self.side_held && reveal.is_none() && !arrived).then_some(self.side_rows.as_slice());
         let (rows, nodes, selected) = super::side_tree::expand(
             rows,
-            children,
-            &model.list,
+            &children,
+            &tracks,
             &mut self.side_closed,
             current.as_deref(),
             reveal.is_some(),
@@ -206,6 +294,7 @@ impl Workspace {
             self.side_list.scroll_to(top);
         }
         self.side_rows = rows;
+        self.follow_side_pulse(cx);
         self.follow_project_icons(cx);
         self.follow_row_times(cx);
     }
@@ -218,7 +307,7 @@ impl Workspace {
 /// stays hidden, never added under a folded heading.
 pub(super) fn held(
     old: &[SideRow],
-    families: Vec<Family>,
+    families: &[FamilyRef<'_>],
     fresh: &[SideRow],
     current: Option<&str>,
 ) -> Vec<SideRow> {
@@ -231,15 +320,16 @@ pub(super) fn held(
             _ => None,
         })
         .collect();
-    let order: Vec<String> = families.iter().map(|f| f.root.clone()).collect();
-    let mut by_root: HashMap<String, Family> =
-        families.into_iter().map(|f| (f.root.clone(), f)).collect();
+    // Borrowed map from root id to borrowed family: avoids cloning folded families.
+    let mut by_root: HashMap<&str, &FamilyRef<'_>> = families.iter().map(|f| (f.root, f)).collect();
+    // Allocated: owned rows kept while the pointer hovers over the list.
     let mut rows: Vec<SideRow> = Vec::with_capacity(old.len() + 1);
     for row in old {
         match row {
             SideRow::Conversation(f) => {
-                if let Some(now) = by_root.remove(&f.root) {
-                    rows.push(SideRow::Conversation(Box::new(now)));
+                if let Some(now) = by_root.remove(f.root.as_str()) {
+                    // Materialized: only rows kept on screen clone their `Meta`.
+                    rows.push(SideRow::Conversation(Box::new(now.to_owned_family())));
                 }
             }
             // A project where it was, with what it holds as it is now (its badge).
@@ -287,15 +377,16 @@ pub(super) fn held(
             k += 1;
         }
     }
-    for root in order {
-        let Some(f) = by_root.remove(&root) else {
+    for f in families {
+        let Some(f) = by_root.remove(f.root) else {
             continue;
         };
-        let mine = current.is_some_and(|c| f.members.iter().any(|m| m == c));
-        if !mine && !shown.contains(root.as_str()) {
+        let mine = current.is_some_and(|c| f.members.contains(c));
+        if !mine && !shown.contains(f.root) {
             continue;
         }
-        let row = SideRow::Conversation(Box::new(f));
+        // Materialized: only newly shown rows clone their `Meta`.
+        let row = SideRow::Conversation(Box::new(f.to_owned_family()));
         if mine {
             let at = rows
                 .iter()

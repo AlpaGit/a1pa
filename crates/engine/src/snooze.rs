@@ -13,20 +13,14 @@ use crate::conversations::{Conversations, Meta, now_ms};
 #[derive(Default)]
 pub(crate) struct Alarm(Mutex<Option<(i64, CancellationToken)>>);
 
-/// When the soonest snooze in `list` ends.
-pub(crate) fn soonest(list: &[Meta]) -> Option<i64> {
-    list.iter()
-        .filter(|m| m.trashed.is_none())
+/// When the soonest snooze across borrowed metas ends (zero cloning).
+pub(crate) fn soonest_iter<'a>(list: impl Iterator<Item = &'a Meta>) -> Option<i64> {
+    list.filter(|m| m.trashed.is_none())
         .filter_map(|m| m.snoozed)
         .min()
 }
 
 impl Inner {
-    /// Arms the wake-up of the soonest snooze to end in `list`.
-    fn arm_snoozes(&self, list: &[Meta]) {
-        self.arm_soonest(soonest(list));
-    }
-
     /// Arms the wake-up for `soonest` (a time already past wakes at once: a snooze that ended
     /// while no engine ran), unless it is armed for that time already.
     pub(crate) fn arm_soonest(&self, soonest: Option<i64>) {
@@ -89,20 +83,19 @@ impl Inner {
             self.emit_conversations();
         } else {
             // Gone meanwhile (put in the trash): the next one, with nothing to tell.
-            let list = self.convs.lock().list();
-            self.arm_snoozes(&list);
+            let soonest = soonest_iter(self.convs.lock().iter());
+            self.arm_soonest(soonest);
         }
     }
 }
 
 /// Wakes every conversation snoozed until `now` or before; whether any was.
 fn wake(convs: &mut Conversations, now: i64) -> bool {
-    // The ids, apart: the metas are changed one by one below (a few at a time, at most).
+    // Borrowed scan avoids cloning every Meta; only due ids (a few at most) are owned.
     let due: Vec<String> = convs
-        .list()
-        .into_iter()
+        .iter()
         .filter(|m| m.snoozed.is_some_and(|until| until <= now))
-        .map(|m| m.id)
+        .map(|m| m.id.clone())
         .collect();
     for id in &due {
         convs.update(id, |m| m.snoozed = None);
@@ -135,7 +128,6 @@ mod tests {
                 paths: Paths::in_dir(dir.path()),
                 factory: Arc::new(|_, _| None),
                 pricer: Arc::new(|_, _| 0),
-                features: Default::default(),
             },
         );
         let (due, later) = (e.create().id, e.create().id);
@@ -144,20 +136,20 @@ mod tests {
         let past = now_ms() - 1;
         e.set_snoozed(&due, Some(past));
         // The list as it is told: first with the snooze set, then woken.
-        let woken = rt.block_on(async {
+        rt.block_on(async {
             tokio::time::timeout(Duration::from_secs(20), async {
                 let mut set = false;
                 loop {
                     let Some(ev) = rx.recv().await else {
                         panic!("the engine stopped");
                     };
-                    let EngineEvent::Conversations(list) = ev else {
+                    let Some(list) = ev.metas() else {
                         continue;
                     };
                     let snoozed = list.iter().find(|m| m.id == due).and_then(|m| m.snoozed);
                     match snoozed {
                         Some(at) if at == past => set = true,
-                        None if set => return list,
+                        None if set && list.iter().any(|m| m.id == due) => return,
                         _ => {}
                     }
                 }
@@ -165,11 +157,15 @@ mod tests {
             .await
             .expect("the snooze never woke")
         });
-        let later = woken.iter().find(|m| m.id == later).unwrap();
-        assert_eq!(later.snoozed, Some(far), "the one still to come stays");
+        let later_meta = e
+            .conversations()
+            .into_iter()
+            .find(|m| m.id == later)
+            .unwrap();
+        assert_eq!(later_meta.snoozed, Some(far), "the one still to come stays");
         // One that comes to wait for the user (an approval) is back from its snooze for good.
         e.inner.emit(EngineEvent::Approval {
-            id: later.id.clone(),
+            id: later_meta.id.clone(),
             approval: alpaa_core::Approval {
                 id: "p1".into(),
                 need: alpaa_core::Need::Command,
@@ -184,8 +180,11 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(20), async {
                 loop {
                     match rx.recv().await {
-                        Some(EngineEvent::Conversations(list))
-                            if list.iter().any(|m| m.id == later.id && m.snoozed.is_none()) =>
+                        Some(ref ev)
+                            if ev.metas().is_some_and(|list| {
+                                list.iter()
+                                    .any(|m| m.id == later_meta.id && m.snoozed.is_none())
+                            }) =>
                         {
                             return;
                         }

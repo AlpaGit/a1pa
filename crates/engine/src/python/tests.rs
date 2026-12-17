@@ -31,20 +31,14 @@ async fn switching_preserves_the_original_journal_and_forks_a_fresh_runtime() {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     engine.tests_without_search_index();
-    engine.set_smart_compact(false);
     let original = engine.create().id;
     let chat = engine.inner.chat(&original).await.unwrap();
     let empty = engine.continue_with_python(&original, true).unwrap();
     assert_eq!(empty.id, original, "an empty chat needs no branch");
     assert_eq!(engine.inner.mode_of(&original), Mode::Full);
-    assert!(
-        engine.inner.compacts(&original),
-        "Python memory ignores a global native-mode default"
-    );
     chat.logged(|m| {
         m.push(vec![NewMsg::new(
             Kind::User,
@@ -151,7 +145,6 @@ async fn python_memory_helpers_open_the_original_words() {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     engine.tests_without_search_index();
@@ -164,13 +157,11 @@ async fn python_memory_helpers_open_the_original_words() {
         )])
     })
     .unwrap();
-    let said = bridge::call(&engine.inner, &id, "zoom", &json!({"id":0})).await;
+    let said = bridge::call(&engine.inner, &id, "recall", &json!({"id":0})).await;
     assert!(
         said.text
             .contains("The exact old password was never a summary.")
     );
-    let when = bridge::call(&engine.inner, &id, "date", &json!({"id":0})).await;
-    assert_eq!(when.text, chat.mem.date(0));
     assert_eq!(specs().len(), 1);
     assert_eq!(specs()[0].name, "python");
     engine.shutdown();
@@ -190,7 +181,6 @@ async fn python_kernel_lifecycle_measure() {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     engine.tests_without_search_index();

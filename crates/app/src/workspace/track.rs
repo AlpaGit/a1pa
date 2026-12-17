@@ -48,7 +48,8 @@ impl Workspace {
         let model = self.model.read(cx);
         // The family's root is what was started, and what is detached (`id` may be a branch of
         // it). Owned: the notice keeps the child and the conversation it goes back under.
-        let Some((root, from)) = alpaa_engine::subchats::track::launcher(&model.list, &id)
+        let Some((root, from)) = model
+            .launcher(&id)
             .map(|(root, by)| (root.id.clone(), by.id.clone()))
         else {
             return;
@@ -64,7 +65,7 @@ impl Workspace {
             let m = self.model.read(cx);
             m.current
                 .as_deref()
-                .and_then(|id| alpaa_engine::subchats::track::launcher(&m.list, id))
+                .and_then(|id| m.launcher(id))
                 .map(|(_, by)| by.id.clone())
         };
         if let Some(parent) = parent {

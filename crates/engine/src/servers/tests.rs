@@ -280,8 +280,6 @@ fn each_preset_makes_a_server_of_its_address_and_protocol() {
         assert_eq!(c.id, p.id);
         assert_eq!(s.api.base_url.as_deref(), Some(p.base_url), "{}", p.id);
         assert_eq!(s.protocol, p.protocol, "{}", p.id);
-        // A server of this machine runs one call at a time; a hosted one as many as the memory.
-        assert_eq!(s.jobs, if p.local { LOCAL_JOBS } else { JOBS }, "{}", p.id);
         // `{base}/models` and `{base}/chat/completions` hold no `//`, and a hosted service is
         // reached over TLS.
         assert!(!p.base_url.ends_with('/'), "{}", p.id);
@@ -363,7 +361,6 @@ async fn a_model_list_is_read_into_the_settings_and_a_failure_is_shown() {
             paths: crate::config::Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     let good = serving(

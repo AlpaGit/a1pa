@@ -342,13 +342,6 @@ export function effortInForce(connector, model, chosen) {
   return levels.find((l) => l.id === "medium") || levels[Math.floor((levels.length - 1) / 2)];
 }
 
-/** The effort level from which a model searches a conversation's memory on its own, as the PC
- * lists it (`{ id, label }`); null when the PC knows of no such floor. */
-export function recallOf(connector, model) {
-  const m = lineOf(models[connector], model);
-  return (m && m.recall && effortsOf(connector, model).find((l) => l.id === m.recall)) || null;
-}
-
 /** A word with its first letter up ("Élevé"). */
 export function capitalized(word) {
   return word ? word.charAt(0).toUpperCase() + word.slice(1) : word;
@@ -526,6 +519,7 @@ export function switchWhy(why) {
     "back to the preferred account": "why_preferred",
     "back to the project's account": "why_home",
     "the project's account": "why_tied",
+    "model redirect": "why_redirect",
     "an account has room again": "why_room_again",
   };
   return t(map[why] || "why_other");

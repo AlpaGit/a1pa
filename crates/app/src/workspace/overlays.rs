@@ -212,6 +212,9 @@ impl Workspace {
                             this.tie_project(key, state, cx);
                         }
                     },
+                    PaletteEvent::Redirect(change) => {
+                        this.model.read(cx).engine.redirect_change(change.clone());
+                    }
                     // Through the composer, as a pick is: the models added for the next message go.
                     PaletteEvent::Preset(name) => this
                         .composer
@@ -474,6 +477,8 @@ impl Workspace {
             self.focus_page(window, cx);
         } else if self.page == Page::Diff && self.diff.update(cx, |d, cx| d.drop_pick(cx)) {
             // The lines picked let go first: Escape again closes the page.
+        } else if self.page == Page::Settings && self.settings.update(cx, |s, cx| s.escape(cx)) {
+            // An inline form in Settings closes first: Escape again leaves the page.
         } else if self.page != Page::Thread {
             self.show(Page::Thread, window, cx);
         }

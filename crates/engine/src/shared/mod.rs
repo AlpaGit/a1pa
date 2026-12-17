@@ -166,9 +166,14 @@ impl Inner {
 
     /// A conversation just opened here: its meta read again first, as the previous owner left
     /// it, and merged with this process's copy (its draft lines to the composer, its queue
-    /// kept), so that nothing another process wrote is lost or sent twice.
-    pub(crate) async fn reread_meta(self: &Arc<Self>, id: &str) {
-        self.reread_meta_then(id, || {}).await;
+    /// kept), so that nothing another process wrote is lost or sent twice. Reuses the caller's
+    /// open permit and releases it immediately after the blocking disk read completes.
+    pub(crate) async fn reread_meta_with_permit(
+        self: &Arc<Self>,
+        id: &str,
+        permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) {
+        self.reread_meta_then_with_permit(id, permit, || {}).await;
     }
 
     /// `reread_meta`, with `between` run after the read and before it is taken in (tests).
@@ -176,14 +181,28 @@ impl Inner {
     /// The read and the merge happen with this process's writes held: a write of its own landing
     /// between them would make the read older than the base, and the merge would take the read's
     /// stale fields for the other process's changes (a new conversation's title briefly gone).
+    #[cfg(test)]
     pub(crate) async fn reread_meta_then(
         self: &Arc<Self>,
         id: &str,
         between: impl FnOnce() + Send + 'static,
     ) {
+        let permit = Arc::clone(&self.open_permits).acquire_owned().await.ok();
+        self.reread_meta_then_with_permit(id, permit, between).await;
+    }
+
+    async fn reread_meta_then_with_permit(
+        self: &Arc<Self>,
+        id: &str,
+        permit: Option<tokio::sync::OwnedSemaphorePermit>,
+        between: impl FnOnce() + Send + 'static,
+    ) {
         let path = self.paths.conversations().join(id).join("meta.json");
-        let inner = self.clone();
+        // Shared with the blocking read task; the owned permit moves into the closure
+        // (cancellation-safe) and drops as soon as the disk read finishes (before emitting).
+        let inner = Arc::clone(self);
         let merged = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             let _writes = inner.saver.hold();
             let bytes = std::fs::read(&path).ok()?;
             let disk = serde_json::from_slice::<Meta>(&bytes).ok();

@@ -21,13 +21,10 @@ fn type_text(a: &mut crate::app::App<crate::app::tests::FakePort>, text: &str) {
 }
 
 /// From the palette: a conversation found by its words, its forms, the one picked read for the
-/// conversation shown; once read, joined as any file; nothing summarized says so.
+/// conversation shown; once read, joined as any file; an empty conversation gets a notice.
 #[test]
 fn another_conversations_context_is_picked_then_joined() {
-    for (l, points, empty) in [
-        (Lang::Fr, "Points clés", "Rien de résumé"),
-        (Lang::En, "Key points", "Nothing summarized"),
-    ] {
+    for l in [Lang::Fr, Lang::En] {
         in_lang(l, || {
             let mut a = coding(Mode::Full);
             a.input(ctrl('k'));
@@ -48,7 +45,7 @@ fn another_conversations_context_is_picked_then_joined() {
             for (w, h) in [(80, 24), (120, 40)] {
                 let (lines, _) = draw(&mut a, w, h);
                 show(&format!("{l:?} {w}x{h} context-forms"), &lines);
-                assert!(has(&lines, points));
+                assert!(has(&lines, alpaa_engine::plus::context_points()));
             }
             a.input(key(KeyCode::Enter));
             assert!(a.overlay.is_none());
@@ -56,7 +53,7 @@ fn another_conversations_context_is_picked_then_joined() {
             a.handle(Msg::Context {
                 id: "a".into(),
                 taken: Some(Taken {
-                    name: "Plan, points clés.md".into(),
+                    name: "Plan, extrait court.md".into(),
                     text: "lines".into(),
                 }),
             });
@@ -67,15 +64,15 @@ fn another_conversations_context_is_picked_then_joined() {
             });
             let (lines, _) = draw(&mut a, 120, 40);
             show(&format!("{l:?} 120x40 context-empty"), &lines);
-            assert!(has(&lines, empty));
+            assert!(has(&lines, alpaa_engine::plus::context_empty()));
         });
     }
 }
 
 /// `@` in the field lists the other conversations found by what follows it, in place of the
-/// queue; Enter names the one chosen in the field and reads its key points for the draft.
+/// queue; Enter names the one chosen in the field and reads its short excerpt for the draft.
 #[test]
-fn an_at_names_another_conversation_and_joins_its_key_points() {
+fn an_at_names_another_conversation_and_joins_its_short_excerpt() {
     for l in [Lang::Fr, Lang::En] {
         in_lang(l, || {
             let mut a = coding(Mode::Full);

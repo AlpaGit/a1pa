@@ -358,8 +358,7 @@ async fn messages_sent_in_a_burst_are_logged_in_order_and_all_answered() {
         .turn_asks()
         .iter()
         .flat_map(|ask| {
-            let text = turn_text(ask);
-            let msgs = text.strip_prefix(HEAD).unwrap_or("").to_string();
+            let msgs = turn_text(ask);
             msgs.split("\n\n").map(str::to_string).collect::<Vec<_>>()
         })
         .collect();
@@ -470,9 +469,9 @@ async fn a_regenerated_long_message_goes_whole() {
     )
     .await;
     let last = turn_text(a.turn_asks().last().unwrap());
-    assert!(last.starts_with(&format!("{HEAD}word word")));
+    assert!(last.starts_with("word word"));
     assert!(last.ends_with("THE END"));
-    assert_eq!(last.len(), HEAD.len() + long.len());
+    assert_eq!(last.len(), long.len());
     engine.shutdown();
 }
 
@@ -885,13 +884,14 @@ async fn a_turn_cut_by_a_crash_goes_on_once_told_so() {
     };
     let asks = own(&b);
     assert_eq!(asks.len(), 1, "resumed once");
-    // The turn's message is the note; the user's message and the command are in the view.
-    assert_eq!(
-        turn_text(&asks[0]),
-        format!("{HEAD}{}", alpaa_engine::resume::NOTE)
-    );
-    let view: String = asks[0].blocks.iter().map(|b| b.text.as_str()).collect();
-    assert!(view.contains("build it") && view.contains("make"), "{view}");
+    // The turn's message is the note; the user's words are replayed and recall can read the command.
+    assert_eq!(turn_text(&asks[0]), alpaa_engine::resume::NOTE);
+    let tools = asks[0].tools.as_ref().unwrap();
+    assert!(tools.past().iter().any(|m| m.text.contains("build it")));
+    let recalled = tools
+        .call("recall".into(), serde_json::json!({"id": 0}))
+        .await;
+    assert!(recalled.text.contains("make"), "{}", recalled.text);
     // Nothing is asked again afterwards, and nothing of it is left to resume. a1pa's reviewer
     // of the resumed turn may still be at work when this engine quits: its own cut turn is kept
     // for the next one, as it should, under its own conversation.
@@ -968,7 +968,7 @@ async fn messages_on_their_way_when_the_app_crashed_are_logged_once() {
         "{:#?}",
         asks.iter().map(turn_text).collect::<Vec<_>>()
     );
-    assert_eq!(turn_text(&asks[0]), format!("{HEAD}again"));
+    assert_eq!(turn_text(&asks[0]), "again");
     // The receipt goes once the journal holds the message for good (a batch, 500 ms at most).
     let end = Instant::now() + Duration::from_secs(20);
     while !engine.conversations()[0].sending.is_empty() && Instant::now() < end {

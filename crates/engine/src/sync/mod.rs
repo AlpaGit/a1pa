@@ -215,7 +215,7 @@ pub(crate) fn merge_meta(base: Option<&Meta>, ours: &Meta, disk: &Meta) -> Merge
     // Both are `Copy` (a mode, two small values): the pair costs no allocation.
     let modes = |m: &Meta| (m.mode, m.plan);
     (m.mode, m.plan) = pick(base.map(modes).as_ref(), &modes(ours), &modes(disk));
-    m.smart = pick(base.map(|b| &b.smart), &ours.smart, &disk.smart);
+    m.sessions = pick(base.map(|b| &b.sessions), &ours.sessions, &disk.sessions);
     m.review = pick(base.map(|b| &b.review), &ours.review, &disk.review);
     m.prompt = pick(base.map(|b| &b.prompt), &ours.prompt, &disk.prompt);
     m.run = pick(base.map(|b| &b.run), &ours.run, &disk.run);
@@ -464,24 +464,23 @@ fn merge_connector_usage(
     // Today: the latest day; what each side counted that day.
     let day = ours.day.clone().max(disk.day.clone());
     let same = |u: &ConnectorUsage| u.day == day;
-    let (b_today, b_micros, b_comp) = if b.day == ours.day {
-        (b.today, b.today_micros, b.today_compaction_micros)
+    let (b_today, b_micros) = if b.day == ours.day {
+        (b.today, b.today_micros)
     } else {
-        (Usage::default(), 0, 0)
+        (Usage::default(), 0)
     };
-    let (o_today, o_micros, o_comp) = if same(ours) {
+    let (o_today, o_micros) = if same(ours) {
         (
             usage_sub(ours.today, b_today),
             ours.today_micros.saturating_sub(b_micros),
-            ours.today_compaction_micros.saturating_sub(b_comp),
         )
     } else {
-        (Usage::default(), 0, 0)
+        (Usage::default(), 0)
     };
-    let (d_today, d_micros, d_comp) = if same(disk) {
-        (disk.today, disk.today_micros, disk.today_compaction_micros)
+    let (d_today, d_micros) = if same(disk) {
+        (disk.today, disk.today_micros)
     } else {
-        (Usage::default(), 0, 0)
+        (Usage::default(), 0)
     };
     // Each speed's share as the cost: what the disk has that day, plus what ours added since base.
     // Copied: the merge builds a new book from the three (two speeds at most each, and an empty
@@ -522,7 +521,6 @@ fn merge_connector_usage(
     m.day = day;
     m.today = plus(d_today, o_today);
     m.today_micros = d_micros + o_micros;
-    m.today_compaction_micros = d_comp + o_comp;
     m.today_speed_micros = m_speeds;
     for (name, w) in &ours.windows {
         let newer = m.windows.get(name).is_none_or(|d| w.seen_at > d.seen_at);

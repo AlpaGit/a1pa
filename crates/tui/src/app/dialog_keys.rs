@@ -33,6 +33,12 @@ impl<P: Port> App<P> {
             Some(Overlay::Providers(p)) => p.sel = k,
             Some(Overlay::Usage(u)) => u.sel = k,
             Some(Overlay::Switch(d)) => d.sel = k,
+            Some(Overlay::Redirects(d)) => match &mut d.step {
+                super::RedirectStep::List => d.sel = k,
+                super::RedirectStep::PickFrom { sel } | super::RedirectStep::PickTo { sel, .. } => {
+                    *sel = k;
+                }
+            },
             Some(Overlay::Skills(d)) => d.sel = k,
             Some(Overlay::Mcp(d)) => d.sel = k,
             Some(Overlay::Scripts(d)) => d.sel = k,
@@ -365,6 +371,7 @@ impl<P: Port> App<P> {
             Some(Overlay::Providers(_)) => self.providers_key(k, ctrl),
             Some(Overlay::Usage(_)) => self.usage_key(k, ctrl),
             Some(Overlay::Switch(_)) => self.switch_key(k, ctrl),
+            Some(Overlay::Redirects(_)) => self.redirects_key(k, ctrl),
             Some(Overlay::Skills(_)) => self.skills_key(k, ctrl),
             Some(Overlay::Mcp(_)) => self.mcp_key(k, ctrl),
             Some(Overlay::Scripts(_)) => self.scripts_key(k, ctrl),

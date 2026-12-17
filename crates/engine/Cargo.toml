@@ -46,7 +46,9 @@ qrcodegen = "1.8"
 # The search index of message text (AGENTS.md §5: derived indexes in SQLite, FTS5): bundled, so
 # every platform gets the same SQLite with FTS5 built in.
 rusqlite = { version = "0.39", default-features = false, features = ["bundled"] }
-serde = { version = "1", features = ["derive"] }
+# `rc`: the engine serializes shared texts (`Arc<str>`, history/cleared.rs). Without it here, a
+# build of a1pa-tui alone did not compile: only the workspace's other crates turned it on.
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }

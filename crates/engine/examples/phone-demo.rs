@@ -61,7 +61,6 @@ fn main() {
         // A reply streams at a pace a screenshot can catch.
         factory: demo::factory(Duration::from_millis(40), None),
         pricer: Arc::new(|_: &Pick, _: &Usage| 0),
-        features: Default::default(),
     };
     let (engine, mut events) = match Engine::start(options) {
         Ok(started) => started,

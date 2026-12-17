@@ -11,10 +11,10 @@
 //! - `favorites`: favorite and hidden models, from the open picker.
 //! - `files`: the files joined to the draft (pasted, dropped, picked), above the field.
 //! - `floats`: what floats over the card (lists, panel, menus), never over the field.
-//! - `mention`: `@` and another conversation, its key points joined.
+//! - `mention`: `@` and another conversation, its short excerpt joined.
 //! - `mode`: the coding agent's mode, picked beside the model where it has an effect.
 //! - `panel`: the model's panel (speed, defaults, effort); `picker`, the model list it opens,
-//!   with `pick_list`, `pick_rows` and `smart`; `speed`, the speed; `step`, the next model.
+//!   with `pick_list` and `pick_rows`; `speed`, the speed; `step`, the next model.
 //! - `primary`: the one main button, in its one place.
 //! - `queue`: the messages waiting for the turn to end, above the field.
 //! - `render`: the composer drawn, top to bottom, with the keys it takes.
@@ -61,7 +61,6 @@ mod room;
 mod rotation;
 mod send;
 mod slash;
-mod smart;
 mod speed;
 mod stash;
 mod status;
@@ -250,7 +249,27 @@ impl Composer {
                 &model,
                 window,
                 |this: &mut Composer, _, change: &Change, window, cx| {
-                    if matches!(change, Change::List | Change::Thread(_) | Change::Panes) {
+                    if let Change::Thread(id) = change {
+                        let relevant = {
+                            let model = this.model.read(cx);
+                            let mine = model.pane_conv(this.pane).map(String::as_str);
+                            mine == Some(id.as_str())
+                                || mine.is_some_and(|cur| {
+                                    let cur_top = model.top_of(cur).unwrap_or(cur);
+                                    let cur_root = model.root_of(cur_top).unwrap_or(cur_top);
+                                    model
+                                        .top_of(id)
+                                        .is_some_and(|t| model.root_of(t).unwrap_or(t) == cur_root)
+                                })
+                        };
+                        if relevant {
+                            this.follow_conversation(cx);
+                            this.jobs_changed(id, cx);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if matches!(change, Change::List | Change::Panes) {
                         this.follow_conversation(cx);
                     }
                     if matches!(change, Change::Connectors) {
@@ -259,23 +278,13 @@ impl Composer {
                     if let Change::Files(id) = change {
                         this.files_changed(id, window, cx);
                     }
-                    if let Change::Thread(id) = change {
-                        this.jobs_changed(id, cx);
-                    }
                     if let Change::ShowJobOutput { id, job } = change {
                         this.show_job_output(id, job, cx);
                     }
                     if let Change::Draft(id) = change {
                         this.draft_came_back(id, cx);
                     }
-                    if !matches!(
-                        change,
-                        Change::Stream(_)
-                            | Change::Memory(_)
-                            | Change::Context(_)
-                            | Change::Git(_)
-                            | Change::Split
-                    ) {
+                    if !matches!(change, Change::Stream(_) | Change::Git(_) | Change::Split) {
                         // Files and pictures too: the chips above the field follow.
                         cx.notify();
                     }

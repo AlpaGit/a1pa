@@ -50,6 +50,22 @@ pub(super) fn spawn(
     });
 }
 
+/// Deletes `threads` for good, through an app server of its own as `spawn` does, and waits for
+/// it: a conversation of a1pa's deleted for good takes its thread with it. How many went (Codex
+/// gives their pages back to the disk on its own, `incremental_vacuum`).
+pub(in crate::cli) async fn delete(
+    bin: PathBuf,
+    env: Vec<(OsString, OsString)>,
+    servers: Vec<String>,
+    threads: Vec<String>,
+) -> std::io::Result<usize> {
+    if threads.is_empty() {
+        return Ok(0);
+    }
+    let cwd = crate::cli::steady("codex").await?;
+    run(&bin, env, &cwd, &servers, &threads).await
+}
+
 /// The app server's two pipes, and the id of the last request.
 struct Link {
     input: ChildStdin,
@@ -140,7 +156,7 @@ async fn run(
             if link.ask("thread/delete", params).await? {
                 gone += 1;
             } else {
-                tracing::warn!("codex: a sub-agent's thread stays (archived: {archived})");
+                tracing::warn!("codex: a thread stays (archived: {archived})");
             }
         }
         Ok(())

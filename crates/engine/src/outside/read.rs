@@ -1,5 +1,5 @@
 //! A conversation read for an agent outside a1pa: its journal word for word, a page at a time
-//! (`CAP` characters, whole messages), as the recall tool reads it with Smart-Compact off. By
+//! (`CAP` characters, whole messages), as the recall tool reads it. By
 //! default its latest messages, the ones an agent asks about first; from a message on, the pages
 //! after it.
 

@@ -83,7 +83,7 @@ export function stateOf(m) {
   if (th && th.asks.length) return "waiting";
   if (m.goal && m.goal.state === "blocked") return "blocked";
   // At work as the list says it: never a wait for a limit's end.
-  if (th && (th.turn === "Running" || th.turn === "Settling")) return "working";
+  if (th?.turn === "Running") return "working";
   if (th && th.failure) return "failed";
   return "rest";
 }

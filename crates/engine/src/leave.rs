@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use crate::chat::Chat;
 use crate::{Engine, Inner, import};
 
 /// How long turns and messages being logged get to end; past it, the files are written all the
@@ -25,14 +24,13 @@ impl Engine {
     pub fn shutdown(&self) {
         self.inner.leave();
         for chat in self.inner.chats.lock().values() {
-            chat.mem.stop();
+            chat.mem.close();
         }
+        self.inner.close_pasts();
         self.inner.cli_agents_leave();
         self.inner.saver.flush();
         self.inner.tally.close();
         self.inner.search.close();
-        // The summaries just stopped take their calls' scratch folders with them before the
-        // process goes (killed with it, they would wait for the next start's repair).
         alpaa_connectors::scratch_settled(SCRATCH_END);
     }
 
@@ -47,15 +45,10 @@ impl Engine {
     /// closed. Waits for that: a few seconds at most.
     pub(crate) fn hand_over(&self) {
         self.inner.leave();
-        let chats: Vec<Arc<Chat>> = self.inner.chats.lock().drain().map(|(_, c)| c).collect();
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.inner.rt.spawn(async move {
-            futures::future::join_all(chats.iter().map(|c| c.mem.close())).await;
-            let _ = tx.send(());
-        });
-        if rx.recv_timeout(TURNS_END).is_err() {
-            tracing::warn!("handover: memories still closing");
+        for (_, chat) in self.inner.chats.lock().drain() {
+            chat.mem.close();
         }
+        self.inner.close_pasts();
         self.inner.cli_agents_leave();
         self.inner.saver.flush();
         self.inner.tally.close();
@@ -122,6 +115,13 @@ impl Inner {
         import::halt(self);
     }
 
+    /// The kept journals branches read their past in (`chat::past`) let go.
+    pub(crate) fn close_pasts(&self) {
+        for (_, mem) in self.pasts.lock().drain() {
+            mem.close();
+        }
+    }
+
     /// A turn still running, or a message still being logged.
     fn under_way(&self) -> bool {
         !self.lanes.lock().is_empty() || self.chats.lock().values().any(|c| c.st.lock().busy)
@@ -140,12 +140,14 @@ impl Inner {
         self.halt_all();
         // Under the map's lock, as `Engine::shutdown` stops them: never taken the other way.
         for chat in self.chats.lock().values() {
-            chat.mem.let_go();
+            chat.mem.close();
         }
+        self.close_pasts();
         // The CLIs' subagents' threads held, written now; one that ends later is not.
         self.cli_agents_leave();
         self.saver.close();
         self.tally.close();
         self.search.let_go();
+        self.stop_update();
     }
 }

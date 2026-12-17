@@ -332,75 +332,6 @@ pub async fn steer_late() {
     clean(&dirs, &cfg);
 }
 
-/// A conversation's calls resume one thread id of their own, from a rollout holding only the
-/// thread's opening (our prompt, no turn).
-pub async fn resumed() {
-    let cfg = config("codex-work-resumed");
-    sign_in(&cfg.config_dir, "chatgpt");
-    let dirs = folders("codex-resumed");
-    let p = CodexCli::new(cfg.clone());
-    let mut ids = Vec::new();
-    for _ in 0..2 {
-        let tools = Coding::of(&dirs, Mode::Full, "conversation-1");
-        let (end, _) = call(&p, ask_in("gpt-6.1-sol", "hello", &tools), |_, _| {}).await;
-        assert!(end.ok, "{end:?}");
-        assert_eq!(end.text, "codex reply");
-        let got = recorded(&cfg.config_dir, "resume.json");
-        let id = got["params"]["threadId"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string();
-        assert_eq!(got["rollout"]["type"], "session_meta");
-        assert_eq!(got["rollout"]["payload"]["id"], id.as_str());
-        assert_eq!(got["rollout"]["payload"]["session_id"], id.as_str());
-        assert_eq!(
-            got["rollout"]["payload"]["base_instructions"]["text"],
-            crate::SYSTEM
-        );
-        assert_eq!(got["rollout"]["payload"]["cli_version"], "0.166.0");
-        assert_eq!(
-            got["lines"], 1,
-            "its opening only: nothing of a call before"
-        );
-        assert_eq!(got["params"]["approvalPolicy"], "never");
-        let turn = recorded(&cfg.config_dir, "turn.json");
-        assert_eq!(turn["threadId"], "th-1");
-        assert_eq!(turn["input"][0]["text"], "hello");
-        ids.push(id);
-    }
-    assert_eq!(ids[0], ids[1], "one id for the conversation's calls");
-    assert!(
-        !cfg.config_dir.join("thread.json").exists(),
-        "no fresh thread"
-    );
-    let other = Coding::of(&dirs, Mode::Full, "conversation-2");
-    let (end, _) = call(&p, ask_in("gpt-6.1-sol", "hello", &other), |_, _| {}).await;
-    assert!(end.ok, "{end:?}");
-    let got = recorded(&cfg.config_dir, "resume.json");
-    assert_ne!(
-        got["params"]["threadId"],
-        ids[0].as_str(),
-        "another conversation, another id"
-    );
-    clean(&dirs, &cfg);
-}
-
-/// Codex refuses the resume (its `path` is unstable): a fresh, ephemeral thread.
-pub async fn resume_refused() {
-    let cfg = config("codex-work-no-resume");
-    sign_in(&cfg.config_dir, "chatgpt");
-    std::fs::write(cfg.config_dir.join("no-resume"), "").expect("its flag");
-    let dirs = folders("codex-no-resume");
-    let p = CodexCli::new(cfg.clone());
-    let tools = Coding::of(&dirs, Mode::Full, "conversation-1");
-    let (end, _) = call(&p, ask_in("gpt-6.1-sol", "hello", &tools), |_, _| {}).await;
-    assert!(end.ok, "{end:?}");
-    assert_eq!(end.text, "codex reply");
-    let thread = recorded(&cfg.config_dir, "thread.json");
-    assert_eq!(thread["params"]["ephemeral"], true);
-    clean(&dirs, &cfg);
-}
-
 /// Codex's limit of one model's own ("usage limit for gpt-6.1-sol"): the window it lifts by is
 /// that model's (`limit:<model>`), not the account's.
 pub async fn model_limit() {
@@ -420,22 +351,6 @@ pub async fn model_limit() {
         })
         .collect();
     assert_eq!(named, ["limit:gpt-6.1-sol"], "{events:?}");
-    clean(&dirs, &cfg);
-}
-
-/// A thread Codex resumes with turns of its own would carry them into the call: a fresh thread
-/// instead, the view the only thing carried.
-pub async fn resume_with_turns() {
-    let cfg = config("codex-work-resume-turns");
-    sign_in(&cfg.config_dir, "chatgpt");
-    std::fs::write(cfg.config_dir.join("resume-turns"), "").expect("its flag");
-    let dirs = folders("codex-resume-turns");
-    let p = CodexCli::new(cfg.clone());
-    let tools = Coding::of(&dirs, Mode::Full, "conversation-1");
-    let (end, _) = call(&p, ask_in("gpt-6.1-sol", "hello", &tools), |_, _| {}).await;
-    assert!(end.ok, "{end:?}");
-    let thread = recorded(&cfg.config_dir, "thread.json");
-    assert_eq!(thread["params"]["ephemeral"], true);
     clean(&dirs, &cfg);
 }
 

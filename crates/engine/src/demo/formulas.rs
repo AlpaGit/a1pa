@@ -34,9 +34,9 @@ Le flux, de la requête à la réponse :
 
 ```mermaid
 flowchart TD
-    A[Message envoyé] --> B{Résumés prêts ?}
-    B -->|oui| C[Appel du modèle]
-    B -->|non| D[Compacteur]
+    A[Message envoyé] --> B{Tour en cours ?}
+    B -->|non| C[Appel du modèle]
+    B -->|oui| D[File d'attente]
     D --> C
     C --> E([Réponse affichée])
 ```

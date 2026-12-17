@@ -141,6 +141,21 @@ pub async fn in_folders() {
     clean(&dirs, &cfg);
 }
 
+/// Python alone in a conversation's folders: Claude Code starts in `dontAsk` with a1pa's python
+/// tool only, under a conversation in full access, and its turn goes through, never taken for a
+/// setting that refused full access.
+pub async fn python_alone() {
+    let cfg = config("claude-work-python");
+    sign_in(&cfg.config_dir, "claude.ai");
+    let dirs = folders("claude-python");
+    let p = ClaudeCodeCli::new(cfg.clone());
+    let tools = Coding::python_alone(&dirs);
+    let (end, _) = call(&p, ask_in("opus", "hello", &tools), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(end.text, "reply 1");
+    clean(&dirs, &cfg);
+}
+
 pub async fn granted() {
     let cfg = config("claude-work-granted");
     sign_in(&cfg.config_dir, "claude.ai");
@@ -168,7 +183,7 @@ pub async fn granted() {
 }
 
 /// A coding agent keeps its own tools, ToolSearch among them, which defers every MCP tool unless
-/// its server says otherwise: a1pa's few tools (the memory's zoom, the goal, the skills) must be
+/// its server says otherwise: a1pa's few tools (journal recall, the goal, the skills) must be
 /// seen with their descriptions on every turn. Seen live: "make an internal goal" never reached
 /// the goal tool, known to the model by its name alone.
 pub async fn upfront() {

@@ -1,0 +1,237 @@
+# Builds a1pa and publishes it on GitHub (docs/INTERFACE.md §7): the Windows installer
+# (packaging/windows/a1pa.iss), a portable Windows zip, a Linux archive and SHA256SUMS.txt.
+#
+# Two channels, which a1pa's updater reads apart:
+# - each push to main: the one pre-release "dev", replaced at each push (its tag moved to the
+#   commit, its files those of the commit), version X.Y.Z-dev.N, where X.Y.Z is the workspace's
+#   version (Cargo.toml) and N the number of commits up to this one;
+# - each tag vX.Y.Z: a release, version X.Y.Z (a tag with a hyphen, v1.2.0-rc.1, a pre-release).
+# Run by hand (Actions, Release, Run workflow), it builds the same files as the run's artifacts and
+# publishes nothing.
+#
+# Names stay stable, the updater relies on them: a1pa-<version>-windows-x64-setup.exe,
+# a1pa-<version>-windows-x64.zip, a1pa-<version>-linux-x64.tar.xz, and SHA256SUMS.txt as sha256sum
+# writes it (lowercase hex, two spaces, the name; one line per file). The programs carry their
+# version in A1PA_VERSION at build time.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    # Not for main when only the docs changed (path filters never apply to a tag).
+    paths-ignore: ["docs/**", "*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time per branch or tag; a newer push waits for the one publishing, and replaces any
+# run still waiting.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # Nothing to reuse from one run to the next, and a third of the cache saved.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      file_version: ${{ steps.version.outputs.file_version }}
+    steps:
+      # The whole history for the count, without its trees and files.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: tree:0
+
+      # FILE_VERSION: the numeric version Windows shows on the installer (four numbers at most,
+      # each 65535 at most), X.Y.Z.N on main.
+      - id: version
+        run: |
+          base=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [[ -z "$base" ]]; then echo "No workspace version in Cargo.toml."; exit 1; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            numeric="${version%%[-+]*}"
+          else
+            count=$(git rev-list --count HEAD)
+            version="$base-dev.$count"
+            numeric="$base.$count"
+          fi
+          if ! [[ "$numeric" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]]; then numeric=0.0.0; fi
+          for part in ${numeric//./ }; do
+            if (( part > 65535 )); then numeric=0.0.0; fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "file_version=$numeric" >> "$GITHUB_OUTPUT"
+          echo "a1pa $version ($numeric)"
+
+  windows:
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      FILE_VERSION: ${{ needs.version.outputs.file_version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # The toolchain of rust-toolchain.toml, without the documentation (a minute on Windows).
+      - name: Rust
+        run: |
+          rustup set profile minimal
+          rustup toolchain install
+
+      # Saved from main only: a tag cannot pass its cache to another tag, and the 10 GB a
+      # repository gets would go to caches nobody reads. Tags start from main's.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The same selection as tools/install.ps1 (AGENTS.md §5: always the whole workspace). The
+      # dictation engine's libraries land beside the programs (crates/engine/build.rs).
+      - name: Build
+        env:
+          A1PA_VERSION: ${{ env.VERSION }}
+        run: cargo build --release --workspace --bins --locked
+
+      # The latest Inno Setup (the script needs 6.6 or later, and says so): installed if the image
+      # has none, brought up to date if it has an older one. ISCC.exe carries no version to read.
+      - name: Inno Setup
+        run: |
+          choco upgrade innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup was not installed." }
+          $iscc = "${env:ProgramFiles(x86)}", "$env:ProgramFiles" | ForEach-Object { Join-Path $_ "Inno Setup 6\ISCC.exe" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "No ISCC.exe after the install." }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Package
+        run: |
+          $from = Join-Path $PWD "target\release"
+          $dist = Join-Path $PWD "dist"
+          & $env:ISCC /Q "/DFrom=$from" "/DAppVersion=$env:VERSION" "/DFileVersion=$env:FILE_VERSION" "/O$dist" packaging\windows\a1pa.iss
+          if ($LASTEXITCODE -ne 0) { throw "The installer did not compile." }
+
+          # The portable copy: the same files in a folder "a1pa", runnable from anywhere.
+          $stage = Join-Path $env:RUNNER_TEMP "a1pa"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          $files = @("a1pa.exe", "a1pa-tui.exe", "transcribe.dll") + @(Get-ChildItem "$from\ggml*.dll" | ForEach-Object Name)
+          foreach ($f in $files) { Copy-Item (Join-Path $from $f) $stage }
+          & 7z a -tzip -mx=9 -mmt=on (Join-Path $dist "a1pa-$env:VERSION-windows-x64.zip") $stage | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "The zip was not made." }
+          Get-ChildItem $dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: a1pa-windows
+          path: dist/*
+          # Already compressed.
+          compression-level: 0
+          retention-days: 7
+
+  # Built on Ubuntu 24.04: the archive runs there and on newer systems (glibc 2.39 or later).
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # The headers GPUI (X11, Wayland, fonts) and the microphone (ALSA) build against.
+      - name: System libraries
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
+
+      - name: Rust
+        run: |
+          rustup set profile minimal
+          rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build
+        env:
+          A1PA_VERSION: ${{ env.VERSION }}
+        run: cargo build --release --workspace --bins --locked
+
+      # Both programs and the dictation engine's libraries (found beside them, rpath $ORIGIN), the
+      # libraries' links kept as links.
+      - name: Package
+        run: |
+          name="a1pa-$VERSION-linux-x64"
+          mkdir -p "$RUNNER_TEMP/$name" dist
+          cp -P target/release/a1pa target/release/a1pa-tui target/release/*.so* "$RUNNER_TEMP/$name/"
+          tar -C "$RUNNER_TEMP" -cf - "$name" | xz -T0 -9 > "dist/$name.tar.xz"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: a1pa-linux
+          path: dist/*
+          compression-level: 0
+          retention-days: 7
+
+  # A failed Linux build never holds the Windows files back: the release says what is missing.
+  release:
+    needs: [version, windows, linux]
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.windows.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: a1pa-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+          LINUX: ${{ needs.linux.result }}
+        run: |
+          cd dist
+          files=(*)
+          sha256sum -- "${files[@]}" > SHA256SUMS.txt
+          files+=(SHA256SUMS.txt)
+          missing="The Linux archive is missing: its build did not succeed (see the workflow run)."
+          args=(--title "a1pa $VERSION")
+
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+            if gh release view "$tag" > /dev/null 2>&1; then
+              # A run again on the same tag: its files replaced.
+              gh release upload "$tag" "${files[@]}" --clobber
+              exit 0
+            fi
+            args+=(--verify-tag --generate-notes)
+            if [[ "$tag" == *-* ]]; then args+=(--prerelease); fi
+            if [[ "$LINUX" != success ]]; then args+=(--notes "$missing"); fi
+          else
+            # main: the one pre-release "dev", made again on this commit. Between the two calls
+            # there is no "dev" for a few seconds, which the updater takes for nothing new.
+            tag=dev
+            notes="Built from main at $GITHUB_SHA. Replaced at each push to main."
+            if [[ "$LINUX" != success ]]; then notes="$notes $missing"; fi
+            args+=(--target "$GITHUB_SHA" --prerelease --notes "$notes")
+            if gh release view dev > /dev/null 2>&1; then
+              gh release delete dev --cleanup-tag --yes
+            fi
+          fi
+          gh release create "$tag" "${args[@]}" "${files[@]}"

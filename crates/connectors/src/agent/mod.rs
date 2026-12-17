@@ -7,8 +7,7 @@
 //! as `Fail` (the model's answer failed: a refusal or a stop reason), `Down`, `Auth`, `Limit`,
 //! or `Lost` (stopped: what it streamed is logged, marked where it was cut). A request the
 //! provider rejects for good, or a base URL that is none, is not sent again by this call
-//! (`classify::rejected`: a call someone waits on fails with it, a compaction is an outage the
-//! memory engine asks again later).
+//! (`classify::rejected`).
 
 pub(crate) mod cut;
 pub(crate) mod send;
@@ -146,7 +145,7 @@ impl<W: Wire> Api<W> {
             .filter(|b| !b.text.is_empty())
             .cloned()
             .collect();
-        // Smart-Compact off, the chat so far goes first, as messages (none otherwise).
+        // The chat so far goes first, as messages (none otherwise).
         let mut items = past(&self.wire, ask);
         items.push(Item::User {
             parts,
@@ -211,8 +210,7 @@ impl<W: Wire> Api<W> {
                 step.entries.into_iter().for_each(|(k, t)| entry(k, t));
                 return End::failed(halt, step.why);
             }
-            // A compaction asks for one line: cut, it ends as before. A reply someone waits on
-            // goes on.
+            // Only a foreground reply continues after an output limit.
             if step.halt == Halt::Cut && ask.foreground {
                 held = cut::hold(&mut step);
                 dry = if cut::dry(&step, &held) { dry + 1 } else { 0 };

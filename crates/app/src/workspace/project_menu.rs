@@ -150,6 +150,18 @@ impl Workspace {
         // (a short path and a weak handle each, once per opening).
         let (k0, k1, k2, k3) = (key.clone(), key.clone(), key.clone(), key.clone());
         let (w0, w1, w2) = (weak.clone(), weak.clone(), weak);
+        let pending_req = self
+            .model
+            .read(cx)
+            .requests
+            .get(&key)
+            .map_or(0, alpaa_engine::requests::ProjectRequests::pending_count);
+        let req_label = if pending_req > 0 {
+            format!("{} ({pending_req})", s::requests_title())
+        } else {
+            s::requests_title().to_string()
+        };
+        let (k_req, w_req) = (key.clone(), cx.entity().downgrade());
         // The menu owns its items. Short labels: the row says which project, and the keys need
         // their room.
         let mut entries: Vec<MenuEntry> = vec![
@@ -158,6 +170,19 @@ impl Workspace {
                 .shortcut("secondary-n")
                 .on_select(move |window, cx| {
                     w0.update(cx, |this, cx| this.new_in_project(k0.clone(), window, cx))
+                        .ok();
+                })
+                .into(),
+            MenuItem::new(req_label)
+                .icon(IconName::Mail)
+                .on_select(move |window, cx| {
+                    let key = k_req.clone();
+                    w_req
+                        .update(cx, |_, cx| {
+                            cx.defer_in(window, move |this, window, cx| {
+                                this.show_requests(key, window, cx)
+                            })
+                        })
                         .ok();
                 })
                 .into(),

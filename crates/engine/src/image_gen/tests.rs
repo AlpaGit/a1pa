@@ -37,7 +37,6 @@ fn an_image_is_made_by_the_conversations_own_maker_and_kept() {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     let _ = engine
@@ -205,7 +204,6 @@ fn a_chatgpt_account_makes_images_by_its_codex() {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     engine.add_connector(ConnectorConfig {

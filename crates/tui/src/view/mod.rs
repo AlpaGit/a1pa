@@ -35,6 +35,7 @@ mod presets;
 mod providers;
 mod ready;
 mod recall;
+mod redirects;
 mod registry;
 mod reviews;
 mod scripts;

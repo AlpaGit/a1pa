@@ -41,6 +41,7 @@ pub fn render<P: Port>(f: &mut Frame, area: Rect, app: &mut App<P>) {
         Some(Overlay::Phone(d)) => super::phone::dialog(f, area, app, d),
         Some(Overlay::Usage(u)) => super::usage::usage(f, area, app, u),
         Some(Overlay::Switch(d)) => super::switch::switch(f, area, app, d),
+        Some(Overlay::Redirects(d)) => super::redirects::redirects(f, area, app, d),
         Some(Overlay::Skills(d)) => super::skills::skills(f, area, app, d),
         Some(Overlay::Mcp(d)) => super::mcp::mcp(f, area, app, d),
         Some(Overlay::Scripts(d)) => super::scripts::scripts(f, area, app, d),

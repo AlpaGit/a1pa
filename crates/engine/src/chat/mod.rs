@@ -1,28 +1,26 @@
 //! A conversation's turns (docs/MEMORY.md §7).
 //!
 //! One turn at a time. A message is logged as it arrives, in the order the user sent it; the
-//! running call takes it between tool calls if it goes whole beside its view, else the next call
-//! does. Each call is fresh: the view is the only continuity. Nothing blocks the user: failures
+//! running call takes it between tool calls when it fits, else the next call does.
+//! Nothing blocks the user: failures
 //! put the messages back in the queue and repair themselves (docs/CONNECTORS.md §4 and §5), and a
 //! stop gives back to the draft what no model got.
 //!
 //! - `open`: the conversation's memory, opened once (a branch is forked from its parent).
 //! - `send`: the user's messages, logged in order, then queued.
 //! - `turns`: the queue's turns, stops, wake-ups, the log of replies.
-//! - `call`: one call to a model and what its end means; `ask`, its input with Smart-Compact on,
-//!   `native`, with it off (docs/MEMORY.md §9 bis).
+//! - `call`: one call to a model and what its end means; `native` prepares its context.
 //! - `switch`: the automatic switch between connectors.
 
 pub(crate) mod again;
-pub(crate) mod ask;
 mod call;
 pub(crate) mod fit;
 pub(crate) mod native;
 mod open;
+pub(crate) mod past;
 pub(crate) mod pending;
 mod queue;
 mod send;
-mod settle;
 pub(crate) mod switch;
 mod turns;
 
@@ -34,7 +32,8 @@ use parking_lot::Mutex;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) use open::regenerate;
+pub(crate) use open::OpenPriority;
+pub(crate) use open::{OPEN_CONCURRENCY, OpenGate, URGENT_OPEN_CONCURRENCY, regenerate};
 pub(crate) use send::returned;
 pub(crate) use switch::line as switch_line;
 pub use switch::{LINE, Strategy, list as switch_list};
@@ -48,8 +47,6 @@ pub const HEAD: &str = "Turn: the user's new message:\n\n";
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TurnState {
     Idle,
-    /// Waiting for the summaries its view needs (seconds at most).
-    Settling,
     Running,
     /// Waiting to ask again, on its own: the provider is down or busy, or (`limit`) the
     /// connector reached its usage limit. `until`: when it asks again (ms since the epoch), if
@@ -158,9 +155,6 @@ pub(crate) struct ChatState {
     /// The user just wrote, or picked a model: the next call asks even a model at its usage
     /// limit, once (a refused request costs nothing; AGENTS.md §3, principle zero).
     pub anyway: bool,
-    /// While that call waits on a summary: one compaction may ask the conversation's own model
-    /// at its limit (`compactor_picks`).
-    pub compact_once: bool,
     /// What the wake-up armed waits for.
     pub wake_for: WakeFor,
     /// Something the turn waits on changed while it was ending (a limit lifted, a connector
@@ -169,11 +163,7 @@ pub(crate) struct ChatState {
     /// The last call answered to its end (not stopped, cut or refused): a turn in Plan that ends
     /// so has a plan (`plus::plan`).
     pub answered: bool,
-    /// Smart-Compact off, on an API: the summary the chat goes on from, once read or made
-    /// (`native::api`); its file may still be being written.
-    pub summary: Option<native::api::Summary>,
-    /// The model found the last request too long: the next one goes on a summary made at once
-    /// (`shrink`); `shrunk`: the call under way does, so a second refusal ends as any refusal.
+    /// Retry an oversized API request once with less history.
     pub shrink: bool,
     pub shrunk: bool,
     /// The approvals a turn cut by a restart waited on, asked again: the user's answers decide
@@ -191,12 +181,6 @@ pub(crate) struct ChatState {
     pub moved: Option<switch::Moved>,
     /// Where the last turn's messages began: the reviewer reads from there.
     pub turn_from: Option<u64>,
-    /// The last turn with Smart-Compact on: its pick, and the journal's length when it ended
-    /// (its reply logged). A session its provider kept goes on only on the same pick, with the
-    /// next turn's messages whole from there: nothing logged between that no model got
-    /// (`alpaa_core::Thread::continues`). None: a turn with it off, one under way, or anything
-    /// logged for a later view (a quiet report). In memory: after a restart, a new session.
-    pub last_turn: Option<(alpaa_core::Pick, u64)>,
     /// The goal's rounds in a row without a tool call (a fact for the reviewer alone).
     pub idle: u32,
     /// The turns' parts this run, for their average (`context`).
@@ -247,11 +231,9 @@ impl ChatState {
             relog: false,
             rests: 0,
             anyway: false,
-            compact_once: false,
             wake_for: WakeFor::Retry,
             recheck: Recheck::None,
             answered: false,
-            summary: None,
             shrink: false,
             shrunk: false,
             asking: None,
@@ -260,7 +242,6 @@ impl ChatState {
             declared: None,
             moved: None,
             turn_from: None,
-            last_turn: None,
             idle: 0,
             sums: crate::context::Sums::default(),
             following: 0,
@@ -432,10 +413,9 @@ impl Inner {
     }
 
     /// A pick changed: what a model refused is asked again on the new one, what waited goes,
-    /// tried once even if that model is at its usage limit. Smart-Compact follows the model
-    /// now (`smart::suits`), not at the next turn: a GPT model's background summaries stop.
+    /// tried once even if that model is at its usage limit.
     pub(crate) fn picked(self: &Arc<Self>, id: &str) {
-        self.smart_check(id);
+        self.read_commands_of(id);
         let Some(chat) = self.chats.lock().get(id).cloned() else {
             return;
         };

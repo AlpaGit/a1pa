@@ -33,8 +33,8 @@ impl Spend {
         let model = self.model.read(cx);
         let shown = model
             .current
-            .as_ref()
-            .and_then(|id| model.list.iter().find(|m| &m.id == id))
+            .as_deref()
+            .and_then(|id| model.meta(id))
             .and_then(|m| m.pick.as_ref())
             .map(|p| p.connector.as_str());
         let mut rows: Vec<&ConnectorView> = model

@@ -31,7 +31,7 @@ pub enum Act {
     /// Shows the user images in the chat (`show_image`): the line said under them, and the names
     /// of the files it shows (none when its input is cut short).
     Show { caption: String, files: Vec<String> },
-    /// Opens the conversation's memory (`zoom`, `date`).
+    /// Opens the conversation's memory (`recall`).
     Memory,
     /// Keeps the agent's own task list (Claude Code's `TaskCreate`, `TaskUpdate`, `TodoWrite`):
     /// its card shows it (`todos`), the steps line says it once.
@@ -226,10 +226,7 @@ fn head_fields(text: &str, key: &str) -> Vec<String> {
 /// Whether a turn's last steps are at work: their calls without a result run (else they were
 /// cut short). The same rule for every interface.
 pub fn live(turn: Option<&crate::TurnState>) -> bool {
-    matches!(
-        turn,
-        Some(crate::TurnState::Running | crate::TurnState::Settling)
-    )
+    matches!(turn, Some(crate::TurnState::Running))
 }
 
 /// Whether `name` is one of the memory's own tools, as the model calls them.
@@ -435,7 +432,7 @@ mod tests {
                 true,
             ),
             (r#"Grep {"pattern":"fn main"}"#, true),
-            (r#"zoom {"id":3}"#, true),
+            (r#"recall {"id":3}"#, true),
             (r#"mcp__docs__lookup {"q":"x"}"#, true),
             (r#"TaskCreate {"subject":"Fix it"}"#, true),
             (r#"TaskUpdate {"taskId":"1","status":"completed"}"#, true),
@@ -523,10 +520,10 @@ mod tests {
     fn the_memory_alone_keeps_its_own_line() {
         let mut a = Activity::default();
         assert!(!a.memory_calls_only(), "no calls yet");
-        a.call(r#"zoom {"id":1}"#);
+        a.call(r#"recall {"id":1}"#);
         assert!(
             a.memory_calls_only(),
-            "a running zoom is already a memory lookup"
+            "a running recall is already a memory lookup"
         );
         assert!(
             !a.only_memory(),
@@ -534,7 +531,7 @@ mod tests {
         );
         assert_eq!(a.memory, 0);
         a.result("ok");
-        a.call("date {}");
+        a.call("recall {}");
         assert!(
             a.memory_calls_only(),
             "another pending lookup keeps the group folded"

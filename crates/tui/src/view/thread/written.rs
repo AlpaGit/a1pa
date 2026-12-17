@@ -160,12 +160,7 @@ impl Written {
             decisions,
             queued,
         } = ends(app, id, width);
-        // Cloned: the changes are placed once the thread is borrowed, a dozen bytes each.
-        let turned = app
-            .meta(id)
-            .map(|m| m.smart.turned.clone())
-            .unwrap_or_default();
-        let notes = notes_of(t, &turned, width);
+        let notes = notes_of(t, width);
         let folders = app
             .list
             .iter()

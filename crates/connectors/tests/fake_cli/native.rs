@@ -1,4 +1,4 @@
-//! The fakes of a turn with Smart-Compact off: Claude Code on a saved session of its own (a new
+//! The fakes of a turn: Claude Code on a saved session of its own (a new
 //! one under the id given, or one resumed), and Codex's app server on a kept thread. A Claude
 //! session is where Claude Code keeps one, `projects/<project>/<id>.jsonl` in the account's
 //! folder (`<project>`: the working folder, each character but letters and digits a `-`),
@@ -37,6 +37,15 @@ pub fn claude(args: &[String], dir: &Path) -> i32 {
         }
         (None, Some(id)) => {
             let _ = std::fs::write(sessions.join(format!("{id}.jsonl")), "");
+            id.to_string()
+        }
+        // A copy of a session under a new id, as Claude Code takes it with `--fork-session`.
+        (Some(from), Some(id)) if args.iter().any(|a| a == "--fork-session") => {
+            let Ok(held) = std::fs::read_to_string(sessions.join(format!("{from}.jsonl"))) else {
+                println!("No conversation found with session ID: {from}");
+                return 1;
+            };
+            let _ = std::fs::write(sessions.join(format!("{id}.jsonl")), held);
             id.to_string()
         }
         _ => return 5,
@@ -113,6 +122,17 @@ pub fn codex(args: &[String], dir: &Path, msg: &Value) -> Option<Value> {
             }
             let turns = json!([{"id": "turn-old", "status": "completed", "items": []}]);
             Some(json!({"id": id, "result": {"thread": {"id": thread, "turns": turns}}}))
+        }
+        "thread/fork" => {
+            let thread = params["threadId"].as_str().unwrap_or_default();
+            let _ = std::fs::write(dir.join("native-fork.json"), params.to_string());
+            if !threads.join(thread).exists() {
+                return Some(
+                    json!({"id": id, "error": {"code": -32600, "message": format!("no rollout found for thread id {thread}")}}),
+                );
+            }
+            let _ = std::fs::write(threads.join("th-2"), "");
+            Some(json!({"id": id, "result": {"thread": {"id": "th-2"}}}))
         }
         _ => None,
     }

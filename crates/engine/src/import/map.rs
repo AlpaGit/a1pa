@@ -44,7 +44,6 @@ impl Msg {
                 kind: self.kind,
                 date: self.date,
                 text: text.to_string(),
-                line: None,
                 images: Vec::new(),
                 imported: true,
                 more: k + 1 < n,

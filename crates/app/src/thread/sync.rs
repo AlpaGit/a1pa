@@ -62,6 +62,7 @@ impl ThreadView {
     /// Whether `md` is one of its replies (a message's, a step's, a card's).
     pub(super) fn holds_reply(&self, md: &gpui::Entity<alpaa_ui::Markdown>) -> bool {
         *md == self.live
+            || *md == self.thought
             || self.markdowns.shown().any(|(_, m)| m == md)
             || self.steps_hold(md)
             || self.cards.holds(md)
@@ -154,6 +155,8 @@ impl ThreadView {
         }
         if found.full {
             self.list.reset(self.rows.len());
+            // Every row is measured afresh.
+            self.measured_as.clear();
             if switched {
                 self.enter(cx);
             } else if found.bring {
@@ -170,13 +173,15 @@ impl ThreadView {
             if !self.following && self.following_end() {
                 self.pin_top();
             }
-            // Rows changed in place (a reply logged, a step folded, the turn's content) are not
-            // told: GPUI measures a shown row again at every frame, and one out of view once it
-            // shows. A splice would forget its height until the next frame, and a wheel turned
-            // meanwhile would be counted from a list without it: the view would jump.
+            // Rows changed in place (a reply logged, a step folded, the turn's content) that
+            // show are not told: GPUI measures a shown row again at every frame, and a splice
+            // would forget its height until the next one (a wheel turned meanwhile would be
+            // counted from a list without it). Those above the view are (`remeasure_above`):
+            // GPUI keeps their old height until they show, after it placed the view.
             for (range, count) in found.splices {
                 self.splice_rows(range, count);
             }
+            self.remeasure_above(cx);
         }
         for (first, text) in found.refresh {
             if let Some(md) = self.markdowns.get(first).cloned()
@@ -206,7 +211,7 @@ impl ThreadView {
         // While the coding agent waits on the user with nothing written yet, its card says so:
         // no "at work" dot above it.
         let asking = super::asks::waits_silent(t);
-        let at_work = matches!(t.turn, Some(TurnState::Running | TurnState::Settling)) && !asking;
+        let at_work = matches!(t.turn, Some(TurnState::Running)) && !asking;
         // What is being written and why it failed belong to the end, not to a window.
         let live = !t.windowed() && (t.running() || !t.streaming.is_empty()) && !asking;
         // The waiting line's pulse and timer only where the line is drawn (not in a window).
@@ -343,7 +348,11 @@ impl ThreadView {
         self.live_len = 0;
         self.live_gen = 0;
         self.thinking_len = 0;
+        // Another conversation's rows: nothing of them is measured here yet.
+        self.measured_as.clear();
         self.live
+            .update(cx, |m, cx| m.set_source(String::new(), cx));
+        self.thought
             .update(cx, |m, cx| m.set_source(String::new(), cx));
         let id = self.id.clone();
         // The place kept last, from this pane or another one that showed it since (every place

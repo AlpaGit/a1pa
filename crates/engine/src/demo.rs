@@ -23,6 +23,7 @@ mod cutover;
 mod forge;
 mod formulas;
 mod found;
+mod grown_above;
 mod heavy;
 mod images;
 mod jobs;
@@ -182,7 +183,6 @@ impl Provider for DemoProvider {
                 lookback: 0,
                 ttl_ms: 300_000,
             },
-            concurrency: 8,
             images: alpaa_core::ImageCaps::ANY,
             pdf_bytes: 0,
         }
@@ -247,29 +247,6 @@ impl Provider for DemoProvider {
                 } else {
                     r#"{"verdict":"continue","reason":"No test covers the function yet.","next_step":"Add a test and run it."}"#
                 });
-            }
-            // A side question has no tool either, but the user waits on it: answered as a turn.
-            if !ask.foreground {
-                // A compaction: a short, honest line about its input.
-                let task = ask
-                    .blocks
-                    .last()
-                    .map(|b| b.text.clone())
-                    .unwrap_or_default();
-                let src = task
-                    .split("<input>\n")
-                    .nth(1)
-                    .unwrap_or("")
-                    .split("\n</input>")
-                    .next()
-                    .unwrap_or("");
-                let head: String = alpaa_memory::text::flat(src).chars().take(200).collect();
-                let _ = events.send(Event::Usage(Usage {
-                    input: input as u64 / 4,
-                    output: 60,
-                    ..Default::default()
-                }));
-                return End::ok(head);
             }
             match ask.pick.model.as_str() {
                 REFUSING => {
@@ -343,18 +320,31 @@ impl Provider for DemoProvider {
                         let _ = events.send(Event::Entry { kind, text });
                     }
                 }
+                // A long thought while it waits, for the capture of the thought shown whole
+                // (`A1PA_DEMO_THOUGHT`).
+                if std::env::var_os("A1PA_DEMO_THOUGHT").is_some() {
+                    for piece in [
+                        "**Reading the request**\n\nThe user wants the failing test fixed. ",
+                        "The parser rejects an empty input before it looks at the first ",
+                        "character, so the test that feeds it spaces alone fails too. ",
+                        "I will check where `parse` is called, then change the guard so ",
+                        "that an empty or blank input reads as an empty document.",
+                    ] {
+                        // Owned by the event: the interfaces show it.
+                        let _ = events.send(Event::Thought(piece.to_string()));
+                    }
+                }
                 tokio::select! {
                     _ = tokio::time::sleep(wait) => {}
                     _ = stop.cancelled() => return End::failed(alpaa_core::Stop::Lost, "Stopped."),
                 }
             }
-            // A conversation mentioned (its key points joined): the reply starts from what its
-            // memory keeps, so a capture shows the model read it.
+            // Quote the first message so the demo shows the attached excerpt was read.
             let turn = ask.blocks.last().map_or("", |b| b.text.as_str());
             let reply = match mentioned(turn) {
                 // Allocated: the reply, once a turn.
                 Some((title, first)) => {
-                    format!("Dans « {title} », la mémoire retient d'abord : {first}\n\n{REPLY}")
+                    format!("L’extrait de « {title} » commence par « {first} ».\n\n{REPLY}")
                 }
                 None => REPLY.to_string(),
             };
@@ -408,14 +398,20 @@ impl Provider for DemoProvider {
     }
 }
 
-/// The conversation whose key points a turn's message holds (`plus::context`): its title, and the
-/// first line its memory keeps, as the file the user joined says them.
+/// The title and first line of the first whole message in an attached excerpt.
 fn mentioned(turn: &str) -> Option<(&str, &str)> {
-    let rest = turn.split_once("Key points of the conversation \"")?.1;
-    let (title, rest) = rest.split_once("\", from its memory, oldest first:\n\n")?;
-    let first = rest.lines().next().filter(|l| !l.trim().is_empty())?.trim();
-    // A one-message line names its kind first (`user: ...`): the reply quotes its words.
-    let first = first.split_once(": ").map_or(first, |(_, words)| words);
+    let rest = turn.split_once("excerpt from the conversation \"")?.1;
+    let (title, rest) = rest.split_once("\", selected whole messages, oldest first:\n\n")?;
+    let message = rest
+        .split_once("<message id=")?
+        .1
+        .split_once("</message>")?
+        .0;
+    let first = message
+        .lines()
+        .skip(2)
+        .find(|line| !line.trim().is_empty())?
+        .trim();
     Some((title, first))
 }
 
@@ -538,43 +534,23 @@ pub fn connector() -> ConnectorConfig {
     }
 }
 
-/// Calls of conversation `id` in the tally, as an API key's turns and summaries report them.
+/// What an API key reported for conversation `id`, mostly read from the cache.
 fn used(engine: &Engine, id: &str) {
-    for (purpose, input, read, write, output, micros) in [
-        (
-            crate::tally::Purpose::Turn,
-            42_000,
-            1_180_000,
-            61_000,
-            38_000,
-            1_870_000,
-        ),
-        (
-            crate::tally::Purpose::Summary,
-            9_000,
-            140_000,
-            12_000,
-            7_000,
-            160_000,
-        ),
-    ] {
-        engine.inner.tally.add(&crate::tally::Spent {
-            conversation: Some(id),
-            connector: "demo",
-            model: MODEL,
-            speed: None,
-            purpose,
-            usage: Usage {
-                input,
-                cache_read: read,
-                cache_write: write,
-                output,
-                web_searches: 0,
-                cache_write_long: 0,
-            },
-            micros,
-        });
-    }
+    engine.inner.tally.add(&crate::tally::Spent {
+        conversation: Some(id),
+        connector: "demo",
+        model: MODEL,
+        speed: None,
+        purpose: crate::tally::Purpose::Turn,
+        usage: Usage {
+            input: 42_000,
+            cache_read: 1_180_000,
+            cache_write: 61_000,
+            output: 38_000,
+            ..Usage::default()
+        },
+        micros: 1_870_000,
+    });
 }
 
 /// The MCP servers of `A1PA_DEMO_MCP`, as a1pa's settings write them.
@@ -678,10 +654,9 @@ pub fn seed(engine: &Engine, scenario: &str) {
         crate::dictation::pretend_here(engine);
     }
     match scenario {
-        "chat" | "review" | "streaming" | "long" | "refused" | "limit" | "inactive" | "smart"
-        | "smart-gpt" | "panes2" | "panes3" | "panes3top" | "panes4" | "dictation"
-        | "dictation-here" | "decisions" | "decisions-auto" | "decisions-writing" | "used"
-        | "processes" => {
+        "chat" | "review" | "streaming" | "long" | "refused" | "limit" | "inactive" | "panes2"
+        | "panes3" | "panes3top" | "panes4" | "dictation" | "dictation-here" | "decisions"
+        | "decisions-auto" | "decisions-writing" | "used" | "processes" => {
             if scenario == "inactive" {
                 let day = 86_400_000;
                 for (title, days) in [
@@ -756,8 +731,6 @@ pub fn seed(engine: &Engine, scenario: &str) {
                 "Entendu : l'API publique ne change pas. Je déplace seulement l'exécution dans un worker, et j'ajoute un test qui vérifie que `render` ne bloque jamais plus de 2 ms.",
             ));
             engine.seed(&meta.id, msgs);
-            // What the conversation took since it began, for the inspector's head (`used`): an
-            // API key's turns, mostly read from the cache, and its summaries.
             // The agents' processes, pretended (`processes`).
             if scenario == "processes" {
                 procs::seed(engine);
@@ -821,29 +794,6 @@ pub fn seed(engine: &Engine, scenario: &str) {
                 });
                 engine.inner.emit_conversations();
             }
-            // Smart-Compact turned off before its second question: the thread's quiet line.
-            if scenario == "smart" {
-                engine.inner.convs.lock().update(&meta.id, |m| {
-                    m.smart.on = Some(false);
-                    m.smart.turned = vec![crate::smart::Turned { at: 2, on: false }];
-                });
-                engine.inner.emit_conversations();
-            }
-            // On a GPT model, which manages its own context even with the settings' switch on:
-            // the composer's menu says Smart-Compact is off for this model.
-            if scenario == "smart-gpt" {
-                engine.set_smart_compact(true);
-                accounts(engine);
-                engine.set_pick(
-                    &meta.id,
-                    alpaa_core::Pick {
-                        connector: "chatgpt-travail".into(),
-                        model: "gpt-6.1-sol".into(),
-                        effort: None,
-                        speed: None,
-                    },
-                );
-            }
         }
         // The shared browser as the user's own serves it, asks them first, or is set aside for
         // a1pa's: what the panel is told only, no browser joined (a capture never reaches the
@@ -861,6 +811,7 @@ pub fn seed(engine: &Engine, scenario: &str) {
         "same-account" => signed::signed_in(engine),
         "usage" => usage::usage(engine),
         "switch" => usage::switch(engine),
+        "redirects" => usage::redirects(engine),
         "speeds" => speeds::speeds(engine),
         "key-models" => keys::key_models(engine),
         "profiles" => profiles::profiles(engine),
@@ -871,6 +822,7 @@ pub fn seed(engine: &Engine, scenario: &str) {
         "image-shown" => shown::image_shown(engine),
         "heavy" => heavy::heavy(engine),
         "long-turn" => long_turn::seed(engine),
+        "grown-above" => grown_above::seed(engine),
         "tables" => tables::seed(engine),
         "bench" => bench::bench(engine),
         "tool-rules" => rules::tool_rules(engine),

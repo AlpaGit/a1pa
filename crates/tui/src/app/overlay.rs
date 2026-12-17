@@ -51,6 +51,8 @@ pub enum Overlay {
     Usage(super::usage::UsageDialog),
     /// The automatic switch's settings (`switch`).
     Switch(super::switch::SwitchDialog),
+    /// Permanent model redirections (`redirects`).
+    Redirects(super::redirects::RedirectsDialog),
     /// The skills (`skills`).
     Skills(super::skills::SkillsDialog),
     /// The user's MCP servers (`mcp`).

@@ -2,10 +2,8 @@
 //! stdio, docs/CONNECTORS.md §1.4): the user's own CLI, set up by them, signed in its own way.
 //!
 //! Each call starts the agent in the conversation's first folder (a chat: a steady empty one)
-//! and opens a session: a new one each call with Smart-Compact on, our system prompt word for
-//! word in its opening when the agent takes one (else at the head of the prompt), before the
-//! view, the turn and its messages; with Smart-Compact off, the conversation's own session,
-//! gone on with (docs/MEMORY.md §9 bis). Our memory's tools reach it through the local MCP
+//! and resumes its session when possible. Auxiliary calls open a temporary session.
+//! The journal is available through the local MCP
 //! server, when it takes one over HTTP. It works with its own tools; its permission requests go
 //! to the mode or the user (`ask`). Its process is one per call, guarded as the other CLIs' are.
 
@@ -14,7 +12,6 @@ pub(crate) mod ask;
 mod call;
 mod caps;
 mod close;
-mod kept;
 mod ledger;
 mod prompt;
 mod quota;
@@ -39,15 +36,12 @@ use crate::platform;
 
 /// The context window of an agent's models, in tokens, which the protocol does not tell: a
 /// coding agent runs a model of its own choosing, each of them with at least this much today,
-/// and keeps its own context besides. The view (64 to 128 KB) fits well within it.
+/// and keeps its own context besides.
 pub(crate) const CONTEXT: u64 = 128_000;
 
 /// How long an agent's provider keeps an unused cache entry, which the protocol does not tell:
 /// the shortest of the providers' (a shorter one only waits less in the single flight).
 pub(crate) const TTL_MS: u64 = 5 * 60 * 1000;
-
-/// Calls at once on one agent: each is a process of its own.
-pub(crate) const JOBS: u32 = 8;
 
 /// The modes an agent works in: the user's answers apply to what it asks, and no review of
 /// the agent's own approves routine actions for the user (no Auto).
@@ -111,7 +105,6 @@ impl Provider for AcpAgent {
                 lookback: 0,
                 ttl_ms: TTL_MS,
             },
-            concurrency: JOBS,
             images: ImageCaps::ANY,
             pdf_bytes: 0,
         }
@@ -121,9 +114,13 @@ impl Provider for AcpAgent {
         &MODES
     }
 
-    // A session per conversation while Smart-Compact is off: loaded again when the agent can,
+    // A session per conversation: loaded again when the agent can,
     // else a new one handed what it should know.
     fn sessions(&self) -> bool {
+        true
+    }
+
+    fn forks(&self) -> bool {
         true
     }
 

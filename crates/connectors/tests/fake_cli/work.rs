@@ -454,7 +454,16 @@ fn coding(args: &[String]) -> bool {
         && !args.iter().any(|a| a == "--ignore-user-config")
 }
 
-fn note(method: &str, params: Value) {
+/// The thread the last turn started on, when another than `th-1` (a fork's copy): the turn's
+/// notes name it.
+static THREAD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn note(method: &str, mut params: Value) {
+    if params["threadId"] == "th-1"
+        && let Some(thread) = THREAD.lock().ok().and_then(|t| t.clone())
+    {
+        params["threadId"] = json!(thread);
+    }
     out(json!({"method": method, "params": params}));
 }
 
@@ -516,33 +525,6 @@ pub fn app_server(args: &[String], dir: &Path) -> i32 {
                  "hidden": false, "supportedReasoningEfforts": [],
                  "additionalSpeedTiers": ["fast"]}
             ], "nextCursor": null}})),
-            Some("thread/resume") if dir.join("no-resume").exists() => {
-                out(json!({"id": id, "error": {"code": -32600, "message": "no rollout found"}}))
-            }
-            Some("thread/resume") => {
-                if !coding(args) {
-                    return 4;
-                }
-                // The rollout it resumes from, as Codex reads it: its first line.
-                let path = msg["params"]["path"].as_str().unwrap_or_default();
-                let rollout: Value = std::fs::read_to_string(path)
-                    .ok()
-                    .and_then(|t| serde_json::from_str(t.lines().next()?).ok())
-                    .unwrap_or_default();
-                let lines = std::fs::read_to_string(path).map_or(0, |t| t.lines().count());
-                record(
-                    dir,
-                    "resume.json",
-                    &json!({"args": args, "params": msg["params"], "rollout": rollout, "lines": lines}),
-                );
-                // A thread of that id Codex already knew, with turns of its own.
-                let turns = if dir.join("resume-turns").exists() {
-                    json!([{"id": "turn-old", "status": "completed", "items": []}])
-                } else {
-                    json!([])
-                };
-                out(json!({"id": id, "result": {"thread": {"id": "th-1", "turns": turns}}}));
-            }
             // A thread taken off (a sub-agent's, once its call is over): said in the order asked;
             // as Codex, `thread/delete` takes only an archived thread.
             Some(method @ ("thread/archive" | "thread/delete")) => {
@@ -577,6 +559,9 @@ pub fn app_server(args: &[String], dir: &Path) -> i32 {
                 turns += 1;
                 let turn = format!("turn-{turns}");
                 record(dir, "turn.json", &msg["params"]);
+                if let Ok(mut thread) = THREAD.lock() {
+                    *thread = msg["params"]["threadId"].as_str().map(str::to_string);
+                }
                 out(
                     json!({"id": id, "result": {"turn": {"id": turn, "status": "inProgress", "items": []}}}),
                 );
@@ -612,13 +597,6 @@ fn code_mode_host(args: &[String], dir: &Path) -> bool {
 /// Plays a turn (`host`: Codex's code-mode host runs); false: the input closed before it could.
 fn play(lines: &mut Lines<StdinLock<'static>>, turn: &str, text: &str, host: bool) -> bool {
     match text {
-        "summary-hold" => {
-            note(
-                "item/agentMessage/delta",
-                json!({"threadId": "th-1", "turnId": turn, "itemId": "msg-1", "delta": format!("summary started {}", std::process::id())}),
-            );
-            std::thread::sleep(Duration::from_secs(600));
-        }
         "hang" => std::thread::sleep(Duration::from_secs(600)),
         "approve" | "approve-hang" => {
             let item = json!({"id": "cmd-1", "type": "commandExecution", "command": COMMAND, "cwd": cwd(), "commandActions": [], "status": "inProgress"});
@@ -782,12 +760,12 @@ fn play(lines: &mut Lines<StdinLock<'static>>, turn: &str, text: &str, host: boo
         }
         // With the host, its call goes through our MCP server.
         t if t.ends_with("tools") => {
-            let item = json!({"id": "mcp-1", "type": "mcpToolCall", "server": "a1pa", "tool": "zoom", "arguments": {"id": 0, "n": 2}, "status": "inProgress"});
+            let item = json!({"id": "mcp-1", "type": "mcpToolCall", "server": "a1pa", "tool": "lookup", "arguments": {"id": 0, "n": 2}, "status": "inProgress"});
             note(
                 "item/started",
                 json!({"threadId": "th-1", "turnId": turn, "item": item}),
             );
-            let done = json!({"id": "mcp-1", "type": "mcpToolCall", "server": "a1pa", "tool": "zoom", "arguments": {"id": 0, "n": 2}, "status": "completed", "result": {"content": [{"type": "text", "text": "0+1|hello"}]}});
+            let done = json!({"id": "mcp-1", "type": "mcpToolCall", "server": "a1pa", "tool": "lookup", "arguments": {"id": 0, "n": 2}, "status": "completed", "result": {"content": [{"type": "text", "text": "0+1|hello"}]}});
             note(
                 "item/completed",
                 json!({"threadId": "th-1", "turnId": turn, "item": done}),

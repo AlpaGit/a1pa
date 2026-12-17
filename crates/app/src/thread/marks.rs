@@ -92,12 +92,6 @@ pub(super) fn line(said: &Said, connectors: &[ConnectorView]) -> String {
             .find(|v| v.config.id == id)
             .map_or(id.to_string(), |v| v.config.name.clone())
     };
-    if !said.user {
-        return s::switched()
-            .replace("{to}", &name(&said.to.0))
-            .replace("{from}", &name(&said.from.0))
-            .replace("{why}", &s::switch_why(said.why));
-    }
     let same_account = said.from.0 == said.to.0;
     let say = |(connector, model): &(String, String)| {
         let model = model_label(model);
@@ -109,6 +103,18 @@ pub(super) fn line(said: &Said, connectors: &[ConnectorView]) -> String {
                 .replace("{account}", &name(connector))
         }
     };
+    if !said.user {
+        if said.why == alpaa_engine::redirect::WHY {
+            return s::switched()
+                .replace("{from}", &say(said.from))
+                .replace("{to}", &say(said.to))
+                .replace("{why}", &s::switch_why(said.why));
+        }
+        return s::switched()
+            .replace("{to}", &name(&said.to.0))
+            .replace("{from}", &name(&said.from.0))
+            .replace("{why}", &s::switch_why(said.why));
+    }
     s::pick_changed()
         .replace("{from}", &say(said.from))
         .replace("{to}", &say(said.to))
@@ -208,8 +214,6 @@ impl ThreadView {
             _ => None,
         };
         let change = first.and_then(|f| self.change_at(Place::Before(f), cx));
-        // Smart-Compact going on or off before the same message: its own line, after.
-        let turned = first.and_then(|f| self.turned_at(f, cx));
         let revealed = first.is_some_and(|f| self.cursor_on(f, window, cx));
         let body = self.render_body(row, revealed, cx);
         let body = match first {
@@ -228,16 +232,14 @@ impl ThreadView {
                 .into_any_element(),
             None => body,
         };
-        if change.is_none() && turned.is_none() {
+        let Some(change) = change else {
             return body;
-        }
+        };
         div()
             .flex()
             .flex_col()
             .gap(space::S4)
-            .children(change.map(|line| Self::quiet(line, cx)))
-            // Allocated: `quiet` owns its line, as the change of model's is built.
-            .children(turned.map(|line| Self::quiet(line.to_string(), cx)))
+            .child(Self::quiet(change, cx))
             .child(body)
             .into_any_element()
     }

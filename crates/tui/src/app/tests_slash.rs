@@ -46,10 +46,8 @@ fn a_command_typed_runs_in_a1pa_and_anything_else_goes_as_typed() {
     assert!(app.port.took("send a /compact now"), "unknown: a message");
 }
 
-/// A command of the conversation's CLI is offered marked with its name while Smart-Compact is
-/// off, and goes as typed: the engine is told first, so a turn on the agent's own session sends
-/// it for the CLI to run. Smart-Compact on, none is offered. A palette query that starts with `/` lists
-/// a1pa's commands, and runs the one chosen with the words after it.
+/// CLI commands go to the agent's session as typed. The palette runs a1pa's commands with
+/// the words after the name.
 #[test]
 fn the_clis_commands_are_offered_and_go_as_typed() {
     let mut app = app();
@@ -63,20 +61,12 @@ fn the_clis_commands_are_offered_and_go_as_typed() {
         })
         .collect();
     type_text(&mut app, "/revi");
-    assert!(app.slash_list().is_none(), "Smart-Compact on: none offered");
-    app.drafts.get_mut("a").unwrap().take();
-    app.list.iter_mut().find(|m| m.id == "a").unwrap().smart.on = Some(false);
-    type_text(&mut app, "/revi");
     let list = app.slash_list().unwrap();
     let cli = alpaa_engine::slash::Kind::Cli("Claude Code".into());
     assert_eq!((list[0].name.as_str(), &list[0].kind), ("review", &cli));
     app.drafts.get_mut("a").unwrap().take();
     type_text(&mut app, "/comp");
-    assert_eq!(
-        app.slash_list().unwrap()[0].name,
-        "compact",
-        "off: its own compaction"
-    );
+    assert_eq!(app.slash_list().unwrap()[0].name, "compact");
     app.drafts.get_mut("a").unwrap().take();
     type_text(&mut app, "/review 12");
     app.input(key(KeyCode::Enter));

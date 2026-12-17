@@ -25,23 +25,93 @@ use crate::connect::{self, Offering};
 use crate::limits::now_ms;
 use crate::{EngineEvent, Inner};
 
-/// The pick for this turn: the conversation's, unless the automatic switch moves it (`policy`).
+/// The pick for this turn: the conversation's, unless a permanent model redirect (`redirect`),
+/// a project tie (`to_project`) or the automatic switch (`policy`) moves it.
 pub(super) fn choose_pick(inner: &Arc<Inner>, id: &str) -> Option<Pick> {
-    let pick = inner.runnable(inner.pick_of(id)?);
+    let mut pick = inner.runnable(inner.pick_of(id)?);
+    // A permanent redirect matching the current pick takes precedence over a pending project tie,
+    // clearing `to_project` in a single move without emitting two marks.
+    if let Some(redirected) = redirect_pick(inner, id, &pick) {
+        return Some(redirected);
+    }
     if let Some(moved) = to_project(inner, id, &pick) {
-        return Some(moved);
+        pick = moved;
     }
     let cfg = inner.config.read().clone();
     if !cfg.switch.enabled || !list(&cfg).contains(&pick.connector.as_str()) {
         return Some(pick);
     }
     match decide(inner, &cfg, id, &pick, false) {
-        // Its effort and speed as the connector it moves to runs them.
+        // Its effort and speed as the connector it moves to runs them; if that destination matches
+        // a permanent model redirect toward a usable connector distinct from the one we left,
+        // apply it before the turn starts.
         Some((to, why, left)) => {
-            move_pick(inner, id, &pick, &to, &why, Some(left)).map(|p| inner.runnable(p))
+            let next =
+                move_pick(inner, id, &pick, &to, &why, Some(left)).map(|p| inner.runnable(p))?;
+            if let Some(target) = crate::redirect::resolve_inner(inner, &next)
+                && target.connector != pick.connector
+                && inner.usable_for(&target)
+            {
+                return Some(apply_redirect(inner, id, &next, target));
+            }
+            Some(next)
         }
         None => Some(pick),
     }
+}
+
+/// Applies a permanent model redirect rule (`redirect`) to conversation `id` if one matches `pick`.
+fn redirect_pick(inner: &Arc<Inner>, id: &str, pick: &Pick) -> Option<Pick> {
+    let chosen = inner
+        .pick_of(id)
+        .filter(|p| p.connector == pick.connector && p.model == pick.model);
+    // Cloned: carries the conversation's chosen effort (not the resolved default) into matching.
+    let base = Pick {
+        effort: chosen.map_or_else(|| pick.effort.clone(), |p| p.effort),
+        ..pick.clone()
+    };
+    let next = crate::redirect::resolve_inner(inner, &base)?;
+    Some(apply_redirect(inner, id, pick, next))
+}
+
+/// Persists a resolved redirect `next` on conversation `id`, pinning `by_hand = true` so
+/// threshold-based rotation keeps the target account while it stays under its lines. Emits a
+/// switch mark/event only when connector or model actually changed (never for an effort-only
+/// adjustment on the same connector and model).
+fn apply_redirect(inner: &Arc<Inner>, id: &str, pick: &Pick, next: Pick) -> Pick {
+    let changed_target = pick.connector != next.connector || pick.model != next.model;
+    if changed_target {
+        inner.mark_pick(id, pick, &next, crate::redirect::WHY);
+        if let Some(chat) = inner.chats.lock().get(id) {
+            chat.st.lock().moved = None;
+        }
+    }
+    inner.convs.lock().update(id, |m| {
+        // Cloned: the conversation meta keeps its redirected pick.
+        m.pick = Some(next.clone());
+        m.to_project = false;
+        // User's explicit redirect target: rotation stays on this account until its own line.
+        m.by_hand = true;
+    });
+    if changed_target {
+        inner
+            .usage
+            .lock()
+            .moved(&pick.connector, &next.connector, crate::redirect::WHY);
+        inner.save_usage();
+    }
+    inner.emit_conversations();
+    if changed_target {
+        inner.emit_connectors();
+        inner.emit(EngineEvent::Switched {
+            // Owned: the event carries the conversation id, connector ids and reason.
+            id: id.to_string(),
+            from: pick.connector.clone(),
+            to: next.connector.clone(),
+            why: crate::redirect::WHY.to_string(),
+        });
+    }
+    inner.runnable(next)
 }
 
 /// The switch's last move of a conversation (`ChatState::moved`), in memory. Cloned out of the
@@ -87,7 +157,36 @@ fn decide(
     let candidates: Vec<Candidate> = order
         .iter()
         .map(|c| {
-            let mut k = candidate(inner, cfg, pick, c, now);
+            // If moving to `c` would immediately trigger a permanent model redirect, weigh the
+            // effective target's windows and usability (and never bounce back onto `pick.connector`
+            // or onto an unusable target).
+            let mut k = if *c != pick.connector
+                && let Some(there) = moved(inner, cfg, pick, c)
+                && let Some(redir) = crate::redirect::resolve_inner(inner, &there)
+            {
+                if redir.connector == pick.connector || !inner.usable_for(&redir) {
+                    let mut k = weighed(inner, cfg, pick, Some(&there), c, now);
+                    k.usable = false;
+                    k
+                } else {
+                    let mut k = weighed(inner, cfg, pick, Some(&redir), &redir.connector, now);
+                    if cfg.switch.out.iter().any(|o| o == c) {
+                        k.in_rotation = false;
+                    }
+                    let usage = inner.usage.lock();
+                    if crate::providers::signed::one_account(
+                        cfg,
+                        &usage,
+                        &pick.connector,
+                        &redir.connector,
+                    ) {
+                        k.in_rotation = false;
+                    }
+                    k
+                }
+            } else {
+                candidate(inner, cfg, pick, c, now)
+            };
             if failed && *c == pick.connector {
                 k.usable = false;
             }
@@ -329,6 +428,11 @@ fn to_project(inner: &Arc<Inner>, id: &str, pick: &Pick) -> Option<Pick> {
     inner.convs.lock().update(id, |m| m.to_project = false);
     let home = home_of(inner, id).filter(|h| *h != pick.connector)?;
     let there = moved(inner, &inner.config.read(), pick, &home)?;
+    // If the project's account would immediately redirect, jump directly to the redirect target
+    // in one mark instead of bouncing through `home`.
+    if let Some(redir) = crate::redirect::resolve_inner(inner, &there) {
+        return Some(apply_redirect(inner, id, pick, redir));
+    }
     if !inner.usable_for(&there) {
         return None;
     }
@@ -378,8 +482,16 @@ pub(super) fn switch_from(inner: &Arc<Inner>, id: &str, pick: &Pick, why: &str) 
     }
     let (to, _, left) = decide(inner, &cfg, id, pick, true)?;
     let to = to.as_str();
-    // The call runs on the moved pick as a call runs any (`Inner::runnable`).
-    move_pick(inner, id, pick, to, why, Some(left)).map(|p| inner.runnable(p))
+    // The call runs on the moved pick as a call runs any (`Inner::runnable`); if it matches a
+    // permanent redirect whose target is usable and distinct from the failed connector, follow it.
+    let next = move_pick(inner, id, pick, to, why, Some(left)).map(|p| inner.runnable(p))?;
+    if let Some(target) = crate::redirect::resolve_inner(inner, &next)
+        && target.connector != pick.connector
+        && inner.usable_for(&target)
+    {
+        return Some(apply_redirect(inner, id, &next, target));
+    }
+    Some(next)
 }
 
 /// When a connector the turn may use is free again for its model: the earliest reset among the

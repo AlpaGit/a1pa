@@ -516,13 +516,24 @@ export function makeThread({ onBack, onMore, onOpen }) {
     const m = S.list.get(id);
     const out = [];
     for (const mark of (m && m.marks) || []) {
-      const [at, , , toConn, toModel, why] = mark;
-      const text = t("pick_label", { model: modelLabel(toModel), account: name(toConn) }) + (why && why !== "asked again" ? ` (${switchWhy(why)})` : "");
+      const [at, fromConn, fromModel, toConn, toModel, why] = mark;
+      let text;
+      if (why === "model redirect") {
+        const same = fromConn === toConn;
+        const fromText = same ? modelLabel(fromModel) : t("pick_label", { model: modelLabel(fromModel), account: name(fromConn) });
+        const toText = same ? modelLabel(toModel) : t("pick_label", { model: modelLabel(toModel), account: name(toConn) });
+        text = t("switched", { from: fromText, to: toText, why: switchWhy(why) });
+      } else {
+        text = t("pick_label", { model: modelLabel(toModel), account: name(toConn) }) + (why && why !== "asked again" ? ` (${switchWhy(why)})` : "");
+      }
       out.push({ key: `m${at}:${toConn}:${toModel}`, at, type: "note", text });
     }
     if (th.switched) {
       const s = th.switched;
-      out.push({ key: `w${s.at}`, at: s.at, type: "note", text: t("switched", { to: name(s.to), from: name(s.from), why: switchWhy(s.why) }) });
+      const dup = s.why === "model redirect" && ((m && m.marks) || []).some((mk) => mk[0] === s.at && mk[5] === s.why);
+      if (!dup) {
+        out.push({ key: `w${s.at}`, at: s.at, type: "note", text: t("switched", { to: name(s.to), from: name(s.from), why: switchWhy(s.why) }) });
+      }
     }
     if (th.ranIn) out.push({ key: `r${th.ranIn.at}`, at: th.ranIn.at, type: "note", text: t("ran_in", { mode: modeLabel(th.ranIn.mode) }) });
     return out;
@@ -587,7 +598,7 @@ export function makeThread({ onBack, onMore, onOpen }) {
     }
     // Until the reply's first whole words, the turn's verb and timer (not while its agent waits
     // on the user: the card says so).
-    const working = th.turn === "Running" || th.turn === "Settling";
+    const working = th.turn === "Running";
     const from = ready === 0 && working && !(th.asks && th.asks.length) ? atWork(th.began, th.roots) : null;
     const wait = from ? from.i : -1;
     const since = from ? from.at : null;
@@ -737,7 +748,7 @@ export function makeThread({ onBack, onMore, onOpen }) {
     if (th.failure && !retried) kids.push(failureCard(th.failure));
     // A message declines the card shown while its call runs (one kept for background work, or
     // posed again after a restart, has none).
-    const answers = th.turn === "Running" || th.turn === "Settling";
+    const answers = th.turn === "Running";
     if (th.asks.length) kids.push(approvalCard(th.asks[0], th.asks.length - 1, answers));
     const decisions = decisionsCard(id, m, auto);
     if (decisions) kids.push(decisions);

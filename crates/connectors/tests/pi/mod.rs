@@ -28,7 +28,7 @@ pub const TESTS: &[Test] = &[
         || Box::pin(asks()),
     ),
     (
-        "pi: Smart-Compact off goes on with the conversation's session file",
+        "pi: a turn goes on with the conversation's session file",
         || Box::pin(session()),
     ),
 ];
@@ -195,6 +195,7 @@ async fn session() {
     std::fs::write(&kept, "").expect("the session file");
     let native = Native {
         resume: Some(kept.clone()),
+        fork: false,
         command: false,
     };
     let host = Host::new(None, Decision::Allow, Some(native));
@@ -205,6 +206,7 @@ async fn session() {
     // A file Pi never wrote, or that went: a new session next time, Pi not even started.
     let gone = Native {
         resume: Some(dir.join("gone.jsonl").to_string_lossy().into_owned()),
+        fork: false,
         command: false,
     };
     let host = Host::new(None, Decision::Allow, Some(gone));

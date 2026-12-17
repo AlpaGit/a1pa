@@ -33,7 +33,7 @@ mod codex_image;
 pub(crate) mod codex_limits;
 mod elicit;
 pub(crate) mod home;
-pub use home::{Joined, join_claude_sessions};
+pub use home::{Joined, erase_claude_sessions, join_claude_sessions};
 pub mod manifest;
 pub(crate) mod offer;
 pub(crate) mod plan;

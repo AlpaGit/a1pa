@@ -71,7 +71,7 @@ fn the_app_server_of_a_chat() {
     let none = app_args(Some(Path::new("p.md")), None, Some(&[]), false);
     assert!(
         !none.iter().any(|x| x.contains("mcp_servers")),
-        "a compaction: no tools"
+        "a background call: no tools"
     );
     assert!(
         none.windows(2).any(|w| w == ["--disable", CODE_MODE]),

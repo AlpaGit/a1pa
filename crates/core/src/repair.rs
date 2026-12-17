@@ -121,7 +121,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn zoom() -> Value {
+    fn lookup() -> Value {
         json!({
             "type": "object",
             "properties": {
@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn an_object_written_as_a_json_string_is_read() {
-        let got = repair_input(json!("{\"id\": 4, \"n\": \"2\"}"), &zoom());
+        let got = repair_input(json!("{\"id\": 4, \"n\": \"2\"}"), &lookup());
         assert_eq!(got, json!({"id": 4, "n": 2}));
     }
 
@@ -146,7 +146,7 @@ mod tests {
     fn numbers_and_booleans_in_quotes_are_read() {
         let got = repair_input(
             json!({"id": " 40 ", "n": 8.0, "deep": "TRUE", "scale": "1.5", "tags": "[1, \"2\"]"}),
-            &zoom(),
+            &lookup(),
         );
         assert_eq!(
             got,
@@ -158,7 +158,7 @@ mod tests {
     fn a_null_left_for_an_optional_field_and_a_field_never_taken_go() {
         let got = repair_input(
             json!({"id": 1, "n": null, "extra": "kept: the tool takes any field", "opts": {"fast": "false", "speed": 3}}),
-            &zoom(),
+            &lookup(),
         );
         assert_eq!(
             got,
@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn what_the_schema_leaves_in_doubt_stays_as_it_came() {
-        let schema = zoom();
+        let schema = lookup();
         for input in [
             json!({"id": null}),
             json!({"id": "forty"}),

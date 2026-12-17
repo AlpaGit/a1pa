@@ -269,9 +269,15 @@ impl Workspace {
             .as_ref()
             .filter(|m| m.root == stop && !m.menu.at_pointer())
             .map(|m| m.menu.render());
-        // Shared by the row's click, its right click and its button's: the project they act on
-        // (a short path, copied once per row drawn).
-        let (fold_key, menu_key, new_key) = (key.clone(), key.clone(), key);
+        // Shared by the row's click, its right click, its requests badge and its button's: the
+        // project they act on (a short path, copied once per row drawn).
+        let pending_requests = self
+            .model
+            .read(cx)
+            .requests
+            .get(&key)
+            .map_or(0, alpaa_engine::requests::ProjectRequests::pending_count);
+        let (fold_key, menu_key, req_key, new_key) = (key.clone(), key.clone(), key.clone(), key);
         // After another project's conversations, a little more room: each project reads as a
         // group with its own, by space rather than a line (AGENTS.md §3).
         let top = match ix
@@ -323,6 +329,34 @@ impl Workspace {
                             .min_w_0()
                             .child(OneLine::new(name))
                             .into_any_element(),
+                    })
+                    .when(pending_requests > 0, |d| {
+                        let req_tip = s::requests_project_badge()
+                            .replace("{n}", &pending_requests.to_string());
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "side-req-{}",
+                                    req_key.display()
+                                )))
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(space::S1)
+                                .px(space::S1)
+                                .rounded(radius::SM)
+                                .bg(theme.bg_surface)
+                                .text_scale(TextSize::Xs)
+                                .text_color(theme.text_muted)
+                                .cursor_pointer()
+                                .hover(|d| d.bg(theme.bg_active).text_color(theme.text))
+                                .tooltip(alpaa_ui::Tooltip::text(req_tip))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.show_requests(req_key.clone(), window, cx);
+                                }))
+                                .child(pending_requests.to_string()),
+                        )
                     })
                     .when(!open && !quiet, |d| {
                         d.child(

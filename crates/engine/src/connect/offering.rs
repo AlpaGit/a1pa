@@ -333,17 +333,6 @@ impl<'a> Offering<'a> {
         }
     }
 
-    /// The least effort at which `model` looks into a conversation's memory on its own, as the
-    /// catalog says it (`Model::recalls_from`), among the levels it takes; None: no such floor.
-    pub fn recalls_from(&self, model: &str) -> Option<&'a str> {
-        let id = crate::servers::bare(model);
-        let floor = documented(self.config)
-            .iter()
-            .find(|m| m.id == id)
-            .and_then(|m| m.recalls_from)?;
-        self.efforts(model).into_iter().find(|l| *l == floor)
-    }
-
     /// The effort `model` runs at with `chosen` (the conversation's pick): that one where the
     /// model takes it, else its default level; None for a model that takes no level.
     pub fn effort_in_force(&self, model: &str, chosen: Option<&str>) -> Option<&'a str> {

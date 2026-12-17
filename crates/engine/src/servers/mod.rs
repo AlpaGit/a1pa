@@ -82,12 +82,6 @@ pub(crate) fn next_read() -> u64 {
     READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Calls at once on a server: as many as the memory runs (`JOBS`, docs/MEMORY.md §1), one on a
-/// server of this machine, whose default setup runs one request at a time (more only queue, and
-/// evict one another's prefix from its cache, docs/MEMORY.md §6.1).
-const JOBS: u32 = 64;
-const LOCAL_JOBS: u32 = 1;
-
 /// Whether `c` is a server on this machine: its address on the loopback (`localhost`,
 /// `127.0.0.1`, `[::1]`), or without an address, a preset of local models. What reads its
 /// conversations on the side stays on it (`Inner::on_machine`).
@@ -148,11 +142,6 @@ pub(crate) fn config(c: &ConnectorConfig) -> ServerConfig {
     let s = c.server.clone().unwrap_or_default();
     let preset = s.preset.as_deref().and_then(preset);
     let usage_option = preset.is_none_or(|p| p.usage_option);
-    let jobs = if preset.is_some_and(|p| p.local) {
-        LOCAL_JOBS
-    } else {
-        JOBS
-    };
     ServerConfig {
         api: ApiConfig {
             key: c.key.clone().unwrap_or_default(),
@@ -173,7 +162,6 @@ pub(crate) fn config(c: &ConnectorConfig) -> ServerConfig {
             .map(|m| model(m, preset.and_then(|p| p.documents(&m.id))))
             .collect(),
         usage_option,
-        jobs,
     }
 }
 

@@ -1,5 +1,4 @@
-//! The memory's tools, as models call them (docs/MEMORY.md §7.1): `zoom` and `date` with
-//! Smart-Compact on, `recall` with it off (§9 bis).
+//! Journal recall and conversation tools.
 
 use alpaa_core::{
     Answer, Approval, BoxFuture, Decision, JobControl, Mode, Native, Past, Questions, Say,
@@ -8,11 +7,11 @@ use alpaa_core::{
 use std::sync::Arc;
 
 use alpaa_memory::Memory;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 pub(crate) mod kit;
 
-/// `zoom` and `date` over one conversation's memory.
+/// Tools for one conversation.
 pub struct MemoryTools {
     pub mem: Memory,
     /// The local MCP server serving these tools, for connectors running their own loop.
@@ -20,14 +19,11 @@ pub struct MemoryTools {
     /// For a CLI connector: the conversation's folders and mode, its approvals, its cache key
     /// (docs/CONNECTORS.md §6). None: our tools only.
     pub(crate) coding: Option<crate::coding::Coding>,
-    /// Smart-Compact off: the agent's own session or the chat as messages, and the recall tool
-    /// in place of zoom and date. None: Smart-Compact on.
-    pub(crate) off: Option<std::sync::Arc<crate::chat::native::Off>>,
-    /// The model reads images: a message zoomed whole comes with its own. Otherwise the zoom's
-    /// text names them.
+    /// Native session or replayed API history.
+    pub(crate) context: Arc<crate::chat::native::Context>,
+    /// Whether other tools may return images to this model.
     pub(crate) seen: bool,
-    /// Where the files a message names are kept: a zoom or a recall names them where they are on
-    /// this machine, as the turn's own messages do, and a zoom's images are read there.
+    /// Resolve file names in the journal on this machine.
     pub(crate) files: crate::files::Store,
     /// The agent's own profile the conversation chose on the turn's connector (`profile`).
     pub(crate) profile: Option<String>,
@@ -41,39 +37,11 @@ pub struct MemoryTools {
     /// The provider's own web search beside them (`ToolHost::web_search`), read once as the call
     /// begins: a change of the setting takes the next call, never the middle of this one.
     pub(crate) web: bool,
-    /// A turn with Smart-Compact on: its conversation, for a provider that keeps a session from
-    /// turn to turn (`ToolHost::thread`). None: any other call.
-    pub(crate) thread: Option<alpaa_core::Thread>,
-}
-
-/// The tools of a turn: zoom and date with Smart-Compact on (`compacts`), recall with it off.
-pub fn specs_for(compacts: bool) -> Vec<ToolSpec> {
-    if compacts {
-        specs()
-    } else {
-        // Allocated: a list of one, as the tools are listed.
-        vec![crate::chat::native::recall::spec()]
-    }
 }
 
 pub fn specs() -> Vec<ToolSpec> {
-    let int = json!({ "type": "integer" });
-    vec![
-        ToolSpec {
-            name: "zoom".into(),
-            description: "Open the line id+n of the view into the two lines of n/2 under it; n = 1 gives the message whole. A long text comes in pages from character at, saying where to go on.".into(),
-            schema: json!({
-                "type": "object",
-                "properties": { "id": int, "n": int, "at": int },
-                "required": ["id"],
-            }),
-        },
-        ToolSpec {
-            name: "date".into(),
-            description: "The date and time of message id.".into(),
-            schema: json!({ "type": "object", "properties": { "id": int }, "required": ["id"] }),
-        },
-    ]
+    // Owned by the tool kit, built once for each combination.
+    vec![crate::chat::native::recall::spec()]
 }
 
 fn num(v: &Value, key: &str, default: u64) -> Option<u64> {
@@ -106,9 +74,7 @@ pub(crate) fn answer(
 }
 
 pub fn run(mem: &Memory, name: &str, input: &Value) -> String {
-    // The memory's tools as a turn has them, made once: zoom and date, or recall.
     let memory = kit::specs(kit::Kit::Turn(kit::Turn {
-        compacts: name != crate::chat::native::recall::NAME,
         goal: false,
         ours: None,
     }));
@@ -117,51 +83,12 @@ pub fn run(mem: &Memory, name: &str, input: &Value) -> String {
         None => input.clone(),
     };
     match name {
-        "zoom" => match (
-            num(input, "id", u64::MAX),
-            num(input, "n", 1),
-            num(input, "at", 0),
-        ) {
-            (Some(id), Some(n), Some(at)) if id != u64::MAX => mem.zoom(id, n, at as usize),
-            _ => "zoom takes an integer id, and optionally n (a power of 2) and at.".into(),
-        },
-        "date" => match num(input, "id", u64::MAX) {
-            Some(id) if id != u64::MAX => mem.date(id),
-            _ => "date takes an integer id.".into(),
-        },
         crate::chat::native::recall::NAME => match num(input, "id", 0) {
             Some(id) => crate::chat::native::recall::recall(mem, id),
             None => "recall takes an integer id.".into(),
         },
-        other => format!("No tool {other}: the tools are zoom and date, or recall."),
+        other => format!("No tool {other}: use recall(id) to read messages."),
     }
-}
-
-/// A message zoomed whole (`n` 1, its first page): its images, as many as one request takes
-/// (docs/MEMORY.md §7.1: "gives message id whole, with its images").
-pub(crate) fn zoomed_images(
-    mem: &Memory,
-    store: &crate::files::Store,
-    input: &Value,
-) -> Vec<alpaa_core::Img> {
-    let (Some(id), Some(1), Some(0)) = (
-        num(input, "id", u64::MAX),
-        num(input, "n", 1),
-        num(input, "at", 0),
-    ) else {
-        return Vec::new();
-    };
-    let mut ids = Vec::new();
-    let mut i = id;
-    while let Some(r) = mem.message(i) {
-        ids.extend(r.images);
-        if !r.more {
-            break;
-        }
-        i += 1;
-    }
-    ids.truncate(alpaa_memory::PICS);
-    crate::attach::images(store, &ids)
 }
 
 impl MemoryTools {
@@ -176,7 +103,6 @@ impl MemoryTools {
     /// What this call's tools are made of, as its conversation stands now.
     fn kit(&self) -> kit::Kit {
         kit::Kit::Turn(kit::Turn {
-            compacts: self.off.is_none(),
             goal: self.goal.is_some(),
             ours: self.ours.as_ref().map(|(inner, id)| kit::Ours {
                 end: inner.began(id) >= crate::conversations::END_CHILD,
@@ -191,6 +117,8 @@ impl MemoryTools {
                 image: inner.image_tool_offered(id).then(|| inner.began(id)),
                 browser: inner.browser_tools_offered(id),
                 show: inner.show_tool_offered(id),
+                discord: inner.discord_tool_offered(id),
+                fork: inner.began(id) >= crate::conversations::FORK_TOOL,
             }),
         })
     }
@@ -346,6 +274,14 @@ impl ToolHost for MemoryTools {
             return Box::pin(async move { inner.show_tool(&id, &input).await });
         }
         if let Some((inner, id)) = &self.ours
+            && name == crate::discord::TOOL
+            && inner.discord_tool_offered(id)
+        {
+            // Shared with the answer, which queries the local Discord bridge asynchronously.
+            let inner = std::sync::Arc::clone(inner);
+            return Box::pin(async move { inner.discord_tool(&input).await });
+        }
+        if let Some((inner, id)) = &self.ours
             && crate::scripts::prompt::is_ours(&name)
             && inner.script_tools_offered(id)
         {
@@ -379,12 +315,7 @@ impl ToolHost for MemoryTools {
             });
         }
         let text = answer(&self.mem, &self.files, &name, &input);
-        let imgs = if self.seen && name == "zoom" {
-            zoomed_images(&self.mem, &self.files, &input)
-        } else {
-            Vec::new()
-        };
-        Box::pin(async move { Say { text, imgs } })
+        Box::pin(async move { Say::text(text) })
     }
 
     fn mcp_url(&self) -> Option<String> {
@@ -432,32 +363,18 @@ impl ToolHost for MemoryTools {
         }
     }
 
-    fn conversation(&self) -> Option<String> {
-        self.coding.as_ref().map(|c| c.key.clone())
-    }
-
-    fn thread(&self) -> Option<alpaa_core::Thread> {
-        // Cloned: the connector owns what it is handed (an id and two numbers, once a call).
-        self.thread.clone()
-    }
-
     fn native(&self) -> Option<Native> {
         // Cloned: the connector owns what it is handed.
-        self.off.as_ref()?.native.clone()
+        self.context.native.clone()
     }
 
     fn session(&self, id: Option<String>) {
-        if let Some(off) = &self.off {
-            *off.told.lock() = Some(id);
-        }
+        *self.context.told.lock() = Some(id);
     }
 
     fn past(&self) -> Vec<Past> {
         // Cloned: the connector owns the messages it sends; one call asks once.
-        self.off
-            .as_ref()
-            .map(|o| o.past.clone())
-            .unwrap_or_default()
+        self.context.past.clone()
     }
 
     fn profile(&self) -> Option<String> {

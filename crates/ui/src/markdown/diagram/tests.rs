@@ -11,9 +11,9 @@ impl Measure for Seven {
 }
 
 const FLOW: &str = "flowchart TD
-    A[Message envoyé] --> B{Résumés prêts ?}
+    A[Message envoyé] --> B{Fichiers prêts ?}
     B -->|oui| C[Appel du modèle]
-    B -->|non| D[Compacteur]
+    B -->|non| D[Lecture des fichiers]
     D --> C
     C --> E([Réponse affichée])
     classDef hot fill:#f00
@@ -40,7 +40,7 @@ fn a_flowchart_reads_into_nodes_and_edges() {
             ("E", NodeShape::Stadium)
         ]
     );
-    assert_eq!(chart.nodes[1].label, ["Résumés prêts ?"]);
+    assert_eq!(chart.nodes[1].label, ["Fichiers prêts ?"]);
     assert_eq!(chart.edges.len(), 5);
     assert_eq!(chart.edges[1].label.as_deref(), Some("oui"));
     let chart = parse("graph LR; a & b -.-> c; c == fin ==> d; d -- non --- e; e <--> f").unwrap();

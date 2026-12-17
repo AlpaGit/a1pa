@@ -1,11 +1,7 @@
 //! A call through Codex's app server (JSON-RPC on stdio, one
 //! message a line, as the app server's protocol schema says): `initialize` (with its
-//! experimental API), `initialized`, the conversation's thread, opened empty in the first folder
-//! (a chat or a compaction: a steady empty folder; `session`: `thread/resume` of an opening of
-//! our own, else a fresh ephemeral `thread/start`),
-//! then `turn/start` with the mode's policies (`codex_args::policy`) and our blocks as its input.
-//! Nothing of a call before is in the thread: the view is the only continuity (docs/MEMORY.md
-//! §7).
+//! experimental API), `initialized`, then the conversation's native thread or a fresh
+//! ephemeral thread for an auxiliary call, followed by `turn/start`.
 //!
 //! Its approval requests (`item/commandExecution/requestApproval`,
 //! `item/fileChange/requestApproval`, `item/permissions/requestApproval`, an MCP server's
@@ -20,8 +16,9 @@ mod agents;
 mod call;
 mod reply;
 mod rpc;
-mod session;
 mod tidy;
+
+pub(super) use tidy::delete as delete_threads;
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -33,7 +30,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::account::{Lane, ThreadUse};
+use super::account::Lane;
 use super::codex::{Codex, log_cut, lost};
 use super::codex_args;
 use super::process::{DRAIN, Errors, IDLE, ended_with, fatal, finish, writer};
@@ -100,31 +97,14 @@ pub(super) async fn turn(
     // Only this thread's writer is serialized, not the account: different conversations keep
     // running concurrently. Take the lease before an account slot or a process is reserved.
     let native = ask.tools.as_ref().and_then(|t| t.native());
-    // Owned id: held across asynchronous admission; native fresh threads have no shared id.
-    let thread = match &native {
-        Some(native) => native.resume.clone(),
-        None => session::key(ask).map(|key| session::thread_id(&ask.pick.connector, &key)),
-    };
-    let _writer = if let Some(thread) = thread {
-        let lease = if native.is_some() {
-            codex
-                .account
-                .write_thread(&thread, stop, ThreadUse::Native)
-                .await
-        } else if !ask.foreground {
-            tokio::select! {
-                biased;
-                () = lane.promoted() => codex.account.write_thread(&thread, stop, ThreadUse::Urgent).await,
-                lease = codex.account.write_thread(&thread, stop, ThreadUse::Fresh) => lease,
-            }
-        } else {
-            codex
-                .account
-                .write_thread(&thread, stop, ThreadUse::Fresh)
-                .await
-        };
-        match lease {
-            Ok(writer) => writer,
+    // A fork writes to a thread of its own: the one it copies is not held.
+    let _writer = if let Some(thread) = native
+        .as_ref()
+        .filter(|n| !n.fork)
+        .and_then(|n| n.resume.as_deref())
+    {
+        match codex.account.write_thread(thread, stop).await {
+            Ok(writer) => Some(writer),
             Err(()) => return lost(),
         }
     } else {
@@ -138,8 +118,7 @@ pub(super) async fn turn(
         Ok(s) => s,
         Err(e) => return End::failed(Stop::Down, format!("Could not prepare Codex: {e}")),
     };
-    // Smart-Compact off: the conversation's own thread, with Codex's own prompt (docs/MEMORY.md
-    // §9 bis); else ours, on a thread opened empty.
+    // Only an auxiliary call supplies its own system prompt.
     let prompt = scratch.path().join("instructions.md");
     if native.is_none()
         && let Err(e) = tokio::fs::write(&prompt, ask.system.as_bytes()).await
@@ -156,7 +135,7 @@ pub(super) async fn turn(
         },
     };
     let policy = work.map_or_else(codex_args::chat_policy, codex_args::policy);
-    // A chat or a compaction has our tools only: the account's own MCP servers stay off. The
+    // A chat or a background call has our tools only: the account's own MCP servers stay off. The
     // server of a1pa's conversations stays off in every call (`OUTSIDE`).
     let config = tokio::fs::read_to_string(codex.home().join("config.toml")).await;
     let mut all = codex_args::their_servers(&config.unwrap_or_default());
@@ -245,11 +224,6 @@ pub(super) async fn turn(
     let (input, writing) = writer(stdin);
     let windows = codex.account.windows.clone();
     let mut call = Call::new(ask, cwd, policy, input, events, windows, scratch.path());
-    if _writer.is_none() {
-        // No shared writer was acquired: go directly to an ephemeral thread, without probing
-        // the busy session again. Native history calls never take this fallback.
-        call.key = None;
-    }
     // Shared cancellation: async input admission observes the same Stop as the read loop.
     call.stop = stop.clone();
     call.native = native;
@@ -275,7 +249,7 @@ pub(super) async fn turn(
         let timed = call.reading.is_some() || exited.is_some() || !call.asking.waiting();
         let steering = call.turn.is_some() && call.outcome.is_none();
         let busy = call.asking.busy();
-        let roots_at = call.roots.as_ref().map(|r| r.0);
+        let roots_at = call.roots;
         let got = tokio::select! {
             l = lines.next_line() => Got::Line(l),
             _ = stop.cancelled() => Got::Stop,
@@ -302,7 +276,7 @@ pub(super) async fn turn(
             }
             Got::Roots => {
                 tracing::debug!("codex did not answer for the skills' root: the thread opens");
-                call.roots_done().await;
+                call.roots_done();
                 continue;
             }
             Got::Late => {
@@ -347,7 +321,7 @@ pub(super) async fn turn(
     // goes with its process; their threads leave nothing in Codex's lists once it exited
     // (`tidy`: a rollout it still holds would not move).
     call.agents_end();
-    // With Smart-Compact off the thread is Codex's own, its history kept: a later turn may
+    // Codex keeps the native thread, its history kept: a later turn may
     // still speak to a sub-agent of this one, whose thread then stays.
     let threads = match call.native {
         Some(_) => Vec::new(),

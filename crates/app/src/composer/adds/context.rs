@@ -1,6 +1,6 @@
 //! Another conversation's context, from the "+" menu: a list of the other conversations found by
-//! the words typed (the most recent first), then the form to take of the one picked, its key
-//! points or its whole view (`alpaa_engine::plus::context`), joined as a text file. The filter
+//! the words typed (the most recent first), then the form to take of the one picked
+//! (`alpaa_engine::plus::context`), joined as a text file. The filter
 //! has the keys while the list shows (arrows, Enter, Escape), the forms after (arrows, Enter;
 //! Escape goes back to the list).
 

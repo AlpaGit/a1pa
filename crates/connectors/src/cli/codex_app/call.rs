@@ -13,14 +13,12 @@ use tokio::time::Instant;
 use super::LIMITS;
 use super::reply::Tag;
 use super::rpc::{Rpc, Sent};
-use super::session;
 use crate::agent::wire::Live;
 use crate::cli::asking::Asking;
 use crate::cli::codex_app_stream::{AppStream, Outcome, key};
 use crate::cli::codex_args::Policy;
 use crate::cli::codex_limits;
 use crate::cli::plan::Windows;
-use thread::has_turns;
 
 /// How long the thread waits for Codex to take a1pa's skills' root: a version that never
 /// answers works on without them.
@@ -35,7 +33,7 @@ pub(super) struct Call<'a> {
     ask: &'a Ask,
     /// Where Codex works: the first folder, or a chat's steady empty folder.
     cwd: PathBuf,
-    /// Our tools; None: a compaction, with none.
+    /// Our tools; None: a background call, with none.
     tools: Option<Arc<dyn ToolHost>>,
     policy: Policy,
     pub(super) rpc: Rpc,
@@ -47,10 +45,7 @@ pub(super) struct Call<'a> {
     dir: PathBuf,
     imgs: usize,
     thread: Option<String>,
-    /// The thread id this conversation's calls resume (`session`); None: a fresh thread.
-    pub(super) key: Option<String>,
-    /// Smart-Compact off: the conversation's own thread, kept and resumed with its turns (the
-    /// one to resume, or a new one); None: a thread opened empty.
+    /// The conversation's native thread. Auxiliary calls use an ephemeral thread.
     pub(super) native: Option<Native>,
     /// The turn under way, once Codex told its id.
     pub(super) turn: Option<String>,
@@ -74,9 +69,8 @@ pub(super) struct Call<'a> {
     pub(super) done: bool,
     /// a1pa's skills for the call, the folder of their `SKILL.md`s (`Work::skills`).
     pub(super) skills: Option<PathBuf>,
-    /// The thread waits for Codex to take the skills' root, until then at most, for Codex of
-    /// that version (its rollouts record it): an answer or the time opens it.
-    pub(super) roots: Option<(Instant, String)>,
+    /// Deadline to open the thread if Codex does not acknowledge the skills root.
+    pub(super) roots: Option<Instant>,
     /// Codex's own sub-agents, told to the engine as they go (`agents`).
     agents: super::agents::Agents,
 }
@@ -94,7 +88,6 @@ impl<'a> Call<'a> {
         windows: Arc<Windows>,
         dir: &Path,
     ) -> Call<'a> {
-        let key = session::key(ask).map(|k| session::thread_id(&ask.pick.connector, &k));
         Call {
             stop: tokio_util::sync::CancellationToken::new(),
             ask,
@@ -109,7 +102,6 @@ impl<'a> Call<'a> {
             dir: dir.to_path_buf(),
             imgs: 0,
             thread: None,
-            key,
             native: None,
             turn: None,
             starting: 0,
@@ -161,8 +153,6 @@ impl Call<'_> {
         match (sent, failed) {
             (Sent::Init, None) => {
                 self.rpc.notify("initialized");
-                let agent = result["userAgent"].as_str().unwrap_or_default();
-                let version = session::version(agent).to_string();
                 // a1pa's skills, for this app server only (nothing written in the user's
                 // config), taken before the thread that lists them opens.
                 match &self.skills {
@@ -171,27 +161,19 @@ impl Call<'_> {
                         let params = json!({"extraRoots": [root.display().to_string()]});
                         self.rpc
                             .request("skills/extraRoots/set", params, Sent::Roots);
-                        self.roots = Some((Instant::now() + ROOTS_WAIT, version));
+                        self.roots = Some(Instant::now() + ROOTS_WAIT);
                     }
-                    None => self.thread_for(version).await,
+                    None => self.thread_for(),
                 }
-            }
-            (Sent::Resume, None) if self.native.is_none() && has_turns(result) => {
-                tracing::debug!("codex resumed a thread with turns of its own: a fresh one");
-                self.fresh();
             }
             (Sent::Resume, None) => self.begin(result).await,
             // The conversation's own thread is not there (another account's, its files gone):
             // the engine starts a new one, handed what it should know, at once.
-            (Sent::Resume, Some(why)) if self.native.is_some() => {
+            (Sent::Resume, Some(why)) => {
                 if let Some(tools) = &self.tools {
                     tools.session(None);
                 }
                 self.end(failure(why));
-            }
-            (Sent::Resume, Some(why)) => {
-                tracing::debug!("codex resumed no thread ({why}): a fresh one");
-                self.fresh();
             }
             (Sent::Thread, None) => self.begin(result).await,
             (Sent::Turn(_), None) => {
@@ -227,7 +209,7 @@ impl Call<'_> {
                 if let Some(why) = failed {
                     tracing::debug!("codex took no skills: {why}");
                 }
-                self.roots_done().await;
+                self.roots_done();
             }
             (Sent::Init | Sent::Thread, Some(why)) => self.end(failure(why)),
         }
@@ -418,7 +400,7 @@ impl Call<'_> {
         self.tell_agents();
     }
 
-    /// What the sub-agents told, handed to the engine (a compaction has none to tell).
+    /// What the sub-agents told, handed to the engine (a background call has none to tell).
     fn tell_agents(&mut self) {
         let told = self.agents.take();
         if let Some(tools) = &self.tools {

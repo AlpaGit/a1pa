@@ -77,11 +77,11 @@ async fn a_goal_is_reviewed_once_when_it_is_met() {
     ]));
     // Each round edits a file of its own: the review reads them all.
     let rounds = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let fake = Fake::compacting(
+    let fake = Fake::reviewing(
         move |c: Call| {
             let rounds = std::sync::Arc::clone(&rounds);
             async move {
-                if turn_text(&c.ask).contains("This is a turn, not a compaction") {
+                if turn_text(&c.ask).contains("launched this chat for the work below") {
                     return reply(&c.events, "No findings.");
                 }
                 let n = rounds.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -101,16 +101,8 @@ async fn a_goal_is_reviewed_once_when_it_is_met() {
             }
             .boxed()
         },
-        move |c: Call| {
-            let judge = c
-                .ask
-                .blocks
-                .iter()
-                .any(|b| b.text.starts_with("Goal review: this call"));
-            let said = match judge {
-                true => verdicts.lock().pop().unwrap_or(""),
-                false => "a short summary line",
-            };
+        move |_| {
+            let said = verdicts.lock().pop().unwrap_or("");
             async move { alpaa_core::End::ok(said) }.boxed()
         },
     );
@@ -118,6 +110,8 @@ async fn a_goal_is_reviewed_once_when_it_is_met() {
         dir.path(),
         vec![("a", ConnectorKind::AnthropicApi, fake.clone())],
     );
+    // Off by default: turned on, as the user does in the settings.
+    engine.apply_setting(alpaa_engine::setting_list::Change::Review(true));
     let meta = engine.create_in(vec![work.path().to_path_buf()]);
     engine.goal(&meta.id, "add a test".into());
     until(&mut rx, WITHIN, |e| {
@@ -139,7 +133,7 @@ async fn a_goal_is_reviewed_once_when_it_is_met() {
     let asked: Vec<String> = fake.turn_asks().iter().map(turn_text).collect();
     let task = asked
         .iter()
-        .find(|t| t.contains("This is a turn, not a compaction"))
+        .find(|t| t.contains("launched this chat for the work below"))
         .expect("its task");
     assert!(task.contains("The goal: add a test"), "{task}");
     assert!(
@@ -164,7 +158,7 @@ async fn one_reviewer_reads_a_turn_that_did_work_and_its_answer_is_not_reviewed(
                     text: text.to_string(),
                 });
             };
-            if text.contains("This is a turn, not a compaction") {
+            if text.contains("launched this chat for the work below") {
                 if text.contains("Fix and wait.") {
                     // A reviewer still at work when its conversation is stopped.
                     c.stop.cancelled().await;
@@ -188,6 +182,8 @@ async fn one_reviewer_reads_a_turn_that_did_work_and_its_answer_is_not_reviewed(
         dir.path(),
         vec![("a", ConnectorKind::AnthropicApi, fake.clone())],
     );
+    // Off by default: turned on, as the user does in the settings.
+    engine.apply_setting(alpaa_engine::setting_list::Change::Review(true));
     let quiet = engine.create_in(vec![work.path().to_path_buf()]);
     engine.send(&quiet.id, "What does it do?".into());
     until(&mut rx, WITHIN, |e| said(e, &quiet.id, "It parses.")).await;
@@ -212,7 +208,7 @@ async fn one_reviewer_reads_a_turn_that_did_work_and_its_answer_is_not_reviewed(
     let asked: Vec<String> = fake.turn_asks().iter().map(turn_text).collect();
     let task = asked
         .iter()
-        .find(|t| t.contains("This is a turn, not a compaction"))
+        .find(|t| t.contains("launched this chat for the work below"))
         .expect("its task");
     assert!(task.contains("user: Fix the parser."), "{task}");
     assert!(task.contains("src/a.rs (+1 -1)"), "{task}");

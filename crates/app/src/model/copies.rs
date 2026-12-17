@@ -29,9 +29,7 @@ impl Model {
             .is_none_or(|t| t.count.unwrap_or(0) == 0);
         empty
             && self
-                .list
-                .iter()
-                .find(|m| m.id == id)
+                .meta(id)
                 .is_some_and(|m| m.in_copy().is_none() && !m.folders.is_empty())
     }
 
@@ -45,9 +43,7 @@ impl Model {
             .is_some_and(|line| line == said::preparing());
         !running
             && self
-                .list
-                .iter()
-                .find(|m| m.id == id)
+                .meta(id)
                 .and_then(|m| m.in_copy())
                 .is_some_and(|c| c.held)
     }
@@ -55,12 +51,10 @@ impl Model {
     /// The name a folder of the shown conversation goes by: a working copy by its repository's
     /// (`copies::outside`), the copy's own drawn name meaning nothing to the user.
     pub fn folder_shown_name(&self, folder: &std::path::Path) -> String {
-        let copy = self.current.as_deref().and_then(|id| {
-            self.list
-                .iter()
-                .find(|m| m.id == id)
-                .and_then(|m| m.in_copy())
-        });
+        let copy = self
+            .current
+            .as_deref()
+            .and_then(|id| self.meta(id).and_then(|m| m.in_copy()));
         // Owned: one path, as the list hands them out.
         let named = alpaa_engine::copies::outside(&[folder.to_path_buf()], copy);
         crate::git_panel::folder_name(named.first().map_or(folder, |p| p.as_path()))
@@ -74,11 +68,7 @@ impl Model {
             .copy_said
             .get(id)
             .is_some_and(|line| line == said::making());
-        let made = self
-            .list
-            .iter()
-            .find(|m| m.id == id)
-            .is_some_and(|m| m.in_copy().is_some());
+        let made = self.meta(id).is_some_and(|m| m.in_copy().is_some());
         (making && made).then(said::preparing)
     }
 
@@ -86,17 +76,16 @@ impl Model {
     /// panel's Integrate names it.
     pub fn copy_into(&self) -> Option<String> {
         let id = self.current.as_deref()?;
-        let copy = self.list.iter().find(|m| m.id == id)?.in_copy()?;
+        let copy = self.meta(id)?.in_copy()?;
         // Owned: the label is drawn past the model's borrow.
         copy.target_branch().map(str::to_string)
     }
 
     /// Whether the conversation shown works in a working copy of a1pa's.
     pub fn in_copy(&self) -> bool {
-        let id = self.current.as_deref();
-        self.list
-            .iter()
-            .find(|m| Some(m.id.as_str()) == id)
+        self.current
+            .as_deref()
+            .and_then(|id| self.meta(id))
             .is_some_and(|m| m.in_copy().is_some())
     }
 

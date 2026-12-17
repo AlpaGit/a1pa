@@ -12,28 +12,44 @@ use std::collections::HashSet;
 use alpaa_engine::conversations::Meta;
 use alpaa_engine::subchats::track::Tracks;
 
-use crate::family::Family;
+use crate::family::{Family, FamilyRef};
 use crate::model::{Model, Thread};
 
 /// How many things wait for the user in family `f`: in each of its branches' threads, questions
 /// and goal, whichever branch its row opens; one more when something calls the user in its track
 /// (`risen` says it of a branch, by the set `risen` made).
 pub(crate) fn of_family(model: &Model, f: &Family, risen: impl Fn(&str) -> bool) -> usize {
-    let threads: usize = f
-        .members
+    of_members(model, &f.members, &f.latest, risen)
+}
+
+/// Same count as `of_family` over a borrowed `FamilyRef`, so badge tallies never clone `Meta`.
+pub(crate) fn of_family_ref(
+    model: &Model,
+    f: &FamilyRef<'_>,
+    risen: impl Fn(&str) -> bool,
+) -> usize {
+    of_members(model, f.members.as_slice(), f.latest, risen)
+}
+
+fn of_members<S: AsRef<str>>(
+    model: &Model,
+    members: &[S],
+    latest: &Meta,
+    risen: impl Fn(&str) -> bool,
+) -> usize {
+    let threads: usize = members
         .iter()
-        .map(|m| of_thread(model.threads.get(m)))
+        .map(|m| of_thread(model.threads.get(m.as_ref())))
         .sum();
-    let metas: usize = match f.members.len() {
-        1 => of_meta(&f.latest),
-        _ => f
-            .members
+    let metas: usize = match members.len() {
+        1 => of_meta(latest),
+        _ => members
             .iter()
-            .filter_map(|m| model.meta(m))
+            .filter_map(|m| model.meta(m.as_ref()))
             .map(of_meta)
             .sum(),
     };
-    let below = f.members.iter().any(|m| risen(m));
+    let below = members.iter().any(|m| risen(m.as_ref()));
     threads + metas + usize::from(below)
 }
 
@@ -44,9 +60,9 @@ pub(crate) fn of_conversation(model: &Model, m: &Meta) -> usize {
 }
 
 /// The conversations of the list under which something calls the user in a track, at any
-/// depth: borrowed ids, made once per reading.
-pub(crate) fn risen(model: &Model) -> HashSet<&str> {
-    Tracks::new(&model.list).risen(&model.list, |m| of_conversation(model, m) > 0)
+/// depth: borrowed ids, reusing an already-built `tracks`.
+pub(crate) fn risen_with_tracks<'a>(model: &'a Model, tracks: &Tracks<'a>) -> HashSet<&'a str> {
+    tracks.risen(&model.list, |m| of_conversation(model, m) > 0)
 }
 
 /// What its thread shows: each approval of its CLI open, a turn out of usage, a failure that

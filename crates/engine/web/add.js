@@ -1,6 +1,6 @@
 // The composer's "+" button, as in the window: what can be added to the message being written,
 // only what applies. A photo or a file; another conversation's context (found by its words,
-// then its key points or its whole view, joined as a text file); the folder the conversation
+// then its messages, joined as a text file); the folder the conversation
 // works in (its own, the recent ones, one untied, offered back) and what is in production there
 // (its projects, then its feature, `cutover`); Plan mode, a shortcut to the mode; the work lists;
 // the project's scripts, where it works in a folder. The phone has no room for the window's

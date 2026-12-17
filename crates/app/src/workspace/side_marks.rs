@@ -114,10 +114,23 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// While a conversation is at work, the list's mark moves on a step at a time: a frame a few
-    /// times a beat, none while no window is shown (the waiting line's pace and clock).
+    /// While a conversation shown as a row in the sidebar or in an open pane (tabs draw the same
+    /// working mark) is at work, the mark moves on a step at a time: none while no window is shown
+    /// or when busy conversations are folded away and off-pane (folded projects show a static mark).
     pub(super) fn follow_side_pulse(&mut self, cx: &mut Context<Self>) {
-        let busy = self.model.read(cx).threads.values().any(|t| t.at_work());
+        let model = self.model.read(cx);
+        let busy = model
+            .panes
+            .convs()
+            .any(|id| model.threads.get(id).is_some_and(|t| t.at_work()))
+            || self.side_rows.iter().any(|row| {
+                let super::sidebar::SideRow::Conversation(f) = row else {
+                    return false;
+                };
+                f.members
+                    .iter()
+                    .any(|m| model.threads.get(m).is_some_and(|t| t.at_work()))
+            });
         if !busy {
             self._side_pulse = None;
             return;
@@ -126,8 +139,8 @@ impl Workspace {
             return;
         }
         self._side_pulse = Some(cx.spawn(async move |this, cx| {
-            // Nothing to draw (no window shown, reduced motion, the list folded): it looks again
-            // a second later, never at every step.
+            // Nothing to draw (no window shown, reduced motion, neither list nor tabs shown): it
+            // looks again a second later, never at every step.
             let mut idle = false;
             loop {
                 // On the app's one pulse clock: the waiting line moves in the same frame.
@@ -138,7 +151,7 @@ impl Workspace {
                 cx.background_executor().timer(wait).await;
                 let shown = cx.update(crate::screen::any_shown).unwrap_or(false);
                 let moved = this.update(cx, |this, cx| {
-                    idle = !shown || cx.theme().reduce_motion || !this.list_open();
+                    idle = !shown || cx.theme().reduce_motion || (!this.list_open() && !this.tabs);
                     if idle {
                         return;
                     }
@@ -170,10 +183,16 @@ impl Workspace {
     pub(super) fn next_unseen(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         use super::side_rows::{Layout, placed, projects_of, unfolded};
         let model = self.model.read(cx);
+        if model.seen.iter().next().is_none() {
+            return;
+        }
         let current = model.current.as_deref();
-        let families = model.families();
+        // Borrowed track index and family views, built once on demand when the shortcut runs.
+        let tracks = alpaa_engine::subchats::track::Tracks::new(&model.list);
+        let (families, _) =
+            crate::family::split_with_tracks(&model.list, &tracks, |id| model.meta(id));
         let projects = projects_of(&families, model);
-        let placed = placed(&families, &projects, model);
+        let placed = placed(&families, &projects, model, &tracks);
         let config = model.engine.config();
         let layout = Layout {
             grouping: config.list_grouping(),
@@ -186,7 +205,7 @@ impl Workspace {
         // (borrowed from the families so a sibling branch never hijacks NextUnseen).
         let ids: Vec<&str> = unfolded(&placed, &model.projects, &layout)
             .into_iter()
-            .map(|(k, _)| model.family_member(&families[k]).as_str())
+            .map(|(k, _)| model.family_member_ref(&families[k]))
             .collect();
         let at = current
             .and_then(|c| ids.iter().position(|i| *i == c))

@@ -31,11 +31,14 @@ actions!(
         AnalyticsByTokens,
         /// The Usage page: what each account and key has left.
         OpenUsage,
-        OpenMemory,
         /// Optimizes the conversation's instruction files (item 40), the conversation shown
         /// first so the line under its composer says how it goes.
         OptimizeInstructions,
         OpenTrash,
+        /// Everything in the trash deleted for good, once the notice's Undo has passed.
+        EmptyTrash,
+        /// Every settled conversation to the trash at once, with Undo.
+        TrashSettledNow,
         /// The processes the agents started, by conversation (`crate::machine`), and those of the
         /// conversation shown stopped.
         OpenMachine,
@@ -98,6 +101,8 @@ actions!(
         /// The work lists' panel (`worklist_panel`), opened or closed; and, in its items, the
         /// cursor's item moved up or down (`DropItem` drops it).
         ToggleWorklist,
+        /// The external project requests panel (`requests_panel`), opened or closed.
+        ToggleRequests,
         MoveItemUp,
         MoveItemDown,
         GitPull,
@@ -109,6 +114,10 @@ actions!(
         /// picker, an edit, then the generation, which stops).
         Stop,
         Quit,
+        /// A newer version is in place: a1pa quits and starts again on it (`restart`).
+        RestartToUpdate,
+        /// A look for a newer version now (`alpaa_engine::update`).
+        CheckForUpdate,
         /// The window shown again while a1pa works behind it (the Dock's menu on macOS).
         OpenA1pa,
         /// In a list driven from a text field (palette, model picker): the next item, the
@@ -214,10 +223,6 @@ actions!(
         /// (`alpaa_engine::copies`).
         WorkInCopy,
         PrepareCopy,
-        /// Smart-Compact for the conversation shown: flipped, or back to the settings'
-        /// (docs/MEMORY.md §9 bis).
-        SmartCompactFlip,
-        SmartCompactAsSettings,
         ReviewFlip,
         ReviewAsSettings,
         /// The provider's own web search for the conversation shown, flipped
@@ -290,6 +295,8 @@ actions!(
         /// A new conversation that carries on from the one shown, opened by a brief of its key
         /// points (`fresh`).
         StartFresh,
+        /// A fork of the conversation shown, as it stands, opened (`alpaa_engine::fork`).
+        ForkConversation,
         // The conversation's goal (`alpaa_engine::goal`): set, opened, paused, resumed, cleared.
         SetGoal,
         ShowGoal,
@@ -458,7 +465,6 @@ pub fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-tab", PreviousConversation, w),
         KeyBinding::new("secondary-,", OpenSettings, w),
         KeyBinding::new("secondary-shift-u", OpenUsage, w),
-        KeyBinding::new("secondary-shift-m", OpenMemory, w),
         KeyBinding::new("f2", RenameConversation, w),
         KeyBinding::new("secondary-shift-backspace", TrashConversation, w),
         // Right after an undoable action, until the user types: even in a field, whose own undo
@@ -509,6 +515,7 @@ pub fn keymap() -> Vec<KeyBinding> {
         ),
         KeyBinding::new("secondary-v", BrowserPaste, Some("BrowserPage")),
         KeyBinding::new(crate::worklist_panel::TOGGLE_KEYS, ToggleWorklist, w),
+        KeyBinding::new(crate::requests_panel::TOGGLE_KEYS, ToggleRequests, w),
         KeyBinding::new("secondary-shift-j", OpenSideChat, w),
         KeyBinding::new(NEXT_UNSEEN_KEYS, NextUnseen, w),
         KeyBinding::new(REOPEN_PANE_KEYS, ReopenPane, w),

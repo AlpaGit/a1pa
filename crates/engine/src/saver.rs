@@ -404,6 +404,17 @@ impl Saver {
         Some(file)
     }
 
+    /// What is queued for the files under folder `dir` is dropped, never written: the folder is
+    /// deleted for good (`purge`), and a write landing after would make it again.
+    pub fn forget_under(&self, dir: &Path) {
+        self.pending
+            .lock()
+            .files
+            .retain(|path, _| !path.starts_with(dir));
+        self.known.lock().retain(|path, _| !path.starts_with(dir));
+        self.failing.lock().retain(|path| !path.starts_with(dir));
+    }
+
     /// Writes what is pending now, on the caller's thread: at quit, so nothing typed is lost.
     pub fn flush(&self) {
         self.drain();
@@ -425,6 +436,12 @@ impl Saver {
                 tracing::debug!("writing {} at the close: {e}", path.display());
             }
         }
+    }
+
+    /// Whether `path` currently has an unwritten update queued (tests).
+    #[cfg(test)]
+    pub fn has_pending(&self, path: &Path) -> bool {
+        self.pending.lock().files.contains_key(path)
     }
 
     /// No write of this process lands while the guard lives: a file read under it is never

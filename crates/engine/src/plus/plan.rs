@@ -315,11 +315,11 @@ impl Engine {
     /// Carries out the plan of conversation `id`: in `mode` when one is asked (the interfaces'
     /// menu), else the mode before Plan (supervised when Plan is the settings'), then the message
     /// that asks for it, the user's, in `words` (the interface's own, `plan_run_message`: its
-    /// `{id}` names the plan's message, which the model may zoom into). The draft stays as it is
+    /// `{id}` names the plan's message, which the model may recall). The draft stays as it is
     /// (the message was never typed there). Checked and taken in one hold of the list: a second
     /// gesture, here or in another interface, finds nothing to run.
     pub fn run_plan(&self, id: &str, words: &str, mode: Option<Mode>) -> bool {
-        let Some(chat) = self.snapshot(id) else {
+        let Some(count) = self.message_count(id) else {
             return false;
         };
         let at_work = self.inner.at_work(id);
@@ -328,7 +328,7 @@ impl Engine {
             let Some(meta) = convs.get(id) else {
                 return false;
             };
-            if !offered(meta, at_work, Some(chat.count)) {
+            if !offered(meta, at_work, Some(count)) {
                 return false;
             }
             let back = back(meta);
@@ -343,11 +343,11 @@ impl Engine {
         self.inner.put_mode(id, run_mode(mode, back, settings));
         self.inner.subchats.unhold(id);
         self.inner.run_taken(id);
-        // The plan's message by its first page, what `zoom(id, 1)` opens whole: read in the
+        // The plan's message by its first page, what `recall(id)` opens whole: read in the
         // conversation's memory, opened for it if it is not (the message goes there anyway).
         let inner = std::sync::Arc::clone(&self.inner);
         // Owned: past the call, into the task.
-        let (id, words, last) = (id.to_string(), words.to_string(), chat.count - 1);
+        let (id, words, last) = (id.to_string(), words.to_string(), count - 1);
         self.inner.rt.spawn(async move {
             let first = match inner.chat(&id).await {
                 Some(c) => first_page(&c.mem, last),

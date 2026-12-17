@@ -22,7 +22,6 @@ fn options(dir: &Path) -> impl Fn() -> Options + Send + Sync + 'static {
         // At once: a pause between two words lasts a timer's tick on Windows (15 ms).
         factory: demo::factory(Duration::ZERO, None),
         pricer: Arc::new(|_: &Pick, _: &alpaa_core::Usage| 0),
-        features: Default::default(),
     }
 }
 

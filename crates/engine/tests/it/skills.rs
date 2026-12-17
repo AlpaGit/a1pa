@@ -25,7 +25,7 @@ async fn an_api_turn_reads_its_skills_before_the_view_and_loads_one() {
     }
     let asks = api.turn_asks();
     assert_eq!(asks.len(), 2);
-    let first = &asks[0].blocks[0].text;
+    let first = &asks[0].system;
     assert!(first.starts_with("Skills:"), "{first}");
     assert!(
         first.contains("<skill name=\"natural-writing\">"),
@@ -37,7 +37,7 @@ async fn an_api_turn_reads_its_skills_before_the_view_and_loads_one() {
         "the review is a coding agent's"
     );
     assert_eq!(
-        asks[1].blocks[0].text, *first,
+        asks[1].system, *first,
         "the same block each turn: read from the cache"
     );
     let tools = asks[0].tools.clone().unwrap();
@@ -80,11 +80,8 @@ async fn a_small_window_never_gets_a_request_too_long_from_the_skills() {
     engine.send(&first.id, "hello".into());
     until(&mut rx, Duration::from_secs(20), idle).await;
     let wide = last(&api);
-    let whole = wide.blocks[0].text.len();
-    assert!(
-        wide.blocks[0].text.contains("<skill"),
-        "a wide window: whole"
-    );
+    let whole = wide.system.len();
+    assert!(wide.system.contains("<skill"), "a wide window: whole");
     // Windows that leave just less than the whole block's room, then barely any.
     let base = bytes(&wide) - whole;
     for room in [whole - 1, 16] {
@@ -94,7 +91,7 @@ async fn a_small_window_never_gets_a_request_too_long_from_the_skills() {
         engine.send(&meta.id, "hello".into());
         until(&mut rx, Duration::from_secs(20), idle).await;
         let small = last(&api);
-        let head = &small.blocks[0].text;
+        let head = &small.system;
         assert!(!head.contains("<skill"), "{head}");
         let window = tokens * 3;
         assert!(
@@ -123,7 +120,7 @@ async fn a_feature_not_yet_in_production_reads_its_cutover_and_its_branch_keeps_
     engine.send(&meta.id, "hello".into());
     until(&mut rx, Duration::from_secs(20), replied).await;
     until(&mut rx, Duration::from_secs(20), idle).await;
-    let first = &api.turn_asks()[0].blocks[0].text;
+    let first = &api.turn_asks()[0].system;
     assert!(
         first.contains("<skill name=\"hardcutover-feature\">"),
         "{first}"

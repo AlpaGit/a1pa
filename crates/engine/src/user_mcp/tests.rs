@@ -329,7 +329,6 @@ fn a_server_codex_has_off_turns_on_and_off_in_a1pas_settings() {
             paths: crate::config::Paths::in_dir(dir.path()),
             factory: std::sync::Arc::new(|_, _| None),
             pricer: std::sync::Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     engine.pretend(crate::demo::machine::Machine::parse(""));

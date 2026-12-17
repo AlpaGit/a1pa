@@ -140,6 +140,32 @@ impl Clients {
         (!set.is_empty() || !gone.is_empty()).then_some(Out::Metas { set, gone })
     }
 
+    /// Applies an incremental conversation delta against the clients' view in O(delta).
+    fn apply_delta(&mut self, set: &[Meta], gone: &[String]) -> Option<Out> {
+        // Allocated: only removed ids that clients actually held.
+        let mut removed = Vec::with_capacity(gone.len());
+        for id in gone {
+            if self.list.remove(id).is_some() {
+                // Cloned: wire message owns each removed id.
+                removed.push(id.clone());
+            }
+        }
+        // Allocated: only conversations that actually changed since the clients' last state.
+        let mut changed = Vec::with_capacity(set.len());
+        for m in set {
+            if self.list.get(&m.id) != Some(m) {
+                removed.retain(|r| r != &m.id);
+                changed.push(wire::listed(m));
+                // Cloned: hub tracks what clients hold so duplicate deltas are filtered out.
+                self.list.insert(m.id.clone(), m.clone());
+            }
+        }
+        (!changed.is_empty() || !removed.is_empty()).then_some(Out::Metas {
+            set: changed,
+            gone: removed,
+        })
+    }
+
     /// The settings, if they changed since the clients had them.
     fn config(&mut self, engine: &Engine) -> Option<Out> {
         let now = unkeyed(engine.config());
@@ -179,7 +205,9 @@ pub(super) fn run(rx: Receiver<Hub>, engine: &Engine) {
                 let settings = to.is_none()
                     && matches!(
                         ev,
-                        EngineEvent::Conversations(_) | EngineEvent::Connectors(_)
+                        EngineEvent::Conversations(_)
+                            | EngineEvent::Metas { .. }
+                            | EngineEvent::Connectors(_)
                     );
                 // The settings before the event they come with: a client takes them in silently
                 // (`Out::Config`), so its front end, told of the list, draws it with them.
@@ -188,6 +216,12 @@ pub(super) fn run(rx: Receiver<Hub>, engine: &Engine) {
                 }
                 let out = match ev {
                     EngineEvent::Conversations(list) if to.is_none() => clients.changed(&list),
+                    EngineEvent::Metas { set, gone } if to.is_none() => {
+                        clients.apply_delta(&set, &gone)
+                    }
+                    // `Metas` is never serialized as `Out::Event` (`#[serde(skip)]`); ignore any
+                    // targeted send so it can never reach the wire encoder.
+                    EngineEvent::Metas { .. } => None,
                     EngineEvent::Connectors(views) => {
                         Some(Out::Event(EngineEvent::Connectors(unkeyed_views(views))))
                     }
@@ -230,11 +264,13 @@ pub(super) fn run(rx: Receiver<Hub>, engine: &Engine) {
                 let list = Out::List(list.iter().map(wire::listed).collect());
                 let connectors = EngineEvent::Connectors(unkeyed_views(engine.connectors()));
                 let git_bash = EngineEvent::GitBash(engine.git_bash());
+                let update = EngineEvent::Update(engine.update());
                 let projects = EngineEvent::Projects(engine.projects());
                 let worked = EngineEvent::Worked(engine.worked());
                 let schedules = EngineEvent::Schedules(engine.schedules());
                 let worklists = EngineEvent::Worklists(engine.worklists());
                 let scripts = EngineEvent::Scripts(engine.script_runs());
+                let requests = EngineEvent::Requests(engine.requests());
                 // Each linked folder's TEMP markers, as last found.
                 let unfinished = engine.unfinished().into_iter().map(EngineEvent::Unfinished);
                 // Last, the end of what streams now: a client tells from there which turn ended
@@ -244,7 +280,8 @@ pub(super) fn run(rx: Receiver<Hub>, engine: &Engine) {
                     .chain(wire::line(&list))
                     .chain(
                         [
-                            connectors, git_bash, projects, worked, schedules, worklists, scripts,
+                            connectors, git_bash, update, projects, worked, schedules, worklists,
+                            scripts, requests,
                         ]
                         .into_iter()
                         .chain(unfinished)

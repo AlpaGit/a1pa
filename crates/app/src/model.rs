@@ -24,18 +24,21 @@ pub mod feedback;
 mod files;
 mod folders;
 mod forge_item;
+mod fork;
 pub mod found;
 mod git;
 mod goal;
+mod index;
 mod items;
 mod modes;
 mod optimize;
+mod overrides;
 mod panes;
+mod pump;
 mod python;
 pub mod rooms;
 mod scripts;
 mod send;
-mod smart;
 mod templates;
 mod thread;
 mod unfinished;
@@ -76,6 +79,9 @@ const UNPLACED_CHOICES: usize = 4;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     List,
+    /// Settings changed without changing any conversation record (for example default effort or
+    /// speed on the empty screen): redraws config-dependent views without relisting.
+    Config,
     /// A thread's messages or state.
     Thread(String),
     /// Older messages were loaded at the top of a thread (the view keeps its scroll position).
@@ -93,9 +99,6 @@ pub enum Change {
     /// The machine's memory in use (`Model::load`): the line under the composer follows.
     Load,
     Connectors,
-    Memory(String),
-    /// Where a call's context went (`EngineEvent::Context`): only the inspector's head follows.
-    Context(String),
     /// A folder's repository.
     Git(PathBuf),
     /// A message to bring into view in the current conversation (a search hit): its index.
@@ -110,6 +113,16 @@ pub enum Change {
     Worklists,
     /// An item of a work list was verified: said in one calm line.
     WorklistDone(String),
+    /// External project requests boards changed (`Model::requests`).
+    Requests,
+    /// New pending requests arrived on a project (`alpaa_engine::requests`).
+    RequestsArrived(alpaa_engine::requests::NewRequestNotice),
+    /// Progress of a technical rephrase side call for a request.
+    RequestRephrase {
+        project: PathBuf,
+        seq: u64,
+        update: alpaa_engine::requests::RephraseUpdate,
+    },
     /// The files joined to a conversation's draft.
     Files(String),
     /// A file's picture was decoded.
@@ -131,6 +144,8 @@ pub enum Change {
     },
     /// Git Bash, under the agents' shell in the settings (`alpaa_engine::own_git`).
     GitBash,
+    /// Where a1pa's own update stands (`alpaa_engine::update`).
+    Update,
     /// One of a ChatGPT account's banked resets was spent, or could not be.
     ResetSpent {
         connector: String,
@@ -151,6 +166,12 @@ pub enum Change {
     /// does it, its history with it.
     Open {
         id: String,
+    },
+    /// Fork `id` of conversation `from` was made (`Model::fork`): the workspace opens it, with
+    /// its Undo.
+    Forked {
+        id: String,
+        from: String,
     },
     /// Child `id` is to be detached from its track, from its own line: the workspace does it,
     /// with its Undo.
@@ -224,8 +245,13 @@ pub enum Change {
 pub struct Model {
     pub engine: Arc<Engine>,
     pub list: Vec<Meta>,
+    /// Derived O(1) lookup indices into `list`, rebuilt whenever `list` changes.
+    list_index: index::ListIndex,
     /// Counts the changes of `list`: what is derived from it is derived again only then.
     pub list_rev: u64,
+    /// Counts structural changes of `list` (add, remove, branch parent, trash, created): `Forks`
+    /// only rebuilds when this advances, skipping non-structural metadata deltas.
+    pub forks_rev: u64,
     /// The share of the machine's memory in use, read while the window is active
     /// (`alpaa_engine::machine::load`); said under the composer from `PRESSED` up.
     pub load: Option<u8>,
@@ -238,6 +264,10 @@ pub struct Model {
     pub schedules: Vec<alpaa_engine::schedules::Schedule>,
     /// The work lists, as the engine last told them (`alpaa_engine::worklists`).
     pub worklists: Vec<alpaa_engine::worklists::List>,
+    /// External requests boards by project root (`alpaa_engine::requests`).
+    pub requests: std::collections::BTreeMap<PathBuf, alpaa_engine::requests::ProjectRequests>,
+    /// Request prepared in a conversation's composer, to mark as started once sent.
+    pub prepared_requests: HashMap<String, (PathBuf, i64)>,
     /// The conversation of the active pane: the one shown, for everything but a pane's own
     /// thread and composer. A copy of `panes.current()`, written only by the panes' methods
     /// (`panes_changed`).
@@ -314,7 +344,7 @@ pub struct Model {
     /// The conversation the editor is being read for ("" for none shown), while it is.
     pub editor_reading: Option<String>,
     /// The conversation another one's context is being read for ("" for none shown), while it
-    /// is; and the one where the conversation picked had nothing summarized yet, until the next
+    /// is; and the one where the conversation picked had no messages, until the next
     /// join or send (`context`).
     pub context_reading: Option<String>,
     pub context_empty: Option<String>,
@@ -387,14 +417,10 @@ impl Model {
         cx: &mut App,
     ) -> Entity<Model> {
         cx.new(|cx: &mut Context<Model>| {
-            let pump = cx.spawn(async move |this, cx| {
-                while let Some(ev) = events.recv().await {
-                    if this.update(cx, |m, cx| m.apply(ev, cx)).is_err() {
-                        break;
-                    }
-                }
-            });
-            let list = engine.conversations();
+            let (initial_list, initial_events) = pump::take_initial(&mut events);
+            let pump = pump::spawn(initial_events, events, cx);
+            let list = initial_list.unwrap_or_else(|| engine.conversations());
+            let list_index = index::ListIndex::from_list(&list);
             let connectors = engine.connectors();
             let import = engine.import_view();
             let phones = engine.phones();
@@ -428,25 +454,36 @@ impl Model {
             let projects = engine.projects();
             let schedules = engine.schedules();
             let worklists = engine.worklists();
+            let requests = engine
+                .requests()
+                .into_iter()
+                .map(|b| (b.project.clone(), b))
+                .collect();
             let dictating = crate::dictation::Dictating::new(&engine, cx);
             // Closing the window stops the microphone (`background`). The entity's handle.
             cx.set_global(crate::background::Microphone(dictating.clone()));
             // The panes as the window left them, their conversations still there.
             let panes = match engine.panes_kept() {
                 Some(layout) => alpaa_engine::panes::Panes::from_layout(layout, |id| {
-                    list.iter().any(|m| m.id == id && m.trashed.is_none())
+                    list_index
+                        .get(&list, id)
+                        .is_some_and(|m| m.trashed.is_none())
                 }),
                 None => Default::default(),
             };
             Model {
                 engine,
                 list,
+                list_index,
                 list_rev: 0,
+                forks_rev: 0,
                 load: None,
                 pending_profile: None,
                 projects,
                 schedules,
                 worklists,
+                requests,
+                prepared_requests: HashMap::new(),
                 current: panes.current().cloned(),
                 panes,
                 edits_aside: HashMap::new(),
@@ -530,20 +567,9 @@ impl Model {
         crate::family::families(&self.list)
     }
 
-    /// The family of a conversation.
-    pub fn family_of(&self, id: &str) -> Option<crate::family::Family> {
-        self.families()
-            .into_iter()
-            .find(|f| f.members.iter().any(|m| m == id))
-    }
-
-    pub fn meta(&self, id: &str) -> Option<&Meta> {
-        self.list.iter().find(|m| m.id == id)
-    }
-
     /// Remembers `id` as the active branch of its family for this run.
     pub(super) fn remember_branch(&mut self, id: &str) {
-        let Some(root) = crate::family::root_of(&self.list, id) else {
+        let Some(root) = self.list_index.root_of(&self.list, id) else {
             // Not in the list yet (opened before its snapshot): chosen again once it is there.
             // Owned: the id waits past this call (one or two at most, the oldest let go).
             self.unplaced_choices.retain(|c| c != id);
@@ -573,7 +599,10 @@ impl Model {
     /// Remembers a newly forked `branch_id` under `parent_id`'s family right away, before the
     /// next `Conversations` snapshot brings the branch into `self.list`.
     fn remember_branch_under(&mut self, parent_id: &str, branch_id: &str) {
-        let root = crate::family::root_of(&self.list, parent_id).unwrap_or(parent_id);
+        let root = self
+            .list_index
+            .root_of(&self.list, parent_id)
+            .unwrap_or(parent_id);
         // Owned: the map keeps the root and branch id past this call.
         self.chosen_branches
             .insert(root.to_string(), branch_id.to_string());
@@ -698,8 +727,7 @@ impl Model {
             self.git_focus.insert(meta.id.clone(), f);
         }
         let id = meta.id.clone();
-        self.list.insert(0, meta);
-        self.list_rev += 1;
+        self.upsert_front(meta);
         self.threads.insert(
             id.clone(),
             Thread {

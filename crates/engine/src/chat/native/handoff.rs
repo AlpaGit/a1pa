@@ -1,5 +1,4 @@
-//! What a new session of an agent is handed of the chat before it, with Smart-Compact off
-//! (docs/MEMORY.md §9 bis): a budgeted selection of whole messages.
+//! A new session receives a budgeted selection of whole messages.
 //!
 //! A message goes whole or not at all, never cut. First the user's last message, then the last
 //! answer, then the user's first message, then from the newest to the oldest, each as long as it
@@ -104,6 +103,7 @@ pub(crate) fn newest(
     pages: u64,
     bytes: u64,
     over: u64,
+    pending_from: u64,
 ) -> Vec<Said> {
     // Allocated: the candidates of one handoff or one turn's history, bounded by `pages` and
     // `bytes`.
@@ -126,7 +126,10 @@ pub(crate) fn newest(
         {
             first -= 1;
         }
-        if replayed(&last) {
+        // The last answer can be logged after the next request was queued. Only
+        // answers in that tail belong to the previous call, never the queued requests.
+        if replayed(&last) && (first < pending_from || matches!(last.kind, Kind::Agent | Kind::Ai))
+        {
             // Allocated: the message whole, as the excerpt holds it.
             let mut text = String::new();
             for i in first..k {
@@ -256,8 +259,19 @@ pub(crate) fn handoff(mem: &Memory, from: u64, end: u64, budget: usize, reader: 
     let head = head(from, end, reader);
     // Each excerpt counts the mark before it; one more may close the handoff.
     let room = budget.saturating_sub(head.len() + MARK);
-    let candidates = newest(mem, from, end, SCAN, READ * budget as u64, budget as u64);
+    let candidates = newest(
+        mem,
+        from,
+        end,
+        SCAN,
+        READ * budget as u64,
+        budget as u64,
+        end,
+    );
     let chosen = select(candidates, first_user(mem, from, end), room);
+    if chosen.is_empty() && reader == Reader::Aside {
+        return String::new();
+    }
     write(&head, &chosen, from, end)
 }
 

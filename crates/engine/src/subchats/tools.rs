@@ -31,6 +31,8 @@ pub(crate) struct Launched {
     model: String,
     /// a1pa took another account of the provider than the one asked (`switch::started`).
     other_account: bool,
+    /// The user's permanent model redirect chose this account and model (`redirect`).
+    redirected: bool,
 }
 
 impl Launched {
@@ -38,7 +40,10 @@ impl Launched {
     pub(crate) fn said(&self) -> String {
         // Allocated by `prompt::started`: the answer, once per call; the note grows it once.
         let mut said = prompt::started(&self.id, &self.title, &self.connector, &self.model);
-        if self.other_account {
+        if self.redirected {
+            said.push(' ');
+            said.push_str(prompt::REDIRECTED);
+        } else if self.other_account {
             said.push(' ');
             said.push_str(prompt::ACCOUNT);
         }
@@ -58,8 +63,12 @@ impl Inner {
         static SPECS: OnceLock<Vec<ToolSpec>> = OnceLock::new();
         // Mended against its schema first: the local MCP server's calls come here as sent.
         let input = match SPECS
-            // The schema with `agent`, read only where it is passed.
-            .get_or_init(|| prompt::specs_with_end(true, true))
+            // The schema with `agent`, read only where it is passed, and `fork_chat`'s.
+            .get_or_init(|| {
+                let mut specs = prompt::specs_with_end(true, true);
+                specs.push(prompt::fork_spec());
+                specs
+            })
             .iter()
             .find(|s| s.name == name)
         {
@@ -74,6 +83,7 @@ impl Inner {
             READ => self.read_chat(caller, &input).await,
             STOP => self.stop_chat(caller, &input),
             MODELS => self.list_models(caller),
+            prompt::FORK => self.fork_chat(caller, &input).await,
             _ => prompt::no_chat(name),
         }
     }
@@ -123,15 +133,20 @@ impl Inner {
             _ => parent.folders,
         };
         let context = if input.get("context").and_then(Value::as_bool) == Some(true) {
-            self.key_points(caller, &parent.title).await
+            self.short_excerpt(caller, &parent.title).await
         } else {
             None
         };
-        // Which of the user's accounts of that provider runs it is a1pa's choice, not its agent's.
+        // Permanent model redirects run first and pin the exact target account; otherwise a1pa
+        // chooses among the user's accounts of the requested provider (`switch::started`).
         let first = folders.first().map(std::path::PathBuf::as_path);
-        let other = crate::chat::switch::started::account(self, &pick, first);
-        let other_account = other.is_some();
-        let pick = other.unwrap_or(pick);
+        let (pick, redirected, other_account) = match crate::redirect::resolve_inner(self, &pick) {
+            Some(target) => (target, true, false),
+            None => match crate::chat::switch::started::account(self, &pick, first) {
+                Some(other) => (other, false, true),
+                None => (pick, false, false),
+            },
+        };
         // Cloned: the answer names what the child runs on, its meta keeps the pick.
         let (connector, model) = (pick.connector.clone(), pick.model.clone());
         // Its task, in its meta from its first write: a crash never leaves it made without it.
@@ -147,6 +162,10 @@ impl Inner {
                 m.launched_by = Some(caller.to_string());
                 // Explicit: a later global default of Plan must not turn this child into a planner.
                 m.mode = Some(mode);
+                if redirected {
+                    // Keeps the user's explicit redirect account until its own threshold.
+                    m.by_hand = true;
+                }
                 m.mail.push(crate::conversations::Mail::new(text));
             });
             m.id
@@ -161,6 +180,7 @@ impl Inner {
             connector,
             model,
             other_account,
+            redirected,
         })
     }
 
@@ -271,12 +291,11 @@ impl Inner {
         })
     }
 
-    /// Conversation `id`'s key points, as the context of another conversation hands them; None:
-    /// its memory says nothing yet.
-    async fn key_points(self: &Arc<Self>, id: &str, title: &str) -> Option<String> {
+    /// The same short excerpt of whole messages as an @ mention.
+    /// None when the chat is gone or no message fits.
+    async fn short_excerpt(self: &Arc<Self>, id: &str, title: &str) -> Option<String> {
         let chat = self.chat(id).await?;
-        let lines = chat.mem.lines_for(true);
-        crate::plus::context::file(crate::plus::context::Shape::Points, title, &lines)
+        crate::plus::context::from_journal(&chat.mem, crate::plus::context::Shape::Points, title)
             .map(|taken| taken.text)
     }
 

@@ -429,6 +429,7 @@ impl Stream {
     }
 
     /// Files open for reads now, the active segment's included (tests of the `FDS` bound).
+    #[cfg(test)]
     pub fn open_files(&self) -> usize {
         self.files.lock().len() + 1
     }

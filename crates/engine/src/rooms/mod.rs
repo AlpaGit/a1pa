@@ -1,6 +1,6 @@
 //! Rooms: conversations that talk as a group (docs/MEMORY.md §7.8). A room is a conversation of
 //! its own whose meta holds `room`: its thread is a journal like any other (the posts, its
-//! members' and the user's), Smart-Compact off (nobody reads its view), and no turn ever starts
+//! members' and the user's), and no turn ever starts
 //! in it. By default the conversations of a project are in that project's room, made at the
 //! first post, and a conversation another one started is in that one's room, whatever its
 //! folders: a coordinator and its agents talk in one room. The user puts any conversation in a
@@ -325,7 +325,6 @@ impl Inner {
                 projects: vec![project],
                 ..Room::default()
             });
-            r.smart.on = Some(false);
         });
         drop(convs);
         self.emit_conversations();
@@ -464,7 +463,6 @@ impl Engine {
                     with,
                     ..Room::default()
                 });
-                r.smart.on = Some(false);
             });
             made.id
         };

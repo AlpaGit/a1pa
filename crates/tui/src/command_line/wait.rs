@@ -15,9 +15,8 @@ use super::watch::{Watch, linked};
 use super::{HOST_LINK, out, say};
 use crate::texts;
 
-/// How often a wait looks again when nothing was heard: a report delivered without a turn
-/// (a review with no finding) changes no turn's state. Right after the conversation's turn ended,
-/// sooner: what follows it (`Settling`) takes milliseconds and tells nothing when it is done.
+/// A review with no findings changes no turn state. Check for completion more frequently
+/// just after the conversation's own turn ends.
 const LOOK: Duration = Duration::from_secs(2);
 const SOON: Duration = Duration::from_millis(250);
 /// How many looks come soon after the turn ended, before the wait looks every `LOOK` again (its

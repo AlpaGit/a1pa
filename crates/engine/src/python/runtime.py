@@ -90,13 +90,9 @@ def serve(address, token):
 
         subprocess.Popen = Popen
 
-    def zoom(id, n=1, at=0):
-        """Open a memory line, or its whole message with n=1. Never search memory files."""
-        return rpc("zoom", id=id, n=n, at=at)
-
-    def date(id):
-        """Date and time of a memory message."""
-        return rpc("date", id=id)
+    def recall(id=0):
+        """Read journal pages from this message, including tool steps."""
+        return rpc("recall", id=id)
 
     def ask(questions=None, next=None):
         """Ask structured user questions; returns now, later answers arrive as user messages.
@@ -223,7 +219,7 @@ def serve(address, token):
                 job["stopping"] = False
                 jobs_changed_condition.notify_all()
 
-    namespace = {"__name__": "__main__", "zoom": zoom, "date": date, "ask": ask,
+    namespace = {"__name__": "__main__", "recall": recall, "ask": ask,
                  "goal": goal, "set_wake": set_wake, "remove_wake": remove_wake,
                  "display_image": display_image, "mcp": MCP(), "background": background,
                  "job_output": job_output, "stop_job": stop_job}

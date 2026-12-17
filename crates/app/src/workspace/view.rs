@@ -23,11 +23,16 @@ impl Render for Workspace {
         let narrow = window.viewport_size().width < size::NARROW_WINDOW;
         // The work lists' panel takes the git panel's place while it is open (one at a time).
         let work_open = self.worklist.read(cx).is_open();
+        let requests_open = self.requests.read(cx).is_open();
         let browser_open = self.browser.read(cx).open;
         let bench_open = self.bench.read(cx).open;
         let progress_open = self.progress.read(cx).open;
-        let git_open =
-            self.git.read(cx).is_open() || work_open || browser_open || bench_open || progress_open;
+        let git_open = self.git.read(cx).is_open()
+            || work_open
+            || requests_open
+            || browser_open
+            || bench_open
+            || progress_open;
         // The git panel given the focus by F6 (itself, not one of its controls) says so too.
         let git_ring = self.zones.git.is_focused(window) && alpaa_ui::focus_visible(cx);
         let ring = |cx: &gpui::App| {
@@ -68,7 +73,6 @@ impl Render for Workspace {
                 .flex_col()
                 .child(div().flex_1().min_h_0().map(|d| match other {
                     Page::Settings => d.child(self.settings.clone()),
-                    Page::Memory => d.child(self.inspector.clone()),
                     Page::Phone => d.child(self.phone.clone()),
                     Page::Analytics | Page::Usage => d.child(self.spend.clone()),
                     Page::Diff => d.child(self.diff.clone()),
@@ -184,12 +188,14 @@ impl Render for Workspace {
                                         .when(bench_open, |d| d.child(self.bench.clone()))
                                         // Shared gallery entity, no image data is copied by the wrapper.
                                         .when(progress_open, |d| d.child(self.progress.clone()))
+                                        .when(requests_open, |d| d.child(self.requests.clone()))
                                         .map(|d| match work_open {
                                             true => d.child(self.worklist.clone()),
                                             false
                                                 if !browser_open
                                                     && !bench_open
-                                                    && !progress_open =>
+                                                    && !progress_open
+                                                    && !requests_open =>
                                             {
                                                 d.child(self.git.clone())
                                             }
@@ -216,12 +222,14 @@ impl Render for Workspace {
                                         .when(bench_open, |d| d.child(self.bench.clone()))
                                         // Shared gallery entity, no image data is copied by the wrapper.
                                         .when(progress_open, |d| d.child(self.progress.clone()))
+                                        .when(requests_open, |d| d.child(self.requests.clone()))
                                         .map(|d| match work_open {
                                             true => d.child(self.worklist.clone()),
                                             false
                                                 if !browser_open
                                                     && !bench_open
-                                                    && !progress_open =>
+                                                    && !progress_open
+                                                    && !requests_open =>
                                             {
                                                 d.child(self.git.clone())
                                             }

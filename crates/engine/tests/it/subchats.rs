@@ -62,7 +62,7 @@ fn family(titles: &'static [&'static str], gate: Option<Arc<tokio::sync::Barrier
                 let said = tools.call("message_chat".into(), input).await;
                 assert!(said.text.starts_with("Sent to chat "), "{}", said.text);
                 reply(&c.events, "written")
-            } else if text.contains("This is a turn, not a compaction") {
+            } else if text.contains("launched this chat for the work below") {
                 if let Some(gate) = gate {
                     gate.wait().await;
                 }
@@ -366,6 +366,19 @@ async fn a_child_starts_on_the_account_with_room_whose_week_ends_first() {
     let task = engine.schedules().into_iter().find(|t| t.by.is_some());
     let run = engine.run_schedule(&task.unwrap().id).unwrap();
     assert_eq!(run.pick.unwrap().connector, "b", "a scheduled run");
+    // Check each launch under the policy that picked it. A later policy change
+    // can reassign a child still preparing its first call.
+    let check_child = |asked: &str, taken: &str| {
+        let title = format!("Asked on {asked}");
+        let child = engine
+            .conversations()
+            .into_iter()
+            .find(|m| m.title == title && m.launched_by.as_deref() == Some(parent.id.as_str()))
+            .unwrap_or_else(|| panic!("{title}"));
+        assert_eq!(child.pick.unwrap().connector, taken, "{title}");
+    };
+    check_child("a", "b");
+    check_child("c", "b");
     // The user's own order: its first account is ready, though its week is the last to end.
     engine.set_config(|c| {
         c.switch.enabled = true;
@@ -374,15 +387,7 @@ async fn a_child_starts_on_the_account_with_room_whose_week_ends_first() {
     });
     engine.send(&parent.id, "Ask b, takes a".into());
     until(&mut rx, WITHIN, |e| said(e, &parent.id, "started on a")).await;
-    for (asked, taken) in [("a", "b"), ("c", "b"), ("b", "a")] {
-        let title = format!("Asked on {asked}");
-        let child = engine
-            .conversations()
-            .into_iter()
-            .find(|m| m.title == title && m.launched_by.as_deref() == Some(parent.id.as_str()))
-            .unwrap_or_else(|| panic!("{title}"));
-        assert_eq!(child.pick.unwrap().connector, taken, "{title}");
-    }
+    check_child("b", "a");
     engine.shutdown();
 }
 

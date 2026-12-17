@@ -243,8 +243,11 @@ fn checks(front: &Front) {
         engine.spend_resets(connect::reset_spender());
         // A ChatGPT account's images, made by its Codex when an agent asks for one.
         engine.make_images(connect::image_maker());
+        // The trash's upkeep, which erases the sessions of what it deletes for good.
+        engine.erase_sessions(connect::session_eraser());
         engine.check_accounts();
         engine.keep_git_bash();
+        engine.keep_updated();
         // The scratch folders of a1pa's calls that ended processes left behind, away.
         engine.tidy_scratch();
     }

@@ -2,9 +2,8 @@
 //!
 //! Every call runs through Codex's app server (`codex_app`): a conversation linked to folders
 //! (`ToolHost::work`) with Codex's own tools in them, the mode's approval and sandbox policies,
-//! its approvals answered by the user; a chat and a compaction with Codex's own tools off, in a
-//! steady empty folder, never asking. Each resumes its conversation's thread, opened empty, so
-//! one call reads from the cache what the one before wrote (`codex_app::session`). Messages
+//! its approvals answered by the user; a chat and a background call with Codex's own tools off, in a
+//! steady empty folder. Conversations keep their native thread across calls. Messages
 //! handed mid-call are steered in. Plan windows come with the call, or are read on its own
 //! connection once it ends; `CodexCli::limits()` reads them at rest (`codex_limits`, no model
 //! call). Status: `codex login status`, read before calls (an account signed in with an API key
@@ -91,6 +90,22 @@ impl CodexCli {
         ask: &crate::image_gen::CodexImage,
     ) -> Result<crate::image_gen::Made, crate::image_gen::Unmade> {
         super::codex_image::make(&self.inner, ask).await
+    }
+
+    /// Deletes the account's threads `ids` for good, through its own app server (never by
+    /// writing in its database, which the user's Codex may hold open), the account's MCP servers
+    /// off: a conversation of a1pa's deleted for good. How many went.
+    pub async fn delete_threads(&self, ids: Vec<String>) -> std::io::Result<usize> {
+        let inner = &self.inner;
+        let Some(bin) = inner.bin() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                ConnectorError::Missing("Codex").to_string(),
+            ));
+        };
+        let config = tokio::fs::read_to_string(inner.home().join("config.toml")).await;
+        let servers = codex_args::their_servers(&config.unwrap_or_default());
+        codex_app::delete_threads(bin, inner.env(), servers, ids).await
     }
 
     /// Spends one of the account's banked resets under `key` (one attempt: the same key when
@@ -235,8 +250,12 @@ impl Provider for CodexCli {
         &Mode::ALL
     }
 
-    // Its sessions are kept and resumed: with Smart-Compact off, it compacts its own context.
+    // Its sessions are kept and resumed: the agent manages its context.
     fn sessions(&self) -> bool {
+        true
+    }
+
+    fn forks(&self) -> bool {
         true
     }
 
@@ -250,34 +269,6 @@ impl Provider for CodexCli {
         let lane = Lane::of(&ask);
         // Shared with the owned call future instead of borrowing the connector.
         Box::pin(Arc::clone(&self.inner).run((ask, lane), events, inbox, stop))
-    }
-
-    fn call_waited(
-        &self,
-        ask: Ask,
-        events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<alpaa_core::Input>,
-        stop: CancellationToken,
-    ) -> BoxFuture<'static, End> {
-        // Shared with the owned call future; only its admission lane changes.
-        Box::pin(Arc::clone(&self.inner).run((ask, Lane::Waiting), events, inbox, stop))
-    }
-
-    fn call_promotable(
-        &self,
-        ask: Ask,
-        events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<alpaa_core::Input>,
-        stop: CancellationToken,
-        admission: alpaa_core::Admission,
-    ) -> BoxFuture<'static, End> {
-        // Shared connector outlives this borrow; admission follows this summary's live priority
-        // and tells the memory while it waits for room.
-        Box::pin(Arc::clone(&self.inner).run((ask, Lane::Summary(admission)), events, inbox, stop))
-    }
-
-    fn room(&self) -> bool {
-        self.inner.account.has_room()
     }
 }
 

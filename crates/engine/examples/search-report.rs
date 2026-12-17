@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 use alpaa_core::Kind;
 use alpaa_engine::config::Paths;
 use alpaa_engine::{Engine, Options};
-use alpaa_memory::prompt::Features;
 use alpaa_memory::store::Store;
 use futures::executor::block_on;
 use rusqlite::Connection;
@@ -355,7 +354,6 @@ fn engine_pass(dir: &Path) -> Res<()> {
         paths: Paths::in_dir(&root),
         factory: Arc::new(|_, _| None),
         pricer: Arc::new(|_, _| 0),
-        features: Features::default(),
     })?;
     let t = Instant::now();
     while block_on(engine.search("serveur", 1)).partial && t.elapsed() < Duration::from_secs(600) {

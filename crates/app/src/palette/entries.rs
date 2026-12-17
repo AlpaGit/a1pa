@@ -85,6 +85,8 @@ pub(super) enum Does {
     /// An account out of the automatic switch or back in it, a project tied to a connector or
     /// untied (`alpaa_engine::rotation`).
     Rotation(alpaa_engine::rotation::Gesture),
+    /// A permanent model redirect toggled on or off (`alpaa_engine::redirect`).
+    Redirect(alpaa_engine::redirect::RedirectChange),
     /// "Always" on question `k` of set `n` of the conversation shown (`alpaa_engine::questions`).
     Always(u32, usize),
     /// A gesture on the rooms (`alpaa_engine::rooms`).
@@ -592,6 +594,12 @@ fn worklists(entries: &mut Vec<Entry>, model: &Model) {
         Some(crate::worklist_panel::TOGGLE_KEYS),
         ToggleWorklist,
     ));
+    entries.push(action(
+        IconName::Mail,
+        s::requests_show_panel(),
+        Some(crate::requests_panel::TOGGLE_KEYS),
+        ToggleRequests,
+    ));
     entries.push(entry(
         IconName::Plus,
         said::new_list().to_string(),
@@ -655,8 +663,9 @@ fn action(
     )
 }
 
-/// Starting fresh from the conversation shown, when it holds something and is no room; the
-/// conversations of a fresh start it links, each opened (`alpaa_engine::fresh`).
+/// Starting fresh from the conversation shown, or forking it, when it holds something and is no
+/// room; the conversations of a fresh start it links, each opened (`alpaa_engine::fresh`,
+/// `alpaa_engine::fork`).
 fn fresh(entries: &mut Vec<Entry>, model: &Model) {
     use alpaa_engine::fresh::said as w;
     let Some(id) = model.current.as_deref() else {
@@ -674,6 +683,17 @@ fn fresh(entries: &mut Vec<Entry>, model: &Model) {
             StartFresh,
         ));
     }
+    if model
+        .meta(id)
+        .is_some_and(|m| alpaa_engine::fork::offered(m, count))
+    {
+        entries.push(action(
+            IconName::GitBranch,
+            alpaa_engine::fork::said::fork_action(),
+            None,
+            ForkConversation,
+        ));
+    }
     let from = model
         .meta(id)
         .and_then(|m| m.carries_on.as_deref())
@@ -681,10 +701,7 @@ fn fresh(entries: &mut Vec<Entry>, model: &Model) {
         .filter(|m| m.trashed.is_none());
     for (to, words) in [
         (from, w::fresh_open_from()),
-        (
-            alpaa_engine::fresh::next_of(&model.list, id),
-            w::fresh_open_next(),
-        ),
+        (model.next_fresh(id), w::fresh_open_next()),
     ] {
         if let Some(m) = to {
             // Allocated: the entry owns its label and the id it opens.
@@ -918,13 +935,14 @@ pub(super) fn entries(
         ),
         action(IconName::ArrowDown, s::git_pull_action(), None, GitPull),
         action(IconName::ArrowUp, s::git_push_action(), None, GitPush),
-        action(
-            IconName::Sparkles,
-            s::memory(),
-            Some("secondary-shift-m"),
-            OpenMemory,
-        ),
         action(IconName::Trash, s::trash(), None, OpenTrash),
+        action(IconName::Trash, s::empty_trash(), None, EmptyTrash),
+        action(
+            IconName::Archive,
+            s::trash_settled_action(),
+            None,
+            TrashSettledNow,
+        ),
         found_by(
             action(
                 IconName::Server,
@@ -1062,6 +1080,29 @@ pub(super) fn entries(
             action(IconName::Pencil, s::take_back_draft(), None, TakeBackDraft),
         );
     }
+    // A newer version in place: restarting on it, near the top; else, where this build updates
+    // itself, a look for one (`alpaa_engine::update`).
+    {
+        use alpaa_engine::update::{Update, said};
+        match model.read(cx).engine.update() {
+            Update::Ready { .. } => entries.insert(
+                1,
+                action(
+                    IconName::RefreshCw,
+                    said::restart_to_update(),
+                    None,
+                    RestartToUpdate,
+                ),
+            ),
+            Update::Quiet | Update::Unavailable { .. } => {}
+            _ => entries.push(action(
+                IconName::RefreshCw,
+                said::check_now(),
+                None,
+                CheckForUpdate,
+            )),
+        }
+    }
     // Listed only when it leads somewhere: a conversation of the list marked, other than the one
     // shown.
     let m = model.read(cx);
@@ -1154,7 +1195,7 @@ pub(super) fn entries(
                 ));
             }
             // A child, or one of its branches: who started its family.
-            if track::launcher(&m.list, id).is_some() {
+            if m.launcher(id).is_some() {
                 entries.push(action(
                     IconName::MessageSquare,
                     said::subchat_open_parent(),
@@ -1196,6 +1237,30 @@ pub(super) fn entries(
                 Does::Rotation(o.gesture),
             )
         }));
+        // Existing permanent model redirects: toggle on or off by their words.
+        let cfg = m.engine.config();
+        for rule in &cfg.redirects {
+            let from = alpaa_engine::redirect::source_label(&rule.from, s::demo());
+            let to = alpaa_engine::redirect::target_label(rule, &m.connectors, s::demo());
+            let tpl = if rule.enabled {
+                alpaa_engine::redirect::said::palette_disable()
+            } else {
+                alpaa_engine::redirect::said::palette_enable()
+            };
+            entries.push(Entry {
+                found_only: true,
+                ..entry(
+                    IconName::RefreshCw,
+                    tpl.replace("{from}", &from).replace("{to}", &to),
+                    None,
+                    Does::Redirect(alpaa_engine::redirect::RedirectChange::SetEnabled {
+                        // Cloned: the palette entry owns the rule key.
+                        from: rule.from.clone(),
+                        enabled: !rule.enabled,
+                    }),
+                )
+            });
+        }
     }
     // The field's `/` commands, from the one registry: found by their names alone (`slash`).
     entries.extend(alpaa_engine::slash::Cmd::all().map(|cmd| Entry {
@@ -1245,13 +1310,14 @@ pub(super) fn entries(
         }
     }
     let m = model.read(cx);
-    let mut families = m.families();
-    // Owned family rows: the palette keeps the same branch grouping as the sidebar, including
-    // attached agents that can be revealed from a folded tree. Extend the existing buffer.
-    families.extend(crate::family::track_families(&m.list));
-    for f in &families {
-        let meta = m.family_meta(f);
-        let target = m.family_member(f);
+    // Borrowed track index and family views, built once when the palette opens so opening the
+    // palette on thousands of conversations never clones `Meta` records.
+    let tracks = alpaa_engine::subchats::track::Tracks::new(&m.list);
+    let (top, attached) = crate::family::split_with_tracks(&m.list, &tracks, |id| m.meta(id));
+    for f in top.iter().chain(&attached) {
+        let meta = m.family_meta_ref(f);
+        let target = m.family_member_ref(f);
+        // Owned: the palette entry keeps the title and target id past the model borrow.
         let title = if meta.title.is_empty() {
             s::untitled().to_string()
         } else {
@@ -1266,14 +1332,14 @@ pub(super) fn entries(
         };
         entries.push(Entry {
             found_only: room,
-            ..entry(icon, title, None, Does::Open(target.clone()))
+            ..entry(icon, title, None, Does::Open(target.to_string()))
         });
     }
     // Each conversation beside those shown, found by its words: the palette opened empty stays
     // short.
-    for f in &families {
-        let meta = m.family_meta(f);
-        let target = m.family_member(f);
+    for f in top.iter().chain(&attached) {
+        let meta = m.family_meta_ref(f);
+        let target = m.family_member_ref(f);
         let title = if meta.title.is_empty() {
             s::untitled()
         } else {
@@ -1281,11 +1347,12 @@ pub(super) fn entries(
         };
         entries.push(Entry {
             found_only: true,
+            // Owned: the palette entry keeps its formatted label and target id past the borrow.
             ..entry(
                 IconName::Columns,
                 s::open_beside_of().replace("{title}", title),
                 None,
-                Does::OpenBeside(target.clone()),
+                Does::OpenBeside(target.to_string()),
             )
         });
     }

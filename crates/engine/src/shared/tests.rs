@@ -19,7 +19,6 @@ fn options(dir: &std::path::Path) -> Options {
         paths: Paths::in_dir(dir),
         factory: demo::factory(Duration::ZERO, None),
         pricer: Arc::new(|_: &Pick, _: &alpaa_core::Usage| 0),
-        features: Default::default(),
     }
 }
 
@@ -170,12 +169,11 @@ fn a_message_queued_in_one_process_is_sent_by_the_one_holding_the_conversation()
 
     let (terminal, mut tev) = engine(&rt, dir.path());
     terminal.send(&meta.id, "from the terminal".into());
-    tev.wait(|e| match e {
-        EngineEvent::Conversations(list) => list
+    tev.wait(|e| {
+        e.metas()?
             .iter()
             .any(|m| m.id == meta.id && m.queue.iter().any(|q| q.text == "from the terminal"))
-            .then_some(()),
-        _ => None,
+            .then_some(())
     });
     // In its queue on disk: its text shows there earlier, while it is on its way (`sending`),
     // and the window's write must come after the queue's to merge it in.
@@ -401,4 +399,619 @@ fn a_meta_change_from_another_process_survives_a_write_queued_before_it_came_in(
     let disk: Meta = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(disk.title, "Theirs", "the other process's change");
     assert_eq!(disk.draft, "mine");
+}
+
+/// Opening a burst of idle conversations (already-opened, brand-new, with unanswered questions,
+/// with already-told questions, or with a paused non-checking goal) must complete cleanly under
+/// `open_permits` and emit zero full-list `Conversations` snapshots.
+#[test]
+fn opening_idle_conversations_emits_no_conversations_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime();
+    let (engine, mut ev) = engine(&rt, dir.path());
+    let mut ids = Vec::new();
+    for _ in 0..24 {
+        ids.push(engine.create().id);
+    }
+    // Give one conversation an open question, one an already-told answered question, and one a
+    // paused non-checking goal.
+    engine.inner.ask(
+        &ids[0],
+        vec![alpaa_core::Question {
+            head: String::new(),
+            text: "Which port?".into(),
+            context: String::new(),
+            choices: Vec::new(),
+            multi: false,
+            secret: false,
+            closed: false,
+            blocks: false,
+        }],
+        None,
+        false,
+    );
+    let (told_n, _) = engine
+        .inner
+        .ask(
+            &ids[1],
+            vec![alpaa_core::Question {
+                head: String::new(),
+                text: "Already told?".into(),
+                context: String::new(),
+                choices: Vec::new(),
+                multi: false,
+                secret: false,
+                closed: false,
+                blocks: false,
+            }],
+            None,
+            false,
+        )
+        .unwrap();
+    engine.inner.convs.lock().update(&ids[1], |m| {
+        let q = &mut m
+            .questions
+            .iter_mut()
+            .find(|s| s.n == told_n)
+            .unwrap()
+            .questions[0];
+        q.answer = Some(crate::questions::Taken {
+            answer: alpaa_core::Answer::Own("yes".into()),
+            auto: false,
+            told: true,
+        });
+    });
+    engine.inner.convs.lock().update(&ids[2], |m| {
+        m.goal = Some(crate::goal::Goal {
+            id: 1,
+            by: crate::goal::By::User,
+            text: "Ship".into(),
+            state: crate::goal::GoalState::Paused,
+            round: 0,
+            at: 1,
+            checking: false,
+            why: None,
+            next: None,
+            limit: None,
+            from: None,
+            limited: false,
+        });
+    });
+    engine.inner.saver.flush();
+    // Drain setup events before opening all 24 conversations concurrently.
+    while ev.0.try_recv().is_ok() {}
+    for id in &ids {
+        engine.open(id);
+    }
+    // `ev.0` is FIFO and `Opened` is sent strictly after `chat()` finishes all synchronous
+    // `emit_conversations()` calls, so once all 24 `Opened` events arrive no sleep is needed.
+    let mut opened = HashSet::new();
+    let mut conv_snapshots = 0usize;
+    let start = Instant::now();
+    while opened.len() < ids.len() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "only {} of {} opened",
+            opened.len(),
+            ids.len()
+        );
+        match ev.0.try_recv() {
+            Ok(EngineEvent::Opened { id, .. }) => {
+                opened.insert(id);
+            }
+            Ok(ev) if ev.metas().is_some() => {
+                conv_snapshots += 1;
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    assert_eq!(
+        conv_snapshots, 0,
+        "opening idle conversations must not broadcast full Conversations snapshots"
+    );
+}
+
+/// `goal::edit` skips persistence and `Conversations` broadcasts when the closure makes no change,
+/// and persists + emits when a field changes.
+#[test]
+fn goal_edit_emits_only_when_goal_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime();
+    let (engine, mut ev) = engine(&rt, dir.path());
+    let id = engine.create().id;
+    let path = meta_file(dir.path(), &id);
+    engine.inner.convs.lock().update(&id, |m| {
+        m.goal = Some(crate::goal::Goal {
+            id: 1,
+            by: crate::goal::By::User,
+            text: "Ship".into(),
+            state: crate::goal::GoalState::Paused,
+            round: 0,
+            at: 1,
+            checking: false,
+            why: None,
+            next: None,
+            limit: None,
+            from: None,
+            limited: false,
+        });
+    });
+    engine.inner.saver.flush();
+    while ev.0.try_recv().is_ok() {}
+
+    // Hold saver writes so `has_pending` deterministically observes whether a write was queued.
+    {
+        let _writes = engine.inner.saver.hold();
+        crate::goal::edit(&engine.inner, &id, |g| g.checking = false);
+        assert!(
+            !engine.inner.saver.has_pending(&path),
+            "no-op goal::edit must not queue a disk write"
+        );
+    }
+    let mut conv_snapshots = 0usize;
+    while let Ok(e) = ev.0.try_recv() {
+        if e.metas().is_some() {
+            conv_snapshots += 1;
+        }
+    }
+    assert_eq!(
+        conv_snapshots, 0,
+        "no-op goal::edit must not emit Conversations or Metas"
+    );
+
+    {
+        let _writes = engine.inner.saver.hold();
+        crate::goal::edit(&engine.inner, &id, |g| g.checking = true);
+        assert!(
+            engine.inner.saver.has_pending(&path),
+            "real goal::edit must queue a disk write"
+        );
+    }
+    ev.wait(|e| e.metas().map(|_| ()));
+    assert_eq!(engine.inner.goal_of(&id).map(|g| g.checking), Some(true));
+}
+
+/// Opening a conversation that actually holds a queued message, an answered question, or an
+/// answered cross-conversation (`Set::from`) question still releases/settles it and broadcasts
+/// the updated `Conversations` list.
+#[test]
+fn opening_conversation_with_pending_queue_or_answered_question_still_emits() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime();
+    let (engine, mut ev) = engine(&rt, dir.path());
+    let queued_id = engine.create().id;
+    let answered_id = engine.create().id;
+    let asker_id = engine.create().id;
+    let from_id = engine.create().id;
+    engine.inner.convs.lock().update(&queued_id, |m| {
+        m.queue.push(crate::conversations::Queued::sent_by(
+            crate::conversations::Out::text("queued text".into()),
+            None,
+        ));
+    });
+    let (set_n, _) = engine
+        .inner
+        .ask(
+            &answered_id,
+            vec![alpaa_core::Question {
+                head: String::new(),
+                text: "Proceed?".into(),
+                context: String::new(),
+                choices: Vec::new(),
+                multi: false,
+                secret: false,
+                closed: false,
+                blocks: false,
+            }],
+            None,
+            false,
+        )
+        .unwrap();
+    engine.inner.convs.lock().update(&answered_id, |m| {
+        let q = &mut m
+            .questions
+            .iter_mut()
+            .find(|s| s.n == set_n)
+            .unwrap()
+            .questions[0];
+        q.answer = Some(crate::questions::Taken {
+            answer: alpaa_core::Answer::Own("yes".into()),
+            auto: false,
+            told: false,
+        });
+    });
+    let (from_n, _) = engine
+        .inner
+        .ask_from(
+            &from_id,
+            vec![alpaa_core::Question {
+                head: String::new(),
+                text: "Which branch?".into(),
+                context: String::new(),
+                choices: Vec::new(),
+                multi: false,
+                secret: false,
+                closed: false,
+                blocks: false,
+            }],
+            Some(crate::questions::Asker {
+                chat: asker_id.clone(),
+                list: "work".into(),
+                item: Some(1),
+            }),
+        )
+        .unwrap();
+    engine.inner.convs.lock().update(&from_id, |m| {
+        let q = &mut m
+            .questions
+            .iter_mut()
+            .find(|s| s.n == from_n)
+            .unwrap()
+            .questions[0];
+        q.answer = Some(crate::questions::Taken {
+            answer: alpaa_core::Answer::Own("main".into()),
+            auto: false,
+            told: false,
+        });
+    });
+    engine.inner.saver.flush();
+    while ev.0.try_recv().is_ok() {}
+
+    engine.open(&queued_id);
+    ev.wait(|e| {
+        e.metas()?
+            .iter()
+            .any(|m| m.id == queued_id && m.queue.is_empty())
+            .then_some(())
+    });
+
+    engine.open(&answered_id);
+    ev.wait(|e| {
+        e.metas()?
+            .iter()
+            .any(|m| {
+                m.id == answered_id
+                    && m.questions
+                        .iter()
+                        .flat_map(|s| &s.questions)
+                        .all(|q| q.answer.as_ref().is_some_and(|t| t.told))
+            })
+            .then_some(())
+    });
+
+    engine.open(&from_id);
+    ev.wait(|e| {
+        e.metas()?
+            .iter()
+            .any(|m| {
+                m.id == from_id
+                    && m.questions
+                        .iter()
+                        .flat_map(|s| &s.questions)
+                        .all(|q| q.answer.as_ref().is_some_and(|t| t.told))
+            })
+            .then_some(())
+    });
+}
+
+/// `read_commands_of` avoids repeating reads for fresh connectors and still reads a second
+/// account connector opened in the same folder while `scanned` is warm.
+#[test]
+fn read_commands_of_short_circuits_fresh_and_reads_second_connector_when_warm() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime();
+    let (engine, _ev) = engine(&rt, dir.path());
+    for id in ["acct-a", "acct-b"] {
+        engine.add_connector(crate::config::ConnectorConfig {
+            id: id.into(),
+            kind: crate::config::ConnectorKind::AnthropicAccount,
+            name: id.into(),
+            key: None,
+            base_url: None,
+            config_dir: None,
+            server: None,
+            agent: None,
+            cli: None,
+            own_models: None,
+        });
+    }
+    let seen: Arc<parking_lot::Mutex<Vec<String>>> = Arc::default();
+    let seen_reader = Arc::clone(&seen);
+    engine.read_commands(Arc::new(
+        move |c: &crate::config::ConnectorConfig,
+              _: &crate::config::Paths,
+              _: Vec<std::path::PathBuf>| {
+            seen_reader.lock().push(c.id.clone());
+            Box::pin(async { Some(Ok(Vec::new())) })
+        },
+    ));
+
+    let project = dir.path().join("proj");
+    let c1 = engine.create_in(vec![project.clone()]).id;
+    engine.set_pick(
+        &c1,
+        Pick {
+            connector: "acct-a".into(),
+            model: "demo".into(),
+            effort: None,
+            speed: None,
+        },
+    );
+    until("first connector read did not run", || {
+        seen.lock().as_slice() == ["acct-a"]
+    });
+
+    // Opening again within AGAIN short-circuits without spawning another read.
+    engine.inner.read_commands_of(&c1);
+    assert_eq!(seen.lock().as_slice(), ["acct-a"]);
+
+    // While `scanned` is warm for `project`, a second conversation on `acct-b` still triggers
+    // `acct-b`'s read via the per-conversation path.
+    let c2 = engine.create_in(vec![project]).id;
+    engine.set_pick(
+        &c2,
+        Pick {
+            connector: "acct-b".into(),
+            model: "demo".into(),
+            effort: None,
+            speed: None,
+        },
+    );
+    until(
+        "second connector read did not run while scanned was warm",
+        || seen.lock().as_slice() == ["acct-a", "acct-b"],
+    );
+}
+
+#[test]
+fn runtime_updates_emit_incremental_metas_delta_not_full_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime();
+    let (engine, mut rx) = engine(&rt, dir.path());
+
+    // Startup delivers one full snapshot.
+    rx.wait(|e| matches!(e, EngineEvent::Conversations(_)).then_some(()));
+
+    let c1 = engine.create().id;
+    let first = rx.wait(|e| match e {
+        EngineEvent::Metas { set, gone } if set.iter().any(|m| m.id == c1) => {
+            Some((set.clone(), gone.clone()))
+        }
+        EngineEvent::Conversations(_) => panic!("unexpected full Conversations after startup"),
+        _ => None,
+    });
+    assert_eq!(first.0.len(), 1);
+    assert!(first.1.is_empty());
+
+    let c2 = engine.create().id;
+    let second = rx.wait(|e| match e {
+        EngineEvent::Metas { set, gone } if set.iter().any(|m| m.id == c2) => {
+            Some((set.clone(), gone.clone()))
+        }
+        EngineEvent::Conversations(_) => panic!("unexpected full Conversations on second create"),
+        _ => None,
+    });
+    assert_eq!(second.0.len(), 1);
+    assert_eq!(second.0[0].id, c2);
+    assert!(second.1.is_empty());
+
+    // Renaming c1 emits only c1, not c2.
+    engine.rename(&c1, "Renamed".into());
+    let renamed = rx.wait(|e| match e {
+        EngineEvent::Metas { set, gone }
+            if set.iter().any(|m| m.id == c1 && m.title == "Renamed") =>
+        {
+            Some((set.clone(), gone.clone()))
+        }
+        EngineEvent::Conversations(_) => panic!("unexpected full Conversations on rename"),
+        _ => None,
+    });
+    assert_eq!(renamed.0.len(), 1);
+    assert_eq!(renamed.0[0].id, c1);
+    assert!(renamed.1.is_empty());
+}
+
+#[test]
+fn parallel_conversations_load_handles_legacy_and_recovered_and_tracks_deltas() {
+    use crate::conversations::{Conversations, fresh};
+    use crate::saver::Saver;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime();
+    let root = dir.path().join("conversations");
+    std::fs::create_dir_all(&root).unwrap();
+
+    // 67 normal conversations (>= PARALLEL_LOAD_MIN = 64 triggers parallel load).
+    for i in 0..67 {
+        let id = format!("conv-{i:03}");
+        let sub = root.join(&id);
+        std::fs::create_dir_all(&sub).unwrap();
+        let meta = fresh(id, None, None, format!("Title {i}"), Vec::new());
+        std::fs::write(sub.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+    }
+
+    // 1 legacy conversation whose mode needs normalization to Full.
+    let legacy_id = "conv-legacy".to_string();
+    let legacy_dir = root.join(&legacy_id);
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    let mut legacy = fresh(legacy_id.clone(), None, None, "Legacy".into(), Vec::new());
+    legacy.mode = Some(alpaa_core::Mode::Supervised);
+    std::fs::write(
+        legacy_dir.join("meta.json"),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+
+    // 1 recovered conversation with damaged meta.json + lock.
+    let damaged_id = "conv-damaged".to_string();
+    let damaged_dir = root.join(&damaged_id);
+    std::fs::create_dir_all(&damaged_dir).unwrap();
+    std::fs::write(damaged_dir.join("lock"), b"1").unwrap();
+    std::fs::write(damaged_dir.join("meta.json"), b"\0\0\0\0").unwrap();
+
+    // 1 recovered conversation with missing meta.json + lock.
+    let missing_id = "conv-missing".to_string();
+    let missing_dir = root.join(&missing_id);
+    std::fs::create_dir_all(&missing_dir).unwrap();
+    std::fs::write(missing_dir.join("lock"), b"1").unwrap();
+
+    let saver = Saver::new(rt.handle().clone());
+    let mut convs = Conversations::load(&root, saver);
+    assert_eq!(convs.list().len(), 70);
+    assert_eq!(
+        convs.get(&legacy_id).unwrap().mode,
+        Some(alpaa_core::Mode::Full)
+    );
+    assert!(convs.get(&damaged_id).is_some());
+    assert!(convs.get(&missing_id).is_some());
+    let (set, gone) = convs.take_delta();
+    assert!(set.is_empty());
+    assert!(gone.is_empty());
+
+    // Updating one conversation marks only that conversation dirty.
+    convs.update("conv-000", |m| m.title = "Updated".into());
+    let (set, gone) = convs.take_delta();
+    assert_eq!(set.len(), 1);
+    assert!(gone.is_empty());
+    assert_eq!(set[0].id, "conv-000");
+    assert_eq!(set[0].title, "Updated");
+    let (set, gone) = convs.take_delta();
+    assert!(set.is_empty());
+    assert!(gone.is_empty());
+}
+
+#[test]
+fn set_config_quiet_emits_empty_delta_when_no_conversation_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime();
+    let (engine, mut rx) = engine(&rt, dir.path());
+
+    rx.wait(|e| matches!(e, EngineEvent::Conversations(_)).then_some(()));
+    // Drain any remaining startup events.
+    while rx.0.try_recv().is_ok() {}
+
+    engine.inner.set_config_quiet(|c| {
+        c.theme = crate::config::ThemeChoice::Light;
+    });
+    engine.inner.emit_conversations();
+
+    let (set_len, gone_len) = rx.wait(|e| match e {
+        EngineEvent::Metas { set, gone } => Some((set.len(), gone.len())),
+        _ => None,
+    });
+    assert_eq!(set_len, 0);
+    assert_eq!(gone_len, 0);
+
+    // Calling emit_conversations again with nothing dirty emits nothing.
+    engine.inner.emit_conversations();
+    while let Ok(ev) = rx.0.try_recv() {
+        assert!(
+            !matches!(
+                ev,
+                EngineEvent::Metas { .. } | EngineEvent::Conversations(_)
+            ),
+            "unexpected conversation event when nothing changed: {ev:?}"
+        );
+    }
+}
+
+#[test]
+fn local_open_bypasses_saturated_background_open_queue_without_gate_hol_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime();
+    let (engine, mut rx) = engine(&rt, dir.path());
+
+    rx.wait(|e| matches!(e, EngineEvent::Conversations(_)).then_some(()));
+    let id = engine.create().id;
+
+    // Hold every background open permit (simulating a bridge flood of hundreds of remote opens).
+    let held = rt.block_on(async {
+        let mut permits = Vec::new();
+        for _ in 0..crate::chat::OPEN_CONCURRENCY {
+            permits.push(
+                Arc::clone(&engine.inner.open_permits)
+                    .acquire_owned()
+                    .await
+                    .unwrap(),
+            );
+        }
+        permits
+    });
+
+    // Queue a background open for the SAME conversation `id` first: it must wait on `open_permits`
+    // without taking the per-conversation gate.
+    let bg_inner = Arc::clone(&engine.inner);
+    let bg_id = id.clone();
+    let bg = rt.spawn(async move { bg_inner.chat(&bg_id).await.is_some() });
+    // Let the background task reach `open_permits.acquire_owned().await`.
+    std::thread::sleep(Duration::from_millis(30));
+
+    // Now the desktop window (`Writer::LOCAL`) opens `id`: it must succeed immediately via
+    // `urgent_open_permits` while all background permits remain held.
+    engine.open(&id);
+    rx.wait(|e| matches!(e, EngineEvent::Opened { id: got, .. } if got == &id).then_some(()));
+
+    // Releasing the background permits lets the queued background open observe the already-open
+    // chat and finish cleanly.
+    drop(held);
+    assert!(rt.block_on(bg).unwrap());
+}
+
+#[test]
+fn duplicate_background_fork_opens_never_deadlock_and_writer_priority_isolates_clients() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime();
+    let (engine, mut rx) = engine(&rt, dir.path());
+
+    rx.wait(|e| matches!(e, EngineEvent::Conversations(_)).then_some(()));
+    let parent = engine.create().id;
+    // Create an unforked branch pointing at `parent`.
+    let branch = engine
+        .inner
+        .convs
+        .lock()
+        .create(
+            None,
+            Some(crate::conversations::Parent {
+                id: parent.clone(),
+                at: 0,
+            }),
+            "Branch".into(),
+            Vec::new(),
+        )
+        .id;
+
+    // Launch 12 concurrent background opens for the same unforked branch (> OPEN_CONCURRENCY = 8):
+    // without releasing permits before awaiting `gate`, this permanently deadlocks when the active
+    // opener drops its permit to recursively open `parent`.
+    let tasks: Vec<_> = (0..12)
+        .map(|_| {
+            let inner = Arc::clone(&engine.inner);
+            let bid = branch.clone();
+            rt.spawn(async move { inner.chat(&bid).await.is_some() })
+        })
+        .collect();
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            for t in tasks {
+                assert!(t.await.unwrap());
+            }
+        })
+        .await
+        .expect("duplicate background fork opens deadlocked");
+    });
+
+    // A bulk remote writer spills onto Background past its urgent cap while a second interactive
+    // remote writer (`a1pa-tui`) still receives Urgent priority.
+    let bridge: crate::drafts::Writer = 1;
+    let tui: crate::drafts::Writer = 2;
+    let (p1, _g1) = engine.inner.open_priority_for(bridge);
+    let (p2, _g2) = engine.inner.open_priority_for(bridge);
+    let (p3, _g3) = engine.inner.open_priority_for(bridge);
+    let (ptui, _gtui) = engine.inner.open_priority_for(tui);
+    assert_eq!(p1, crate::chat::OpenPriority::Urgent);
+    assert_eq!(p2, crate::chat::OpenPriority::Urgent);
+    assert_eq!(p3, crate::chat::OpenPriority::Background);
+    assert_eq!(ptui, crate::chat::OpenPriority::Urgent);
 }

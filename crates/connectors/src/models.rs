@@ -34,7 +34,7 @@ use crate::server::UNKNOWN_CONTEXT;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Model {
     pub id: &'static str,
-    /// The light tier of its family: cheap and fast, the compactor's (docs/MEMORY.md §4.4).
+    /// The light tier of its family: cheap and fast.
     pub light: bool,
     /// The middle tier of its family, below the best and above the light one: what writes a
     /// title or a commit message, and reviews a conversation's goal (`goal`).
@@ -48,10 +48,6 @@ pub struct Model {
     pub default_effort: Option<&'static str>,
     /// Its context window, in tokens.
     pub context: u64,
-    /// The least effort at which it was seen to look into a conversation's memory on its own (a
-    /// zoom, docs/MEMORY.md §5) where a lower one was seen not to: below it, the model's panel
-    /// says so. None: never seen to need one.
-    pub recalls_from: Option<&'static str>,
 }
 
 /// The efforts every model here takes, least first.
@@ -73,7 +69,6 @@ pub const ANTHROPIC: &[Model] = &[
         speeds: FAST,
         default_effort: Some("medium"),
         context: 1_000_000,
-        recalls_from: None,
     },
     Model {
         id: "claude-sonnet-5-5",
@@ -83,7 +78,6 @@ pub const ANTHROPIC: &[Model] = &[
         speeds: NORMAL,
         default_effort: Some("high"),
         context: 1_000_000,
-        recalls_from: None,
     },
     Model {
         id: "claude-haiku-5-5",
@@ -93,7 +87,6 @@ pub const ANTHROPIC: &[Model] = &[
         speeds: NORMAL,
         default_effort: Some("medium"),
         context: 1_000_000,
-        recalls_from: None,
     },
 ];
 
@@ -109,7 +102,6 @@ pub const OPENAI: &[Model] = &[
         speeds: FASTEST,
         default_effort: Some("medium"),
         context: 500_000,
-        recalls_from: None,
     },
     Model {
         id: "gpt-6.1-terra",
@@ -119,7 +111,6 @@ pub const OPENAI: &[Model] = &[
         speeds: FAST,
         default_effort: None,
         context: 500_000,
-        recalls_from: None,
     },
     Model {
         id: "gpt-6-astra",
@@ -129,7 +120,6 @@ pub const OPENAI: &[Model] = &[
         speeds: FASTEST,
         default_effort: None,
         context: 272_000,
-        recalls_from: None,
     },
     Model {
         id: "gpt-6-luna",
@@ -139,7 +129,6 @@ pub const OPENAI: &[Model] = &[
         speeds: FAST,
         default_effort: Some("medium"),
         context: 272_000,
-        recalls_from: None,
     },
 ];
 
@@ -153,7 +142,6 @@ pub const CLAUDE_CODE: &[Model] = &[
         speeds: FAST,
         default_effort: Some("medium"),
         context: 1_000_000,
-        recalls_from: None,
     },
     Model {
         id: "sonnet",
@@ -163,7 +151,6 @@ pub const CLAUDE_CODE: &[Model] = &[
         speeds: NORMAL,
         default_effort: Some("medium"),
         context: 1_000_000,
-        recalls_from: None,
     },
     Model {
         id: "haiku",
@@ -173,15 +160,10 @@ pub const CLAUDE_CODE: &[Model] = &[
         speeds: NORMAL,
         default_effort: Some("medium"),
         context: 1_000_000,
-        recalls_from: None,
     },
 ];
 
-/// Codex's models for a ChatGPT account, as its model catalog lists them. GPT-6 Luna looks into
-/// a chat's memory on its own from the high effort only (live chats of 322 messages whose first
-/// one ended past what its view line keeps, 2026-11-12: never at medium, three times out of
-/// three, always at high, two out of two); GPT-6.1 Terra did at its default, low (2026-11-13,
-/// three out of three).
+/// Models listed for a ChatGPT account.
 pub const CODEX: &[Model] = &[
     Model {
         id: "gpt-6.1-sol",
@@ -191,7 +173,6 @@ pub const CODEX: &[Model] = &[
         speeds: FAST,
         default_effort: Some("medium"),
         context: 500_000,
-        recalls_from: None,
     },
     Model {
         id: "gpt-6.1-terra",
@@ -201,7 +182,6 @@ pub const CODEX: &[Model] = &[
         speeds: FAST,
         default_effort: None,
         context: 500_000,
-        recalls_from: None,
     },
     Model {
         id: "gpt-6-astra",
@@ -211,7 +191,6 @@ pub const CODEX: &[Model] = &[
         speeds: FAST,
         default_effort: None,
         context: 272_000,
-        recalls_from: None,
     },
     Model {
         id: "gpt-6-sol",
@@ -221,7 +200,6 @@ pub const CODEX: &[Model] = &[
         speeds: FAST,
         default_effort: Some("medium"),
         context: 272_000,
-        recalls_from: None,
     },
     Model {
         id: "gpt-6-luna",
@@ -231,15 +209,8 @@ pub const CODEX: &[Model] = &[
         speeds: FAST,
         default_effort: Some("medium"),
         context: 272_000,
-        recalls_from: Some("high"),
     },
 ];
-
-/// How many calls may run at once: the API connectors take `JOBS` (docs/MEMORY.md §1); a CLI call is a
-/// process of a few hundred MB, so an account runs fewer summaries, all its conversations together
-/// (`cli::account`). The user's own work (turns) is never held by it.
-pub(crate) const API_JOBS: u32 = 64;
-pub(crate) const CLI_JOBS: usize = 12;
 
 /// Anthropic's image limits (platform.claude.com, Vision, "Image limits and costs", read
 /// 2026-11-08): 8000 px a side; 10 MB an image once in base64 (so 7.5 MB of bytes); past 20
@@ -300,7 +271,6 @@ fn api_caps(
             .or(entry.map(|m| m.context))
             .unwrap_or(UNKNOWN_CONTEXT),
         cache,
-        concurrency: API_JOBS,
         images,
         pdf_bytes: if told.pdf.unwrap_or(known) {
             pdf_bytes
@@ -358,7 +328,6 @@ pub(crate) fn claude_code(model: &str) -> Caps {
             lookback: 0,
             ttl_ms: 300_000,
         },
-        concurrency: CLI_JOBS as u32,
         images: ANTHROPIC_IMAGES,
         // It opens a PDF itself, page by page, from where a1pa keeps it (`Read`).
         pdf_bytes: 0,
@@ -377,7 +346,6 @@ pub(crate) fn codex(model: &str) -> Caps {
             lookback: 0,
             ttl_ms: 1_800_000,
         },
-        concurrency: CLI_JOBS as u32,
         images: OPENAI_IMAGES,
         // Its app server takes no file but images: it opens a PDF itself, from where a1pa
         // keeps it.

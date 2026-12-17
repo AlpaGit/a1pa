@@ -32,7 +32,6 @@ fn options(dir: &Path, pace_ms: u64) -> impl Fn() -> Options + Send + Sync + 'st
         paths: Paths::in_dir(&dir),
         factory: demo::factory(Duration::from_millis(pace_ms), None),
         pricer: Arc::new(|_: &Pick, _: &alpaa_core::Usage| 0),
-        features: Default::default(),
     }
 }
 
@@ -167,7 +166,7 @@ fn a_message_sent_from_a_client_is_logged_and_streams_to_both() {
         .iter()
         .find(|c| c.id == id)
         .expect("the open memory");
-    assert!(row.memory.count >= 2, "both messages were logged");
+    assert!(row.messages >= 2, "both messages were logged");
     assert!(
         !live.conversations.iter().any(|c| c.id == cold.id),
         "diagnosis opens no memory"
@@ -274,12 +273,11 @@ fn a_window_starting_takes_over_from_a_terminal_host_with_a_turn_queued() {
             .then_some(())
     });
     terminal.send(id.clone(), "second".into(), Vec::new());
-    tev.engine("the queue", |e| match e {
-        EngineEvent::Conversations(list) => list
+    tev.engine("the queue", |e| {
+        e.metas()?
             .iter()
             .any(|m| m.id == id && m.queue.iter().any(|q| q.text == "second"))
-            .then_some(()),
-        _ => None,
+            .then_some(())
     });
 
     // A window starts on the folder: the terminal lets it go.

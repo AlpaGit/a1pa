@@ -1,6 +1,6 @@
-//! What a turn's steps changed in its folders, under its unfolded steps: each file, how many
-//! lines it gained and lost, and its changes, read from the calls logged (`alpaa_engine::
-//! changes`). Nothing shows for steps that changed nothing. A file's lines are selected, copied
+//! What a turn's steps changed in its folders, each change under the unfolded call that made it:
+//! each file, how many lines it gained and lost, and its changes, read from the calls logged
+//! (`alpaa_engine::changes`). Nothing shows for a call that changed nothing. A file's lines are selected, copied
 //! and quoted as a reply's text is, their signs left out.
 
 use std::cell::RefCell;
@@ -12,6 +12,7 @@ use alpaa_engine::changes::Mark;
 use alpaa_ui::{ActiveTheme, Markdown, OneLine, StyledExt, TextSize, radius, space};
 use gpui::{
     AnyElement, AppContext, Context, Entity, IntoElement, ParentElement, SharedString, Styled, div,
+    prelude::FluentBuilder,
 };
 
 use super::ThreadView;
@@ -23,6 +24,8 @@ pub(super) type Cache = RefCell<HashMap<u64, (u64, Rc<[Shown]>)>>;
 
 /// A file changed, ready to draw: its texts made once, when its calls are read.
 pub(super) struct Shown {
+    /// The call that made it, by its place among the steps' calls.
+    call: usize,
     path: SharedString,
     /// The lines gained and lost, as drawn ("+3", "−1"); None for none.
     added: Option<SharedString>,
@@ -62,8 +65,14 @@ impl ThreadView {
             .is_some_and(|(_, files)| files.iter().any(|f| f.lines == *md))
     }
 
-    /// The files the steps `first..=last` changed: read again only when a call came since.
-    fn shown_changes(&self, first: u64, last: u64, cx: &mut Context<Self>) -> Rc<[Shown]> {
+    /// The files the steps `first..=last` changed, call by call: read again only when a call
+    /// came since, once for all their calls (`call_changes` draws each call's own).
+    pub(super) fn shown_changes(
+        &self,
+        first: u64,
+        last: u64,
+        cx: &mut Context<Self>,
+    ) -> Rc<[Shown]> {
         // The files drawn until now, if any (a share of the list, not a copy).
         let before = match self.step_changes.borrow().get(&first) {
             Some((end, files)) if *end == last => return Rc::clone(files),
@@ -73,8 +82,7 @@ impl ThreadView {
         let files: Rc<[Shown]> = self
             .read_changes(first, last, cx)
             .into_iter()
-            .enumerate()
-            .map(|(n, f)| {
+            .map(|f| {
                 // Owned by the text that draws them: the lines as `Markdown::changes` reads
                 // them, built once per reading of the calls.
                 let mut source =
@@ -84,12 +92,13 @@ impl ThreadView {
                     source.push_str(&l.text);
                     source.push('\n');
                 }
-                // A file drawn before keeps its text (files stay in the order of their first
-                // change), and with it what is selected there when its lines only grew.
-                let was = before
-                    .as_deref()
-                    .and_then(|b| b.get(n))
-                    .filter(|was| was.path.as_ref() == f.path.as_str());
+                // A change drawn before keeps its text, and with it what is selected there: the
+                // same call's change of the same file (a result that comes late puts its call's
+                // changes before those of calls answered first).
+                let was = before.as_deref().and_then(|b| {
+                    b.iter()
+                        .find(|was| was.call == f.call && was.path.as_ref() == f.path.as_str())
+                });
                 let lines = match was {
                     Some(was) => {
                         was.lines.update(cx, |md, cx| md.set_source(source, cx));
@@ -99,6 +108,7 @@ impl ThreadView {
                     None => cx.new(|_| Markdown::changes(source)),
                 };
                 Shown {
+                    call: f.call,
                     // The path moves in; the counts as drawn, made once.
                     path: f.path.into(),
                     added: (f.added > 0).then(|| format!("+{}", f.added).into()),
@@ -130,19 +140,25 @@ impl ThreadView {
         changed(thread.roots.range(first..=last).map(|(_, r)| r), folders)
     }
 
-    /// The changes of the steps `first..=last`, under their unfolded calls; None when they
-    /// changed nothing.
-    pub(super) fn render_changes(
+    /// What the call `n` of the steps changed (`files`: all of theirs), under its line; None
+    /// when it changed nothing.
+    pub(super) fn call_changes(
         &self,
-        first: u64,
-        last: u64,
-        cx: &mut Context<Self>,
+        files: &[Shown],
+        n: usize,
+        cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let files = self.shown_changes(first, last, cx);
+        // Files stay in the order of their calls: the call's own are side by side.
+        let from = files.partition_point(|f| f.call < n);
+        let to = files.partition_point(|f| f.call <= n);
+        let files = &files[from..to];
         if files.is_empty() {
             return None;
         }
         let theme = cx.theme();
+        // The call's line names its one file already: only a call that changed several names
+        // each.
+        let named = files.len() > 1;
         let file =
             |f: &Shown| {
                 // Shares of the texts made when the calls were read: no copy per frame.
@@ -160,7 +176,7 @@ impl ThreadView {
                             .font_family(theme.font_mono.clone())
                             .text_scale(TextSize::Xs)
                             .text_color(theme.text_muted)
-                            .child(OneLine::new(f.path.clone()).keep_end())
+                            .when(named, |d| d.child(OneLine::new(f.path.clone()).keep_end()))
                             .children(f.added.clone().map(|added| {
                                 div().flex_none().text_color(theme.success).child(added)
                             }))
@@ -193,7 +209,7 @@ impl ThreadView {
                 .min_w_0()
                 .pl(space::S6)
                 .pr(space::S4)
-                .pt(space::S2)
+                .py(space::S2)
                 .flex()
                 .flex_col()
                 .gap(space::S3)

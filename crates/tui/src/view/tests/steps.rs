@@ -21,8 +21,8 @@ fn in_folder() -> App<FakePort> {
 }
 
 /// A coding turn that changed two files and read one: folded, one line; unfolded, a line per
-/// call, then each file changed with its counts and its lines; folded again, one line. A turn
-/// that changed nothing shows its calls alone. A path out of the folder keeps its end.
+/// call, each followed by what it changed, its counts and its lines; folded again, one line. A
+/// turn that changed nothing shows its calls alone.
 #[test]
 fn a_coding_turn_unfolds_into_its_calls_and_what_they_changed() {
     in_lang(Lang::Fr, || {
@@ -70,13 +70,22 @@ fn a_coding_turn_unfolds_into_its_calls_and_what_they_changed() {
             has(&lines, "Commande : cargo test (en cours)"),
             "{lines:#?}"
         );
-        // The file in the folder from it, its counts; the one out of it cut from its start.
-        assert!(has(&lines, "src/a.rs +3 \u{2212}1"), "{lines:#?}");
+        // Each change under the call that made it, its counts without the path its line
+        // already names: the edit's, then the write's, then the reply.
+        let at = |text: &str| {
+            lines
+                .iter()
+                .position(|l| l.trim() == text)
+                .unwrap_or_else(|| panic!("{text}: {lines:#?}"))
+        };
+        let edit = at("Modification : /work/a1pa/src/a.rs");
+        let (edited, write, written) = (at("+3 \u{2212}1"), at("Modification :"), at("+2"));
+        assert!(
+            edit < edited && edited < write && write < written && written < at("C'est corrigé."),
+            "{lines:#?}"
+        );
         assert!(has(&lines, "\u{2212} fn a() {}"), "{lines:#?}");
         assert!(has(&lines, "+     1"), "{lines:#?}");
-        let cut =
-            |l: &&String| l.trim_start().starts_with("…") && l.ends_with("theirs/notes.md +2");
-        assert!(lines.iter().any(|l| cut(&l)), "{lines:#?}");
         assert!(a.actions().contains(&Action::FoldSteps));
 
         a.input(ctrl('o'));

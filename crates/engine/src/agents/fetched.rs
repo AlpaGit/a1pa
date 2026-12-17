@@ -277,7 +277,6 @@ mod tests {
                 paths: crate::config::Paths::in_dir(dir.path()),
                 factory: Arc::new(|_, _| None),
                 pricer: Arc::new(|_, _| 0),
-                features: Default::default(),
             },
         );
         let inner = &engine.inner;
@@ -334,7 +333,6 @@ mod tests {
                 paths: crate::config::Paths::in_dir(dir.path()),
                 factory: Arc::new(|_, _| None),
                 pricer: Arc::new(|_, _| 0),
-                features: Default::default(),
             },
         );
         let preset = super::super::preset("antigravity").unwrap();
@@ -379,7 +377,6 @@ mod tests {
                 paths: crate::config::Paths::in_dir(elsewhere.path()),
                 factory: Arc::new(|_, _| None),
                 pricer: Arc::new(|_, _| 0),
-                features: Default::default(),
             },
         );
         other.add_connector(super::super::new_agent(Some(preset), |_| false, None).unwrap());

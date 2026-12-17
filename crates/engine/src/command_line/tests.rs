@@ -228,8 +228,8 @@ async fn an_agents_command_line_starts_a_child_and_writes_to_another() {
 }
 
 /// `ls` and `logs` with no engine read the data folder as it is: the metas, and a conversation's
-/// last messages with their pages joined; never a path outside the conversations, nor one in the
-/// trash.
+/// last messages with their pages joined, a branch's past read in its parent's journal; never a
+/// path outside the conversations, nor one in the trash.
 #[test]
 fn ls_and_logs_read_the_folder_with_no_engine() {
     use alpaa_core::Kind;
@@ -246,7 +246,6 @@ fn ls_and_logs_read_the_folder_with_no_engine() {
             kind,
             date: 0,
             text: text.into(),
-            line: None,
             images: vec![],
             imported: false,
             more,
@@ -280,6 +279,33 @@ fn ls_and_logs_read_the_folder_with_no_engine() {
     let last = offline::tail(&paths, id, 1).unwrap();
     assert_eq!(last.iter().map(|l| l.id).collect::<Vec<_>>(), [3]);
     assert!(offline::tail(&paths, "../x", 2).is_none());
+    // A branch cut before "bye": its own reply, then its past in its parent's journal.
+    let branch = "fedcba9876543210";
+    {
+        let parent = alpaa_memory::Memory::open(&folder).unwrap();
+        let mem = parent.fork(3, &paths.conversations().join(branch)).unwrap();
+        mem.push(vec![alpaa_memory::NewMsg::new(Kind::User, "branch reply")])
+            .unwrap();
+        mem.close();
+        parent.close();
+    }
+    let mut b = crate::conversations::fresh(branch.into(), None, None, "Hi".into(), vec![]);
+    b.parent = Some(crate::conversations::Parent {
+        id: id.into(),
+        at: 3,
+    });
+    std::fs::write(
+        paths.conversations().join(branch).join("meta.json"),
+        serde_json::to_vec(&b).unwrap(),
+    )
+    .unwrap();
+    let said = offline::tail(&paths, branch, 2).unwrap();
+    assert_eq!(
+        said.iter()
+            .map(|l| (l.id, l.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "first second"), (3, "branch reply")]
+    );
     meta.trashed = Some(1);
     write(&meta);
     assert!(offline::tail(&paths, id, 2).is_none());

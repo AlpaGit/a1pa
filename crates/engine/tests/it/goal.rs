@@ -1,6 +1,6 @@
-//! A conversation's goal (`alpaa_engine::goal`): set by the user or the agent, told after the
-//! view, reviewed when a turn ends, relaunched by a logged report until it is met; paused by a
-//! stop, by the user's limit; blocked until the user writes; never told a budget.
+//! A conversation's goal, set by the user or agent, reviewed at the end of each turn and
+//! relaunched by a logged report. A stop or the user's limit pauses it. A blocked goal waits
+//! for the user to write.
 
 use crate::common;
 use std::collections::VecDeque;
@@ -19,28 +19,19 @@ use parking_lot::Mutex;
 const WITHIN: Duration = Duration::from_secs(20);
 
 /// A provider whose turns reply "working", and whose reviewer answers the given replies in turn
-/// (the last one again once they run out); compactions get a short line.
+/// (the last one again once they run out).
 fn reviewed(replies: &[&'static str]) -> (Arc<Fake>, Arc<Mutex<usize>>) {
     let left: Arc<Mutex<VecDeque<&'static str>>> =
         Arc::new(Mutex::new(replies.iter().copied().collect()));
     let asked = Arc::new(Mutex::new(0usize));
     let counted = Arc::clone(&asked);
-    let fake = Fake::compacting(ok("working"), move |c: Call| {
-        let review = c
-            .ask
-            .blocks
-            .iter()
-            .any(|b| b.text.starts_with("Goal review: this call"));
-        let reply = if review {
-            *counted.lock() += 1;
-            let mut l = left.lock();
-            if l.len() > 1 {
-                l.pop_front().unwrap()
-            } else {
-                l.front().copied().unwrap_or("")
-            }
+    let fake = Fake::reviewing(ok("working"), move |_| {
+        *counted.lock() += 1;
+        let mut l = left.lock();
+        let reply = if l.len() > 1 {
+            l.pop_front().unwrap()
         } else {
-            "a short summary line"
+            l.front().copied().unwrap_or("")
         };
         async move { End::ok(reply) }.boxed()
     });
@@ -81,7 +72,7 @@ fn goal_state(engine: &alpaa_engine::Engine, id: &str) -> Option<GoalState> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_users_goal_goes_after_the_view_and_its_words_to_the_journal() {
+async fn the_users_goal_goes_before_the_message_and_its_words_to_the_journal() {
     let dir = tempfile::tempdir().unwrap();
     let (a, _) = reviewed(&[DONE]);
     let (engine, mut rx) = engine(
@@ -94,8 +85,8 @@ async fn the_users_goal_goes_after_the_view_and_its_words_to_the_journal() {
     let ask = a.turn_asks().remove(0);
     // The user's words, as typed.
     assert!(turn_text(&ask).ends_with("/goal make the tests pass"));
-    // The goal in the turn's state, after the view; never in the system prompt.
-    let state = &ask.blocks[ask.blocks.len() - 2].text;
+    // The goal precedes the message in the turn, outside the system prompt.
+    let state = turn_text(&ask);
     assert!(
         state.contains("<objective>\nmake the tests pass\n</objective>"),
         "{state}"
@@ -146,9 +137,7 @@ async fn the_reviewer_asks_for_more_until_the_goal_is_met() {
         .map(|k| k.pick.model.clone())
         .collect();
     assert_eq!(reviewers, ["claude-sonnet-5-5", "claude-sonnet-5-5"]);
-    // The latest messages, each as the view shows a message and apart: the reviewer tells the
-    // user's words and a report from the agent's own (a real reviewer, handed them glued end to
-    // end with no kind, once answered as a compactor).
+    // Each latest message carries its role so the reviewer can distinguish its author.
     let latest: Vec<String> = a
         .asks
         .lock()
@@ -203,8 +192,10 @@ async fn a_blocked_goal_waits_for_the_users_next_message() {
     // The user's message resumes it: the turn, then a review.
     engine.send(&meta.id, "here is the key".into());
     until(&mut rx, WITHIN, |e| {
-        matches!(e, EngineEvent::Conversations(list)
-            if list.iter().any(|m| m.goal.as_ref().is_some_and(|g| g.state == GoalState::Done)))
+        e.metas().is_some_and(|list| {
+            list.iter()
+                .any(|m| m.goal.as_ref().is_some_and(|g| g.state == GoalState::Done))
+        })
     })
     .await;
     assert_eq!(*asked.lock(), 2);
@@ -215,7 +206,7 @@ async fn a_blocked_goal_waits_for_the_users_next_message() {
 async fn a_stop_pauses_the_goal_and_resume_starts_a_turn() {
     let dir = tempfile::tempdir().unwrap();
     // A turn that waits until it is stopped, then replies.
-    let a = Fake::compacting(
+    let a = Fake::reviewing(
         |c: Call| {
             async move {
                 if c.n == 1 {
@@ -265,21 +256,17 @@ async fn the_users_limit_pauses_the_goal_and_is_never_told_to_the_agent() {
         }),
     );
     until(&mut rx, WITHIN, |e| {
-        matches!(e, EngineEvent::Conversations(list)
-            if list.iter().any(|m| m.goal.as_ref().is_some_and(|g| g.limited)))
+        e.metas().is_some_and(|list| {
+            list.iter()
+                .any(|m| m.goal.as_ref().is_some_and(|g| g.limited))
+        })
     })
     .await;
     assert_eq!(goal_state(&engine, &meta.id), Some(GoalState::Paused));
     let turns = a.turn_asks();
     assert_eq!(turns.len(), 3, "the user's turn and two rounds");
     for ask in &turns {
-        // The skills' block aside: its texts are the skills', the same in every conversation.
-        let all: String = ask
-            .blocks
-            .iter()
-            .filter(|b| !b.text.starts_with("Skills:"))
-            .map(|b| b.text.as_str())
-            .collect();
+        let all = turn_text(ask);
         for word in ["round", "Round", "limit", "token", "minute"] {
             assert!(!all.contains(word), "{word} told to the agent");
         }
@@ -293,7 +280,7 @@ async fn a_reviewer_never_readable_leaves_the_agents_word() {
     let asked = Arc::new(Mutex::new(0usize));
     let counted = Arc::clone(&asked);
     // The agent says it is met, through its tool; the reviewer never answers JSON.
-    let a = Fake::compacting(
+    let a = Fake::reviewing(
         |c: Call| {
             async move {
                 let tools = c.ask.tools.clone().unwrap();
@@ -307,15 +294,8 @@ async fn a_reviewer_never_readable_leaves_the_agents_word() {
             }
             .boxed()
         },
-        move |c: Call| {
-            let review = c
-                .ask
-                .blocks
-                .iter()
-                .any(|b| b.text.starts_with("Goal review: this call"));
-            if review {
-                *counted.lock() += 1;
-            }
+        move |_| {
+            *counted.lock() += 1;
             async move { End::ok("I think it is fine.") }.boxed()
         },
     );
@@ -326,8 +306,10 @@ async fn a_reviewer_never_readable_leaves_the_agents_word() {
     let meta = engine.create();
     engine.goal(&meta.id, "ship".into());
     until(&mut rx, WITHIN, |e| {
-        matches!(e, EngineEvent::Conversations(list)
-            if list.iter().any(|m| m.goal.as_ref().is_some_and(|g| g.state == GoalState::Done)))
+        e.metas().is_some_and(|list| {
+            list.iter()
+                .any(|m| m.goal.as_ref().is_some_and(|g| g.state == GoalState::Done))
+        })
     })
     .await;
     // Five tries of each reviewer (the connector's middle model, then the conversation's), the
@@ -358,19 +340,9 @@ async fn a_message_of_the_user_comes_before_a_review_and_a_branch_keeps_the_goal
     let review_asked = Arc::new(tokio::sync::Notify::new());
     let told = Arc::clone(&review_asked);
     // The reviewer never answers: a review ends only when something takes its place.
-    let a = Fake::compacting(ok("working"), move |c: Call| {
-        let review = c
-            .ask
-            .blocks
-            .iter()
-            .any(|b| b.text.starts_with("Goal review: this call"));
-        if review {
-            told.notify_one();
-        }
+    let a = Fake::reviewing(ok("working"), move |c: Call| {
+        told.notify_one();
         async move {
-            if !review {
-                return End::ok("a short summary line");
-            }
             c.stop.cancelled().await;
             End::failed(alpaa_core::Stop::Lost, "stopped")
         }
@@ -383,16 +355,20 @@ async fn a_message_of_the_user_comes_before_a_review_and_a_branch_keeps_the_goal
     let meta = engine.create();
     engine.goal(&meta.id, "keep going".into());
     until(&mut rx, WITHIN, |e| {
-        matches!(e, EngineEvent::Conversations(list)
-            if list.iter().any(|m| m.goal.as_ref().is_some_and(|g| g.checking)))
+        e.metas().is_some_and(|list| {
+            list.iter()
+                .any(|m| m.goal.as_ref().is_some_and(|g| g.checking))
+        })
     })
     .await;
     engine.send(&meta.id, "one more thing".into());
     // The first review gives way to the user's turn (no longer checking), and that turn's end
     // is reviewed anew.
     let checking = |e: &EngineEvent, on: bool| {
-        matches!(e, EngineEvent::Conversations(list)
-            if list.iter().any(|m| m.goal.as_ref().is_some_and(|g| g.checking == on)))
+        e.metas().is_some_and(|list| {
+            list.iter()
+                .any(|m| m.goal.as_ref().is_some_and(|g| g.checking == on))
+        })
     };
     until(&mut rx, WITHIN, |e| checking(e, false)).await;
     until(&mut rx, WITHIN, idle).await;
@@ -418,7 +394,7 @@ async fn a_message_of_the_user_comes_before_a_review_and_a_branch_keeps_the_goal
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_agent_sets_a_goal_through_its_tool() {
     let dir = tempfile::tempdir().unwrap();
-    let a = Fake::compacting(
+    let a = Fake::reviewing(
         |c: Call| {
             async move {
                 if c.n == 1 {
@@ -444,8 +420,10 @@ async fn the_agent_sets_a_goal_through_its_tool() {
     let meta = engine.create();
     engine.send(&meta.id, "make it a goal: every test green".into());
     until(&mut rx, WITHIN, |e| {
-        matches!(e, EngineEvent::Conversations(list)
-            if list.iter().any(|m| m.goal.as_ref().is_some_and(|g| g.by == By::Agent)))
+        e.metas().is_some_and(|list| {
+            list.iter()
+                .any(|m| m.goal.as_ref().is_some_and(|g| g.by == By::Agent))
+        })
     })
     .await;
     let specs = a.turn_asks()[0].tools.as_ref().unwrap().specs();

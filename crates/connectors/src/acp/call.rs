@@ -1,5 +1,5 @@
 //! One call's conversation with an agent, as JSON-RPC lines: `initialize`, the session
-//! (`session/new`; with Smart-Compact off, the conversation's own, by `session/resume`, else
+//! (`session/new`, or the conversation's own, by `session/resume`, else
 //! `session/load`, whose replayed history is already in the journal), the profile the
 //! conversation chose when the session runs another (`session/set_config_option`, or the older
 //! `session/set_mode`; first, since a profile may bring its own model), its model when the pick is
@@ -129,9 +129,6 @@ pub(super) struct Call<'a> {
     /// Antigravity's CLI (a Google account): it takes our MCP server over HTTP though its
     /// `initialize` announces none, and words some failures as its reply (`antigravity`).
     pub antigravity: bool,
-    /// A Google account's turn: the conversation's session it goes on, and what it adds to it
-    /// (`kept`). None: any other call.
-    pub keeping: Option<super::kept::Keeping>,
 }
 
 impl<'a> Call<'a> {
@@ -176,7 +173,6 @@ impl<'a> Call<'a> {
             kinds: HashMap::new(),
             outcome: None,
             antigravity: false,
-            keeping: None,
         }
     }
 
@@ -305,9 +301,6 @@ impl<'a> Call<'a> {
                 if self.loading {
                     return;
                 }
-                if let Some(keeping) = &mut self.keeping {
-                    keeping.note(u);
-                }
                 if let (Some(id), Some(kind)) = (u["toolCallId"].as_str(), u["kind"].as_str()) {
                     // Owned: kept by call until its permission is asked.
                     self.kinds.insert(id.to_string(), kind.to_string());
@@ -373,30 +366,19 @@ impl<'a> Call<'a> {
                         params["additionalDirectories"] = json!(extra);
                     }
                 }
-                // Smart-Compact on: our system prompt, in place of the agent's own when it can;
-                // off: the user's instructions after its own (docs/MEMORY.md §9 bis).
-                // TEMP: the prefix cache measured with a real agent (docs/MEMORY.md §12), then the order
-                // (the agent's prompt before ours when it takes no override) validated by the user
-                // (waits on: an agent installed on the machine, the user's validation).
+                // Native sessions append user instructions. An auxiliary call supplies its prompt.
                 match system_prompt(&caps, &self.ask.system, self.native.is_none()) {
                     Some((field, system)) => params[field] = system,
                     None => self.head = true,
                 }
-                let kept = self
-                    .keeping
-                    .as_mut()
-                    .filter(|_| caps.resume)
-                    .and_then(|k| k.resume.clone().map(|id| (k, id)));
-                if let Some((keeping, id)) = kept {
-                    // A Google account's kept session, resumed (no history comes back). Copied:
-                    // the same opening without its id, for a new session if it is gone.
-                    keeping.reopen = Some(params.clone());
-                    self.session = Some(id.clone());
-                    params["sessionId"] = Value::from(id);
-                    self.request("session/resume", params, Sent::Again);
-                    return;
-                }
+                let fork = self.native.as_ref().is_some_and(|n| n.fork);
                 match self.native.as_ref().and_then(|n| n.resume.clone()) {
+                    // A new session from another's history, which stays as it was.
+                    Some(id) if fork && caps.fork => {
+                        params["sessionId"] = Value::from(id);
+                        self.request("session/fork", params, Sent::New);
+                    }
+                    Some(_) if fork => self.gone("This agent cannot fork a session."),
                     Some(id) if caps.resume || caps.load => {
                         self.session = Some(id.clone());
                         params["sessionId"] = Value::from(id);
@@ -408,7 +390,7 @@ impl<'a> Call<'a> {
                         };
                         self.request(method, params, Sent::Again);
                     }
-                    // Smart-Compact off, and this agent keeps no session to go on: the engine
+                    // This agent keeps no session to go on: the engine
                     // starts a new one, handed what it should know.
                     Some(_) => self.gone("This agent cannot go on with a session."),
                     None => self.request("session/new", params, Sent::New),
@@ -416,9 +398,6 @@ impl<'a> Call<'a> {
             }
             Sent::New | Sent::Again => {
                 self.loading = false;
-                if let Some(keeping) = &mut self.keeping {
-                    keeping.resumed = matches!(sent, Sent::Again);
-                }
                 if let Some(id) = result["sessionId"].as_str() {
                     self.session = Some(id.to_string());
                 }
@@ -519,18 +498,8 @@ impl<'a> Call<'a> {
             .unwrap_or("The agent reported an error.")
             .to_string();
         let data = error.get("data").map(Value::to_string).unwrap_or_default();
-        // A Google account's kept session that does not go on, whatever the reason: a new one,
-        // opened as it would have been.
-        if matches!(sent, Sent::Again)
-            && let Some(params) = self.keeping.as_mut().and_then(|k| k.reopen.take())
-        {
-            tracing::debug!("acp: the kept session did not go on ({why}); a new one opens");
-            self.session = None;
-            self.request("session/new", params, Sent::New);
-            return;
-        }
         match sent {
-            // Smart-Compact off, the session to go on is gone: a new one, at once. Any other
+            // The session to go on is gone: a new one, at once. Any other
             // failure (a sign-in, a limit, the network) keeps it, for the next call.
             Sent::Again if error["code"].as_i64() == Some(NOT_FOUND) || gone_words(&why) => {
                 self.gone(&why)
@@ -642,16 +611,9 @@ impl<'a> Call<'a> {
     }
 
     fn prompt_first(&mut self) {
-        // The session took no system prompt: it opens every call with Smart-Compact on; off, a
-        // new session only (one gone on with has it already).
+        // Instructions open a fresh session only. A resumed session already has them.
         let fresh = self.native.as_ref().is_none_or(|n| n.resume.is_none());
-        // A kept session gone on with holds the view: only the turn's state and messages go.
-        let from = self
-            .keeping
-            .as_ref()
-            .filter(|k| k.resumed)
-            .map_or(0, |k| k.tail);
-        let blocks = prompt::first(self.ask, self.head && fresh, self.images(), from);
+        let blocks = prompt::first(self.ask, self.head && fresh, self.images());
         self.send_prompt(blocks, Vec::new());
     }
 
@@ -696,9 +658,6 @@ impl<'a> Call<'a> {
         let Some(session) = self.session.clone() else {
             return;
         };
-        if let Some(keeping) = &mut self.keeping {
-            keeping.sent(&blocks);
-        }
         let params = json!({"sessionId": session, "prompt": blocks});
         self.request("session/prompt", params, Sent::Prompt(says));
     }

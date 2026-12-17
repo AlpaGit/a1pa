@@ -6,14 +6,14 @@
 //! The journal is written while the conversation's opening gate is held: an opening, or the
 //! search reading it, waits one step at most. A conversation the app has open takes the
 //! messages through its memory (they show at once); another one is written on disk directly,
-//! its views saved after each step (so the next opening reads only what came since), then
+//! its index position saved after each step (so the next opening reads only what came since), then
 //! sealed (docs/STORAGE.md §5: maintenance at rest only runs for open conversations).
 
 use std::sync::Arc;
 
 use alpaa_core::Kind;
 use alpaa_memory::NewMsg;
-use alpaa_memory::store::{KeptView, MsgRecord, NodeRecord, Saved, Store, StoreError, seal_file};
+use alpaa_memory::store::{MsgRecord, Store, StoreError, seal_file};
 use tokio::sync::OwnedMutexGuard;
 
 use super::map::About;
@@ -21,9 +21,6 @@ use super::{Origin, Problem};
 use crate::chat::Chat;
 use crate::conversations::{Meta, Src, new_id};
 use crate::{EngineEvent, Inner};
-
-/// What hands a JSONL memory's nodes over, a batch at a time.
-pub(crate) type Nodes<'a> = dyn Fn(&mut dyn FnMut(Vec<NodeRecord>)) + 'a;
 
 /// A conversation imported before from the same source.
 #[derive(Clone, Debug)]
@@ -38,11 +35,10 @@ pub(crate) fn busy() -> Problem {
     Problem::Disk(StoreError::Locked.to_string())
 }
 
-/// A conversation's journal, its gate held: through its open memory, or on disk with the views
-/// it had (kept as they are when its ends are saved).
+/// A conversation's journal, its gate held. Preserve the existing conversation state on disk.
 enum Journal {
     Open(Arc<Chat>),
-    Disk(Box<Store>, Option<Saved>),
+    Disk(Box<Store>, Vec<u8>),
 }
 
 impl Journal {
@@ -65,8 +61,7 @@ impl Journal {
     }
 }
 
-/// A journal kept for every step (a JSONL memory: its tree comes once its messages are in, and
-/// nobody opens it in between). Its journal goes before its gate.
+/// The journal must be released before its opening gate.
 struct Held {
     journal: Journal,
     _turn: OwnedMutexGuard<()>,
@@ -94,7 +89,14 @@ fn open(inner: &Arc<Inner>, id: &str) -> Result<Held, Problem> {
             let mut tries = 0;
             loop {
                 match Store::open(&dir) {
-                    Ok((store, saved, _)) => break Journal::Disk(Box::new(store), saved),
+                    Ok((store, saved, _)) => {
+                        // Move the optional state out once. Box the store to keep the open
+                        // variant small on the stack, as the store holds the segment cache.
+                        break Journal::Disk(
+                            Box::new(store),
+                            saved.map_or_else(Vec::new, |s| s.state),
+                        );
+                    }
                     Err(StoreError::Locked) if tries < 40 => {
                         tries += 1;
                         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -111,15 +113,6 @@ fn open(inner: &Arc<Inner>, id: &str) -> Result<Held, Problem> {
     })
 }
 
-/// The views as they were, saved with how far the indexes go now.
-fn keep_views(store: &Store, saved: &Option<Saved>) -> Result<(), Problem> {
-    let (view, seen, state) = match saved {
-        Some(s) => (s.view.clone(), s.seen.clone(), s.state.clone()),
-        None => Default::default(),
-    };
-    store.save(view, seen, state).map_err(disk)
-}
-
 /// The records' messages, whole (a memory pages them itself).
 fn whole(records: Vec<MsgRecord>) -> Vec<NewMsg> {
     let mut out: Vec<NewMsg> = Vec::new();
@@ -133,7 +126,6 @@ fn whole(records: Vec<MsgRecord>) -> Vec<NewMsg> {
                 date: Some(r.date),
                 images: Vec::new(),
                 imported: true,
-                line: r.line,
             }),
         }
         open = r.more;
@@ -157,9 +149,6 @@ pub(crate) struct Writer<'a> {
     skip: u64,
     /// Messages (pages) logged by this import.
     pub records: u64,
-    /// Keep the journal from its first step to the end (`hold`).
-    holding: bool,
-    held: Option<Held>,
 }
 
 impl<'a> Writer<'a> {
@@ -181,8 +170,6 @@ impl<'a> Writer<'a> {
             end: 0,
             skip: 0,
             records: 0,
-            holding: false,
-            held: None,
         };
         let Some(k) = known else { return Ok(w) };
         w.id = Some(k.id.clone());
@@ -209,27 +196,17 @@ impl<'a> Writer<'a> {
         Ok(w)
     }
 
-    /// Keeps the journal (and the conversation's gate) from the first step to the end.
-    pub fn hold(&mut self) {
-        self.holding = true;
-    }
-
-    /// Runs `f` on the conversation's journal: the one held, else one opened for it.
+    /// Keep the opening gate only for the duration of a single step.
     fn with_journal<T>(
-        &mut self,
+        &self,
         f: impl FnOnce(&mut Journal) -> Result<T, Problem>,
     ) -> Result<T, Problem> {
-        let Some(id) = self.id.clone() else {
+        let Some(id) = self.id.as_deref() else {
             return Err(Problem::Disk("no conversation".into()));
         };
-        if let Some(h) = self.held.as_mut() {
-            return f(&mut h.journal);
-        }
-        let mut h = open(self.inner, &id)?;
+        let mut h = open(self.inner, id)?;
         let out = f(&mut h.journal);
-        if self.holding {
-            self.held = Some(h);
-        } else if let Journal::Disk(mut s, _) = h.journal {
+        if let Journal::Disk(mut s, _) = h.journal {
             s.close();
         }
         out
@@ -280,9 +257,9 @@ impl<'a> Writer<'a> {
                 });
                 Ok(chat.mem.count())
             }
-            Journal::Disk(store, saved) => {
+            Journal::Disk(store, state) => {
                 store.append_messages(&records).map_err(disk)?;
-                keep_views(store, saved)?;
+                store.save(state).map_err(disk)?;
                 Ok(store.logged())
             }
         })?;
@@ -337,7 +314,7 @@ impl<'a> Writer<'a> {
             back: None,
             mode: None,
             python_only: false,
-            smart: Default::default(),
+            sessions: Default::default(),
             review: None,
             web: None,
             unreleased: false,
@@ -362,6 +339,7 @@ impl<'a> Writer<'a> {
             ended: false,
             room: None,
             carries_on: None,
+            forked: None,
             plan: None,
         };
         let id = meta.id.clone();
@@ -379,89 +357,23 @@ impl<'a> Writer<'a> {
     /// Ends the import of this conversation: its title (the source's best, for one made now),
     /// its segments sealed.
     pub fn finish(&mut self, about: &About) -> Result<(), Problem> {
-        self.end(about, |_| Ok(()))
-    }
-
-    /// Ends the import of a JSONL memory whose first `count` records are its journal: its nodes
-    /// not built here yet come too, and its views if none are saved yet. Only when the journal
-    /// holds exactly its records (a conversation continued here has others in between, and its
-    /// compactor builds what it lacks).
-    pub fn finish_memory(
-        &mut self,
-        about: &About,
-        count: u64,
-        nodes: &Nodes<'_>,
-        views: Option<(KeptView, KeptView)>,
-    ) -> Result<(), Problem> {
-        self.end(about, |j| {
-            let Journal::Disk(store, saved) = j else {
-                return Ok(());
-            };
-            if store.logged() != count {
-                return Ok(());
-            }
-            let mut seen = std::collections::HashSet::new();
-            let mut failed = None;
-            nodes(&mut |batch: Vec<NodeRecord>| {
-                let fresh: Vec<NodeRecord> = batch
-                    .into_iter()
-                    .filter(|n| {
-                        let part = alpaa_core::Part::new(n.l, n.i);
-                        seen.insert(part.slot()) && matches!(store.node(part), Ok(None))
-                    })
-                    .collect();
-                if failed.is_none()
-                    && !fresh.is_empty()
-                    && let Err(e) = store.append_nodes(&fresh)
-                {
-                    failed = Some(e);
-                }
-            });
-            if let Some(e) = failed {
-                return Err(disk(e));
-            }
-            let none_yet = saved.as_ref().is_none_or(|s| s.view.parts.is_empty());
-            if none_yet && let Some((view, seen)) = views {
-                *saved = Some(Saved {
-                    view,
-                    seen,
-                    ..Default::default()
-                });
-            }
-            Ok(())
-        })
-    }
-
-    fn end(
-        &mut self,
-        about: &About,
-        more: impl FnOnce(&mut Journal) -> Result<(), Problem>,
-    ) -> Result<(), Problem> {
-        let Some(id) = self.id.clone() else {
+        let Some(id) = self.id.as_deref() else {
             return Ok(());
         };
         if self.created {
             let title = about.title();
             if !title.is_empty() {
-                self.inner.convs.lock().update(&id, |m| m.title = title);
+                self.inner.convs.lock().update(id, |m| m.title = title);
             }
         }
-        let whole = self.created;
-        let out = self.with_journal(|j| {
-            more(j)?;
-            if let Journal::Disk(store, saved) = j {
-                seal(store, whole);
-                keep_views(store, saved)?;
+        self.with_journal(|j| {
+            if let Journal::Disk(store, state) = j {
+                seal(store, self.created);
+                store.save(state).map_err(disk)?;
             }
             // Open: its own maintenance seals it at rest.
             Ok(())
-        });
-        if let Some(h) = self.held.take()
-            && let Journal::Disk(mut s, _) = h.journal
-        {
-            s.close();
-        }
-        out
+        })
     }
 }
 
@@ -476,8 +388,8 @@ fn seal(store: &mut Store, whole: bool) {
     if let Err(e) = store.roll(roll) {
         tracing::warn!("import: closing a segment to seal it: {e}");
     }
-    for (log, raw) in store.unsealed() {
-        match seal_file(&raw).and_then(|sealed| store.install_sealed(log, &sealed)) {
+    for raw in store.unsealed() {
+        match seal_file(&raw).and_then(|sealed| store.install_sealed(&sealed)) {
             Ok(_) => {}
             Err(e) => tracing::warn!("import: sealing {}: {e}; left raw", raw.display()),
         }

@@ -110,19 +110,19 @@ impl ThreadView {
             .children(shown)
             .child({
                 let steps = self.step_lines(first, last, live, cx);
+                // Each change under the call that made it, in the order they were made: a
+                // command still at work stays below the changes made before it.
+                let changes = self.shown_changes(first, last, cx);
                 div()
                     .id(("steps-open", first))
                     .flex()
                     .flex_col()
                     .gap(space::S1)
-                    .children(
-                        steps
-                            .iter()
-                            .enumerate()
-                            .map(|(n, step)| self.render_step(first, n, step, &theme, cx)),
-                    )
+                    .children(steps.iter().enumerate().map(|(n, step)| {
+                        let changed = self.call_changes(&changes, n, cx);
+                        self.render_step(first, n, step, changed, &theme, cx)
+                    }))
             })
-            .children(self.render_changes(first, last, cx))
             .into_any_element()
     }
 
@@ -245,15 +245,16 @@ impl ThreadView {
 }
 
 impl ThreadView {
-    /// One call unfolded: its quiet line, then the pages its web search read, each a link (its
-    /// title, then its host; a click opens it in the browser, its address in the tooltip), the
-    /// first few, then the count of the others, which a click shows. `first` and `n` (the steps'
-    /// first message and the call's place) name it.
+    /// One call unfolded: its quiet line, its details, what it changed (`changed`), then the
+    /// pages its web search read, each a link (its title, then its host; a click opens it in the
+    /// browser, its address in the tooltip), the first few, then the count of the others, which
+    /// a click shows. `first` and `n` (the steps' first message and the call's place) name it.
     fn render_step(
         &self,
         first: u64,
         n: usize,
         step: &Shown,
+        changed: Option<AnyElement>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -320,6 +321,7 @@ impl ThreadView {
             // A share of the line read once.
             .child(quiet(div().id("line").pl(space::S6)).child(step.line.clone()))
             .child(self.render_tool_details(step, cx))
+            .children(changed)
             .children(pages)
             .children(more)
             .into_any_element()

@@ -25,6 +25,27 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
 if (-not $NoBuild -and -not $From) {
+    # The version the build carries, as a build of main by the release workflow names it
+    # (crates/engine/src/update/version.rs): the workspace's, then "-dev." and the count of the
+    # commits. It updates itself from main's builds that come after it.
+    # Without git, or with git refusing the folder, the build carries no version (it does not
+    # update itself) and the install goes on.
+    if (-not $env:A1PA_VERSION) {
+        $count = $null
+        try {
+            $ErrorActionPreference = "Continue"
+            $count = & git -C $root rev-list --count HEAD 2>$null
+            if ($LASTEXITCODE -ne 0) { $count = $null }
+        } catch {
+            $count = $null
+        } finally {
+            $ErrorActionPreference = "Stop"
+        }
+        $line = Select-String -LiteralPath (Join-Path $root "Cargo.toml") -Pattern '^version = "([0-9.]+)"' | Select-Object -First 1
+        if ($count -and $line) {
+            $env:A1PA_VERSION = "$($line.Matches[0].Groups[1].Value)-dev.$count"
+        }
+    }
     # The whole workspace, as every cargo command here (AGENTS.md §5): `-p` resolves other features
     # and rebuilds the tree in a copy of its own.
     & powershell -NoProfile -File (Join-Path $PSScriptRoot "cargo.ps1") build --release --workspace --bins
@@ -195,5 +216,6 @@ if (-not $custom) {
 Write-Host "Installed: $exe"
 Write-Host "Installed: $tui (the terminal version)"
 if ($running) {
+    # The Windows installer (packaging/windows/a1pa.iss) reads this line by its first words.
     Write-Host "An earlier version is running: quit it (Ctrl+Q, or Quit on its icon by the clock if its window is closed) and start a1pa again to use this one."
 }

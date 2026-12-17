@@ -1,6 +1,5 @@
 //! Messages as the thread shows them: the pages of one message joined, tool steps folded into one
-//! quiet line (AGENTS.md §3: zooms are never noise) that says what they did
-//! (`alpaa_engine::activity`).
+//! quiet line that says what they did (`alpaa_engine::activity`).
 
 use std::collections::BTreeMap;
 use std::ops::RangeBounds;
@@ -179,7 +178,6 @@ pub(super) mod tests {
             date: 0,
             images: vec![],
             imported: false,
-            line: None,
             more,
         }
     }
@@ -189,9 +187,9 @@ pub(super) mod tests {
         let roots: BTreeMap<u64, Root> = [
             root(0, Kind::User, "long ", true),
             root(1, Kind::User, "question", false),
-            root(2, Kind::Tool, "zoom {}", false),
+            root(2, Kind::Tool, "recall {\"id\":0}", false),
             root(3, Kind::Echo, "lines", false),
-            root(4, Kind::Tool, "date {}", false),
+            root(4, Kind::Tool, "recall {\"id\":1}", false),
             root(5, Kind::Echo, "2026", false),
             root(6, Kind::Agent, "answer", false),
             root(7, Kind::User, "next", false),
@@ -213,7 +211,7 @@ pub(super) mod tests {
                     last: 5,
                     activity: {
                         let mut a = Activity::default();
-                        for call in ["zoom {\"id\":3}", "date {}"] {
+                        for call in ["recall {\"id\":0}", "recall {\"id\":1}"] {
                             a.call(call);
                             a.result("ok");
                         }

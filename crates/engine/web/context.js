@@ -1,7 +1,7 @@
-// Where the context goes, on the phone (item 41), as the window's inspector and the terminal's
-// dialog say it: the kinds of call told (a turn, a compaction, a title...), one chosen; its parts
+// Where the context goes, on the phone and in the terminal: the kinds of call told (a turn,
+// a title...), one chosen; its parts
 // in one bar against the model's window, a row a part with its bytes, its tokens in the last call
-// and the average of this run's calls, the skills, the memory's levels and the instruction files
+// and the average of this run's calls, the skills and the instruction files
 // under theirs, the room left, then what the provider counted and the rate the bytes were made
 // tokens at. Told by the PC's engine (`EngineEvent::Context`): nothing is weighed here. The words
 // are the engine's (`context::said`), its lines written the same (`said::under`, `said::summary`).
@@ -13,14 +13,14 @@ import { openSheet } from "./sheet.js";
 import { bytes, dollars, el, fill, hundredths, language, t, tokens } from "./ui.js";
 
 /** The parts in the order a request carries them (`said::ORDER`). */
-const ORDER = ["system", "skills", "tools", "instructions", "agent", "rules", "subjects", "memory", "state", "messages", "files", "changes", "source", "task"];
+const ORDER = ["system", "skills", "tools", "instructions", "agent", "rules", "subjects", "memory", "state", "messages", "files", "changes", "task"];
 /** The kinds of call, in the order they are offered (`Call::ALL`). */
-const CALLS = ["turn", "compaction", "summary", "title", "commit", "side", "review", "resolve"];
+const CALLS = ["turn", "title", "commit", "side", "review", "resolve"];
 
 /** A part's step of the theme's ramp (`said::step`). */
 function step(p) {
   if (p === "memory") return 0;
-  if (["messages", "files", "source", "changes"].includes(p)) return 1;
+  if (["messages", "files", "changes"].includes(p)) return 1;
   if (p === "instructions" || p === "rules") return 2;
   if (p === "agent" || p === "subjects") return 3;
   return 4;
@@ -42,7 +42,6 @@ export function contextLine(id) {
   if (!s) return null;
   const memory = share(s, "memory").tokens;
   const vars = { used: tokens(used(s)), window: tokens(s.window), memory: tokens(memory), messages: tokens(share(s, "messages").tokens) };
-  // Without a view of the memory (Smart-Compact off), the history is in the messages.
   const key = "context.line" + (memory > 0 ? "" : "_no_memory") + (s.window > 0 ? "" : "_no_window");
   return t(key, vars);
 }
@@ -77,11 +76,6 @@ export function trafficLine(totals) {
   });
   if (totals.incomplete > 0) line += " " + t("context.incomplete_output", { n: totals.incomplete });
   return line;
-}
-
-/** A level's name (`said::level_name`). */
-function levelName(l) {
-  return l === 0 ? t("context.level_one") : t("context.level", { n: 2 ** l });
 }
 
 /** A row: its name, its bytes, its tokens in the last call, their average. */
@@ -124,7 +118,6 @@ function body(s, kinds, choose) {
     rows.push(row(name, [sh.bytes > 0 ? bytes(sh.bytes) : "", tokens(sh.tokens), averaged ? tokens(avg(p)) : ""]));
     const detail = (label, b, n) => row(el("span.context-name.detail", { text: label }), [bytes(b), tokens(n), ""], ".faint");
     if (p === "skills") for (const k of s.skills) rows.push(detail(t(k.whole ? "context.skill_whole" : "context.skill_named", { name: k.name }), k.bytes, k.tokens));
-    if (p === "memory") for (const l of s.levels) rows.push(detail(levelName(l.level), l.bytes, l.tokens));
     if (p === "instructions") {
       const all = used(s);
       for (const f of s.instructions) {
@@ -177,11 +170,10 @@ function usedParts(u) {
   const zero = { tokens: { input: 0, cache_read: 0, cache_write: 0, output: 0 } };
   const subs = u.subchats || zero;
   const reviews = u.reviewers || zero;
-  if (!total(u.summaries) && !total(u.other) && !total(subs) && !total(reviews)) return "";
+  if (!total(u.other) && !total(subs) && !total(reviews)) return "";
   const sep = language() === "fr" ? " : " : ": ";
   return [
     ["analytics.purpose_turns", u.turns],
-    ["analytics.used_summaries", u.summaries],
     ["analytics.purpose_other", u.other],
     ["analytics.used_subchats", subs],
     ["analytics.used_reviews", reviews],
@@ -199,7 +191,7 @@ export function openContext(id) {
     const used = usedOf.get(id);
     if (!used) return [];
     const parts = usedParts(used);
-    return [el("div.context-used", el("p", { text: usedLine(used) }), parts ? el("p.faint", { text: parts }) : null)];
+    return [el("div.context-used", null, el("p", { text: usedLine(used) }), parts ? el("p.faint", { text: parts }) : null)];
   };
   // Read now, and again when a call of the conversation ends while the sheet shows.
   const readUsed = () =>

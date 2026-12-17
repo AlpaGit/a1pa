@@ -30,7 +30,7 @@ impl Render for Composer {
         let running = model
             .thread_of(self.draft_of.as_deref())
             .is_some_and(|t| t.running());
-        // A turn being written (settling its memory first, or its call retrying on its own):
+        // While a turn is running or its call is retrying on its own,
         // what is sent waits in the queue. Unless a card waits on the user: a message answers it,
         // and goes now (docs/CONNECTORS.md §6.3).
         let writing = model.thread_of(self.draft_of.as_deref()).is_some_and(|t| {
@@ -38,7 +38,6 @@ impl Render for Composer {
                 t.turn,
                 Some(
                     alpaa_engine::TurnState::Running
-                        | alpaa_engine::TurnState::Settling
                         | alpaa_engine::TurnState::Waiting { in_call: true, .. }
                 )
             ) && !t.asks.take_message(model.typed_at)

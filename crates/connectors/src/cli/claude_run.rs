@@ -109,10 +109,15 @@ impl Claude {
         // A request was declined by the user's message: the turn it stopped ends next, its
         // message going on after it whatever that end says.
         let mut answering = false;
-        // Smart-Compact off: whether it said the session it runs on (it does first thing).
+        // Whether it said the session it runs on (it does first thing).
         let mut on_session = false;
         let mut asking: Asking<claude_ask::Tag> = Asking::new();
-        let asked = work.map(|w| w.mode);
+        // The permission mode asked of Claude Code's own tools. Python alone asks none: the CLI
+        // runs `dontAsk` with a1pa's python tool only (`claude_args::python_only`), whose kernel
+        // works in full access itself (docs/PYTHON.md); read as a refused full access, every
+        // call of a conversation in folders ended there, and its turn retried for ever.
+        let python = ask.tools.as_ref().is_some_and(|t| t.python_only());
+        let asked = work.filter(|_| !python).map(|w| w.mode);
         // The mode the session runs in, once it said: what decides whether its prompts are
         // approved on their own.
         let mut took: Option<Mode> = None;
@@ -238,7 +243,7 @@ impl Claude {
                 told_gate = true;
                 pass.begun();
             }
-            // The session it runs on, told once it said so (Smart-Compact off).
+            // The session it runs on, told once it said so.
             if native.is_some()
                 && let Some(id) = stream.session.take()
                 && let Some(tools) = &ask.tools

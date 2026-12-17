@@ -125,6 +125,7 @@ web_texts! {
     why_preferred { fr: "retour au compte préféré", en: "back to the preferred account" }
     why_home { fr: "retour au compte du projet", en: "back to the project's account" }
     why_tied { fr: "c'est le compte du projet", en: "it is the project's account" }
+    why_redirect { fr: "redirection de modèle", en: "model redirect" }
     why_room_again { fr: "un compte a de nouveau de la marge", en: "an account has room again" }
     why_over_short { fr: "{n} % des 5 heures utilisés", en: "{n}% of the five hours used" }
     why_over_week { fr: "{n} % de la semaine utilisés", en: "{n}% of the week used" }
@@ -199,7 +200,6 @@ web_texts! {
 
     // The composer.
     running { fr: "Réponse en cours", en: "Answering" }
-    settling { fr: "Mémoire…", en: "Memory…" }
     waiting_you { fr: "L'agent attend ta réponse", en: "The agent waits for your answer" }
     retrying {
         fr: "Le service ne répond pas, nouvel essai automatique…",
@@ -259,12 +259,6 @@ web_texts! {
     /// what it says for a model without effort levels, its model name's label, the slider's.
     panel_reset { fr: "Revenir aux défauts", en: "Back to defaults" }
     effort_none { fr: "Ce modèle n'a pas de niveau d'effort", en: "This model has no effort levels" }
-    /// Under the slider, for a model that searches a conversation's memory on its own only from
-    /// some effort up (`effort::recall_note`).
-    effort_recall {
-        fr: "En dessous de l'effort {effort}, ce modèle ne fouille pas sa mémoire de lui-même.",
-        en: "Below {effort} effort, this model does not search its memory on its own.",
-    }
     change_model_named { fr: "Changer de modèle : {model}", en: "Change model: {model}" }
     effort_title { fr: "Effort", en: "Effort" }
     speed_now { fr: "Vitesse : {speed}", en: "Speed: {speed}" }

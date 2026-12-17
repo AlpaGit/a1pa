@@ -31,10 +31,7 @@ pub(crate) enum Class {
 ///
 /// A call someone waits on (`Ask::foreground`: a turn, a side question, a commit message) fails
 /// at once with the provider's reason, which the user can act on (another model, the
-/// connector's settings); asked again in a loop it would only fail again. A compaction
-/// (docs/MEMORY.md §4.2) must never be cut for it: a request the provider refuses, or our own
-/// setup failing, only delays a summary (§4.4), so it is an outage there, asked again later or
-/// taken over by the fallback compactor.
+/// connector's settings); asked again in a loop it would only fail again. Background calls report an outage.
 pub(crate) fn rejected(ask: &Ask) -> Stop {
     if ask.foreground {
         Stop::Fail
@@ -183,12 +180,34 @@ fn capacity_words(lower: &str) -> bool {
 }
 
 /// Whether a failure's words say the request was too long for the model's context: the engine
-/// then shortens what it sends (docs/MEMORY.md §9 bis: a chat replayed to an API is summarized at
-/// once), as no wait lets it through.
+/// then retries with fewer complete messages from the journal.
 pub fn too_long(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     TOO_LONG.iter().any(|w| lower.contains(w))
 }
+
+/// Whether a read of an account at rest (its plan windows, no model call) failed because its
+/// provider refused its session for good: a refresh refused or revoked, a sign-in asked. Its
+/// status command may still say signed in (`codex login status` reads only its file), so this
+/// is what tells the account must sign in again. An expired access token is not one: the CLI
+/// refreshes it itself.
+pub fn signed_out(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    SIGNED_OUT.iter().any(|w| lower.contains(w))
+}
+
+/// How the CLIs word a session refused for good (Codex 0.177's app server: "Your access token
+/// could not be refreshed because your refresh token was revoked. Please log out and sign in
+/// again.", seen on 2026-12-12).
+const SIGNED_OUT: [&str; 7] = [
+    "could not be refreshed",
+    "refresh token was revoked",
+    "token revoked",
+    "sign in again",
+    "log in again",
+    "not logged in",
+    "/login",
+];
 
 /// How providers word a request too long for the model's context.
 const TOO_LONG: [&str; 5] = [
@@ -420,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rejection_fails_a_call_someone_waits_on_and_delays_a_compaction() {
+    fn a_rejection_fails_a_call_someone_waits_on_and_delays_a_background_call() {
         let mut ask = Ask {
             pick: alpaa_core::Pick {
                 connector: "c".into(),
@@ -434,7 +453,7 @@ mod tests {
             tools: None,
             foreground: false,
         };
-        assert_eq!(stop(Class::Reject, &ask), Stop::Down, "a compaction");
+        assert_eq!(stop(Class::Reject, &ask), Stop::Down, "a background call");
         assert_eq!(stop(Class::Busy, &ask), Stop::Down);
         assert_eq!(
             stop(Class::Unknown, &ask),

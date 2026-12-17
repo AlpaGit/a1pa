@@ -189,6 +189,22 @@ fn save(inner: &Inner) {
     }
 }
 
+/// Sources `keys` left out of the imports from now on: their conversations were deleted for good
+/// (`purge`), the user's choice, as the trash's is. Kept as sessions holding nothing at any
+/// length: a few dozen bytes each in `import.json`.
+pub(crate) fn left_out(inner: &Inner, keys: Vec<String>) {
+    if keys.is_empty() {
+        return;
+    }
+    {
+        let mut st = inner.import.state.lock();
+        for key in keys {
+            st.kept.empty.insert(key, u64::MAX);
+        }
+    }
+    save(inner);
+}
+
 /// The conversations imported before, by their source's key.
 pub(super) fn known(inner: &Inner) -> HashMap<String, Known> {
     inner

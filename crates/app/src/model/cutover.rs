@@ -68,7 +68,7 @@ impl Model {
     /// Conversation `id`'s feature not yet in production (`on`), or as its project.
     pub fn set_unreleased(&mut self, id: &str, on: bool, cx: &mut Context<Model>) {
         // The list's copy follows at once: the menu shows it before the engine tells it.
-        if let Some(m) = self.list.iter_mut().find(|m| m.id == id) {
+        if let Some(m) = self.meta_mut(id) {
             m.unreleased = on;
         }
         self.engine.set_unreleased(id, on);

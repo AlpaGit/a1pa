@@ -52,7 +52,7 @@ impl Watch {
             FrontEvent::Engine(ev) => match *ev {
                 EngineEvent::Turn { id, state, .. } => {
                     // A turn that asks anew: a failure said before it is no longer its word.
-                    if matches!(state, TurnState::Running | TurnState::Settling) {
+                    if matches!(state, TurnState::Running) {
                         h.failures.remove(&id);
                     }
                     h.turns.insert(id, state);

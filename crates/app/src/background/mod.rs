@@ -277,6 +277,7 @@ pub fn reopen(window: &mut Window, cx: &mut App) {
     }
     QUITTING.store(false, Ordering::SeqCst);
     BY_ITSELF.store(false, Ordering::SeqCst);
+    crate::restart::cancel();
     sign::set_shown(window, true, cx);
     // Where showing is only a request the system may refuse (Wayland), the sign stays until the
     // window is active again (`back_in_front`): never a hidden window with no sign.
@@ -292,6 +293,7 @@ pub fn back_in_front(cx: &mut App) {
     if away() {
         QUITTING.store(false, Ordering::SeqCst);
         BY_ITSELF.store(false, Ordering::SeqCst);
+        crate::restart::cancel();
         OPENING.store(false, Ordering::SeqCst);
         AWAY.store(false, Ordering::SeqCst);
         sign::remove(cx);

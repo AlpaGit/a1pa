@@ -1,5 +1,5 @@
 //! What a request costs, in micro-USD: its usage as the provider tells it,
-//! at its model's list rates (USD per million tokens, list prices of 2026-10 and 2026-11) on the
+//! at its model's list rates (USD per million tokens) on the
 //! day it ran (`DATED`), times its speed's factor. A prompt over its model's threshold in `LONG`
 //! costs that row's rates for all its tokens. Account connectors (a plan, not a bill) and unknown
 //! models have no price.
@@ -153,7 +153,7 @@ const fn implicit(input: f64, read: f64, output: f64) -> Rate {
     r(input, input, read, output, input)
 }
 
-const RATES: [(&str, Rate); 34] = [
+const RATES: [(&str, Rate); 35] = [
     // Anthropic (platform.claude.com/docs/en/about-claude/pricing, read 2026-11-23):
     // 5m cache write at 1.25x input, 1h cache write at 2x input; cache reads at 0.025x on
     // Fable 5.2 and 5.1, 0.05x on Opus 5.5 and Sonnet 5.5, 0.1x on all other models.
@@ -175,6 +175,9 @@ const RATES: [(&str, Rate); 34] = [
     // tokens, read 2026-11-23): 30m cache write at 1.25x input, 12h cache write at 2.5x input.
     // GPT-5.6 Sol's pricing page notes promotional pricing through 2026-11-30 with no post-promo
     // rate published. `gpt-daybreak-blue-latest` is deprecated with no published API price.
+    // GPT-6.3 Astra, both context lengths and Fast verified 2026-12-13
+    // at https://developers.openai.com/api/docs/models/gpt-6.3-astra.
+    ("gpt-6.3-astra", r(8.0, 10.0, 0.4, 40.0, 20.0)),
     ("gpt-6.2-astra", r(8.0, 10.0, 0.4, 40.0, 20.0)),
     ("gpt-6.2-sol", r(2.0, 2.5, 0.1, 10.0, 5.0)),
     ("gpt-6-astra", r(10.0, 12.5, 1.0, 50.0, 25.0)),
@@ -231,8 +234,9 @@ const DATED: [(&str, Day, Rate); 4] = [
 /// (Anthropic, read 2026-11-23; Claude 4.6+ other than Haiku 5.5 have flat 1M pricing), past
 /// 272 000 on OpenAI's pricing page (Standard, long context, read 2026-11-23), and past
 /// 200 000 for Gemini 3.1 Pro Preview (Google's pricing page, read 2026-11-21).
-const LONG: [(&str, u64, Rate); 12] = [
+const LONG: [(&str, u64, Rate); 13] = [
     ("claude-haiku-5-5", 100_000, r(0.5, 0.625, 0.05, 2.5, 1.0)),
+    ("gpt-6.3-astra", 272_000, r(16.0, 20.0, 0.8, 60.0, 40.0)),
     ("gpt-6.2-astra", 272_000, r(16.0, 20.0, 0.8, 60.0, 40.0)),
     ("gpt-6.2-sol", 272_000, r(4.0, 5.0, 0.2, 15.0, 10.0)),
     ("gpt-6-astra", 272_000, r(20.0, 25.0, 2.0, 75.0, 50.0)),
@@ -439,6 +443,27 @@ mod tests {
 
     /// A day before any dated change.
     const ON: Day = Day::ymd(2026, 11, 21);
+
+    #[test]
+    fn astra_6_3_prices_the_whole_request_including_both_cache_durations() {
+        let day = Day::ymd(2026, 12, 13);
+        let model = "gpt-6.3-astra";
+        let mut usage = Usage {
+            input: 100_000,
+            cache_read: 152_000,
+            cache_write: 20_000,
+            cache_write_long: 5_000,
+            output: 10_000,
+            ..Usage::default()
+        };
+        assert_eq!(cost(model, None, &usage, day), Some(1_510_800));
+        usage.input += 1;
+        assert_eq!(cost(model, None, &usage, day), Some(2_821_616));
+        assert_eq!(
+            cost(model, Some(alpaa_core::FAST), &usage, day),
+            Some(5_643_232)
+        );
+    }
 
     #[test]
     fn costs() {

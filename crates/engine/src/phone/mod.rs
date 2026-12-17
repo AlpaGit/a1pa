@@ -373,7 +373,6 @@ fn told(inner: &Inner, st: &State) -> Routes {
                         .collect(),
                     effort: o.default_effort(id).map(str::to_string),
                     // Owned: the line travels to the phone (one short word).
-                    recall: o.recalls_from(id).map(str::to_string),
                 })
                 .collect();
             (c.id.clone(), list)

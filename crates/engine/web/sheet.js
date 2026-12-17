@@ -131,7 +131,6 @@ export function modelsOf(view) {
   const add = (p) => p && p.connector === id && p.model && seen.push(p.model);
   const c = S.config || {};
   add(c.default_pick);
-  (c.compactor || []).forEach(add);
   for (const fav of c.favorite_models || []) {
     const [conn, ...rest] = fav.split("/");
     if (conn === id) seen.push(rest.join("/"));
@@ -489,7 +488,7 @@ export function openActions(id, { onTrashed } = {}) {
   const snoozed = m0.snoozed && m0.snoozed > now && !waiting;
   // Where it shows says what its menu offers: one settled for its inactivity is brought back too.
   const days = S.config && S.config.put_away_days != null ? S.config.put_away_days : 7;
-  const working = !!(th && (th.turn === "Running" || th.turn === "Settling"));
+  const working = th?.turn === "Running";
   const settled = self.A1paSections.settled(
     { pinned: m0.pinned || null, updated: m0.updated, working, waiting, snoozed: m0.snoozed || null, settled: !!m0.settled, back: m0.back || null },
     days,

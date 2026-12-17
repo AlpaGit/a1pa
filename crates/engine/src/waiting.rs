@@ -274,7 +274,6 @@ mod tests {
             date,
             images: Vec::new(),
             imported: false,
-            line: None,
             more,
         };
         (i, r)

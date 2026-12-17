@@ -8,12 +8,11 @@ fn yesterday_counts_nothing_today() {
     let u = ConnectorUsage {
         day: "2026-11-07".into(),
         today_micros: 5_000_000,
-        today_compaction_micros: 1_000,
         total_micros: 9_000_000,
         ..Default::default()
     };
     let now = u.as_of("2026-11-08");
-    assert_eq!((now.today_micros, now.today_compaction_micros), (0, 0));
+    assert_eq!(now.today_micros, 0);
     assert_eq!(now.total_micros, 9_000_000);
     assert_eq!(u.as_of("2026-11-07"), u);
 }

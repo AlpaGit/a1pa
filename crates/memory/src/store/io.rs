@@ -23,6 +23,18 @@ pub fn write_at(file: &File, buf: &[u8], off: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_write(file, buf, off)
 }
 
+/// A rename in folder `dir` made durable: on Unix, a folder's entries reach the disk with the
+/// folder's own flush; on Windows, the rename's metadata goes with the file's.
+#[cfg(unix)]
+pub fn sync_dir(dir: &std::path::Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+#[cfg(windows)]
+pub fn sync_dir(_dir: &std::path::Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Up to `buf.len()` bytes from `off`: fewer only at the end of the file.
 pub fn read_full_at(file: &File, buf: &mut [u8], off: u64) -> io::Result<usize> {
     let mut got = 0;

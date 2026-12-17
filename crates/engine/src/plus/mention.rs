@@ -1,11 +1,11 @@
 //! `@` in the composer, the same rule in every interface: an `@` at the start of a word offers
 //! the other conversations found by what follows it (the most recent first, as the "+" menu's
 //! list finds them, `context::others`), and the one picked is named in the field (`@Title`) while
-//! its key points join the draft as a text file, by the "+" menu's path (`context`). It is an
+//! its short excerpt joins the draft as a text file, by the "+" menu's path (`context`). It is an
 //! ordinary message of the user's, logged as it is: the memory does not change its ways
 //! (docs/MEMORY.md §5.4).
 //!
-//! A mention made stays made: once its conversation's key points are joined, or once words
+//! A mention made stays made: once its short excerpt is joined, or once words
 //! follow a whole title that no longer title begins, the list does not come back for it (a text
 //! put back in the field, an Enter meant to send).
 
@@ -88,7 +88,7 @@ pub fn offered<'a>(
         if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
             continue;
         }
-        // Allocated: the name its key points have in a draft, to look for among the files.
+        // Allocated: the name of its short excerpt, to look for among the files.
         let named = name(Shape::Points, &m.title);
         if joined.contains(&named.as_str()) || (!rest.is_empty() && !longer) {
             return None;

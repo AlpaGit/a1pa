@@ -4,7 +4,7 @@
 
 use crate::common;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use alpaa_core::{BoxFuture, End, Event, Stop};
@@ -407,85 +407,4 @@ async fn a_message_tried_at_the_limit_and_refused_waits_again_once() {
     let last = turn_text(acct.turn_asks().last().unwrap());
     assert!(last.contains("hello") && last.contains("again"), "{last}");
     engine.shutdown();
-}
-
-// On the paused clock: the memory's pauses between tries and the turn's checks pass at once,
-// in their order.
-#[tokio::test(start_paused = true)]
-async fn a_message_sent_while_a_summary_waits_on_the_limit_tries_it_once() {
-    let dir = tempfile::tempdir().unwrap();
-    // One account, no other compactor: the summaries are refused at the limit (the first one
-    // while the first turn answers, which proves the account free again; then the next
-    // message's, and its one try at the limit); then the user bought usage, which no window
-    // tells, right before the last message. A switch, not a count of calls: how many summaries
-    // are tried before that message depends on timing (a count made the last one's try a
-    // refused third call now and then).
-    let bought = Arc::new(AtomicBool::new(false));
-    let paid = Arc::clone(&bought);
-    let acct = Fake::compacting(ok("answered"), move |c: Call| {
-        let paid = paid.load(Ordering::SeqCst);
-        async move {
-            if paid {
-                End::ok("a short summary line")
-            } else {
-                at_limit(3600)(c).await
-            }
-        }
-        .boxed()
-    });
-    let (engine, mut rx) = engine(
-        dir.path(),
-        vec![("acct", ConnectorKind::AnthropicAccount, acct.clone())],
-    );
-    let meta = engine.create();
-    engine.send(&meta.id, "a long question about the plan ".repeat(40));
-    until(&mut rx, Duration::from_secs(20), idle).await;
-    engine.send(&meta.id, "and then?".into());
-    // The turn waits on that summary, at the limit.
-    until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
-    assert!(engine.connectors()[0].limited.is_some());
-    let compactions = acct.compacted.load(Ordering::SeqCst);
-    // The user bought usage and writes again: the summary is asked once, written, and the turn
-    // answers.
-    bought.store(true, Ordering::SeqCst);
-    engine.send(&meta.id, "still there?".into());
-    until(&mut rx, Duration::from_secs(20), replied).await;
-    assert!(acct.compacted.load(Ordering::SeqCst) > compactions);
-    let last = turn_text(acct.turn_asks().last().unwrap());
-    assert!(
-        last.contains("and then?") && last.contains("still there?"),
-        "{last}"
-    );
-    shut_down(engine).await;
-}
-
-// On the paused clock: the memory's pauses between tries and the turn's checks pass at once,
-// in their order.
-#[tokio::test(start_paused = true)]
-async fn a_summary_tried_once_at_the_limit_and_refused_waits_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let acct = Fake::compacting(ok("answered"), at_limit(3600));
-    let (engine, mut rx) = engine(
-        dir.path(),
-        vec![("acct", ConnectorKind::AnthropicAccount, acct.clone())],
-    );
-    let meta = engine.create();
-    engine.send(&meta.id, "a long question about the plan ".repeat(40));
-    until(&mut rx, Duration::from_secs(20), idle).await;
-    engine.send(&meta.id, "and then?".into());
-    until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
-    let before = acct.compacted.load(Ordering::SeqCst);
-    engine.send(&meta.id, "still there?".into());
-    until(&mut rx, Duration::from_secs(20), waiting_on_limit).await;
-    // A loop shows at once: tries again without a pause come within milliseconds, and the next
-    // paced one only seconds later.
-    during(&mut rx, Duration::from_millis(1000)).await;
-    let tried = acct.compacted.load(Ordering::SeqCst) - before;
-    assert_eq!(tried, 1, "one try, not a loop of refused summaries");
-    assert_eq!(
-        acct.calls.load(Ordering::SeqCst),
-        1,
-        "the turn itself never asked"
-    );
-    shut_down(engine).await;
 }

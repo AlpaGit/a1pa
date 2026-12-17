@@ -88,23 +88,23 @@ fn the_chip_names_the_first_folder_and_counts_the_others() {
     );
 }
 
-/// The context's file: named after the conversation and its form, its memory's lines under a
-/// head the model reads; nothing when the memory says nothing.
+/// The context's file: named after the conversation and its form, whole messages under a
+/// head the model reads; nothing when no messages fit.
 #[test]
 fn a_conversations_context_is_a_named_text_file() {
     crate::lang::set(Lang::En);
     assert_eq!(file(Shape::Points, "Plan", &[]), None);
-    let lines = ["first summary".to_string(), "second summary".to_string()];
+    let lines = ["first message".to_string(), "second message".to_string()];
     let taken = file(Shape::Points, "Migration plan", &lines).expect("a file");
-    assert_eq!(taken.name, "Migration plan, key points.md");
+    assert_eq!(taken.name, "Migration plan, short excerpt.md");
     assert!(
         taken
             .text
-            .starts_with("Key points of the conversation \"Migration plan\"")
+            .starts_with("Short excerpt from the conversation \"Migration plan\"")
     );
-    assert!(taken.text.ends_with("first summary\nsecond summary\n"));
+    assert!(taken.text.ends_with("first message\nsecond message\n"));
     let view = file(Shape::View, "", &lines).expect("a file");
-    assert_eq!(view.name, "Untitled conversation, view.md");
+    assert_eq!(view.name, "Untitled conversation, long excerpt.md");
 }
 
 fn titled(id: &str, title: &str, updated: i64, trashed: bool) -> Meta {
@@ -134,7 +134,7 @@ fn the_other_conversations_are_found_by_their_words_newest_first() {
 }
 
 /// `@` at the start of a word offers the conversations found by what follows it; an address's
-/// `@`, a space after it or another line do not, nor a mention made: its key points joined, or
+/// `@`, a space after it or another line do not, nor a mention made: its short excerpt joined, or
 /// words written after a whole title that no longer one begins.
 #[test]
 fn an_at_offers_conversations_until_one_is_named_whole() {
@@ -171,8 +171,8 @@ fn an_at_offers_conversations_until_one_is_named_whole() {
         Some("b a"),
         "a longer title may follow"
     );
-    // "Plan" picked: its key points joined, the list stays away, the text put back too.
-    let plan = ["Plan, key points.md"];
+    // "Plan" picked: its short excerpt joined, the list stays away, the text put back too.
+    let plan = ["Plan, short excerpt.md"];
     assert_eq!(ids("@Plan ", &plan), None);
     assert_eq!(ids("@Plan", &plan), None);
     assert_eq!(ids("@Plan de", &plan), None, "words written after it");

@@ -40,11 +40,15 @@ impl Settings {
                 if let Some(cards) = cards {
                     push(Setting::Connectors, cards.into_any_element());
                 }
-                // The switch has nothing to move between without a connector.
+                // The switch and model redirects need at least one configured connector.
                 if !self.model.read(cx).connectors.is_empty() {
                     push(
                         Setting::AutoSwitch,
                         self.render_switch(config, cx).into_any_element(),
+                    );
+                    push(
+                        Setting::ModelRedirects,
+                        self.render_redirects(config, cx).into_any_element(),
                     );
                 }
                 push(Setting::Connectors, quiet.into_any_element());
@@ -74,6 +78,10 @@ impl Settings {
             Section::Conversations => {
                 let card = self.render_conversations(config, cx);
                 push(Setting::ListGrouping, card.into_any_element());
+                push(
+                    Setting::TrashSettled,
+                    self.render_disk(cx).into_any_element(),
+                );
             }
             Section::Schedules => {
                 let card = self.render_tasks(cx);
@@ -114,17 +122,15 @@ impl Settings {
                 push(Setting::Skills, self.render_skills(cx).into_any_element());
             }
             Section::Memory => {
-                // Allocated: the card's three rows, once per frame.
+                // Allocated once per frame for the card's two rows.
                 let rows = vec![
-                    self.tagged(Setting::SmartCompact, self.render_smart(config, cx))
-                        .into_any_element(),
                     self.tagged(Setting::ResumeTurns, self.render_resume(config, cx))
                         .into_any_element(),
                     self.tagged(Setting::LongCache, self.render_long_cache(cx))
                         .into_any_element(),
                 ];
                 push(
-                    Setting::SmartCompact,
+                    Setting::ResumeTurns,
                     rows::card(None, rows, cx).into_any_element(),
                 );
             }
@@ -368,12 +374,16 @@ impl Settings {
             // Read again when it shows next (the language may have changed), and no longer
             // listening for keys.
             self.shortcuts = Default::default();
+            self.redirect_draft.reset();
         }
         // A row being brought into view belongs to the section it was in.
         self.reveal_target = None;
         self.revealing_row = 0;
         self.section = section;
         self.listing = false;
+        if section == Section::Conversations {
+            self.measure_disk(cx);
+        }
         // Closed with its section: where the keys were before it no longer shows either.
         self.dictation.sheet = false;
         self.dictation.back = None;

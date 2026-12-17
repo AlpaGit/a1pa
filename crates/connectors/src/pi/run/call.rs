@@ -45,7 +45,7 @@ pub(super) fn image(mime: &str, data: &[u8]) -> Value {
     })
 }
 
-/// The turn's prompt: its blocks as one text (the view, then the new messages), the user's
+/// The turn's prompt: its blocks as one text (the history, then the new messages), the user's
 /// words never read as one of Pi's commands, its images when Pi takes them.
 pub(super) fn prompt(text: &str, imgs: Vec<Value>) -> Value {
     json!({
@@ -233,8 +233,8 @@ impl Call<'_> {
                 let why = msg["finalError"].as_str().unwrap_or("Pi gave up retrying.");
                 self.error = Some(why.to_string());
             }
-            // Settled may still leave work queued (a message handed, a compaction): its state
-            // says. A compaction that ends may leave Pi idle without settling again.
+            // Settled may still leave work queued (a message handed, Pi managing its context): its state
+            // says. Completion of that work may leave Pi idle without settling again.
             "agent_settled" | "compaction_end" if self.prompted => self.ask_state(),
             _ => {}
         }

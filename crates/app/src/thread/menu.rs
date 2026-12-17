@@ -48,6 +48,8 @@ pub(super) enum MessageAction {
     Copy,
     Edit,
     Regenerate,
+    /// A fork of the conversation up to this message, included (`alpaa_engine::fork`).
+    Fork,
     /// A report of another conversation: that conversation, opened.
     OpenSender,
     /// The reply's known command at this place (`Target::commands`), put in the field.
@@ -57,12 +59,14 @@ pub(super) enum MessageAction {
 
 /// The items of a message's menu, in their order: those of what the press fell on (a code
 /// block, a link, an image), a separator, then the message's. `regenerate`: its question can be
-/// asked again now (an agent's reply, no turn at work).
+/// asked again now (an agent's reply, no turn at work); `fork`: its conversation can be forked
+/// up to it (no room).
 pub(super) fn message_actions(
     shown: Shown,
     pointed: Option<&Pointed>,
     image: bool,
     regenerate: bool,
+    fork: bool,
     commands: usize,
 ) -> Vec<MessageAction> {
     use MessageAction::*;
@@ -86,6 +90,9 @@ pub(super) fn message_actions(
         Shown::User => out.push(Edit),
         Shown::Agent if regenerate => out.push(Regenerate),
         Shown::Agent | Shown::Other => {}
+    }
+    if fork {
+        out.push(Fork);
     }
     // The commands it writes, each put in the field from the keyboard as a click would.
     if commands > 0 {
@@ -213,11 +220,17 @@ impl ThreadView {
                 .unwrap_or_default(),
             Shown::User | Shown::Other => Vec::new(),
         };
+        let fork = self
+            .id
+            .as_deref()
+            .and_then(|id| self.model.read(cx).meta(id))
+            .is_some_and(|m| alpaa_engine::fork::offered(m, None));
         let mut actions = message_actions(
             shown,
             pointed.as_ref(),
             image.is_some(),
             question.is_some(),
+            fork,
             commands.len(),
         );
         let report = match &item {
@@ -318,6 +331,10 @@ fn entry(action: MessageAction, target: &Arc<Target>) -> MenuEntry {
         Copy => (s::copy(), IconName::Copy),
         Edit => (s::edit(), IconName::Pencil),
         Regenerate => (s::regenerate(), IconName::RefreshCw),
+        Fork => (
+            alpaa_engine::fork::said::fork_through(),
+            IconName::GitBranch,
+        ),
         OpenSender => (
             alpaa_engine::subchats::said::subchat_open(),
             IconName::MessageSquare,
@@ -408,6 +425,11 @@ fn run(action: MessageAction, t: &Arc<Target>, window: &mut Window, cx: &mut App
                         }
                     })
                     .ok();
+            }
+        }
+        Fork => {
+            if let Some(id) = &t.conv {
+                t.model.update(cx, |m, cx| m.fork(id, Some(t.first), cx));
             }
         }
         OpenSender => {
@@ -504,30 +526,35 @@ mod tests {
     #[test]
     fn a_messages_menu_offers_what_was_pressed_then_its_own() {
         assert_eq!(
-            message_actions(Shown::User, None, false, false, 0),
+            message_actions(Shown::User, None, false, false, false, 0),
             vec![Copy, Edit]
         );
+        // A conversation that can be forked is forked up to the message, after its own items.
         assert_eq!(
-            message_actions(Shown::Agent, None, false, true, 0),
+            message_actions(Shown::Agent, None, false, true, true, 1),
+            vec![Copy, Regenerate, Fork, Separator, PutCommand(0)]
+        );
+        assert_eq!(
+            message_actions(Shown::Agent, None, false, true, false, 0),
             vec![Copy, Regenerate]
         );
         assert_eq!(
-            message_actions(Shown::Agent, None, false, false, 0),
+            message_actions(Shown::Agent, None, false, false, false, 0),
             vec![Copy]
         );
         // The commands a reply writes, each put in the field, after its own items.
         assert_eq!(
-            message_actions(Shown::Agent, None, false, true, 2),
+            message_actions(Shown::Agent, None, false, true, false, 2),
             vec![Copy, Regenerate, Separator, PutCommand(0), PutCommand(1)]
         );
         let code = Pointed::Code("fn x() {}".into());
         assert_eq!(
-            message_actions(Shown::Agent, Some(&code), false, true, 0),
+            message_actions(Shown::Agent, Some(&code), false, true, false, 0),
             vec![Element(CopyCode), Separator, Copy, Regenerate]
         );
         let selection = Pointed::Selection("some words".into());
         assert_eq!(
-            message_actions(Shown::Agent, Some(&selection), false, false, 0),
+            message_actions(Shown::Agent, Some(&selection), false, false, false, 0),
             vec![
                 CopySelection,
                 QuoteSelection,
@@ -539,11 +566,11 @@ mod tests {
         );
         let link = Pointed::Link("https://example.org".into());
         assert_eq!(
-            message_actions(Shown::Other, Some(&link), false, false, 0),
+            message_actions(Shown::Other, Some(&link), false, false, false, 0),
             vec![Element(OpenLink), Element(CopyLink), Separator, Copy]
         );
         assert_eq!(
-            message_actions(Shown::User, None, true, false, 0),
+            message_actions(Shown::User, None, true, false, false, 0),
             vec![
                 ViewImage,
                 CopyImage,

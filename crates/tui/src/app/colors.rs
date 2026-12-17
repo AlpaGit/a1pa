@@ -85,6 +85,8 @@ impl<P: Port> App<P> {
         }
         let switch = self.port.switch();
         self.follow_switch(switch, now);
+        let redirects = self.port.redirects();
+        self.follow_redirects(redirects, now);
         let (mut app, mut tui, own) = self.port.look();
         match self.look_asked {
             Some((asked, at)) if asked != tui && now < at + super::LOOK_ASKED => tui = asked,

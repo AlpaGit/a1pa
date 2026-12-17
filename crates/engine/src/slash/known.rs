@@ -31,7 +31,6 @@ pub fn known(line: &str, templates: &[Template], cli: Cli) -> bool {
 pub struct Known {
     templates: Vec<Template>,
     cli: Vec<OfferedCommand>,
-    smart: bool,
 }
 
 impl Known {
@@ -42,7 +41,6 @@ impl Known {
             // entries, once per change of what the conversation offers).
             templates: templates.to_vec(),
             cli: cli.commands.to_vec(),
-            smart: cli.smart,
         }
     }
 
@@ -52,7 +50,6 @@ impl Known {
         let cli = Cli {
             name: "",
             commands: &self.cli,
-            smart: self.smart,
         };
         known(line, &self.templates, cli)
     }
@@ -60,7 +57,7 @@ impl Known {
     /// Whether it was made of `templates` and `cli` (compared, never copied): a view need not
     /// tell its replies again.
     pub fn is(&self, templates: &[Template], cli: Cli) -> bool {
-        self.templates == templates && self.cli == cli.commands && self.smart == cli.smart
+        self.templates == templates && self.cli == cli.commands
     }
 }
 
@@ -95,7 +92,6 @@ mod tests {
         let cli = Cli {
             name: "Claude Code",
             commands: &review,
-            smart: false,
         };
         assert!(known("/review 42", &templates, cli));
         assert!(Known::new(&templates, cli).knows("/code-review"));

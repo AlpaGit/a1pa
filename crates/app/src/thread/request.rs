@@ -105,6 +105,11 @@ impl Drawn {
         Some(((*first, share(f, top)), (*last, share(l, bottom))))
     }
 
+    /// The first row drawn in the last frame: those before it are above the view.
+    pub(super) fn first(&self) -> Option<usize> {
+        self.0.borrow().first().map(|(ix, _)| *ix)
+    }
+
     /// Row `ix`'s height, when it was drawn in the last frame.
     pub(super) fn height_of(&self, ix: usize) -> Option<Pixels> {
         self.0

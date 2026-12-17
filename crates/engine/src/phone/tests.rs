@@ -49,7 +49,6 @@ fn pc(settings: impl FnOnce(&mut Config)) -> Pc {
         paths: paths.clone(),
         factory: demo::factory(Duration::ZERO, None),
         pricer: Arc::new(|_: &Pick, _: &alpaa_core::Usage| 0),
-        features: Default::default(),
     };
     let (engine, events) = Engine::start_on(tokio::runtime::Handle::current(), options);
     engine.set_config(|c| {

@@ -1,159 +1,109 @@
-//! Branches (docs/MEMORY.md §8): a new conversation from the same past.
-//!
-//! v0 copies the parent's prefix into the branch's own logs (docs/STORAGE.md §8); referencing it
-//! instead is for the frozen format.
+//! A branch reads the pages before its cut in its parent's journal (docs/MEMORY.md §8,
+//! docs/STORAGE.md §3.7): its own folder holds the messages written after the cut, and `base`,
+//! the cut itself. Nothing of the parent is copied.
 
-use std::collections::HashSet;
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use alpaa_core::{Kind, Part};
+use super::{Base, Memory};
+use crate::store::StoreError;
 
-use super::{CompactorHost, Memory, Summaries};
-use crate::store::{KeptView, MsgRecord, NodeRecord, Store, StoreError};
-use crate::text::LOST;
-
-/// Records read at a time under the state lock: the lock is let go between chunks, so turns and
-/// summaries go on while a long chat is copied.
-const CHUNK: u64 = 256;
+/// The file of a branch's folder that says where its own pages begin: the cut, 8 bytes, little
+/// endian. Its presence says the branch reads its past in its parent's journal.
+pub const BASE: &str = "base";
 
 impl Memory {
-    /// A branch: a new conversation in `dir` holding this one's messages before `k` and every
-    /// node covering only them. The cut falls between messages: inside a paged one, it moves to
-    /// that message's first page. Its views are this one's cut there: the lines wholly before the
-    /// cut stay byte for byte (the branch's first turn reads this chat's cache), the line across
-    /// it gives way to its built descendants before it. The compactor builds the few nodes the cut
-    /// split. This conversation is only read. The branch opens with this one's limits.
-    ///
-    /// A message damaged on disk is copied as a placeholder at its id (logged): ids never shift.
-    /// Any other read error fails the fork.
-    pub fn fork(
-        &self,
-        k: u64,
-        dir: &Path,
-        host: Arc<dyn CompactorHost>,
-    ) -> Result<Memory, StoreError> {
-        self.fork_as(k, dir, host, Summaries::default())
+    /// A branch of this journal cut before page `k`, in `dir`: the pages before the cut stay
+    /// this journal's, read here, and the branch writes its own after them. A cut inside a
+    /// message rolls back to the start of that message. `dir` holds no journal yet.
+    pub fn fork(&self, k: u64, dir: &Path) -> Result<Memory, StoreError> {
+        let mut k = k.min(self.count());
+        while k > 0 {
+            match self.try_message(k - 1) {
+                Ok(Some(r)) if r.more => k -= 1,
+                Ok(Some(_)) => break,
+                Ok(None) => return Err(missing(k - 1)),
+                // A damaged page keeps its id: the branch reads it here as the parent does.
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if dir.join("main").exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "branch journal already populated",
+            )
+            .into());
+        }
+        write_base(dir, k)?;
+        Self::open_on(dir, self)
     }
 
-    /// `fork`, the branch's summaries as Smart-Compact has them from its opening on
-    /// (docs/MEMORY.md §9 bis).
-    pub fn fork_as(
-        &self,
-        k: u64,
-        dir: &Path,
-        host: Arc<dyn CompactorHost>,
-        summaries: Summaries,
-    ) -> Result<Memory, StoreError> {
-        let shared = self.shared().clone();
-        let (k, view, seen, blob) = {
-            let st = shared.state.lock();
-            let mut k = k.min(st.count);
-            while k > 0 {
-                match st.read(k - 1) {
-                    Ok(Some(r)) if r.more => k -= 1,
-                    Ok(Some(_)) => break,
-                    Ok(None) => return Err(StoreError::Io(missing(k - 1))),
-                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => break,
-                    Err(e) => return Err(e.into()),
-                }
-            }
-            let view = (st.view.parts.clone(), st.view.batch);
-            let seen = (st.seen.parts.clone(), st.seen.batch);
-            (k, view, seen, st.blob.clone())
+    /// The branch journal in `dir`, its past read in `parent`'s (`fork` made it).
+    pub fn open_on(dir: &Path, parent: &Memory) -> Result<Memory, StoreError> {
+        let Some(cut) = base_of(dir)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "this folder holds no branch of another journal",
+            )
+            .into());
         };
-        let (mut store, _, _) = Store::open(dir)?;
-        let mut i = 0;
-        while i < k {
-            let end = (i + CHUNK).min(k);
-            let mut recs = Vec::with_capacity((end - i) as usize);
-            {
-                let st = shared.state.lock();
-                for j in i..end {
-                    recs.push(match st.read(j) {
-                        Ok(Some(r)) => MsgRecord { kind: r.kind, date: r.date, text: r.text, line: r.line, images: r.images, imported: r.imported, more: r.more },
-                        Ok(None) => return Err(StoreError::Io(missing(j))),
-                        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                            tracing::warn!("forking: message {j} is damaged on disk; a placeholder takes its place");
-                            MsgRecord { kind: Kind::Note, date: 0, text: LOST.to_string(), line: None, images: vec![], imported: false, more: false }
-                        }
-                        Err(e) => return Err(e.into()),
-                    });
-                }
-            }
-            store.append_messages(&recs)?;
-            i = end;
+        // A parent that kept less than the cut (its tail lost to a machine that stopped before
+        // the branch's cut was durable): its missing pages read as lost, said here.
+        if cut > parent.count() {
+            tracing::warn!(
+                "{}: the branch's cut {cut} is past its parent's {} pages",
+                dir.display(),
+                parent.count()
+            );
         }
-        let mut slots = HashSet::new();
-        let mut l = 0u32;
-        while l < 64 && (1u64 << l) <= k {
-            let whole = k >> l;
-            let mut i = 0;
-            while i < whole {
-                let end = (i + CHUNK).min(whole);
-                let mut nodes = Vec::new();
-                {
-                    let st = shared.state.lock();
-                    for j in i..end {
-                        let p = Part::new(l, j);
-                        if let Some(text) = st.node(p) {
-                            slots.insert(p.slot());
-                            nodes.push(NodeRecord { l, i: j, text });
-                        }
-                    }
-                }
-                if !nodes.is_empty() {
-                    store.append_nodes(&nodes)?;
-                }
-                i = end;
-            }
-            l += 1;
-        }
-        let built = |p: Part| p.l == 0 || slots.contains(&p.slot());
-        let kept = |parts: &[Part], batch: bool| KeptView {
-            parts: cut(parts, k, &built),
-            batch,
-        };
-        store.save(kept(&view.0, view.1), kept(&seen.0, seen.1), blob)?;
-        // The branch opened under the lock it was written under, never let go in between.
-        let lock = store.into_lock()?;
-        Memory::open_in(dir, Some(lock), host, shared.limits, false, summaries)
+        let mut mem = Self::open_own(dir)?;
+        mem.base = Some(Arc::new(Base {
+            // Shared: the parent's journal, read by its branches as by itself.
+            parent: parent.clone(),
+            cut,
+        }));
+        Ok(mem)
     }
 }
 
-fn missing(i: u64) -> std::io::Error {
-    std::io::Error::new(
-        std::io::ErrorKind::NotFound,
-        format!("message {i} is missing from the parent"),
+/// The cut of the branch journal in `dir`; None: a journal of its own (a conversation, or a
+/// branch made before branches read their parent's, which holds a copy of its past).
+pub fn base_of(dir: &Path) -> io::Result<Option<u64>> {
+    let mut file = match std::fs::File::open(dir.join(BASE)) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = [0u8; 8];
+    file.read_exact(&mut bytes).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the branch's cut is unreadable: {e}"),
+        )
+    })?;
+    Ok(Some(u64::from_le_bytes(bytes)))
+}
+
+/// Writes the cut whole before any page of the branch: written beside, made durable, then
+/// renamed, so a crash leaves either no `base` or the whole one.
+fn write_base(dir: &Path, cut: u64) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let beside = dir.join("base.new");
+    {
+        let mut f = std::fs::File::create(&beside)?;
+        f.write_all(&cut.to_le_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&beside, dir.join(BASE))?;
+    crate::store::sync_dir(dir)
+}
+
+fn missing(i: u64) -> StoreError {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("message {i} is missing"),
     )
-}
-
-/// A view's lines cut at message `k`: those wholly before it kept, the one across it replaced by
-/// its descendants before `k` that are built (messages always are lines).
-fn cut(parts: &[Part], k: u64, built: &impl Fn(Part) -> bool) -> Vec<Part> {
-    fn descend(p: Part, k: u64, built: &impl Fn(Part) -> bool, out: &mut Vec<Part>) {
-        if p.first() >= k {
-            return;
-        }
-        if p.last() < k && built(p) {
-            out.push(p);
-            return;
-        }
-        if let Some([a, b]) = p.halves() {
-            descend(a, k, built, out);
-            descend(b, k, built, out);
-        }
-    }
-    let mut out = Vec::new();
-    for &p in parts {
-        if p.first() >= k {
-            break;
-        }
-        if p.last() < k {
-            out.push(p);
-        } else {
-            descend(p, k, built, &mut out);
-        }
-    }
-    out
+    .into()
 }

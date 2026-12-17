@@ -159,7 +159,6 @@ mod tests {
             paths: Paths::in_dir(dir),
             factory: demo::factory(Duration::ZERO, None),
             pricer: Arc::new(|_: &Pick, _: &alpaa_core::Usage| 0),
-            features: Default::default(),
         };
         let (engine, _rx) = Engine::start_on(rt.handle().clone(), options);
         (rt, engine)

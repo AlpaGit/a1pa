@@ -73,10 +73,6 @@ alpaa_engine::texts! {
         en: "Auto decisions: on or off for this conversation",
     }
     does_toggle_goal { fr: "Ouvrir ou fermer la ligne de l'objectif", en: "Open or close the goal's line" }
-    does_smart_flip {
-        fr: "Smart-Compact : allumer ou couper pour cette conversation",
-        en: "Smart-Compact: on or off for this conversation",
-    }
     does_review_flip {
         fr: "Revue adversariale : allumer ou couper pour cette conversation",
         en: "Adversarial review: on or off for this conversation",

@@ -36,7 +36,6 @@ impl Provider for Agent {
                 lookback: 0,
                 ttl_ms: 0,
             },
-            concurrency: 4,
             images: alpaa_core::ImageCaps::ANY,
             pdf_bytes: 0,
         }
@@ -90,7 +89,6 @@ fn engine_with(
             paths: Paths::in_dir(dir),
             factory: Arc::new(move |_, _| Some(Arc::clone(&model))),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     e.add_connector(demo::connector());

@@ -29,7 +29,6 @@ const spread = (call, memory) => ({
     { part: "memory", bytes: memory * 3, tokens: memory },
     { part: "messages", bytes: 60, tokens: 20 },
   ],
-  levels: [],
   skills: [],
   instructions: [],
   window: 200000,
@@ -42,8 +41,8 @@ const told = (s) => line(JSON.stringify({ Event: { Context: { id: "c", spread: s
 
 test("the last call of each kind is kept, and the turn's says the line", () => {
   assert.equal(contextLine("c"), null, "nothing told yet");
-  told(spread("compaction", 9000));
-  assert.equal(contextLine("c"), null, "a compaction is no turn");
+  told(spread("title", 9000));
+  assert.equal(contextLine("c"), null, "a title is no turn");
   told(spread("turn", 41000));
   told(spread("turn", 42000));
   assert.equal(S.threads.get("c").spreads.length, 2);

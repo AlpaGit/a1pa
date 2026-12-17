@@ -21,6 +21,7 @@ mod drafts;
 mod events;
 pub mod export;
 mod files;
+mod fork;
 mod fresh;
 mod goal;
 mod goto;
@@ -49,6 +50,7 @@ mod providers;
 mod python;
 mod ready;
 mod recall;
+mod redirects;
 mod registry;
 mod rest;
 mod rooms;
@@ -107,6 +109,7 @@ pub use ready::{
     Choice as ReadyChoice, Field as ReadyField, Open as ReadyOpen, ReadyDialog, Value as ReadyValue,
 };
 pub use recall::RecallDialog;
+pub use redirects::{RedirectStep, RedirectsDialog, targets as redirect_targets};
 pub use registry::RegistryDialog;
 pub use scripts::{ScriptAct, ScriptsDialog};
 pub use select::{Selection, Spot};
@@ -310,6 +313,9 @@ pub struct App<P: Port> {
     /// it was changed here, until the settings say so too (`switch`).
     pub switch: alpaa_engine::config::SwitchConfig,
     switch_asked: Option<Instant>,
+    /// Permanent model redirects as known here (or just edited here), until the host confirms.
+    pub redirects: Vec<alpaa_engine::redirect::ModelRedirect>,
+    redirects_asked: Option<Instant>,
     /// The skills and their states in the conversation shown, as last read (`skills`), and the
     /// number of the last read asked for: an answer to an earlier one is dropped.
     pub skills: alpaa_engine::skills::Skills,
@@ -338,6 +344,10 @@ pub struct App<P: Port> {
     pub put_back: bool,
     /// Git Bash, under the agents' shell in its dialog (`alpaa_engine::own_git`).
     pub git_bash: alpaa_engine::own_git::GitBash,
+    /// A newer version of a1pa is in place: the status line says to start it again.
+    pub update_ready: bool,
+    /// This terminal hosts the engine (else the window does): what starting again means.
+    pub hosting: bool,
     next_retry: Instant,
     /// Drafts changed since they last went to the engine, and when they go.
     dirty: HashSet<String>,
@@ -405,7 +415,7 @@ pub struct App<P: Port> {
     /// Where the terminal's dictation is (`dictation`).
     dictating: dictation::Dictating,
     /// The conversation another one's context is read for, while it is; the one where the
-    /// conversation picked had nothing summarized yet, until the next join (`adds`).
+    /// conversation picked had no messages, until the next join (`adds`).
     pub context_reading: Option<String>,
     pub context_empty: Option<String>,
     /// What `/issue` says on the status line of a conversation (its id): an issue or a pull
@@ -456,6 +466,7 @@ impl<P: Port> App<P> {
         let inline = port.tui_inline();
         let order = port.model_order();
         let switch = port.switch();
+        let redirects = port.redirects();
         let look = port.look();
         let signature = port.signature();
         let language = port.language();
@@ -525,6 +536,8 @@ impl<P: Port> App<P> {
             signature_asked: None,
             switch,
             switch_asked: None,
+            redirects,
+            redirects_asked: None,
             skills: Default::default(),
             skills_asked: 0,
             mcp: None,
@@ -540,6 +553,8 @@ impl<P: Port> App<P> {
             other_build: None,
             put_back: false,
             git_bash: Default::default(),
+            update_ready: false,
+            hosting: false,
             next_retry: now + RETRY,
             dirty: HashSet::new(),
             next_save: None,

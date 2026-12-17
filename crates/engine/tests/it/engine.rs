@@ -8,7 +8,6 @@ use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, Kind, Pick, Provid
 use alpaa_engine::config::{ConnectorConfig, ConnectorKind, Paths};
 use alpaa_engine::context::Call;
 use alpaa_engine::{Engine, EngineEvent, FailureKind, Options, TurnState};
-use alpaa_memory::prompt::Features;
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
@@ -45,7 +44,6 @@ impl Provider for Fake {
                 lookback: 20,
                 ttl_ms: 300_000,
             },
-            concurrency: 8,
             images: alpaa_core::ImageCaps::ANY,
             pdf_bytes: 0,
         }
@@ -127,7 +125,6 @@ fn engine(
             paths: Paths::in_dir(dir),
             factory,
             pricer: Arc::new(|_, u| u.output * 15),
-            features: Features::default(),
         },
     );
     for (id, kind, _) in &fakes {
@@ -135,9 +132,6 @@ fn engine(
     }
     engine.set_config(|c| {
         c.default_pick = Some(pick(fakes[0].0));
-        // a1pa's summaries and view, which these tests check, are off by default
-        // (docs/MEMORY.md §9 bis).
-        c.smart_compact = Some(true);
     });
     (engine, rx)
 }
@@ -210,18 +204,9 @@ async fn a_message_is_logged_answered_and_names_the_conversation() {
     );
     let list = engine.conversations();
     assert_eq!(list[0].title, "Salut, ça va ?");
-    // The call: the system prompt, the view, the turn's state, then the message, marked.
     let ask = fake.asks.lock()[0].clone();
-    assert!(ask.system.starts_with("You are a1pa"));
     let last = ask.blocks.last().unwrap();
-    assert!(last.mark && last.text == "Turn: the user's new message:\n\nSalut, ça va ?");
-    let state = &ask.blocks[ask.blocks.len() - 2];
-    assert!(state.text.starts_with("Now: ") && !state.mark);
-    assert!(
-        state
-            .text
-            .ends_with("This is a turn, not a compaction.\n\n")
-    );
+    assert!(last.mark && last.text == "Salut, ça va ?");
     assert!(ask.tools.is_some());
     // The connector's usage was counted.
     let views = engine.connectors();
@@ -327,54 +312,6 @@ async fn signed_out_without_the_switch_keeps_the_message_and_answers_after_recon
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_turn_never_waits_out_a_compactor_outage() {
-    let dir = tempfile::tempdir().unwrap();
-    // `cheap` writes summaries but is down; the turn's own model takes over at once.
-    let cheap = Fake::new(|_, _| End::failed(Stop::Down, "overloaded"));
-    let main = Fake::new(|ask, _| {
-        if ask.tools.is_none() {
-            End::ok("user: a long question about the plan")
-        } else {
-            End::ok("answered")
-        }
-    });
-    let (engine, mut rx) = engine(
-        dir.path(),
-        vec![
-            ("main", ConnectorKind::AnthropicApi, main.clone()),
-            ("cheap", ConnectorKind::AnthropicApi, cheap),
-        ],
-    );
-    engine.set_config(|c| c.compactor = vec![pick("cheap")]);
-    let meta = engine.create();
-    let long = "a long question about the plan ".repeat(40);
-    engine.send(&meta.id, long.clone());
-    until(&mut rx, Duration::from_secs(20), idle).await;
-    // A second message needs the first one summarized before its turn.
-    engine.send(&meta.id, "and then?".into());
-    let start = Instant::now();
-    let evs = until(&mut rx, Duration::from_secs(15), |e| matches!(e, EngineEvent::Logged { roots, .. } if roots.iter().any(|r| r.kind == Kind::Agent))).await;
-    assert!(start.elapsed() < Duration::from_secs(15));
-    assert_eq!(logged(&evs, Kind::Agent), vec!["answered"]);
-    // The turn's view holds the summary, never the long message whole.
-    let ask = main
-        .asks
-        .lock()
-        .iter()
-        .rev()
-        .find(|a| a.tools.is_some())
-        .cloned()
-        .unwrap();
-    let view: String = ask.blocks.iter().map(|b| b.text.as_str()).collect();
-    assert!(
-        view.contains("0+1|user: a long question about the plan"),
-        "{view}"
-    );
-    assert!(!view.contains(&long));
-    engine.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_edited_message_branches_and_the_original_stays() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake::new(|ask, _| {
@@ -446,7 +383,7 @@ async fn trash_is_restorable() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_local_mcp_server_serves_zoom_and_date() {
+async fn the_local_mcp_server_serves_recall_and_date() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let dir = tempfile::tempdir().unwrap();
     // An account connector: its turns get the MCP URL.
@@ -508,9 +445,9 @@ async fn the_local_mcp_server_serves_zoom_and_date() {
     let note = post(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.into()).await;
     assert!(note.starts_with("HTTP/1.1 202"), "{note}");
     let list = post(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.into()).await;
-    assert!(list.contains("\"zoom\"") && list.contains("\"date\""));
-    let zoom = post(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zoom","arguments":{"id":0,"n":1}}}"#.into()).await;
-    assert!(zoom.contains("0+0|user: remember this"), "{zoom}");
+    assert!(list.contains("\"recall\""));
+    let recall = post(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"recall","arguments":{"id":0}}}"#.into()).await;
+    assert!(recall.contains("0|user: remember this"), "{recall}");
     // The room's tools too: a conversation without a folder is in no room.
     assert!(list.contains("\"room_post\"") && list.contains("\"room_members\""));
     let members = post(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"room_members","arguments":{}}}"#.into()).await;
@@ -538,7 +475,6 @@ async fn the_long_cache_setting_reaches_the_connectors_built() {
             paths: Paths::in_dir(dir.path()),
             factory,
             pricer: Arc::new(|_, _| 0),
-            features: Features::default(),
         },
     );
     engine.add_connector(conn("key", ConnectorKind::AnthropicApi));

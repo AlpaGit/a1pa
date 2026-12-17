@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use alpaa_core::Kind;
 use alpaa_memory::NewMsg;
-use alpaa_memory::prompt::Features;
 use alpaa_memory::store::{MsgRecord, Store};
 use serde_json::json;
 
@@ -24,7 +23,6 @@ fn start(root: &Path) -> Engine {
             paths: Paths::in_dir(root),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Features::default(),
         },
     );
     engine
@@ -65,7 +63,6 @@ fn log(root: &Path, id: &str, msgs: &[(Kind, &str)]) {
             kind: *kind,
             date: chrono::Utc::now().timestamp_millis(),
             text: text.to_string(),
-            line: None,
             images: vec![],
             imported: false,
             more: false,
@@ -551,4 +548,44 @@ async fn a_rest_writes_the_whole_index_only_after_a_catch_up() {
     let found = |q: &'static str| call(&search, move |db| db.matches(q, 10));
     assert!(matches!(found("early").await, Ok(rows) if !rows.is_empty()));
     assert!(matches!(found("latest").await, Ok(rows) if rows.len() == 1));
+}
+
+/// A branch reads its past in its parent's journal: read on disk after a restart, its own pages
+/// keep their numbers, nothing is indexed anew, and one written meanwhile is found where it is;
+/// a fork's past, like a branch's, is indexed once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_branch_read_on_disk_keeps_its_numbers_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let engine = start(root);
+    let parent = engine.create();
+    engine.seed(
+        &parent.id,
+        vec![
+            NewMsg::new(Kind::User, "alpha one"),
+            NewMsg::new(Kind::Agent, "bravo two"),
+        ],
+    );
+    assert_eq!(found(&engine, "alpha", 1).await.hits.len(), 1);
+    let branch = engine
+        .branch(&parent.id, 2, Some("delta four".into()))
+        .unwrap();
+    assert_eq!(found(&engine, "delta", 1).await.hits[0].index, 2);
+    let fork = engine.fork(&parent.id, None).await.expect("forked");
+    engine.seed(&fork.id, vec![NewMsg::new(Kind::User, "golf five")]);
+    assert_eq!(found(&engine, "golf", 1).await.hits[0].index, 2);
+    assert_eq!(rows(&engine, "alpha").await, 1, "the past indexed once");
+    stop(engine).await;
+
+    log(root, &branch.id, &[(Kind::Agent, "echo")]);
+    let engine = start(root);
+    let f = found(&engine, "echo", 1).await;
+    assert_eq!(
+        (f.hits[0].conversation.as_str(), f.hits[0].index),
+        (branch.id.as_str(), 3)
+    );
+    assert_eq!(engine.inner.search.written.load(Ordering::Relaxed), 1);
+    assert_eq!(rows(&engine, "alpha").await, 1);
+    assert_eq!(found(&engine, "delta", 1).await.hits[0].index, 2);
+    engine.shutdown();
 }

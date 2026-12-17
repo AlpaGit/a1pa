@@ -144,9 +144,9 @@ mod tests {
         let uses = (0..uses)
             .map(|i| Use {
                 id: format!("t{i}"),
-                name: "zoom".into(),
+                name: "lookup".into(),
                 input: None,
-                text: "zoom {".into(),
+                text: "lookup {".into(),
             })
             .collect();
         let entries = entries

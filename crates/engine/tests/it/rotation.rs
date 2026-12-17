@@ -359,3 +359,181 @@ async fn an_account_whose_windows_say_nothing_is_read_before_it_is_taken() {
     );
     engine.shutdown();
 }
+
+/// A permanent model redirect replaces any matching model regardless of its account, even with
+/// threshold-based auto-switch off, and leaves non-matching models untouched.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_permanent_redirect_moves_any_matching_turn_even_with_switch_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Fake::new(ok("from a"));
+    let b = Fake::new(ok("from b"));
+    let g = Fake::new(ok("from g"));
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![
+            ("a", ConnectorKind::AnthropicAccount, a.clone()),
+            ("b", ConnectorKind::AnthropicAccount, b.clone()),
+            ("g", ConnectorKind::GoogleAccount, g.clone()),
+        ],
+    );
+    assert!(!engine.config().switch.enabled);
+    engine.redirect_change(alpaa_engine::redirect::RedirectChange::Add(
+        alpaa_engine::redirect::ModelRedirect {
+            from: "opus".into(),
+            connector: "g".into(),
+            model: "gemini-4-neon".into(),
+            effort: None,
+            enabled: true,
+            more: toml::Table::new(),
+        },
+    ));
+    let first = engine.create();
+    engine.set_pick(&first.id, pick("b", "claude-opus-5"));
+    engine.send(&first.id, "hello".into());
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
+    assert_eq!(
+        moves(&evs),
+        [("b".into(), "g".into(), alpaa_engine::redirect::WHY.into())]
+    );
+    assert_eq!((b.turn_asks().len(), g.turn_asks().len()), (0, 1));
+    assert_eq!(g.turn_asks()[0].pick.model, "gemini-4-neon");
+    until(&mut rx, Duration::from_secs(20), idle).await;
+
+    // A non-matching model on `a` stays untouched.
+    let second = engine.create();
+    engine.set_pick(&second.id, pick("a", "sonnet"));
+    engine.send(&second.id, "stay".into());
+    let evs = until(&mut rx, Duration::from_secs(20), replied).await;
+    assert!(moves(&evs).is_empty());
+    assert_eq!(a.turn_asks().len(), 1);
+    engine.shutdown();
+}
+
+/// A sub-conversation started on a redirected model lands directly on the exact target account
+/// and model without `started::account` picking another account of that provider, and tells the
+/// parent that the user's redirect chose it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_permanent_redirect_pins_a_subchats_exact_target_account() {
+    let dir = tempfile::tempdir().unwrap();
+    // g1 has an earlier week reset than g2, so `started::account` would pick g1 if it ran.
+    seed_usage(dir.path(), &[("g1", 0.1, 0.1), ("g2", 0.1, 0.1)]);
+    let said_tool = std::sync::Arc::new(parking_lot::Mutex::new(String::new()));
+    let capture = std::sync::Arc::clone(&said_tool);
+    let key = Fake::new(move |c: Call| {
+        let capture = std::sync::Arc::clone(&capture);
+        async move {
+            let tools = c.ask.tools.clone().unwrap();
+            let input = serde_json::json!({
+                "title": "Child",
+                "task": "Check it.",
+                "connector": "claude",
+                "model": "opus",
+            });
+            let ans = tools.call("start_chat".into(), input).await;
+            *capture.lock() = ans.text;
+            reply(&c.events, "launched")
+        }
+        .boxed()
+    });
+    let claude = Fake::new(ok("from claude"));
+    let g1 = Fake::new(ok("from g1"));
+    let g2 = Fake::new(ok("from g2"));
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![
+            ("key", ConnectorKind::AnthropicApi, key),
+            ("claude", ConnectorKind::AnthropicAccount, claude),
+            ("g1", ConnectorKind::GoogleAccount, g1),
+            ("g2", ConnectorKind::GoogleAccount, g2),
+        ],
+    );
+    engine.redirect_change(alpaa_engine::redirect::RedirectChange::Add(
+        alpaa_engine::redirect::ModelRedirect {
+            from: "opus".into(),
+            connector: "g2".into(),
+            model: "gemini-4-neon".into(),
+            effort: None,
+            enabled: true,
+            more: toml::Table::new(),
+        },
+    ));
+    let parent = engine.create();
+    engine.set_pick(&parent.id, pick("key", "claude-sonnet-5-5"));
+    engine.send(&parent.id, "go".into());
+    until(&mut rx, Duration::from_secs(20), |e| {
+        matches!(e, EngineEvent::Turn { id, state: alpaa_engine::TurnState::Idle, .. } if id == &parent.id)
+    })
+    .await;
+    let tool_reply = said_tool.lock().clone();
+    assert!(
+        tool_reply.contains("on g2 gemini-4-neon") && tool_reply.contains("model redirect"),
+        "{tool_reply}"
+    );
+    let child = engine
+        .conversations()
+        .into_iter()
+        .find(|m| m.launched_by.as_deref() == Some(parent.id.as_str()))
+        .expect("child created");
+    assert_eq!(
+        child
+            .pick
+            .as_ref()
+            .map(|p| (p.connector.as_str(), p.model.as_str())),
+        Some(("g2", "gemini-4-neon"))
+    );
+    assert!(child.by_hand, "redirected child pins its target account");
+    engine.shutdown();
+}
+
+/// When the target connector of a permanent redirect passes its usage threshold while auto-switch
+/// is enabled, `decide` must not bounce to another connector whose moved model would immediately
+/// redirect right back to the over-threshold connector.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auto_switch_does_not_ping_pong_back_to_over_threshold_redirect_target() {
+    let dir = tempfile::tempdir().unwrap();
+    // `g` is over the 90% threshold (95%), while `c` is fresh (10%).
+    seed_usage(dir.path(), &[("g", 0.95, 0.50), ("c", 0.10, 0.10)]);
+    let g = Fake::new(ok("from g"));
+    let c = Fake::new(ok("from c"));
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![
+            ("g", ConnectorKind::GoogleAccount, g.clone()),
+            ("c", ConnectorKind::AnthropicAccount, c.clone()),
+        ],
+    );
+    engine.set_config(|cfg| {
+        cfg.switch.enabled = true;
+        cfg.switch.order = vec!["g".into(), "c".into()];
+    });
+    // Any Opus model on `c` redirects right back to `g / gemini-4-neon`.
+    engine.redirect_change(alpaa_engine::redirect::RedirectChange::Add(
+        alpaa_engine::redirect::ModelRedirect::new(
+            "opus".into(),
+            "g".into(),
+            "gemini-4-neon".into(),
+            None,
+        ),
+    ));
+    let meta = engine.create();
+    engine.set_pick(&meta.id, pick("g", "gemini-4-neon"));
+    engine.send(&meta.id, "hello".into());
+    until(&mut rx, Duration::from_secs(20), |e| {
+        matches!(e, EngineEvent::Turn { id, state: alpaa_engine::TurnState::Idle, .. } if id == &meta.id)
+    })
+    .await;
+    // Stayed on `g` without a phantom round-trip `g -> c -> g`.
+    assert_eq!(g.turn_asks().len(), 1);
+    assert_eq!(c.turn_asks().len(), 0);
+    let after = engine
+        .conversations()
+        .into_iter()
+        .find(|m| m.id == meta.id)
+        .unwrap();
+    assert!(
+        after.marks.is_empty(),
+        "no phantom bounce marks: {:?}",
+        after.marks
+    );
+    engine.shutdown();
+}

@@ -395,6 +395,22 @@ fn starts(all: &[Candidate], named: usize, home: Option<usize>, first: First) ->
     start(all, named, home, first, lines, NOW)
 }
 
+#[test]
+fn the_first_turn_uses_the_switch_policy_in_effect_after_launch() {
+    let order = [
+        acc(0.1, 0.1, NOW + 150 * H),
+        acc(0.2, 0.4, NOW + 20 * H),
+        acc(1.0, 0.4, NOW + 5 * H),
+    ];
+    let launched = starts(&order, 2, None, First::WeekEnds);
+    assert_eq!(launched, 1);
+    let mut turn = ask(Strategy::MyOrder, &order);
+    turn.current = launched;
+    assert_eq!(choose(&turn), Choice::Move(0, Why::Preferred));
+    turn.return_to_preferred = false;
+    assert_eq!(choose(&turn), Choice::Stay);
+}
+
 /// A conversation another one starts begins on the ready account whose week ends first,
 /// whichever was named: past one over a line, one out of usage and one kept out of rotation,
 /// though their weeks end sooner. The project's account, ready, comes before any; with the same

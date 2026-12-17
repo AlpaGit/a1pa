@@ -22,7 +22,7 @@ use crate::usage::{ConnectorUsage, Window};
 use crate::{ConnectorView, Failure, FailureKind, Link, Root};
 
 /// The print of the protocol's shape as `protocol!()` stands for it.
-const SHAPE: u64 = 0x3ee4_f21a_6ec6_5d43;
+const SHAPE: u64 = 0x6ff6_ece5_9c05_6f62;
 
 fn traffic() -> alpaa_core::Traffic {
     alpaa_core::Traffic {
@@ -139,15 +139,14 @@ fn meta() -> Meta {
         to: (s(), s()),
         why: s(),
     }];
-    m.smart = crate::smart::Smart {
-        on: Some(false),
-        turned: vec![crate::smart::Turned { at: 1, on: false }],
-        session: Some(crate::smart::Session {
+    m.sessions = crate::conversations::Sessions {
+        session: Some(crate::conversations::Session {
             connector: s(),
             id: s(),
             upto: 1,
             folder: s(),
         }),
+        fork: true,
     };
     m.auto_answers = Some(true);
     m.subagents = Some(crate::subchats::limits::Limits {
@@ -275,7 +274,6 @@ fn roots() -> Vec<Root> {
             date: 2,
             images: vec![[7; 16]],
             imported: true,
-            line: Some(s()),
             more: true,
         })
         .collect()
@@ -385,12 +383,20 @@ fn config() -> Config {
         default_pick: Some(pick()),
         default_mode: Mode::ALL[0],
         rules: s(),
-        compactor: vec![pick()],
+        redirects: vec![crate::redirect::ModelRedirect {
+            from: s(),
+            connector: s(),
+            model: s(),
+            effort: Some(s()),
+            enabled: false,
+            more: toml::Table::new(),
+        }],
         connectors: kinds().into_iter().map(connector).collect(),
         favorite_models: vec![s()],
         hidden_models: vec![s()],
         hidden_entries: vec![s()],
         put_away_days: Some(3),
+        trash_settled_days: Some(90),
         commit_model: Some(pick()),
         review_model: Some(pick()),
         image_order: vec![s()],
@@ -943,11 +949,6 @@ fn commands() -> Vec<Command> {
                 more: toml::Table::new(),
             },
         },
-        Command::set_compact {
-            id: s(),
-            on: Some(false),
-        },
-        Command::set_smart_compact { on: false },
         Command::set_unreleased { id: s(), on: true },
         Command::set_review {
             id: s(),
@@ -1147,7 +1148,39 @@ fn commands() -> Vec<Command> {
                 icon: Some(s()),
                 dev: true,
                 sync_off: true,
+                orchestrator: Some(s()),
+                requests_url: Some(s()),
+                requests_token: Some(s()),
+                requests_auto_relay_off: true,
             },
+        },
+        Command::refresh_requests {
+            project: Some("/a".into()),
+        },
+        Command::start_request {
+            project: "/a".into(),
+            id: 1,
+        },
+        Command::drop_request {
+            project: "/a".into(),
+            id: 1,
+            reason: Some(s()),
+        },
+        Command::send_request {
+            project: "/a".into(),
+            id: 1,
+            target_conv: s(),
+            pick: Some(pick()),
+            text: s(),
+        },
+        Command::rephrase_request {
+            project: "/a".into(),
+            id: 1,
+            draft: s(),
+            target_pick: Some(pick()),
+        },
+        Command::stop_rephrase_request {
+            project: "/a".into(),
         },
         Command::side_chat { id: s() },
         Command::side_ask {
@@ -1173,6 +1206,10 @@ fn commands() -> Vec<Command> {
             id: s(),
             at: 1,
             text: Some(s()),
+        },
+        Command::fork {
+            id: s(),
+            through: Some(1),
         },
         Command::search {
             query: s(),
@@ -1354,7 +1391,7 @@ fn commands() -> Vec<Command> {
             change: crate::setting_list::Change::AutoSwitch(true),
         },
         Command::apply_setting {
-            change: crate::setting_list::Change::SmartCompact(true),
+            change: crate::setting_list::Change::ResumeTurns(true),
         },
         Command::apply_setting {
             change: crate::setting_list::Change::ResumeTurns(false),
@@ -1423,6 +1460,46 @@ fn commands() -> Vec<Command> {
             change: crate::setting_list::SwitchChange::Move {
                 connector: s(),
                 by: -1,
+            },
+        },
+        Command::redirect_change {
+            change: crate::redirect::RedirectChange::Add(crate::redirect::ModelRedirect {
+                from: s(),
+                connector: s(),
+                model: s(),
+                effort: Some(s()),
+                enabled: true,
+                more: toml::Table::new(),
+            }),
+        },
+        Command::redirect_change {
+            change: crate::redirect::RedirectChange::Update {
+                key: s(),
+                from: Some(s()),
+                target: Some((s(), s())),
+                effort: Some(Some(s())),
+            },
+        },
+        Command::redirect_change {
+            change: crate::redirect::RedirectChange::SetEnabled {
+                from: s(),
+                enabled: false,
+            },
+        },
+        Command::redirect_change {
+            change: crate::redirect::RedirectChange::Remove { from: s() },
+        },
+        Command::redirect_change {
+            change: crate::redirect::RedirectChange::Restore {
+                index: 0,
+                rule: crate::redirect::ModelRedirect {
+                    from: s(),
+                    connector: s(),
+                    model: s(),
+                    effort: None,
+                    enabled: true,
+                    more: toml::Table::new(),
+                },
             },
         },
         Command::set_image_order { order: vec![s()] },
@@ -1531,8 +1608,6 @@ fn commands() -> Vec<Command> {
             | Command::worklist_run { .. }
             | Command::worklist_export { .. }
             | Command::worklist_import { .. }
-            | Command::set_compact { .. }
-            | Command::set_smart_compact { .. }
             | Command::set_review { .. }
             | Command::set_web { .. }
             | Command::set_unreleased { .. }
@@ -1583,6 +1658,7 @@ fn commands() -> Vec<Command> {
             | Command::run_plan { .. }
             | Command::fresh_start { .. }
             | Command::branch { .. }
+            | Command::fork { .. }
             | Command::search { .. }
             | Command::recall { .. }
             | Command::keep_cleared { .. }
@@ -1625,6 +1701,12 @@ fn commands() -> Vec<Command> {
             | Command::look_unfinished { .. }
             | Command::open_at { .. }
             | Command::set_project_dev { .. }
+            | Command::refresh_requests { .. }
+            | Command::start_request { .. }
+            | Command::drop_request { .. }
+            | Command::send_request { .. }
+            | Command::rephrase_request { .. }
+            | Command::stop_rephrase_request { .. }
             | Command::program_seen { .. }
             | Command::forge_item { .. }
             | Command::add_account { .. }
@@ -1635,6 +1717,7 @@ fn commands() -> Vec<Command> {
             | Command::set_tui_theme { .. }
             | Command::apply_setting { .. }
             | Command::switch_change { .. }
+            | Command::redirect_change { .. }
             | Command::set_image_order { .. }
             | Command::set_commit_model { .. }
             | Command::skills_in { .. }
@@ -1755,7 +1838,6 @@ fn sides() -> Vec<crate::side::SideUpdate> {
             a: s(),
             at: 1,
         }]),
-        SideUpdate::Settling { at: 1 },
         SideUpdate::Text { at: 1, text: s() },
         SideUpdate::Back {
             question: s(),
@@ -1778,10 +1860,7 @@ fn sides() -> Vec<crate::side::SideUpdate> {
     }
     for u in &all {
         match u {
-            SideUpdate::Kept(_)
-            | SideUpdate::Settling { .. }
-            | SideUpdate::Text { .. }
-            | SideUpdate::Back { .. } => {}
+            SideUpdate::Kept(_) | SideUpdate::Text { .. } | SideUpdate::Back { .. } => {}
         }
     }
     all
@@ -1818,6 +1897,10 @@ fn events() -> Vec<EngineEvent> {
                     icon: Some(s()),
                     dev: true,
                     sync_off: true,
+                    orchestrator: Some(s()),
+                    requests_url: Some(s()),
+                    requests_token: Some(s()),
+                    requests_auto_relay_off: true,
                 },
             )]
             .into(),
@@ -1854,18 +1937,12 @@ fn events() -> Vec<EngineEvent> {
             why: s(),
         },
         EngineEvent::Connectors(views()),
-        EngineEvent::Memory { id: id() },
         EngineEvent::Context {
             id: id(),
             spread: crate::context::Spread {
-                call: crate::context::Call::Compaction,
+                call: crate::context::Call::Turn,
                 shares: vec![crate::context::Share {
-                    part: crate::context::Part::Source,
-                    bytes: 1,
-                    tokens: 1,
-                }],
-                levels: vec![crate::context::Level {
-                    level: 1,
+                    part: crate::context::Part::Memory,
                     bytes: 1,
                     tokens: 1,
                 }],
@@ -1896,7 +1973,6 @@ fn events() -> Vec<EngineEvent> {
     ];
     let states = [
         TurnState::Idle,
-        TurnState::Settling,
         TurnState::Running,
         TurnState::Waiting {
             why: s(),
@@ -1907,10 +1983,7 @@ fn events() -> Vec<EngineEvent> {
     ];
     for state in states {
         match state {
-            TurnState::Idle
-            | TurnState::Settling
-            | TurnState::Running
-            | TurnState::Waiting { .. } => {}
+            TurnState::Idle | TurnState::Running | TurnState::Waiting { .. } => {}
         }
         all.push(EngineEvent::Turn {
             id: id(),
@@ -2146,6 +2219,50 @@ fn events() -> Vec<EngineEvent> {
         }
         all.push(EngineEvent::GitBash(git_bash));
     }
+    use crate::update::{Unable, Update, Why};
+    for update in [
+        Update::Quiet,
+        Update::Unavailable { why: Unable::Dev },
+        Update::Unavailable {
+            why: Unable::Portable,
+        },
+        Update::Unavailable {
+            why: Unable::System,
+        },
+        Update::Idle,
+        Update::Checking,
+        Update::Latest,
+        Update::Fetching { version: s() },
+        Update::Installing { version: s() },
+        Update::Ready { version: Some(s()) },
+        Update::Ready { version: None },
+        Update::Failed {
+            why: Why::Network(s()),
+        },
+        Update::Failed { why: Why::Http(1) },
+        Update::Failed { why: Why::Limited },
+        Update::Failed { why: Why::Down },
+        Update::Failed {
+            why: Why::Fingerprint,
+        },
+        Update::Failed { why: Why::Setup(1) },
+        Update::Failed {
+            why: Why::System(s()),
+        },
+    ] {
+        match &update {
+            Update::Quiet
+            | Update::Unavailable { .. }
+            | Update::Idle
+            | Update::Checking
+            | Update::Latest
+            | Update::Fetching { .. }
+            | Update::Installing { .. }
+            | Update::Ready { .. }
+            | Update::Failed { .. } => {}
+        }
+        all.push(EngineEvent::Update(update));
+    }
     all.push(EngineEvent::Pairing(crate::phone::PairingView {
         code: Some(s()),
         asking: Some(crate::phone::AskingPhone {
@@ -2163,6 +2280,44 @@ fn events() -> Vec<EngineEvent> {
         EngineEvent::ResetSpent {
             connector: s(),
             said: Err(s()),
+        },
+        EngineEvent::Requests(vec![crate::requests::ProjectRequests {
+            project: "/a".into(),
+            url: s(),
+            from_file: true,
+            token_set: true,
+            token_from_file: true,
+            tasks: vec![crate::requests::RequestItem {
+                id: 1,
+                title: s(),
+                details: s(),
+                author: s(),
+                state: s(),
+                fixed: false,
+                created_at: s(),
+                started_at: Some(s()),
+                f11: Some(crate::requests::TaskF11 {
+                    report_id: 1,
+                    last_report_id: 2,
+                    occurrences: 2,
+                    reason: s(),
+                    discord_url: Some(s()),
+                }),
+            }],
+            error: Some(s()),
+            updated_at: Some(1),
+        }]),
+        EngineEvent::RequestsArrived(crate::requests::NewRequestNotice {
+            project: "/a".into(),
+            project_name: s(),
+            count: 1,
+            first_id: 1,
+            first_title: s(),
+        }),
+        EngineEvent::RequestRephrase {
+            project: "/a".into(),
+            seq: 1,
+            update: crate::requests::RephraseUpdate::Done(s()),
         },
     ]);
     for e in &all {
@@ -2186,7 +2341,6 @@ fn events() -> Vec<EngineEvent> {
             | EngineEvent::Drafted { .. }
             | EngineEvent::Switched { .. }
             | EngineEvent::Connectors(_)
-            | EngineEvent::Memory { .. }
             | EngineEvent::Context { .. }
             | EngineEvent::Approval { .. }
             | EngineEvent::Approved { .. }
@@ -2203,9 +2357,14 @@ fn events() -> Vec<EngineEvent> {
             | EngineEvent::Scripts(_)
             | EngineEvent::Unfinished(_)
             | EngineEvent::GitBash(_)
+            | EngineEvent::Update(_)
             | EngineEvent::Pairing(_)
             | EngineEvent::ResetSpent { .. }
-            // Never travel (`EngineEvent::travels`).
+            | EngineEvent::Requests(_)
+            | EngineEvent::RequestsArrived(_)
+            | EngineEvent::RequestRephrase { .. }
+            // Never travel inside Out::Event (Metas travels as Out::Metas; Git/Phones stay local).
+            | EngineEvent::Metas { .. }
             | EngineEvent::Git { .. }
             | EngineEvent::Phones(_) => {}
         }
@@ -2252,10 +2411,8 @@ fn analytics() -> crate::tally::Analytics {
         }],
         rank: crate::timing::Rank::Build,
         turns: share,
-        summaries: share,
         other: share,
         turns_unpriced: true,
-        summaries_unpriced: true,
         other_unpriced: true,
         time: crate::timing::Times([6, 7, 8, 9, 10]),
         reviews: crate::tally::Reviews {
@@ -2318,18 +2475,7 @@ fn lines() -> Vec<String> {
                     retry_armed: true,
                     waiting_messages: 1,
                     turn_age_ms: Some(3),
-                    memory: alpaa_memory::Status {
-                        count: 4,
-                        waiting_before: Some(3),
-                        pending: alpaa_memory::Pending {
-                            leaves: 2,
-                            building_leaves: 1,
-                            building_merges: 3,
-                        },
-                        queued_nodes: 5,
-                        view_bytes: 6,
-                        seen_bytes: 7,
-                    },
+                    messages: 4,
                 }],
             })
             .expect("serializes"),

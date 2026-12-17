@@ -10,7 +10,7 @@ fn log(n: u64) -> Vec<Root> {
             0 => root(i, Kind::User, "question ", false),
             1 => root(i, Kind::Agent, "first page, ", true),
             2 => root(i, Kind::Agent, "second page", false),
-            3 => root(i, Kind::Tool, "zoom {}", false),
+            3 => root(i, Kind::Tool, "recall {\"id\":0}", false),
             _ => root(i, Kind::Echo, "lines", false),
         })
         .collect()

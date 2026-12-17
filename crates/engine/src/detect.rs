@@ -206,7 +206,6 @@ mod tests {
                 paths: crate::config::Paths::in_dir(dir.path()),
                 factory: std::sync::Arc::new(|_, _| None),
                 pricer: std::sync::Arc::new(|_, _| 0),
-                features: Default::default(),
             },
         );
         engine.pretend(Machine::parse("claude:in, codex:missing"));

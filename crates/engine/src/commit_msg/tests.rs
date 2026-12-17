@@ -50,7 +50,6 @@ fn with(
             // Shared: the same provider for every connector the test adds.
             factory: Arc::new(move |_, _| Some(Arc::clone(&provider))),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     )
 }
@@ -440,7 +439,6 @@ fn a_model_whose_words_show_as_written_is_told_to_write_plainly() {
                 }) as Arc<dyn alpaa_core::Provider>)
             }),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     e.add_connector(demo::connector());
@@ -455,7 +453,7 @@ fn a_model_whose_words_show_as_written_is_told_to_write_plainly() {
     // Seeded on the engine's runtime: there in milliseconds (the bound is for a machine under
     // load).
     let seeded = (0..2000).any(|_| {
-        let there = e.snapshot(&id).is_some_and(|s| s.count == 2);
+        let there = e.message_count(&id) == Some(2);
         if !there {
             std::thread::sleep(Duration::from_millis(10));
         }

@@ -1,12 +1,11 @@
 //! Where the context goes, for the conversation shown (item 41): the kinds of call told (a turn,
-//! a compaction, a title...), Tab going from one to the next; for the one chosen, its parts in one
+//! a title...), Tab going from one to the next; for the one chosen, its parts in one
 //! bar against the model's window (each step its own character, as the agents' time draws its
 //! parts, so that the bar reads without its colors), a row a part
 //! with its bytes, its tokens in the last call and the average of this run's calls, the
-//! skills, the memory's levels and the instruction files a coding agent's CLI loads under their
+//! skills and the instruction files a coding agent's CLI loads under their
 //! parts, the room left in the model's window, then what the provider counted and the rate the
-//! bytes were made tokens at; the arrows scroll what does not fit. The window shows the same over
-//! its inspector's lines.
+//! bytes were made tokens at; the arrows scroll what does not fit.
 
 use alpaa_engine::context::said::{self, ORDER, step};
 use alpaa_engine::context::{Call, Part, Spread};
@@ -152,14 +151,6 @@ pub fn rows(s: &Spread, cw: usize) -> Vec<Line<'static>> {
                 // Allocated: the row's label, drawn where it is made.
                 let name = format!("  {}", said::skill(k));
                 let (b, t) = (bytes(k.bytes), tokens(k.tokens));
-                out.push(row(&name, [&b, &t, ""], theme::faint(), cw));
-            }
-        }
-        if p == Part::Memory {
-            for l in &s.levels {
-                // Allocated: the row's label, drawn where it is made.
-                let name = format!("  {}", said::level_name(l.level));
-                let (b, t) = (bytes(l.bytes), tokens(l.tokens));
                 out.push(row(&name, [&b, &t, ""], theme::faint(), cw));
             }
         }

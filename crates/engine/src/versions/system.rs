@@ -92,6 +92,10 @@ mod imp {
         }
     }
 
+    pub fn own_file() -> Option<&'static File> {
+        EXE.get()
+    }
+
     pub fn own_exe() -> io::Result<PathBuf> {
         let Some(file) = EXE.get() else {
             return std::env::current_exe();
@@ -144,6 +148,10 @@ mod imp {
     pub fn errors_shown_again() {}
     pub fn remember_exe() {}
 
+    pub fn own_file() -> Option<&'static std::fs::File> {
+        None
+    }
+
     pub fn own_exe() -> io::Result<PathBuf> {
         // Linux keeps the binary as it runs here, even replaced on disk since.
         if cfg!(target_os = "linux") {
@@ -154,7 +162,7 @@ mod imp {
     }
 }
 
-pub(super) use imp::{after_spawn, before_spawn, errors_shown_again, remember_exe};
+pub(super) use imp::{after_spawn, before_spawn, errors_shown_again, own_file, remember_exe};
 
 /// The program this process runs, where it is now (a path that starts it, even after an install
 /// renamed it aside and put another version at the path it started from).

@@ -1,6 +1,6 @@
 //! Connectors at their usage limit (docs/CONNECTORS.md §4): what a limit binds (the whole
 //! account, or one model or family of it: `scope`) is set aside until it lifts, so neither a turn,
-//! nor the automatic switch, nor a compaction asks it again in a loop. The account's other models
+//! nor the automatic switch, ask it again in a loop. The account's other models
 //! still answer.
 //!
 //! A limit lifts at the first reset of the used-up windows of its scope (an account that told

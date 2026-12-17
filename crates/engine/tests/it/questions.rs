@@ -120,8 +120,8 @@ fn steered(gate: std::sync::Arc<tokio::sync::Semaphore>) -> std::sync::Arc<Fake>
 
 /// Whether `e` tells the list with conversation `id`'s questions in it.
 fn asked(e: &EngineEvent, id: &str) -> bool {
-    matches!(e, EngineEvent::Conversations(list)
-        if list.iter().any(|m| m.id == id && !m.questions.is_empty()))
+    e.metas()
+        .is_some_and(|list| list.iter().any(|m| m.id == id && !m.questions.is_empty()))
 }
 
 /// The answers' message for "Publish now?" answered "Wait" and "Remove skin 1?" "Remove".
@@ -389,11 +389,7 @@ async fn a_clis_question_holds_its_call_and_outlives_it() {
     let id = engine.create().id;
     engine.send(&id, "Ask me".into());
     // The list that shows the question, told to the interfaces.
-    until(&mut rx, WITHIN, |e| {
-        matches!(e, EngineEvent::Conversations(list)
-            if list.iter().any(|m| m.id == id && !m.questions.is_empty()))
-    })
-    .await;
+    until(&mut rx, WITHIN, |e| asked(e, &id)).await;
     let first = sets(&engine, &id);
     assert!(first[0].cli);
     engine.answer_question(&id, first[0].n, 0, Answer::Own("both".into()));
@@ -436,11 +432,7 @@ async fn a_message_answers_the_question_a_call_waits_on() {
     );
     let id = engine.create().id;
     engine.send(&id, "Ask me".into());
-    until(&mut rx, WITHIN, |e| {
-        matches!(e, EngineEvent::Conversations(list)
-            if list.iter().any(|m| m.id == id && !m.questions.is_empty()))
-    })
-    .await;
+    until(&mut rx, WITHIN, |e| asked(e, &id)).await;
     engine.send(&id, "both".into());
     let evs = until(&mut rx, WITHIN, |e| said(e, "answered [Own(\"both\")]")).await;
     assert!(
@@ -469,11 +461,7 @@ async fn own_words_a_question_does_not_take_go_as_a_message() {
     );
     let id = engine.create().id;
     engine.send(&id, "Ask closed".into());
-    until(&mut rx, WITHIN, |e| {
-        matches!(e, EngineEvent::Conversations(list)
-            if list.iter().any(|m| m.id == id && !m.questions.is_empty()))
-    })
-    .await;
+    until(&mut rx, WITHIN, |e| asked(e, &id)).await;
     let n = sets(&engine, &id)[0].n;
     engine.answer_question(&id, n, 0, Answer::Own("both".into()));
     let evs = until(&mut rx, WITHIN, |e| said(e, "got the answers")).await;

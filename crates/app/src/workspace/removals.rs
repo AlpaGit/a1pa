@@ -98,6 +98,46 @@ impl Workspace {
         self.notify(line, Some(undo), cx);
     }
 
+    /// Empties the trash (its page's button, the palette): what it holds now goes for good once
+    /// the notice's Undo has passed (AGENTS.md §3.7); meanwhile the page shows it empty.
+    pub(super) fn empty_trash(&mut self, cx: &mut Context<Self>) {
+        let trash = self.trash.read(cx);
+        // Owned: the ids the notice carries until its time is up (what the page shows).
+        let ids: Vec<String> = self
+            .model
+            .read(cx)
+            .list
+            .iter()
+            .filter(|m| m.trashed.is_some() && !trash.is_hidden(&m.id))
+            .map(|m| m.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.trash.update(cx, |t, cx| t.hide(&ids, cx));
+        let line = match ids.len() {
+            1 => s::trash_emptied_one().to_string(),
+            n => s::trash_emptied_many().replace("{n}", &n.to_string()),
+        };
+        self.notify(&line, Some(Undoable::EmptyTrash { ids }), cx);
+    }
+
+    /// Every settled conversation to the trash at once (the palette), with Undo.
+    pub(super) fn trash_settled(&mut self, cx: &mut Context<Self>) {
+        self.keep_rename(cx);
+        // Shared: the engine's handle, used past the model's borrow.
+        let engine = std::sync::Arc::clone(&self.model.read(cx).engine);
+        let ids = engine.trash_settled();
+        if ids.is_empty() {
+            return;
+        }
+        let line = match ids.len() {
+            1 => s::settled_trashed_one().to_string(),
+            n => s::settled_trashed_many().replace("{n}", &n.to_string()),
+        };
+        self.trashed(ids, &line, cx);
+    }
+
     /// Removes a connector at once; the notice can put it back where it was.
     pub(super) fn remove_connector(&mut self, id: &str, cx: &mut Context<Self>) {
         let engine = self.model.read(cx).engine.clone();
@@ -178,6 +218,18 @@ impl Workspace {
                 preset: Box::new(preset),
             };
             self.notify(alpaa_engine::presets::preset_removed(), Some(undo), cx);
+        }
+    }
+
+    /// Removes a permanent model redirect at once; the notice can put it back at its place.
+    pub(super) fn remove_redirect(&mut self, from: &str, cx: &mut Context<Self>) {
+        let removed = self.model.read(cx).engine.remove_redirect(from);
+        if let Some((at, rule)) = removed {
+            let undo = Undoable::Redirect {
+                at,
+                rule: Box::new(rule),
+            };
+            self.notify(alpaa_engine::redirect::said::removed(), Some(undo), cx);
         }
     }
 

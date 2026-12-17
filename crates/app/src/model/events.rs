@@ -7,66 +7,81 @@ use gpui::Context;
 use super::{Change, Model};
 
 impl Model {
+    /// Emits edge-triggered notifications (`CallBack`, `GoalGone`) for conversations in `metas`
+    /// compared against their previous state in `self.list`.
+    fn emit_conversation_edges(
+        &self,
+        metas: &[alpaa_engine::conversations::Meta],
+        cx: &mut Context<Model>,
+    ) {
+        // A question waiting for the user's answer, new (its agent waits on it or went on): it
+        // may call the user back, as an approval.
+        for m in metas
+            .iter()
+            .filter(|m| alpaa_engine::questions::asks_user(m))
+        {
+            let had = self
+                .meta(&m.id)
+                .is_some_and(alpaa_engine::questions::asks_user);
+            if !had {
+                cx.emit(Change::CallBack {
+                    // Owned: the event outlives the list's borrow.
+                    id: m.id.clone(),
+                    moment: alpaa_engine::notify::Moment::Asks,
+                });
+            }
+        }
+        // A goal of the user the agent replaced (through its tool): offered back. A goal that
+        // comes to met or blocked may call the user back.
+        for m in metas.iter().filter(|m| m.goal.is_some()) {
+            let before = self.meta(&m.id).and_then(|o| o.goal.as_ref());
+            if let Some(new) = m.goal.as_ref()
+                && matches!(new.state, GoalState::Done | GoalState::Blocked)
+                && before.is_none_or(|old| old.id != new.id || old.state != new.state)
+            {
+                cx.emit(Change::CallBack {
+                    // Owned: the event outlives the list's borrow.
+                    id: m.id.clone(),
+                    moment: alpaa_engine::notify::Moment::Goal {
+                        met: new.state == GoalState::Done,
+                    },
+                });
+            }
+            if let (Some(old), Some(new)) = (before, m.goal.as_ref())
+                && alpaa_engine::goal::replaced_by_agent(old, new)
+            {
+                cx.emit(Change::GoalGone {
+                    // Owned: the event outlives the list's borrow.
+                    id: m.id.clone(),
+                    // Cloned: the notice keeps the goal for its Undo.
+                    goal: Box::new(old.clone()),
+                    replaced: true,
+                });
+            }
+        }
+    }
+
     pub(super) fn apply(&mut self, ev: EngineEvent, cx: &mut Context<Model>) {
         match ev {
             EngineEvent::Conversations(list) => {
-                // A question waiting for the user's answer, new (its agent waits on it or went
-                // on): it may call the user back, as an approval.
-                for m in list
-                    .iter()
-                    .filter(|m| alpaa_engine::questions::asks_user(m))
-                {
-                    let had = self
-                        .list
-                        .iter()
-                        .find(|o| o.id == m.id)
-                        .is_some_and(alpaa_engine::questions::asks_user);
-                    if !had {
-                        cx.emit(Change::CallBack {
-                            // Owned: the event outlives the list's borrow.
-                            id: m.id.clone(),
-                            moment: alpaa_engine::notify::Moment::Asks,
-                        });
-                    }
-                }
-                // A goal of the user the agent replaced (through its tool): offered back. A goal
-                // that comes to met or blocked may call the user back.
-                for m in list.iter().filter(|m| m.goal.is_some()) {
-                    let before = self
-                        .list
-                        .iter()
-                        .find(|o| o.id == m.id)
-                        .and_then(|o| o.goal.as_ref());
-                    if let Some(new) = m.goal.as_ref()
-                        && matches!(new.state, GoalState::Done | GoalState::Blocked)
-                        && before.is_none_or(|old| old.id != new.id || old.state != new.state)
-                    {
-                        cx.emit(Change::CallBack {
-                            // Owned: the event outlives the list's borrow.
-                            id: m.id.clone(),
-                            moment: alpaa_engine::notify::Moment::Goal {
-                                met: new.state == GoalState::Done,
-                            },
-                        });
-                    }
-                    if let (Some(old), Some(new)) = (before, m.goal.as_ref())
-                        && alpaa_engine::goal::replaced_by_agent(old, new)
-                    {
-                        cx.emit(Change::GoalGone {
-                            // Owned: the event outlives the list's borrow.
-                            id: m.id.clone(),
-                            // Cloned: the notice keeps the goal for its Undo.
-                            goal: Box::new(old.clone()),
-                            replaced: true,
-                        });
-                    }
-                }
-                self.list = list;
-                self.list_rev += 1;
+                self.emit_conversation_edges(&list, cx);
+                self.replace_list(list);
                 // A branch opened before its snapshot is chosen now; a pane still open is not
                 // chosen again, which would undo a later choice in its family.
                 self.place_choices();
                 cx.emit(Change::List);
+            }
+            EngineEvent::Metas { set, gone } => {
+                if set.is_empty() && gone.is_empty() {
+                    // Config-only flush (for example default effort or speed changed on the empty
+                    // screen): notify config-dependent views without relisting 5,000+ rows.
+                    cx.emit(Change::Config);
+                } else {
+                    self.emit_conversation_edges(&set, cx);
+                    self.apply_delta(set, gone);
+                    self.place_choices();
+                    cx.emit(Change::List);
+                }
             }
             EngineEvent::Schedules(list) => {
                 self.schedules = list;
@@ -137,20 +152,30 @@ impl Model {
                 cx.emit(Change::Thread(id));
             }
             EngineEvent::Delta { id, thought, text } => {
+                let shown = self.panes.holds(&id);
                 let t = self.threads.entry(id.clone()).or_default();
                 if thought {
                     t.thinking.push_str(&text);
                 } else {
                     t.streaming.push_str(&text);
                 }
-                cx.emit(Change::Stream(id));
+                if shown {
+                    cx.emit(Change::Stream(id));
+                }
+                // No `Model` observer reads streaming buffers; `ThreadView` subscribes to
+                // `Change::Stream`, so skip `cx.notify()` on every background token.
+                return;
             }
             EngineEvent::Restream { id } => {
+                let shown = self.panes.holds(&id);
                 let t = self.threads.entry(id.clone()).or_default();
                 t.streaming.clear();
                 t.thinking.clear();
                 t.stream_gen += 1;
-                cx.emit(Change::Stream(id));
+                if shown {
+                    cx.emit(Change::Stream(id));
+                }
+                return;
             }
             EngineEvent::Turn { id, state, began } => {
                 let t = self.threads.entry(id.clone()).or_default();
@@ -219,7 +244,8 @@ impl Model {
             EngineEvent::Drafted { id, text } => {
                 // Saved by a front end (a terminal on the same conversation): the list's copy
                 // follows, and the field takes it in if it holds nothing more.
-                if let Some(m) = self.list.iter_mut().find(|m| m.id == id) {
+                if let Some(m) = self.meta_mut(&id) {
+                    // Cloned: the list snapshot and composer each keep their own copy of the draft.
                     m.draft = text.clone();
                 }
                 crate::composer::drafted(self, id, text, cx);
@@ -252,15 +278,12 @@ impl Model {
                 }
                 cx.emit(Change::Connectors);
             }
-            EngineEvent::Memory { id } => cx.emit(Change::Memory(id)),
             EngineEvent::Context { id, spread } => {
-                self.threads
-                    .entry(id.clone())
-                    .or_default()
-                    .spreads
-                    .keep(spread);
-                // The thread is keyed by a copy of the id, which the change names.
-                cx.emit(Change::Context(id));
+                // The model button only uses the last turn. Other calls belong to the detailed
+                // context breakdown in the terminal and on the phone.
+                if spread.call == alpaa_engine::context::Call::Turn {
+                    self.threads.entry(id).or_default().spreads.keep(spread);
+                }
             }
             // The coding agent's approvals: a card where it is asked, after the last message
             // logged (its tool call), its quiet record there once answered (here or elsewhere),
@@ -329,9 +352,13 @@ impl Model {
                 self.cli_agent_entry(id, call, n, entry, cx)
             }
             EngineEvent::Todos { id, todos } => {
+                let shown = self.panes.holds(&id);
                 self.threads.entry(id.clone()).or_default().todos = todos;
-                // Drawn in the live row: no row to make again.
-                cx.emit(Change::Stream(id));
+                // Drawn in the live row: no row to make again, and skip notifying when off-screen.
+                if shown {
+                    cx.emit(Change::Stream(id));
+                }
+                return;
             }
             EngineEvent::RanIn { id, mode } => {
                 let t = self.threads.entry(id.clone()).or_default();
@@ -393,11 +420,34 @@ impl Model {
             }
             // The settings read it from the engine as they draw.
             EngineEvent::GitBash(_) => cx.emit(Change::GitBash),
+            EngineEvent::Update(_) => cx.emit(Change::Update),
             // The window hosts: its own view says the same (`Phones`).
             EngineEvent::Pairing(_) => {}
             // A banked reset spent, or not: the window says it in a line.
             EngineEvent::ResetSpent { connector, said } => {
                 cx.emit(Change::ResetSpent { connector, said })
+            }
+            EngineEvent::Requests(boards) => {
+                self.requests.clear();
+                for board in boards {
+                    // Owned: map key keeps the project root.
+                    self.requests.insert(board.project.clone(), board);
+                }
+                cx.emit(Change::Requests);
+            }
+            EngineEvent::RequestsArrived(notice) => {
+                cx.emit(Change::RequestsArrived(notice));
+            }
+            EngineEvent::RequestRephrase {
+                project,
+                seq,
+                update,
+            } => {
+                cx.emit(Change::RequestRephrase {
+                    project,
+                    seq,
+                    update,
+                });
             }
         }
         cx.notify();

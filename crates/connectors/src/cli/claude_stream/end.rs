@@ -124,7 +124,7 @@ impl ClaudeStream {
             // and signing in again changes nothing.
             Some("billing_error") => Class::Credit,
             // The output limit, which Claude Code meets on its own: all it wrote stands, said
-            // as such for a reply someone waits on; a compaction stops as a refusal would.
+            // as such for a reply someone waits on; a background call stops as a refusal would.
             Some("max_output_tokens") if ask.foreground => return Stop::Cut,
             Some("max_output_tokens") => return Stop::Fail,
             // The API rejected the request as it is (a 400: too long, a model it has not).

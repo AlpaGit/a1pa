@@ -67,7 +67,7 @@ pub struct AgentFacts {
     /// The profile a new session runs on.
     pub profile: Option<String>,
     pub images: bool,
-    /// Whether it loads a session again (Smart-Compact off keeps one per conversation).
+    /// Whether it loads a session again.
     pub sessions: bool,
     /// The plan its account runs on, when it names it (Antigravity: "Google AI Pro").
     pub plan: Option<String>,

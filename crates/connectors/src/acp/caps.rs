@@ -28,6 +28,8 @@ pub(super) struct AgentCaps {
     pub resume: bool,
     /// Frees the active session without deleting its persisted history.
     pub close: bool,
+    /// `session/fork` (unstable in the protocol): a new session from another's history.
+    pub fork: bool,
     pub http: bool,
     pub dirs: bool,
     pub system: System,
@@ -56,6 +58,7 @@ impl AgentCaps {
             load: caps["loadSession"] == true,
             resume: session["resume"].is_object(),
             close: session["close"].is_object(),
+            fork: session["fork"].is_object(),
             http: caps["mcpCapabilities"]["http"] == true,
             dirs: session["additionalDirectories"].is_object(),
             system,

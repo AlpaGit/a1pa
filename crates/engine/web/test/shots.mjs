@@ -299,7 +299,7 @@ async function run(theme, [w, h]) {
     await b.eval(clear);
   }
 
-  // `@`: the other conversations, then filtered, then one named and its key points joined.
+  // `@`: the other conversations, then filtered, then one named and its short excerpt joined.
   if (want("mention")) {
     const clear = `(() => { const f = document.querySelector('.field-input'); f.focus(); f.value = ""; f.dispatchEvent(new Event("input", { bubbles: true })); })()`;
     await b.eval(clear);
@@ -380,32 +380,15 @@ async function run(theme, [w, h]) {
   await b.click(`document.querySelector('.chip')`);
   await b.until(`!!document.querySelector('#overlay.open .sheet .panel')`);
   if (want("panel")) await b.shot(`panel-${tag}`);
-  // A model that searches its memory on its own from some effort only: the panel says from
-  // which, under the slider; then back to the conversation's model.
-  if (want("panel-recall")) {
-    await b.click(`document.querySelector('#overlay.open .panel-model')`);
-    await b.until(`[...document.querySelectorAll('#overlay.open .picker-row')].some((n) => n.textContent.includes("GPT-6 Luna"))`);
-    await b.click(`[...document.querySelectorAll('#overlay.open .picker-row')].find((n) => n.textContent.includes("GPT-6 Luna"))`);
-    await sleep(400);
-    await b.click(`document.querySelector('.chip')`);
-    await b.until(`!!document.querySelector('#overlay.open .panel-recall')`);
-    await sleep(300);
-    await b.shot(`panel-recall-${tag}`);
-    await b.click(`document.querySelector('#overlay.open .panel-model')`);
-    await b.until(`[...document.querySelectorAll('#overlay.open .picker-row')].some((n) => n.textContent.includes("Opus 5.5"))`);
-    await b.click(`[...document.querySelectorAll('#overlay.open .picker-row')].find((n) => n.textContent.includes("Opus 5.5"))`);
-    await sleep(400);
-    await b.click(`document.querySelector('.chip')`);
-    await b.until(`!!document.querySelector('#overlay.open .sheet .panel')`);
-  }
-  // Where the context goes, from the panel's last line: the turn's, then a compaction's.
+  // Where the context goes, from the panel's last line: the turn's, then a title's.
   if (want("context")) {
     await b.click(`document.querySelector('.panel-context')`);
     await b.until(`!!document.querySelector('#overlay.open .sheet .context-rows')`);
+    if (!await b.until(`document.querySelector('.context-used p')?.textContent.includes('tokens')`)) throw Error("Missing context usage total");
     await b.shot(`context-${tag}`);
     await b.click(`[...document.querySelectorAll('.context-calls .order')].find((n) => !n.classList.contains('on'))`);
     await sleep(200);
-    await b.shot(`context-compaction-${tag}`);
+    await b.shot(`context-title-${tag}`);
     await b.eval(back);
     await sleep(300);
     await b.click(`document.querySelector('.chip')`);
@@ -490,7 +473,7 @@ async function run(theme, [w, h]) {
     await b.click(`document.querySelector('.composer-row .icon-btn')`);
     await b.until(`!!document.querySelector('#overlay.open .sheet .actions')`);
     await b.shot(`plus-${tag}`);
-    await b.click(`[...document.querySelectorAll('#overlay .action-row')][1]`);
+    await b.click(`[...document.querySelectorAll('#overlay .action-row')].find((n) => n.textContent.includes("Contexte d'une autre conversation"))`);
     await b.until(`!!document.querySelector('#overlay.open .sheet .picker input')`);
     await sleep(300);
     await b.shot(`plus-context-${tag}`);
@@ -503,7 +486,7 @@ async function run(theme, [w, h]) {
     await b.shot(`plus-joined-${tag}`);
     await b.click(`document.querySelector('.composer-row .icon-btn')`);
     await b.until(`!!document.querySelector('#overlay.open .sheet .actions')`);
-    await b.click(`[...document.querySelectorAll('#overlay .action-row')][2]`);
+    await b.click(`[...document.querySelectorAll('#overlay .action-row')].find((n) => n.textContent.includes("Travailler dans un dossier"))`);
     await sleep(300);
     await b.shot(`plus-folders-${tag}`);
     await b.eval(back);

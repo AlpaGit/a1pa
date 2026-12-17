@@ -47,7 +47,6 @@ async fn a_conversations_background_work_is_told_stopped_and_read_by_its_process
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     let (a, b) = (Arc::new(Asked::default()), Arc::new(Asked::default()));

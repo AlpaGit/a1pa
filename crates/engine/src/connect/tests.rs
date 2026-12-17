@@ -216,7 +216,6 @@ async fn an_account_added_or_changed_stands_among_its_providers() {
             paths: Paths::in_dir(dir.path()),
             factory: std::sync::Arc::new(|_, _| None),
             pricer: std::sync::Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     for (id, name, kind) in [
@@ -251,7 +250,6 @@ async fn an_account_whose_cli_is_missing_is_said_not_installed() {
             paths: Paths::in_dir(dir.path()),
             factory: std::sync::Arc::new(|_, _| None),
             pricer: std::sync::Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     engine.pretend(crate::demo::machine::Machine::parse(

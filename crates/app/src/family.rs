@@ -21,87 +21,202 @@ pub struct Family {
     pub created: i64,
 }
 
+impl Family {
+    /// Borrowed view of this owned family so shared layout helpers work on both borrowed and
+    /// materialized rows without duplicating logic.
+    pub fn borrowed(&self) -> FamilyRef<'_> {
+        FamilyRef {
+            root: self.root.as_str(),
+            members: match self.members.as_slice() {
+                [one] => MembersRef::One(one.as_str()),
+                // Allocated only when an owned multi-branch family is adapted for a one-off lookup.
+                many => MembersRef::Many(many.iter().map(String::as_str).collect()),
+            },
+            latest: &self.latest,
+            pinned: self.pinned,
+            created: self.created,
+        }
+    }
+}
+
+/// Members of a borrowed family: avoids a heap allocation for the common single-branch case.
+pub enum MembersRef<'a> {
+    One(&'a str),
+    Many(Vec<&'a str>),
+}
+
+impl<'a> MembersRef<'a> {
+    pub fn as_slice(&self) -> &[&'a str] {
+        match self {
+            MembersRef::One(id) => std::slice::from_ref(id),
+            MembersRef::Many(ids) => ids.as_slice(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.as_slice().contains(&id)
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, &'a str> {
+        self.as_slice().iter()
+    }
+
+    fn push(&mut self, id: &'a str) {
+        match self {
+            MembersRef::One(first) => {
+                // Allocated only for families that actually have multiple branches.
+                *self = MembersRef::Many(vec![*first, id]);
+            }
+            MembersRef::Many(ids) => ids.push(id),
+        }
+    }
+}
+
+/// Borrowed view of one family of branches from a list snapshot: lets the sidebar lay out
+/// sections and folded groups without cloning metadata for rows that stay hidden.
+pub struct FamilyRef<'a> {
+    pub root: &'a str,
+    /// Members not in the trash, most recently updated first.
+    pub members: MembersRef<'a>,
+    /// The most recently updated member.
+    pub latest: &'a Meta,
+    pub pinned: Option<i64>,
+    pub created: i64,
+}
+
+impl<'a> FamilyRef<'a> {
+    /// Materializes an owned `Family` for a row that will actually be shown in the sidebar.
+    pub fn to_owned_family(&self) -> Family {
+        Family {
+            // Owned: the virtualized row keeps its family snapshot past the model borrow.
+            root: self.root.to_string(),
+            // Owned: member ids outlive the model borrow in the sidebar row.
+            members: self.members.iter().map(|m| (*m).to_string()).collect(),
+            // Cloned: only for rows emitted into `side_rows`, never for folded sections.
+            latest: self.latest.clone(),
+            pinned: self.pinned,
+            created: self.created,
+        }
+    }
+}
+
 /// The conversations by family, most recently updated first. A family whose members are all in
 /// the trash is not shown.
 pub fn families(list: &[Meta]) -> Vec<Family> {
-    grouped(list, false)
-}
-
-/// Attached families for the sidebar tree, grouped just like its top-level rows.
-pub fn track_families(list: &[Meta]) -> Vec<Family> {
-    grouped(list, true)
-}
-
-fn grouped(list: &[Meta], attached: bool) -> Vec<Family> {
     // Borrowed index: each branch finds its ancestors without rescanning the snapshot.
     let by_id: HashMap<&str, &Meta> = list.iter().map(|m| (m.id.as_str(), m)).collect();
-    let root_of = |m: &Meta| -> String {
-        let mut at = m;
-        // A parent that no longer exists ends the walk; the bound guards against a cycle in a
-        // damaged index.
+    // A conversation another one started lives in its track until the user detaches it.
+    let tracks = alpaa_engine::subchats::track::Tracks::new(list);
+    let (top, _) = split_with_tracks(list, &tracks, |id| by_id.get(id).copied());
+    // Owned result for callers that retain owned families past the snapshot borrow.
+    top.iter().map(FamilyRef::to_owned_family).collect()
+}
+
+/// Splits non-trashed conversations into `(top_level, attached)` borrowed families in one pass,
+/// reusing a caller-built `Tracks` and O(1) `lookup` so thousands of folded conversations incur
+/// zero `Meta` clones and zero per-family heap allocations.
+pub fn split_with_tracks<'a>(
+    list: &'a [Meta],
+    tracks: &alpaa_engine::subchats::track::Tracks<'a>,
+    lookup: impl Fn(&str) -> Option<&'a Meta>,
+) -> (Vec<FamilyRef<'a>>, Vec<FamilyRef<'a>>) {
+    // Borrowed parent ids: only conversations referenced as a branch parent (typically a handful)
+    // can share a family with another conversation.
+    let parent_ids: HashSet<&'a str> = list
+        .iter()
+        .filter_map(|m| m.parent.as_ref().map(|p| p.id.as_str()))
+        .collect();
+    // Borrowed sortable pointers: the shared snapshot keeps its own order.
+    let mut sorted: Vec<&'a Meta> = list.iter().filter(|m| m.trashed.is_none()).collect();
+    sorted.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
+    // Allocated: one borrowed view per live family, avoiding Meta/String clones until emitted.
+    let mut top: Vec<FamilyRef<'a>> = Vec::with_capacity(sorted.len());
+    let mut attached: Vec<FamilyRef<'a>> = Vec::new();
+    // Tiny index built only for families involved in branch chains.
+    let mut top_index: HashMap<&'a str, usize> = HashMap::new();
+    let mut attached_index: HashMap<&'a str, usize> = HashMap::new();
+    for m in sorted {
+        let is_attached = tracks.attached(&m.id);
+        let (out, index) = if is_attached {
+            (&mut attached, &mut attached_index)
+        } else {
+            (&mut top, &mut top_index)
+        };
+        if m.parent.is_none() && !parent_ids.contains(m.id.as_str()) {
+            out.push(FamilyRef {
+                root: m.id.as_str(),
+                members: MembersRef::One(m.id.as_str()),
+                latest: m,
+                pinned: m.pinned,
+                created: m.created,
+            });
+            continue;
+        }
+        let mut root_meta = m;
+        // Bounded against cycles in a damaged index.
         for _ in 0..list.len() {
-            match at.parent.as_ref().and_then(|p| by_id.get(p.id.as_str())) {
-                Some(p) => at = p,
+            match root_meta.parent.as_ref().and_then(|p| lookup(&p.id)) {
+                Some(p) => root_meta = p,
                 None => break,
             }
         }
-        // Owned: this id becomes the family's key after the snapshot borrow ends.
-        at.id.clone()
-    };
-    // Owned result and grouping index, built once per list change rather than per drawn row.
-    let mut out: Vec<Family> = Vec::new();
-    let mut index: HashMap<String, usize> = HashMap::new();
-    // A conversation another one started lives in its track until the user detaches it.
-    let tracks = alpaa_engine::subchats::track::Tracks::new(list);
-    // Borrowed sortable view: the shared snapshot itself keeps its order.
-    let mut sorted: Vec<&Meta> = list
-        .iter()
-        .filter(|m| m.trashed.is_none() && tracks.attached(&m.id) == attached)
-        .collect();
-    sorted.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
-    for m in sorted {
-        let root = root_of(m);
-        // Owned ids and latest meta survive the snapshot in the virtualized list's family.
-        // Existing families append only an id; their latest record is already the first one.
-        match index.get(&root) {
+        let root = root_meta.id.as_str();
+        match index.get(root) {
             Some(&k) => {
-                out[k].members.push(m.id.clone());
+                out[k].members.push(m.id.as_str());
                 // A root gone: the family dates from its oldest member.
                 out[k].created = out[k].created.min(m.created);
             }
             None => {
-                index.insert(root.clone(), out.len());
-                let root_meta = by_id.get(root.as_str());
-                let pinned = root_meta.and_then(|r| r.pinned);
-                let created = root_meta.map_or(m.created, |r| r.created);
-                out.push(Family {
+                index.insert(root, out.len());
+                out.push(FamilyRef {
                     root,
-                    members: vec![m.id.clone()],
-                    latest: m.clone(),
-                    pinned,
-                    created,
+                    members: MembersRef::One(m.id.as_str()),
+                    latest: m,
+                    pinned: root_meta.pinned,
+                    created: root_meta.created,
                 });
             }
         }
     }
-    out
+    (top, attached)
 }
 
-/// The topmost existing ancestor of `id` in `list` through its branch chain (bounded against a
-/// cycle in a damaged index). Returns `None` when `id` is not in `list`.
-pub fn root_of<'a>(list: &'a [Meta], id: &str) -> Option<&'a str> {
-    let mut at = list.iter().find(|m| m.id == id)?;
-    for _ in 0..list.len() {
-        match at
-            .parent
-            .as_ref()
-            .and_then(|p| list.iter().find(|m| m.id == p.id))
-        {
-            Some(p) => at = p,
-            None => break,
-        }
+/// Shared branch selection priority over either owned (`String`) or borrowed (`&str`) member lists.
+fn pick_from_members<'a, S: AsRef<str>>(
+    members: &'a [S],
+    current: Option<&str>,
+    shown: impl Fn(&str) -> bool,
+    chosen: Option<&str>,
+    at_work: impl Fn(&str) -> bool,
+    unseen: Option<&str>,
+) -> Option<&'a S> {
+    if let Some(cur) = current
+        && let Some(m) = members.iter().find(|m| m.as_ref() == cur)
+    {
+        return Some(m);
     }
-    Some(at.id.as_str())
+    if let Some(m) = members.iter().find(|m| shown(m.as_ref())) {
+        return Some(m);
+    }
+    if let Some(c) = chosen
+        && let Some(m) = members.iter().find(|m| m.as_ref() == c)
+    {
+        return Some(m);
+    }
+    if let Some(m) = members.iter().find(|m| at_work(m.as_ref())) {
+        return Some(m);
+    }
+    if let Some(u) = unseen
+        && let Some(found) = members.iter().find(|x| x.as_ref() == u)
+    {
+        return Some(found);
+    }
+    None
 }
 
 /// Which branch of `family` a list row represents and opens:
@@ -118,28 +233,37 @@ pub fn pick_member<'a>(
     at_work: impl Fn(&str) -> bool,
     unseen: Option<&'a String>,
 ) -> &'a String {
-    if let Some(cur) = current
-        && let Some(m) = family.members.iter().find(|m| m.as_str() == cur)
-    {
-        return m;
-    }
-    if let Some(m) = family.members.iter().find(|m| shown(m)) {
-        return m;
-    }
-    if let Some(c) = chosen
-        && let Some(m) = family.members.iter().find(|m| m.as_str() == c)
-    {
-        return m;
-    }
-    if let Some(m) = family.members.iter().find(|m| at_work(m)) {
-        return m;
-    }
-    if let Some(m) = unseen
-        && let Some(found) = family.members.iter().find(|x| *x == m)
-    {
-        return found;
-    }
-    &family.latest.id
+    pick_from_members(
+        &family.members,
+        current,
+        shown,
+        chosen,
+        at_work,
+        unseen.map(String::as_str),
+    )
+    .unwrap_or(&family.latest.id)
+}
+
+/// Same selection priority as `pick_member`, operating on a borrowed `FamilyRef` without owned
+/// `String` handles.
+pub fn pick_member_ref<'a>(
+    family: &FamilyRef<'a>,
+    current: Option<&str>,
+    shown: impl Fn(&str) -> bool,
+    chosen: Option<&str>,
+    at_work: impl Fn(&str) -> bool,
+    unseen: Option<&str>,
+) -> &'a str {
+    pick_from_members(
+        family.members.as_slice(),
+        current,
+        shown,
+        chosen,
+        at_work,
+        unseen,
+    )
+    .copied()
+    .unwrap_or(family.latest.id.as_str())
 }
 
 /// The forks of every conversation, indexed once per list change: the versions of a message are
@@ -162,8 +286,10 @@ struct Node {
 impl Forks {
     pub fn new(list: &[Meta]) -> Forks {
         let mut forks = Forks::default();
+        // First pass: index only conversations that actually fork another conversation.
         for m in list {
             if let Some(p) = &m.parent {
+                // Owned: `Forks` outlives the list snapshot inside `ThreadView`.
                 forks
                     .children
                     .entry(p.id.clone())
@@ -172,15 +298,33 @@ impl Forks {
                     .or_default()
                     .push(m.id.clone());
                 forks.ats.insert(p.at);
+                forks.nodes.insert(
+                    m.id.clone(),
+                    Node {
+                        parent: Some((p.id.clone(), p.at)),
+                        created: m.created,
+                        trashed: m.trashed.is_some(),
+                    },
+                );
             }
-            forks.nodes.insert(
-                m.id.clone(),
-                Node {
-                    parent: m.parent.as_ref().map(|p| (p.id.clone(), p.at)),
-                    created: m.created,
-                    trashed: m.trashed.is_some(),
-                },
-            );
+        }
+        if forks.children.is_empty() {
+            return forks;
+        }
+        // Second pass: add only root conversations referenced as a fork parent; unbranched
+        // conversations can never have multiple versions and stay out of `nodes`.
+        for m in list {
+            if m.parent.is_none() && forks.children.contains_key(&m.id) {
+                // Owned: `Forks` outlives the list snapshot inside `ThreadView`.
+                forks.nodes.insert(
+                    m.id.clone(),
+                    Node {
+                        parent: None,
+                        created: m.created,
+                        trashed: m.trashed.is_some(),
+                    },
+                );
+            }
         }
         forks
     }
@@ -252,216 +396,5 @@ impl Forks {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use alpaa_engine::conversations::Parent;
-
-    fn meta(id: &str, created: i64, parent: Option<(&str, u64)>) -> Meta {
-        Meta {
-            id: id.into(),
-            title: id.into(),
-            created,
-            updated: created,
-            pick: None,
-            parent: parent.map(|(id, at)| Parent { id: id.into(), at }),
-            trashed: None,
-            draft: String::new(),
-            edit: None,
-            files: Vec::new(),
-            queue: Vec::new(),
-            folders: Vec::new(),
-            src: None,
-            marks: Vec::new(),
-            pinned: None,
-            snoozed: None,
-            settled: false,
-            back: None,
-            mode: None,
-            python_only: false,
-            smart: Default::default(),
-            review: None,
-            web: None,
-            unreleased: false,
-            to_project: false,
-            by_hand: false,
-            sending: Vec::new(),
-            profile: None,
-            goal: None,
-            launched_by: None,
-            reviewer: false,
-            copy: None,
-            answer_to: Vec::new(),
-            run: None,
-            mail: Vec::new(),
-            ran: Vec::new(),
-            wakes: Vec::new(),
-            prompt: 0,
-            questions: Vec::new(),
-            auto_answers: None,
-            subagents: None,
-            ended: false,
-            room: None,
-            carries_on: None,
-            plan: None,
-        }
-    }
-
-    #[test]
-    fn one_row_per_family_showing_the_latest() {
-        let list = vec![
-            meta("a", 1, None),
-            meta("b", 2, None),
-            meta("a2", 3, Some(("a", 4))),
-            meta("a3", 4, Some(("a2", 6))),
-        ];
-        let f = families(&list);
-        assert_eq!(f.len(), 2);
-        assert_eq!(f[0].root, "a");
-        assert_eq!(f[0].latest.id, "a3");
-        assert_eq!(f[0].members, vec!["a3", "a2", "a"]);
-        assert_eq!(f[1].root, "b");
-    }
-
-    #[test]
-    fn trashed_members_leave_the_family() {
-        let mut list = vec![meta("a", 1, None), meta("a2", 2, Some(("a", 0)))];
-        list[1].trashed = Some(5);
-        let f = families(&list);
-        assert_eq!(f[0].members, vec!["a"]);
-        list[0].trashed = Some(5);
-        assert!(families(&list).is_empty());
-    }
-
-    #[test]
-    fn versions_of_an_edited_message() {
-        // a: messages 0..10. b edits message 4 of a; c edits message 4 of b; d edits message 8
-        // of c; e edits message 2 of a.
-        let list = vec![
-            meta("a", 1, None),
-            meta("b", 2, Some(("a", 4))),
-            meta("c", 3, Some(("b", 4))),
-            meta("d", 4, Some(("c", 8))),
-            meta("e", 5, Some(("a", 2))),
-        ];
-        let forks = Forks::new(&list);
-        let v = |cur: &str, k: u64| forks.versions(cur, k);
-        assert_eq!(
-            v("a", 4),
-            Some((0, vec!["a".into(), "b".into(), "c".into()]))
-        );
-        assert_eq!(
-            v("b", 4),
-            Some((1, vec!["a".into(), "b".into(), "c".into()]))
-        );
-        // d sees message 4 through c.
-        assert_eq!(
-            v("d", 4),
-            Some((2, vec!["a".into(), "b".into(), "c".into()]))
-        );
-        assert_eq!(v("d", 8), Some((1, vec!["c".into(), "d".into()])));
-        assert_eq!(v("a", 2), Some((0, vec!["a".into(), "e".into()])));
-        // A conversation that holds message 4 of another (forked after it) is forked at 4:
-        // that fork is a version of the message it holds.
-        let inherited = vec![
-            meta("p", 1, None),
-            meta("q", 2, Some(("p", 8))),
-            meta("r", 3, Some(("q", 4))),
-        ];
-        let forks = Forks::new(&inherited);
-        assert_eq!(
-            forks.versions("r", 4),
-            Some((1, vec!["p".into(), "r".into()]))
-        );
-        assert_eq!(
-            forks.versions("q", 4),
-            Some((0, vec!["p".into(), "r".into()]))
-        );
-        let forks = Forks::new(&list);
-        let v = |cur: &str, k: u64| forks.versions(cur, k);
-        // A message nobody edited has one version.
-        assert_eq!(v("c", 6), None);
-        assert_eq!(v("e", 4), None);
-    }
-
-    #[test]
-    fn root_of_follows_branch_chain_and_stops_on_cycles() {
-        let mut a = meta("a", 1, None);
-        let b = meta("b", 2, Some(("a", 1)));
-        let c = meta("c", 3, Some(("b", 2)));
-        assert_eq!(root_of(&[a.clone(), b.clone(), c.clone()], "c"), Some("a"));
-        assert_eq!(root_of(&[a.clone(), b.clone(), c.clone()], "missing"), None);
-        // Missing parent stops at the topmost present ancestor.
-        assert_eq!(root_of(&[b.clone(), c.clone()], "c"), Some("b"));
-        // Cycle in a damaged index terminates.
-        a.parent = Some(Parent {
-            id: "c".into(),
-            at: 0,
-        });
-        assert!(root_of(&[a, b, c], "c").is_some());
-    }
-
-    #[test]
-    fn chosen_branch_is_never_hijacked_by_a_siblings_unseen_mark_or_newer_update() {
-        // Parent "a" later gets a newer updated timestamp (e.g. a background wake) while the user
-        // has been working in branch "b".
-        let mut a = meta("a", 1, None);
-        a.updated = 200;
-        let mut b = meta("b", 2, Some(("a", 4)));
-        b.updated = 100;
-        let f = &families(&[a, b])[0];
-        assert_eq!(f.latest.id, "a", "a has the newer timestamp");
-        let a_id = "a".to_string();
-        // User switched to another chat, "a" finished unseen and is newer: chosen "b" still wins.
-        assert_eq!(
-            pick_member(
-                f,
-                Some("other"),
-                |_| false,
-                Some("b"),
-                |_| false,
-                Some(&a_id)
-            ),
-            "b"
-        );
-        // Active pane beats everything.
-        assert_eq!(
-            pick_member(
-                f,
-                Some("a"),
-                |m| m == "b",
-                Some("b"),
-                |_| false,
-                Some(&a_id)
-            ),
-            "a"
-        );
-        // Another open pane beats remembered branch and unseen mark.
-        assert_eq!(
-            pick_member(
-                f,
-                Some("other"),
-                |m| m == "b",
-                Some("a"),
-                |_| false,
-                Some(&a_id)
-            ),
-            "b"
-        );
-        // Untouched family: a working branch wins before a sibling's unseen mark.
-        assert_eq!(
-            pick_member(f, Some("other"), |_| false, None, |m| m == "b", Some(&a_id)),
-            "b"
-        );
-        // Untouched idle family: unseen mark wins over latest.
-        let b_id = "b".to_string();
-        assert_eq!(
-            pick_member(f, Some("other"), |_| false, None, |_| false, Some(&b_id)),
-            "b"
-        );
-        // A trashed chosen branch (absent from `f.members`) falls back cleanly.
-        assert_eq!(
-            pick_member(f, Some("other"), |_| false, Some("gone"), |_| false, None),
-            "a"
-        );
-    }
-}
+#[path = "family_tests.rs"]
+mod tests;

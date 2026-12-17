@@ -38,6 +38,13 @@ pub const ALL: &[About] = &[
         true,
     ),
     about(
+        Setting::ModelRedirects,
+        "redirections de modeles model redirects remplacer replace toujours always bascule switch opus fable",
+        &["redirect"],
+        true,
+        true,
+    ),
+    about(
         Setting::Presets,
         "prereglages presets profils profiles quand l'utiliser when to use modele model agents",
         &["preset"],
@@ -139,6 +146,13 @@ pub const ALL: &[About] = &[
         Setting::PutAway,
         "conversations inactives inactive ranger put away jours days anciennes old",
         &["put_away_days"],
+        true,
+        true,
+    ),
+    about(
+        Setting::TrashSettled,
+        "corbeille trash rangees settled supprimer delete jours days espace disque disk space anciennes old",
+        &["trash_settled_days"],
         true,
         true,
     ),
@@ -248,13 +262,6 @@ pub const ALL: &[About] = &[
         true,
     ),
     about(
-        Setting::SmartCompact,
-        "smart-compact smart compact compaction resumes summaries memoire memory contexte context oubli forget",
-        &["smart_compact"],
-        true,
-        true,
-    ),
-    about(
         Setting::ResumeTurns,
         "reprendre les tours apres un redemarrage resume turns after a restart crash plantage mise a jour update coupe cut",
         &["resume_turns"],
@@ -296,6 +303,13 @@ pub const ALL: &[About] = &[
         true,
         false,
     ),
+    about(
+        Setting::AutoUpdate,
+        "mises a jour automatiques automatic updates update nouvelle version new version installer install redemarrer restart",
+        &["auto_update"],
+        true,
+        false,
+    ),
 ];
 
 /// The settings file keys that are no setting a page sets, and why.
@@ -309,10 +323,6 @@ pub const NOT_SETTINGS: &[(&str, &str)] = &[
         "default_pick",
         "the model picked last in the composer, which new conversations take",
     ),
-    (
-        "compactor",
-        "written by hand for now; the fallbacks pick themselves",
-    ),
     ("prices", "the user's own prices, written by hand"),
     ("favorite_models", "starred in the model picker"),
     (
@@ -321,6 +331,6 @@ pub const NOT_SETTINGS: &[(&str, &str)] = &[
     ),
     (
         "handoff",
-        "written by hand: the bytes of earlier messages a new session gets with Smart-Compact off",
+        "written by hand: the bytes of earlier messages a new session gets",
     ),
 ];

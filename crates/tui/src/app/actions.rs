@@ -53,6 +53,7 @@ impl<P: Port> App<P> {
             }
             Action::SubagentLimits => self.open_subagent_limits(false),
             Action::ContinueWithPython(on) => self.continue_with_python(on),
+            Action::Fork => self.fork_shown(),
             Action::GlobalSubagentLimits => self.open_subagent_limits(true),
             Action::List => {
                 self.list_shown = !self.list_shown;
@@ -95,17 +96,6 @@ impl<P: Port> App<P> {
                 self.overlay = Some(Overlay::Server(super::server::ServerDialog::default()));
             }
             Action::AddAgent(k) => self.add_agent(k),
-            Action::SmartOffHere | Action::SmartOnHere => {
-                let follows = self
-                    .current
-                    .as_deref()
-                    .and_then(|id| self.meta(id))
-                    .is_some_and(|m| self.port.smart_defaults().on_for(m));
-                let on = action == Action::SmartOnHere;
-                self.set_compact(alpaa_engine::smart::flipped(!on, follows));
-            }
-            Action::SmartAsSettings => self.set_compact(None),
-            Action::SmartOffEverywhere => self.port.set_smart_compact(false),
             Action::ThreadTurns | Action::ThreadFull => {
                 let view = if action == Action::ThreadTurns {
                     alpaa_engine::fold::ThreadView::Turns
@@ -117,14 +107,13 @@ impl<P: Port> App<P> {
                 self.thread_view = view;
                 self.thread_view_asked = Some((view, std::time::Instant::now()));
             }
-            Action::SmartOnEverywhere => self.port.set_smart_compact(true),
             Action::LongCacheOn | Action::LongCacheOff => {
                 self.port.set_long_cache(action == Action::LongCacheOn)
             }
             Action::ReviewOffHere | Action::ReviewOnHere => {
                 let global = self.port.review();
                 let on = action == Action::ReviewOnHere;
-                self.set_review(alpaa_engine::smart::flipped(!on, global));
+                self.set_review((on != global).then_some(on));
             }
             Action::ReviewAsSettings => self.set_review(None),
             Action::WebOffHere | Action::WebOnHere => self.flip_web(),
@@ -224,6 +213,7 @@ impl<P: Port> App<P> {
                 }
             }
             Action::Switch => self.open_switch(),
+            Action::Redirects => self.open_redirects(),
             Action::Skills => self.open_skills(),
             Action::McpServers => self.open_mcp(),
             Action::Scripts => self.open_scripts(None),
@@ -284,6 +274,9 @@ impl<P: Port> App<P> {
             {
                 out.push(Action::AgentOptions);
                 out.push(Action::ContinueWithPython(!self.python_only()));
+            }
+            if self.forkable() {
+                out.push(Action::Fork);
             }
             out.extend([
                 Action::SideChat,
@@ -434,16 +427,6 @@ impl<P: Port> App<P> {
         {
             out.push(Action::NextUnseen);
         }
-        if let Some((on, chosen)) = self.smart().filter(|_| !self.python_only()) {
-            out.push(if on {
-                Action::SmartOffHere
-            } else {
-                Action::SmartOnHere
-            });
-            if chosen {
-                out.push(Action::SmartAsSettings);
-            }
-        }
         if let Some((on, chosen)) = self.review() {
             out.push(if on {
                 Action::ReviewOffHere
@@ -498,6 +481,7 @@ impl<P: Port> App<P> {
         out.push(Action::Settings);
         out.push(Action::Providers);
         out.push(Action::Switch);
+        out.push(Action::Redirects);
         out.push(Action::Skills);
         out.push(Action::McpServers);
         out.extend(super::ready::actions());
@@ -530,11 +514,6 @@ impl<P: Port> App<P> {
         if cfg!(windows) {
             out.push(Action::AgentShell);
         }
-        out.push(if self.port.smart_compact() {
-            Action::SmartOffEverywhere
-        } else {
-            Action::SmartOnEverywhere
-        });
         out.push(if self.port.review() {
             Action::ReviewOffEverywhere
         } else {
@@ -649,14 +628,6 @@ impl<P: Port> App<P> {
         }
     }
 
-    /// Whether the conversation shown summarizes, and whether that is its own choice; None: no
-    /// conversation shown.
-    pub fn smart(&self) -> Option<(bool, bool)> {
-        let meta = self.current.as_ref().and_then(|id| self.meta(id))?;
-        let (on, source) = alpaa_engine::smart::state(meta, self.port.smart_defaults());
-        Some((on, source == alpaa_engine::smart::Source::Own))
-    }
-
     /// The adversarial review of the conversation shown, where its agent gets a1pa's skills (an
     /// account's coding agent): whether it is on, and whether that is its own
     /// choice (else the settings').
@@ -756,20 +727,5 @@ impl<P: Port> App<P> {
             m.review = on;
         }
         self.port.set_review(&id, on);
-    }
-
-    /// Smart-Compact for the conversation shown; None: as the settings say.
-    pub fn set_compact(&mut self, on: Option<bool>) {
-        if self.python_only() {
-            return;
-        }
-        // Cloned: the id outlives the borrow of the list the update below takes.
-        let Some(id) = self.current.clone() else {
-            return;
-        };
-        if let Some(m) = self.list.iter_mut().find(|m| m.id == id) {
-            m.smart.on = on;
-        }
-        self.port.set_compact(&id, on);
     }
 }

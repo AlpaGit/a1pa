@@ -33,13 +33,11 @@ words! {
     /// The column of each part's bytes, exact where the tokens are weighed.
     bytes_head { fr: "Octets", en: "Bytes" }
     call_turn { fr: "Tours", en: "Turns" }
-    call_compaction { fr: "Compactions", en: "Compactions" }
     call_title { fr: "Titres", en: "Titles" }
     call_commit { fr: "Messages de commit", en: "Commit messages" }
     call_side { fr: "Questions à côté", en: "Side questions" }
     call_review { fr: "Relectures de l'objectif", en: "Goal reviews" }
     call_resolve { fr: "Conflits résolus", en: "Conflicts resolved" }
-    call_summary { fr: "Résumés de l'historique", en: "History summaries" }
     part_system { fr: "Prompt système", en: "System prompt" }
     part_skills { fr: "Skills", en: "Skills" }
     part_tools { fr: "Outils", en: "Tools" }
@@ -50,15 +48,11 @@ words! {
     part_instructions { fr: "Fichiers d'instructions", en: "Instruction files" }
     part_agent { fr: "Autre, ajouté par le CLI", en: "Other, added by the CLI" }
     part_task { fr: "Consigne", en: "Task" }
-    part_source { fr: "À résumer", en: "To summarize" }
     part_rules { fr: "Règles du dépôt", en: "Repository's rules" }
     part_subjects { fr: "Derniers commits", en: "Latest commits" }
     part_changes { fr: "Changements", en: "Changes" }
     /// The room left in the model's window.
     free { fr: "Place restante", en: "Room left" }
-    /// The view's lines of one level: of one message each, or of `n`.
-    level_one { fr: "lignes d'un message", en: "lines of one message" }
-    level { fr: "lignes de {n} messages", en: "lines of {n} messages" }
     /// Under the table: what was counted, read from the cache and written to it.
     counted {
         fr: "Compté par le fournisseur : {all}, dont {read} lus depuis le cache et {wrote} écrits.",
@@ -120,7 +114,7 @@ words! {
         fr: "Contexte : {used}, mémoire {memory}, messages {messages}",
         en: "Context: {used}, memory {memory}, messages {messages}",
     }
-    /// The same without a view of the memory (Smart-Compact off: the history is in the messages).
+    /// The same without a view of the memory.
     line_no_memory {
         fr: "Contexte : {used} sur {window}, messages {messages}",
         en: "Context: {used} of {window}, messages {messages}",
@@ -139,7 +133,7 @@ words! {
 }
 
 /// The parts in the order a request carries them, as every front end lists them.
-pub const ORDER: [Part; 14] = [
+pub const ORDER: [Part; 13] = [
     Part::System,
     Part::Skills,
     Part::Tools,
@@ -152,7 +146,6 @@ pub const ORDER: [Part; 14] = [
     Part::Messages,
     Part::Files,
     Part::Changes,
-    Part::Source,
     Part::Task,
 ];
 
@@ -163,7 +156,7 @@ pub const ORDER: [Part; 14] = [
 pub fn step(p: Part) -> usize {
     match p {
         Part::Memory => 0,
-        Part::Messages | Part::Files | Part::Source | Part::Changes => 1,
+        Part::Messages | Part::Files | Part::Changes => 1,
         Part::Instructions | Part::Rules => 2,
         Part::Agent | Part::Subjects => 3,
         Part::System | Part::Skills | Part::Tools | Part::State | Part::Task => 4,
@@ -183,7 +176,6 @@ pub fn part(p: Part) -> &'static str {
         Part::Instructions => part_instructions(),
         Part::Agent => part_agent(),
         Part::Task => part_task(),
-        Part::Source => part_source(),
         Part::Rules => part_rules(),
         Part::Subjects => part_subjects(),
         Part::Changes => part_changes(),
@@ -194,13 +186,11 @@ pub fn part(p: Part) -> &'static str {
 pub fn call(c: Call) -> &'static str {
     match c {
         Call::Turn => call_turn(),
-        Call::Compaction => call_compaction(),
         Call::Title => call_title(),
         Call::Commit => call_commit(),
         Call::Side => call_side(),
         Call::Review => call_review(),
         Call::Resolve => call_resolve(),
-        Call::Summary => call_summary(),
     }
 }
 
@@ -210,15 +200,6 @@ pub fn last(c: Call) -> &'static str {
         Call::Turn => last_turn(),
         _ => last_call(),
     }
-}
-
-/// The view's lines of `level`, in words.
-pub fn level_name(l: u8) -> String {
-    if l == 0 {
-        return level_one().to_string();
-    }
-    // Allocated: a short label, drawn where it is made.
-    level().replace("{n}", &(1u64 << l.min(63)).to_string())
 }
 
 /// The context in tokens: counted when the provider counted it, else weighed.

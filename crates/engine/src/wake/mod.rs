@@ -138,15 +138,23 @@ pub fn refusal(words: &str) -> Option<&'static str> {
         .map(|why| said::refused(&why))
 }
 
-/// When the soonest wake-up of `list` is due, but those waiting for a turn to end and those of
-/// conversations not `here` (another engine holds them: it wakes them).
-pub(crate) fn soonest(list: &[Meta], here: impl Fn(&str) -> bool) -> Option<i64> {
-    list.iter()
-        .filter(|m| m.trashed.is_none() && here(&m.id))
+/// When the soonest wake-up across borrowed metas is due, excluding those waiting for a turn to
+/// end and conversations not `here` (another engine holds them: it wakes them). Checks
+/// `!m.wakes.is_empty()` before calling `here` so idle conversations avoid locking `elsewhere`.
+pub(crate) fn soonest_iter<'a>(
+    list: impl Iterator<Item = &'a Meta>,
+    here: impl Fn(&str) -> bool,
+) -> Option<i64> {
+    list.filter(|m| m.trashed.is_none() && !m.wakes.is_empty() && here(&m.id))
         .flat_map(|m| &m.wakes)
         .filter(|w| !w.waiting)
         .map(|w| w.next)
         .min()
+}
+
+#[cfg(test)]
+pub(crate) fn soonest(list: &[Meta], here: impl Fn(&str) -> bool) -> Option<i64> {
+    soonest_iter(list.iter(), here)
 }
 
 /// Wake-up `w` runs at `now`, in an engine that began at `since`: the message it brings back
@@ -224,35 +232,46 @@ impl Inner {
     fn wakes_due(self: &Arc<Self>) {
         *self.wakes.0.lock() = None;
         let now = now_ms();
-        // The ids, apart: the metas are changed one by one below.
-        let due: Vec<(String, String)> = self
-            .convs
-            .lock()
-            .list()
-            .into_iter()
-            .filter(|m| m.trashed.is_none() && !self.shared.is_elsewhere(&m.id))
-            .flat_map(|m| {
-                let id = m.id;
-                m.wakes
-                    .into_iter()
-                    // Those that wait are looked at again: their turn may be over.
-                    .filter(|w| w.waiting || w.next <= now)
-                    // Copied: the id names the conversation of each one.
-                    .map(move |w| (id.clone(), w.name))
-            })
-            .collect();
-        for (id, name) in due {
-            if self.free_for_wake(&id) {
-                self.run_wake(&id, &name, now);
-            } else {
-                self.convs.lock().update(&id, |m| {
-                    if let Some(w) = m.wakes.iter_mut().find(|w| w.name == name) {
-                        w.waiting = true;
-                    }
-                });
+        // Allocated: only the due `(id, name)` pairs, collected from borrowed metas without
+        // cloning the full conversation list.
+        let due: Vec<(String, String)> = {
+            let convs = self.convs.lock();
+            convs
+                .iter()
+                .filter(|m| {
+                    m.trashed.is_none() && !m.wakes.is_empty() && !self.shared.is_elsewhere(&m.id)
+                })
+                .flat_map(|m| {
+                    m.wakes
+                        .iter()
+                        // Those that wait are looked at again: their turn may be over.
+                        .filter(|w| w.waiting || w.next <= now)
+                        // Cloned: short conversation id and wake name outlive `convs`'s lock.
+                        .map(|w| (m.id.clone(), w.name.clone()))
+                })
+                .collect()
+        };
+        if !due.is_empty() {
+            for (id, name) in due {
+                if self.free_for_wake(&id) {
+                    self.run_wake(&id, &name, now);
+                } else {
+                    self.convs.lock().update(&id, |m| {
+                        if let Some(w) = m.wakes.iter_mut().find(|w| w.name == name) {
+                            w.waiting = true;
+                        }
+                    });
+                }
             }
+            self.emit_conversations();
         }
-        self.emit_conversations();
+        // If nothing modified `convs` (e.g. a wake moved elsewhere or vanished concurrently),
+        // `emit_conversations` returned early without re-arming: re-arm for any remaining wakes.
+        if self.wakes.0.lock().is_none() {
+            let soonest =
+                soonest_iter(self.convs.lock().iter(), |id| !self.shared.is_elsewhere(id));
+            self.arm_wakes(soonest);
+        }
     }
 
     /// Whether conversation `id` takes a wake-up's message now: no turn at work or queued,

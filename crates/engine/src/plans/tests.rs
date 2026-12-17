@@ -1,7 +1,5 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use alpaa_memory::prompt::Features;
-
 use super::*;
 use crate::config::{ConnectorKind, Paths};
 use crate::{Factory, Link, Options};
@@ -14,7 +12,6 @@ pub(crate) fn engine(dir: &std::path::Path) -> Engine {
             paths: Paths::in_dir(dir),
             factory,
             pricer: Arc::new(|_, _| 0),
-            features: Features::default(),
         },
     );
     engine.add_connector(account());
@@ -101,6 +98,46 @@ async fn windows_read_at_rest_reach_the_usage_book_once_per_pace() {
         2,
         "a signed-out account is not read"
     );
+}
+
+/// A read whose session its provider revoked signs the account out, though its status file
+/// says signed in; it counts as signed in again only once a read works. A read that merely
+/// fails (offline) signs nothing out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_session_is_signed_out_until_a_read_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path());
+    let inner = engine.inner.clone();
+    let c = account();
+    let answer = Arc::new(std::sync::Mutex::new(Err::<(), &str>("offline")));
+    let a = Arc::clone(&answer);
+    let reader: PlanReader = Arc::new(move |_: &ConnectorConfig, _: &Paths, _: Duration| {
+        let got = *a.lock().unwrap();
+        Box::pin(async move {
+            Some(match got {
+                Ok(()) => Ok(PlanLimits::default()),
+                Err(why) => Err(why.to_string()),
+            })
+        })
+    });
+    engine.read_plans(reader);
+    let link = |inner: &Inner| inner.links.lock().get("acct").copied();
+
+    inner.link("acct", Link::Connected);
+    inner.read_plan(&c, Duration::ZERO).await;
+    assert_eq!(link(&inner), Some(Link::Connected), "offline says nothing");
+
+    *answer.lock().unwrap() = Err(
+        "Codex: Your access token could not be refreshed because your \
+        refresh token was revoked. Please log out and sign in again.",
+    );
+    inner.cadence.forget("acct");
+    inner.read_plan(&c, Duration::ZERO).await;
+    assert_eq!(link(&inner), Some(Link::Disconnected));
+    assert!(!inner.session_works(&c).await);
+
+    *answer.lock().unwrap() = Ok(());
+    assert!(inner.session_works(&c).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]

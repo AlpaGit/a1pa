@@ -237,7 +237,6 @@ mod tests {
                 paths: crate::config::Paths::in_dir(dir.path()),
                 factory: Arc::new(|_, _| None),
                 pricer: Arc::new(|_, _| 0),
-                features: Default::default(),
             },
         );
         e.add_connector(crate::demo::connector());

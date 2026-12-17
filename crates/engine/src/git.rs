@@ -581,7 +581,6 @@ mod tests {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_: &crate::config::ConnectorConfig, _: &crate::Build| None),
             pricer: Arc::new(|_: &alpaa_core::Pick, _: &alpaa_core::Usage| 0),
-            features: Default::default(),
         })
         .expect("engine");
         let folders = |id: &str| -> Vec<PathBuf> {

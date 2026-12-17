@@ -12,9 +12,8 @@ use crate::config::Paths;
 use crate::demo::{self, DemoProvider};
 use crate::{EngineEvent, Options};
 
-/// A model hearing each call it is asked (and whether it had tools), answering at once: a
-/// compaction with a short line, anything else with a short reply in two pieces; a turn whose
-/// messages end with `HOLD` never answers (until the call is dropped).
+/// Records each call and whether it had tools. Turns stream two pieces unless they end
+/// with `HOLD`, in which case they wait until dropped.
 struct Heard {
     asks: Arc<Mutex<Vec<(Ask, bool)>>>,
 }
@@ -96,12 +95,8 @@ fn start(
                 }) as Arc<dyn Provider>)
             }),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
-    // A side question reads the view a1pa's summaries make, off by default
-    // (docs/MEMORY.md §9 bis).
-    e.set_smart_compact(true);
     (rt, e, rx)
 }
 
@@ -194,14 +189,8 @@ fn a_side_question_reads_the_conversation_and_changes_nothing_until_brought_back
         let asks = asks.lock();
         let (ask, tools) = asks.iter().rev().find(|(a, _)| side(a)).expect("one call");
         assert!(!tools, "a side question has no tool");
-        // No tool, yet no compaction: the user waits on it, so it takes a turn's lane and a
-        // refusal is told, never waited out as an outage.
         assert!(ask.foreground, "a side question is in the foreground");
-        assert!(
-            asks.iter().all(|(a, t)| side(a) || *t || !a.foreground),
-            "compactions stay in the background"
-        );
-        assert_eq!(*ask.system, *e.inner.system(&id));
+        assert_eq!(*ask.system, *e.inner.config.read().rules.as_str());
         let texts: Vec<&str> = ask.blocks.iter().map(|b| b.text.as_str()).collect();
         assert!(
             texts.iter().any(|t| t.contains("ships on a Thursday")),
@@ -209,14 +198,13 @@ fn a_side_question_reads_the_conversation_and_changes_nothing_until_brought_back
         );
         let last = texts.last().copied().unwrap_or_default();
         assert!(last.starts_with(crate::chat::HEAD) && last.ends_with("Which day again?"));
-        // Its state, after the view, says it is a turn, as a turn's does.
-        let state = texts[texts.len() - 2];
-        assert!(
-            state.ends_with("This is a turn, not a compaction.\n\n"),
-            "{state:?}"
-        );
+        assert!(texts[texts.len() - 2].starts_with("Now: "));
     }
-    assert_eq!(e.snapshot(&id).map(|s| s.count), Some(2), "nothing logged");
+    assert_eq!(
+        e.inner.chats.lock().get(&id).map(|c| c.mem.count()),
+        Some(2),
+        "nothing logged"
+    );
 
     e.side_ask(&id, "And the hour?".into());
     until(
@@ -268,12 +256,9 @@ fn a_side_question_reads_the_conversation_and_changes_nothing_until_brought_back
     e.inner.saver.flush();
     assert!(!file.exists(), "an empty side chat has no file");
 
-    // Smart-Compact off, no prompt tells turns from compactions: the state says nothing of them.
-    e.set_compact(&id, Some(false));
     e.side_ask(&id, "Which day, off?".into());
     until(&rt, &mut rx, &id, answered);
-    // That question's own call: the turn the brought message started reads as one too, and may
-    // be asked after it (it waits for its summaries first).
+    // The turn started by the brought message can reach the model after this question.
     let state = asks
         .lock()
         .iter()
@@ -286,13 +271,10 @@ fn a_side_question_reads_the_conversation_and_changes_nothing_until_brought_back
         })
         .map(|(a, _)| a.blocks[a.blocks.len() - 2].text.clone())
         .unwrap_or_default();
-    assert!(
-        state.starts_with("Now: ") && !state.contains("compaction"),
-        "{state:?}"
-    );
+    assert!(state.starts_with("Now: "), "{state:?}");
 }
 
-/// A fresh start's brief, with Smart-Compact off, reads as much history as half the model's
+/// A fresh start's brief,, reads as much history as half the model's
 /// window holds, up to the handoff's largest, never less than the settings say.
 #[test]
 fn a_brief_reads_the_widest_history_the_window_holds() {

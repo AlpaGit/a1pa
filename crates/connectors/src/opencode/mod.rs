@@ -3,8 +3,7 @@
 //! settings are an agent's: its "program" is the server's address, its password the variable
 //! `OPENCODE_SERVER_PASSWORD` (the server's own name for it, sent as HTTP Basic, user `opencode`
 //! or `OPENCODE_SERVER_USERNAME`). Its providers are signed in on the server, its tools are its
-//! own; each conversation has a session of the server's (a new one per call with Smart-Compact
-//! on, the conversation's own when off).
+//! own. Each conversation keeps its session on the server.
 
 mod read;
 mod run;
@@ -43,7 +42,7 @@ pub fn is_local(address: &str) -> bool {
         .is_ok_and(|ip| ip.is_loopback())
 }
 
-use crate::acp::{AcpConfig, CONTEXT, JOBS, MODES, TTL_MS};
+use crate::acp::{AcpConfig, CONTEXT, MODES, TTL_MS};
 
 /// OpenCode's server, as the user set it up.
 pub struct OpenCodeAgent {
@@ -71,7 +70,6 @@ impl Provider for OpenCodeAgent {
                 lookback: 0,
                 ttl_ms: TTL_MS,
             },
-            concurrency: JOBS,
             images: ImageCaps::ANY,
             pdf_bytes: 0,
         }
@@ -81,7 +79,7 @@ impl Provider for OpenCodeAgent {
         &MODES
     }
 
-    // Smart-Compact off: the conversation's own session of the server's, gone on with.
+    // The conversation's own session of the server's, gone on with.
     fn sessions(&self) -> bool {
         true
     }

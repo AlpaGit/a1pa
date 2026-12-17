@@ -25,6 +25,12 @@ impl ThreadView {
             // Folded away with its turn's details: nothing, not even its air.
             Some(row) if self.row_folded(row) => div().into_any_element(),
             Some(row) => {
+                // Drawn is measured: what it shows now is what its height says.
+                if let Row::Item(first) = row
+                    && let Some(shape) = self.item_shape(first, cx)
+                {
+                    self.measured_as.insert(first, shape);
+                }
                 let body = self.render_marked(row, window, cx);
                 self.frame(ix, body)
             }
@@ -102,6 +108,7 @@ impl ThreadView {
                         alpaa_engine::waiting::kept(&t.roots, first, over, &t.begans)
                     });
                 let faint = cx.theme().text_faint;
+                let when = self.message_time(first, cx);
                 // The reply's other versions (the same message answered by other models, or a
                 // new answer): its turn starts with it.
                 let versions = self
@@ -146,17 +153,21 @@ impl ThreadView {
                                 )
                             })
                             .children(versions)
-                            // At the row's end: the buttons keep their place whether it shows
-                            // or not. Its text, a few characters, made for the frame.
-                            .when_some(took, |d, ms| {
-                                d.child(
-                                    div()
-                                        .ml_auto()
-                                        .text_scale(TextSize::Sm)
-                                        .text_color(faint)
-                                        .child(alpaa_engine::waiting::elapsed(ms)),
-                                )
-                            }),
+                            // At the row's end, as a message says when it came: how long a long
+                            // turn took, then the time of the reply. The buttons keep their place
+                            // whether they show or not. Its texts, a few characters, made for the
+                            // frame.
+                            .child(
+                                div()
+                                    .ml_auto()
+                                    .flex()
+                                    .items_center()
+                                    .gap(space::S3)
+                                    .text_scale(TextSize::Xs)
+                                    .text_color(faint)
+                                    .children(took.map(alpaa_engine::waiting::elapsed))
+                                    .children(when),
+                            ),
                     )
                     .into_any_element()
             }
@@ -244,15 +255,9 @@ impl ThreadView {
         let theme = cx.theme().clone();
         let model = self.model.read(cx);
         let thread = model.thread_of(self.id.as_deref());
-        // The latest lines of the thought only: never a copy of all of it at every frame.
-        let thought = thread
-            .filter(|t| t.streaming.is_empty())
-            .map(|t| t.thinking.trim())
-            .filter(|t| !t.is_empty())
-            .map(|t| {
-                let from = t.char_indices().rev().nth(599).map_or(0, |(at, _)| at);
-                t[from..].to_string()
-            });
+        // The thought, whole, until the reply's first words (its own text, grown as it comes:
+        // nothing copied at a frame).
+        let thinks = self.thinking_len > 0 && thread.is_some_and(|t| t.streaming.is_empty());
         // Waiting says on what, and until when when it is known (a usage limit resets then): a
         // model's own limit names it, since the account's other models answer meanwhile.
         let now = chrono::Utc::now().timestamp_millis();
@@ -288,8 +293,7 @@ impl ThreadView {
             Held::Account if model.connectors.len() > 1 => Some(s::use_other_account()),
             _ => None,
         };
-        let at_work = thread
-            .is_some_and(|t| matches!(t.turn, Some(TurnState::Running | TurnState::Settling)));
+        let at_work = thread.is_some_and(|t| matches!(t.turn, Some(TurnState::Running)));
         // The agent's own list of the turn, under what it writes (`todos`).
         let todos = self.render_todos(cx);
         if self.live_len > 0 {
@@ -380,16 +384,9 @@ impl ThreadView {
                         }),
                 )
             })
-            // The model's thought while it thinks: a few quiet lines, the latest ones.
-            .when_some(thought, |d, tail| {
-                d.child(
-                    div()
-                        .pl(space::S4)
-                        .line_clamp(3)
-                        .text_scale(TextSize::Sm)
-                        .text_color(theme.text_faint)
-                        .child(tail),
-                )
+            // The model's thought while it thinks, all of it, quiet.
+            .when(thinks, |d| {
+                d.child(div().pl(space::S4).child(self.thought.clone()))
             })
             .children(todos)
             .into_any_element()

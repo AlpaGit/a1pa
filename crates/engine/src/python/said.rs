@@ -24,16 +24,16 @@ words! {
     enter { fr: "Continuer avec Python seul", en: "Continue with Python only" }
     leave { fr: "Continuer avec les outils habituels", en: "Continue with the usual tools" }
     enter_about {
-        fr: "Python en accès complet, mémoire conservée avec zoom et date. Une branche si la conversation contient des messages, avec un noyau neuf.",
-        en: "Python with full access, keeping memory with zoom and date. A branch if the conversation has messages, with a fresh kernel.",
+        fr: "Python en accès complet, mémoire conservée avec recall. Une branche si la conversation contient des messages, avec un noyau neuf.",
+        en: "Python with full access, keeping memory with recall. A branch if the conversation has messages, with a fresh kernel.",
     }
     leave_about {
         fr: "Reprendre les outils habituels dans une branche si la conversation contient des messages.",
         en: "Resume the usual tools in a branch if the conversation has messages.",
     }
     full {
-        fr: "Accès complet, mémoire Smart-Compact active. Un noyau Python par conversation, neuf après un redémarrage, sans rejouer le code passé.",
-        en: "Full access, Smart-Compact memory active. One Python kernel per conversation, fresh after a restart, without replaying past code.",
+        fr: "Accès complet. Un noyau Python par conversation, neuf après un redémarrage, sans rejouer le code passé.",
+        en: "Full access. One Python kernel per conversation, fresh after a restart, without replaying past code.",
     }
     failed {
         fr: "La conversation n’a pas pu être ouverte. Réessayez depuis le menu Agent.",

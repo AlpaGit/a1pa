@@ -34,16 +34,14 @@ fn python_continuation_waits_for_the_actual_branch_and_deduplicates_requests() {
 }
 
 #[test]
-fn python_agent_menu_shows_actual_full_access_and_memory_in_both_languages() {
+fn python_agent_menu_shows_actual_full_access_in_both_languages() {
     for lang in [Lang::Fr, Lang::En] {
         in_lang(lang, || {
             let mut a = app();
             a.list.iter_mut().find(|m| m.id == "a").unwrap().python_only = true;
             a.connectors[0].config.kind = ConnectorKind::ChatgptAccount;
             a.set_mode(Some(Mode::Plan));
-            a.set_compact(Some(false));
             assert_eq!(a.mode(), Mode::Full);
-            assert_eq!(a.smart(), Some((true, true)));
             assert_eq!(a.port.count("mode a"), 0);
             a.run(Action::Mode);
             assert!(

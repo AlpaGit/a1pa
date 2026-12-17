@@ -352,7 +352,6 @@ fn a_message_sent_again_after_its_host_went_is_logged_once() {
                 // No model: a message is logged, and its turn has nothing to wait for.
                 factory: Arc::new(|_, _| None),
                 pricer: Arc::new(|_, _| 0),
-                features: Default::default(),
             },
         )
     };
@@ -444,7 +443,7 @@ fn a_message_sent_again_after_its_host_went_is_logged_once() {
     next.shutdown();
 }
 
-/// An edit, a fresh start and an account added, each asked again of the next host after its host
+/// An edit, a fresh start, a fork and an account added, each asked again of the next host after its host
 /// went before answering: each takes effect once. The branch or the conversation the first made
 /// is the one answered, the account it added is not added twice (failed on the code the review
 /// found: a second branch, a second account).
@@ -463,7 +462,6 @@ fn an_edit_an_account_or_a_fresh_start_sent_again_takes_effect_once() {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     // A scenario's machine: no login opens anything.
@@ -523,6 +521,15 @@ fn an_edit_an_account_or_a_fresh_start_sent_again_takes_effect_once() {
         id: id.clone(),
         python_only: true,
     };
+    // A fork sent again: the conversation it made is the one answered.
+    let fork = || Command::fork {
+        id: id.clone(),
+        through: None,
+    };
+    let first_fork = run(fork(), 5, None);
+    let again_fork = run(fork(), 5, Some(since));
+    assert!(first_fork["id"].is_string(), "{first_fork}");
+    assert_eq!(first_fork["id"], again_fork["id"], "the same fork answered");
     let first_python = run(python(), 4, None);
     let again_python = run(python(), 4, Some(since));
     assert_eq!(first_python["python_only"], true);
@@ -568,7 +575,6 @@ fn a_message_from_outside_taken_in_twice_is_logged_once() {
             // No model: a message is logged, and its turn has nothing to wait for.
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     let send = |id: &str, text: &str, n: u64| {

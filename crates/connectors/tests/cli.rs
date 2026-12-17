@@ -3,7 +3,6 @@
 //! roles apart. A coding conversation's calls: `work`.
 
 mod acp;
-mod admission;
 mod codex_chat;
 mod fake_cli;
 mod native;
@@ -107,7 +106,7 @@ fn main() {
             || Box::pin(codex_chat::codex_login_words()),
         ),
         (
-            "codex: a rejected request fails a turn and delays a compaction",
+            "codex: a rejected request fails a turn and delays a background call",
             || Box::pin(codex_chat::codex_rejected()),
         ),
         ("codex: the plan windows are told after a call", || {
@@ -147,7 +146,6 @@ fn main() {
         .chain(native::TESTS)
         .chain(acp::TESTS)
         .chain(pi::TESTS)
-        .chain(admission::TESTS)
         .copied()
         .collect();
     // Filters and flags, as libtest takes them: a flag's value is no filter (`-Z
@@ -431,7 +429,7 @@ async fn claude_tools() {
     assert_eq!(
         entries(&events),
         vec![
-            (Kind::Tool, r#"zoom {"id":0,"n":2}"#.to_string()),
+            (Kind::Tool, r#"lookup {"id":0,"n":2}"#.to_string()),
             (Kind::Echo, "0+1|hello".to_string()),
             (Kind::Agent, "reply 1".to_string()),
         ]

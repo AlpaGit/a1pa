@@ -1,20 +1,14 @@
-//! The spread of a call with no tool (a compaction, a title, a commit message, a side question, a
-//! goal's review, a conflict's resolution, a summary of the history), told once the call ended:
+//! The spread of a call with no tool (an auxiliary call, a title, a commit message, a side question, a
+//! goal's review, a conflict's resolution, another background task), told once the call ended:
 //! its bytes made tokens at the model's rate, counted when the provider counted (which teaches
 //! the rate where a1pa sent all of the request), and added to this run's average of its kind.
-//! Compactions come in bursts (a batch of merges, a catch-up): one a second is told, the last
-//! of a burst a second after it.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use alpaa_core::{Pick, Usage};
 
-use super::{Call, Spread};
+use super::Spread;
 use crate::{EngineEvent, Inner};
-
-/// Compactions told at most one a second for a conversation.
-const PACE: Duration = Duration::from_secs(1);
 
 /// A call's spread, weighed where its request was built, and the conversation it is told to.
 pub(crate) struct Weighed<'a> {
@@ -78,48 +72,11 @@ impl Inner {
         let mut st = chat.st.lock();
         st.sums.add(spread.call, &spread.shares);
         spread.average = st.sums.average(spread.call);
-        if spread.call == Call::Compaction {
-            let now = tokio::time::Instant::now();
-            if st.sums.told.is_some_and(|t| now < t + PACE) {
-                // Held back; the first one held tells the latest a second on.
-                if st.sums.held.replace(spread).is_none() {
-                    self.tell_held(id);
-                }
-                return;
-            }
-            st.sums.told = Some(now);
-            st.sums.held = None;
-        }
         drop(st);
         self.emit(EngineEvent::Context {
             // Owned: the event goes to every front end.
             id: id.to_string(),
             spread,
-        });
-    }
-
-    /// Tells the compaction held back for conversation `id` a second on, the latest one then.
-    fn tell_held(&self, id: &str) {
-        let Some(inner) = self.me.get().and_then(std::sync::Weak::upgrade) else {
-            return;
-        };
-        // Owned: the task outlives this call.
-        let id = id.to_string();
-        self.rt.spawn(async move {
-            tokio::time::sleep(PACE).await;
-            let chat = inner.chats.lock().get(&id).map(Arc::clone);
-            let Some(chat) = chat else { return };
-            let held = {
-                let mut st = chat.st.lock();
-                let held = st.sums.held.take();
-                if held.is_some() {
-                    st.sums.told = Some(tokio::time::Instant::now());
-                }
-                held
-            };
-            if let Some(spread) = held {
-                inner.emit(EngineEvent::Context { id, spread });
-            }
         });
     }
 }

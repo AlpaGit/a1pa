@@ -32,7 +32,8 @@ fn start(cx: &mut App) -> Option<tokio::sync::oneshot::Receiver<()>> {
     // Owned by the shutdown worker after GPUI releases its windows and globals.
     let engine = Arc::clone(&preparation.0);
     crate::composer::flush_drafts(&engine, cx);
-    let by_user = crate::background::quit_by_user();
+    // A restart is no departure: the front ends served wait for the next host.
+    let by_user = crate::background::quit_by_user() && !crate::restart::asked();
     let (send, receive) = tokio::sync::oneshot::channel();
     let worker = std::thread::spawn(move || {
         crate::instance::close(by_user);

@@ -166,13 +166,15 @@ impl Inner {
     /// The clients' calls whose commands an earlier run of the host had at work in conversation
     /// `id` when it stopped (a crash): those commands ended with it, guarded to die with it. A
     /// call sent again here runs nothing a second time; the trace leaves the meta. Those this run
-    /// started stay.
-    pub(crate) fn commands_left(&self, id: &str) {
+    /// started stay. Returns true when `Meta::ran` changed.
+    pub(crate) fn commands_left(&self, id: &str) -> bool {
         let mut convs = self.convs.lock();
         if convs.get(id).is_none_or(|m| m.ran.is_empty()) {
-            return;
+            return false;
         }
+        let mut changed = false;
         convs.update(id, |m| {
+            let before = m.ran.len();
             m.ran.retain(|call| {
                 if self.shells.has_call(call) {
                     return true;
@@ -181,6 +183,8 @@ impl Inner {
                 self.logged_calls.lock().add(*call);
                 false
             });
+            changed = m.ran.len() != before;
         });
+        changed
     }
 }

@@ -102,6 +102,18 @@ impl Workspace {
 
     /// The notice's Undo of an import: what it made goes to the trash (restorable there), and the
     /// conversation shown moves off it.
+    /// A fork's Undo: the fork to the trash, the conversation it was forked from shown where it
+    /// was (an undo itself: what it closes is not offered back).
+    pub(super) fn trash_fork(&mut self, id: String, from: String, cx: &mut Context<Self>) {
+        // A share of the engine's handle, used past the model's borrow.
+        let engine = std::sync::Arc::clone(&self.model.read(cx).engine);
+        if engine.trash(&id) {
+            self.model.update(cx, |m, cx| {
+                m.went(std::slice::from_ref(&id), Some(&from), cx)
+            });
+        }
+    }
+
     pub(super) fn trash_imported(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         // A share of the engine's handle, used past the model's borrow.
         let engine = self.model.read(cx).engine.clone();

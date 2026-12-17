@@ -24,14 +24,16 @@ pub(super) fn setting_of(does: &Does) -> Option<Setting> {
         Does::Signature(_) => Setting::Signature,
         Does::Import => Setting::Import,
         Does::Change(Change::PutAway(_)) => Setting::PutAway,
+        Does::Change(Change::TrashSettled(_)) => Setting::TrashSettled,
         Does::Change(Change::ListGrouping(_)) => Setting::ListGrouping,
         Does::Change(Change::ThreadView(_)) => Setting::ThreadView,
         Does::Change(Change::AutoSwitch(_)) => Setting::AutoSwitch,
+        Does::Redirect(_) => Setting::ModelRedirects,
         Does::Change(Change::DefaultMode(_)) => Setting::DefaultMode,
         Does::Change(Change::Subagents(_)) => Setting::Subagents,
-        Does::Change(Change::SmartCompact(_)) => Setting::SmartCompact,
         Does::Change(Change::ResumeTurns(_)) => Setting::ResumeTurns,
         Does::Change(Change::LongCache(_)) => Setting::LongCache,
+        Does::Change(Change::AutoUpdate(_)) => Setting::AutoUpdate,
         Does::Change(Change::Notifications(_)) => Setting::Notifications,
         Does::Change(Change::AgentShell(_)) => Setting::AgentShell,
         Does::Change(Change::AgentApps(_)) => Setting::AgentApps,
@@ -228,6 +230,22 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
             Does::Change(Change::PutAway(days)),
         ));
     }
+    for days in [7u32, 30, 90, 0] {
+        let label = match days {
+            0 => s::inactive_never().to_string(),
+            n => s::inactive_after().replace("{n}", &n.to_string()),
+        };
+        out.push(value(
+            s::trash_settled_setting(),
+            &label,
+            if days == 0 {
+                "jamais never corbeille trash"
+            } else {
+                "jours days corbeille trash"
+            },
+            Does::Change(Change::TrashSettled(days)),
+        ));
+    }
     for (v, label, said) in [
         (
             ThreadView::Full,
@@ -309,20 +327,23 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
             if on { "activee on" } else { "desactivee off" },
             Does::Change(Change::AutoSwitch(on)),
         ));
+        out.push(open(
+            alpaa_engine::redirect::said::title(),
+            Setting::ModelRedirects,
+        ));
     }
-    // Smart-Compact's entry, like the switch's, says what choosing it does.
-    let on = !cfg.smart_compact();
-    out.push(value(
-        s::smart_compact(),
-        s::smart_state(on),
-        if on { "actif on" } else { "coupe off" },
-        Does::Change(Change::SmartCompact(on)),
-    ));
-    // Resuming cut turns, likewise.
+    // Resuming interrupted turns.
+    let state = |on| {
+        if on {
+            words::setting_on()
+        } else {
+            words::setting_off()
+        }
+    };
     let on = !cfg.resume_turns();
     out.push(value(
         s::resume_turns(),
-        s::smart_state(on),
+        state(on),
         if on { "actif on" } else { "coupe off" },
         Does::Change(Change::ResumeTurns(on)),
     ));
@@ -330,7 +351,7 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
     let on = !cfg.long_cache();
     out.push(value(
         alpaa_engine::setting_list::said::long_cache(),
-        s::smart_state(on),
+        state(on),
         if on { "actif on" } else { "coupe off" },
         Does::Change(Change::LongCache(on)),
     ));
@@ -338,7 +359,7 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
     let on = !cfg.tidy_copies();
     out.push(value(
         alpaa_engine::copies::said::tidy(),
-        s::smart_state(on),
+        state(on),
         if on { "actif on" } else { "coupe off" },
         Does::Change(Change::TidyCopies(on)),
     ));
@@ -354,7 +375,7 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
     let on = !cfg.auto_answers();
     out.push(value(
         alpaa_engine::questions::said::decisions_setting(),
-        s::smart_state(on),
+        state(on),
         if on { "actif on" } else { "coupe off" },
         Does::Change(Change::AutoAnswers(on)),
     ));
@@ -458,6 +479,14 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
     out.push(open(
         alpaa_engine::setting_list::said::section_about(),
         Setting::About,
+    ));
+    // a1pa's own updates, likewise (`update`).
+    let on = !cfg.auto_update();
+    out.push(value(
+        alpaa_engine::update::said::auto(),
+        state(on),
+        if on { "actif on" } else { "coupe off" },
+        Does::Change(Change::AutoUpdate(on)),
     ));
     // In the page's order: by section, each keeping its place in it.
     let place = |e: &Entry| {

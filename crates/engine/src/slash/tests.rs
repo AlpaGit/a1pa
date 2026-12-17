@@ -85,7 +85,6 @@ fn the_list_filters_while_the_word_is_typed() {
     let cli = Cli {
         name: "Claude Code",
         commands: &commands,
-        smart: false,
     };
     let names = |field: &str| {
         offered(field, &ts, cli).map(|l| l.into_iter().map(|o| o.name).collect::<Vec<_>>())
@@ -109,11 +108,8 @@ fn the_list_filters_while_the_word_is_typed() {
         Some(vec!["reveil".into(), "revue".into(), "review".into()])
     );
     assert_eq!(names("/").map(|l| l.len()), Some(Cmd::all().count() + 3));
-    // Smart-Compact on: the CLI's `/compact` is a1pa's to do, never offered nor run as typed.
-    let smart = Cli { smart: true, ..cli };
-    assert_eq!(offered("/comp", &ts, smart).map(|l| l.len()), Some(0));
     assert!(names("/comp").is_some_and(|l| l == ["compact"]));
-    assert!(cli.runs("/compact") && cli.runs("/review 12") && !smart.runs("/compact"));
+    assert!(cli.runs("/compact") && cli.runs("/review 12"));
     assert!(!cli.runs("/nothing") && !cli.runs("//review") && !cli.runs("review"));
     assert!(cli.runs("/code-review"), "by its name as by its other one");
     assert_eq!(names("/code"), Some(vec!["code-review".into()]));
@@ -179,7 +175,6 @@ fn a_palette_finds_the_commands_by_their_names() {
 
 /// In a conversation's folders, the CLI's commands are those it announces there once read (the
 /// user's and the folders' own among them), else those it announces at rest, as in a chat;
-/// Smart-Compact on, none.
 #[test]
 fn the_clis_commands_follow_the_conversations_folders() {
     let command = |name: &str| alpaa_connectors::OfferedCommand {
@@ -193,32 +188,17 @@ fn the_clis_commands_follow_the_conversations_folders() {
         folders: vec![here.clone()],
         commands: vec![command("context"), command("pineapple")],
     }];
-    let names = |folders: &[std::path::PathBuf], smart: bool| {
-        let cli = Cli::of(Some(&v), smart, folders);
+    let names = |folders: &[std::path::PathBuf]| {
+        let cli = Cli::of(Some(&v), folders);
         cli.commands
             .iter()
             .map(|c| c.name.as_str())
             .collect::<Vec<_>>()
             .join(" ")
     };
-    assert_eq!(
-        names(std::slice::from_ref(&here), false),
-        "context pineapple"
-    );
-    assert_eq!(
-        names(&[std::path::PathBuf::from("elsewhere")], false),
-        "context"
-    );
-    assert_eq!(
-        names(&[], false),
-        "context",
-        "a chat: what it announces at rest"
-    );
-    assert_eq!(
-        names(std::slice::from_ref(&here), true),
-        "",
-        "Smart-Compact on"
-    );
+    assert_eq!(names(std::slice::from_ref(&here)), "context pineapple");
+    assert_eq!(names(&[std::path::PathBuf::from("elsewhere")]), "context");
+    assert_eq!(names(&[]), "context", "a chat: what it announces at rest");
 }
 
 fn view(id: &str, kind: crate::config::ConnectorKind) -> crate::ConnectorView {

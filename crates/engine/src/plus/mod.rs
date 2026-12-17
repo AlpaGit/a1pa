@@ -3,15 +3,14 @@
 //!
 //! - Files: the file picker (a photo on a phone).
 //! - The editor's selection (`editor`): a PC's editor, never on a phone.
-//! - Context from another conversation (`context`): its memory's key points or its whole view,
-//!   a text file of the draft.
+//! - Context from another conversation (`context`) joins the draft as 16 or 64 KB of whole messages.
 //! - Work in a folder (`folders`): the folders the conversation works in, the same picker as the
 //!   git panel's and the folder chip over the field.
 //! - Plan mode: a shortcut to the mode, which the mode's menu keeps.
 //! - Goal: the conversation's goal (`goal`): set one, or open it.
 //!
 //! `@` at the start of a word (`mention`) offers the same conversations as the context's list,
-//! and joins the key points of the one picked.
+//! and joins the short excerpt of the one picked.
 
 pub mod context;
 pub mod files;

@@ -31,7 +31,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let model = self.model.read(cx);
-        let Some(meta) = model.list.iter().find(|m| m.id == id) else {
+        let Some(meta) = model.meta(&id) else {
             return;
         };
         let was = Undoable::Rest {

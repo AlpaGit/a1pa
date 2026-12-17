@@ -12,7 +12,7 @@
 
 Un client de chat IA natif pour desktop (Rust + GPUI) :
 
-- chaque conversation ne finit jamais, grâce à la mémoire en arbre ;
+- chaque conversation garde son journal local et peut se poursuivre sur une autre session ou un autre modèle,
 - les modèles sont atteints par des connecteurs (comptes ou API) entre lesquels on bascule en un geste, avec un usage visible ;
 - le stockage disque est optimisé au maximum ;
 - l'interface est la plus calme et la plus propre possible ;
@@ -24,14 +24,14 @@ Un client de chat IA natif pour desktop (Rust + GPUI) :
 
 - Plusieurs conversations, chacune infinie : créer, renommer, supprimer (corbeille avec annulation), restaurer, faire une branche.
 - Envoi de messages avec streaming, Stop, file d'attente des messages envoyés pendant une génération, brouillons persistants.
-- La mémoire complète de `MEMORY.md` : journal, arbre, compactions, deux vues, zoom, date, cache, compacteur de secours.
+- Journal, reprise de session, historique récent pour les API et lecture par pages avec `recall` (`MEMORY.md`).
 - Le stockage de `STORAGE.md`, en version provisoire v0, avec son banc de mesures.
 - Les quatre connecteurs de `CONNECTORS.md` : API Anthropic, API OpenAI, compte Anthropic (CLI Claude Code), compte ChatGPT (CLI Codex). Plusieurs comptes, sélecteur, usage, bascule automatique optionnelle, gestion des sessions et des déconnexions.
-- L'UI : barre latérale, fil de messages en Markdown, composer, sélecteur modèle/compte, palette de commandes, réglages des connecteurs, inspecteur de mémoire, thèmes clair et sombre.
+- L'UI : barre latérale, fil de messages en Markdown, composer, sélecteur modèle/compte, palette de commandes, réglages des connecteurs, thèmes clair et sombre.
 
 **Après la v1**
 
-- Import (ChatGPT, Claude, Claude Code, Codex, JSONL de référence), qui forme le côté 1 de l'arbre.
+- Import des messages de ChatGPT, Claude, Claude Code, Codex, Antigravity et des journaux JSONL.
 - Images en pièces jointes (magasin global dédupliqué).
 - Coloration syntaxique.
 - Autres connecteurs (OpenRouter, Google, Mistral, compatibles OpenAI, modèles locaux).
@@ -58,38 +58,38 @@ Un client de chat IA natif pour desktop (Rust + GPUI) :
 **Acceptation** : l'app s'ouvre et une capture s'affiche correctement.
 
 ### L1 : `core`
-- Les types partagés : `Kind`, `Part`, `Block { text, mark }`, la requête et les événements de modèle, les catégories d'erreur (`Down`, `Fail`, `Lost`, `Auth`, `Limit`), l'usage, les capacités.
+- Les types partagés : `Kind`, `Block { text, mark }`, la requête et les événements de modèle, les catégories d'erreur (`Down`, `Fail`, `Lost`, `Auth`, `Limit`), l'usage, les capacités.
 - Le trait `Provider`.
 
 **Acceptation** : documenté, sans IO, sans GPUI.
 
 ### L2 : Stockage (`memory::store`)
 - Flux en segments binaires (`varint len + crc32c + charge utile`), segment actif en ajout seul, scellement en frames zstd avec table des frames et vérification avant renommage.
-- Index compacts reconstructibles (main et tree), état des vues `view.bin` (suite des niveaux), écriture atomique.
+- Index du journal reconstructible et écriture atomique de l’état de la conversation (`state.bin`).
 - Group commit (flusher), verrou par conversation avec reprise d'un verrou orphelin, réparation d'une fin tronquée.
 - Banc `disk-report` comparé au format JSONL de référence.
 
 **Acceptation** : tests de crash, de réparation et d'aller-retour octet pour octet ; rapport disque produit.
 
 ### L3 : Moteur de mémoire (`memory`)
-- Port fidèle de l'implémentation de référence : pages, arbre, files `ready`, `pump`/`starts`, compaction (tâches mot pour mot, règle graduée, 5 essais, note « Too long », plus courte gardée, appel patient, source coupée sur un refus), compacteur de secours, deux vues, `fit`/`merge` (tas sur liste chaînée, `due = (T + 1)/2^l − i`), `reach`, `held`, rendu en blocs, `zoom`, `date`, `whole`, `settle`, branches (vue dérivée du parent).
+- Écriture et lecture des pages, sélection de messages entiers, reprise après une interruption et création de branches.
 
-**Acceptation** : tous les tests de `MEMORY.md` §12 qui ne dépendent pas d'un connecteur réel passent (équivalence avec push sur t = 0..20 000, dent de scie sur 30 000 messages, tailles, fail-safe, ordre, crash, mémoire constante, pages, branches, auto-réparation).
+**Acceptation** : les vérifications du journal, des pages et des branches de `MEMORY.md` §12 passent.
 
 ### L4 : Connecteurs (`connectors`)
-- API Anthropic (Messages, SSE, `cache_control`, outils, raisonnement), API OpenAI (Responses, SSE, points d'arrêt de cache), alignées sur les formats éprouvés de la référence.
-- CLI Claude Code et CLI Codex : session neuve à chaque appel, MCP local, environnement nettoyé, un dossier de config par compte.
+- API Anthropic (Messages, SSE, `cache_control`, outils, raisonnement) et API OpenAI (Responses, SSE, cache du préfixe).
+- CLI Claude Code et Codex avec reprise de la session native, MCP local, environnement nettoyé et un dossier de config par compte.
 - Vol unique du cache, vol unique d'authentification, appels patients, classification des erreurs, usage (tokens, coût, en-têtes de rate limit).
 
-**Acceptation** : tests sur fixtures SSE, et test de cache par rejeu de ≥ 3 000 messages contre un faux Anthropic (tours ≥ 98 %, compactions ≥ 96 %).
+**Acceptation** : les tests sur fixtures SSE et les tests de cache et de reprise des sessions passent hors réseau.
 
 ### L5 : Moteur applicatif (`engine`)
 - Conversations : liste, création, renommage, corbeille, restauration, branches.
-- Boucle des tours (`take`, `call`, `settle`, messages transmis entre deux appels d'outils), outils `zoom` et `date`, serveur MCP local.
-- Config TOML (connecteurs, clés, défauts), suivi de l'usage, bascule automatique, compacteur et compacteur de secours.
+- Boucle des tours, transmission des messages entre deux appels d’outils, outil `recall`, serveur MCP local.
+- Config TOML (connecteurs, clés, défauts), suivi de l’usage et bascule automatique.
 - API par commandes et événements, sur un runtime tokio dédié.
 
-**Acceptation** : tests de bout en bout avec un faux fournisseur (une conversation de bout en bout, bascule de compte, déconnexion puis reconnexion, panne du compacteur pendant un tour).
+**Acceptation** : avec des fournisseurs simulés, vérifier les échanges de bout en bout, le changement de compte, la reconnexion, la reprise de session et le nouvel essai après dépassement de contexte.
 
 ### L6 : Design system (`ui`)
 - Tokens de thème clairs et sombres (espacements multiples de 4, ≤ 5 tailles de texte, un accent, rayons), composants : bouton, bouton icône, info-bulle, popover, toast, champ multi-ligne (sélection, IME, presse-papiers), zone de défilement, jauge.
@@ -99,7 +99,7 @@ Un client de chat IA natif pour desktop (Rust + GPUI) :
 
 ### L7 : Application (`app`)
 - Fenêtre, barre latérale virtualisée, fil virtualisé avec streaming et auto-défilement conditionnel, composer, Stop qui prend la place d'Envoyer.
-- Sélecteur modèle/compte avec jauges, palette de commandes, réglages des connecteurs (ajouter une clé, se connecter à un compte), usage détaillé, inspecteur de mémoire, navigation entre branches, corbeille avec annulation, états vides.
+- Sélecteur modèle/compte avec jauges, palette de commandes, réglages des connecteurs (ajouter une clé, se connecter à un compte), usage détaillé, navigation entre branches, corbeille avec annulation, états vides.
 - Raccourcis clavier pour tout.
 
 **Acceptation** : captures de chaque écran et de chaque état, en clair et en sombre, à la taille normale et minimale, relues ; revue adversariale.
@@ -115,5 +115,5 @@ Un client de chat IA natif pour desktop (Rust + GPUI) :
 
 - **GPUI 0.2.2** (crates.io) : l'API se vérifie dans le source local (`~/.cargo/registry/src/*/gpui-0.2.2`). Il n'y a pas de champ multi-ligne fourni : on le construit à partir de l'exemple `input.rs`.
 - **CLI** : les flags et les formats de flux de Claude Code (2.1.x) et de Codex (0.166) se vérifient avec `--help` et à l'exécution ; l'usage qu'ils exposent est à découvrir.
-- **API** : on suit les formats éprouvés de l'implémentation de référence, sans inventer de champ.
+- **API** : on vérifie les champs et les formats dans la documentation du fournisseur.
 - **Stockage** : la v0 est provisoire ; le gel de la v1 se fera après comparaison de deux variantes mesurées (`STORAGE.md` §7).

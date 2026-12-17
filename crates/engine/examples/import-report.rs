@@ -7,7 +7,7 @@
 //! `home` holds `.claude`, `.codex`, `.gemini` and `.unii` (default: the user's home). The
 //! sources are only read. The copy goes to target/import-report/ (made anew unless --keep). For
 //! each source: the bytes of its logs, the time, the conversations and records made, the text
-//! logged, and the bytes on disk by part (journal, tree, indexes, views, metas), against the
+//! logged, and the bytes on disk by part (journal, index, state, metas), against the
 //! source and per record; then the search index once it caught up.
 
 use std::path::{Path, PathBuf};
@@ -18,7 +18,6 @@ use alpaa_core::Kind;
 use alpaa_engine::config::Paths;
 use alpaa_engine::import::{Origin, What};
 use alpaa_engine::{Engine, Options};
-use alpaa_memory::prompt::Features;
 use alpaa_memory::store::Store;
 use futures::executor::block_on;
 
@@ -81,7 +80,7 @@ fn source_bytes(home: &Path, origin: Origin) -> u64 {
         _ => ls(&home.join(".unii").join("projects"))
             .iter()
             .flat_map(|p| ls(&p.join("users")))
-            .map(|u| size(&u.join("main")) + size(&u.join("tree")))
+            .map(|u| size(&u.join("main")))
             .sum(),
     }
 }
@@ -96,9 +95,8 @@ struct Pages {
 #[derive(Default)]
 struct Disk {
     main: u64,
-    tree: u64,
     index: u64,
-    view: u64,
+    state: u64,
     meta: u64,
     text: u64,
     records: u64,
@@ -120,9 +118,8 @@ fn disk(conversations: &Path, ids: &[String], pages: &mut Pages) -> Disk {
     for id in ids {
         let dir = conversations.join(id);
         d.main += size(&dir.join("main"));
-        d.tree += size(&dir.join("tree"));
-        d.index += size(&dir.join("main.idx")) + size(&dir.join("tree.idx"));
-        d.view += size(&dir.join("view.bin"));
+        d.index += size(&dir.join("main.idx"));
+        d.state += size(&dir.join("state.bin"));
         d.meta += size(&dir.join("meta.json"));
         if let Some(store) = open(&dir) {
             for i in 0..store.logged() {
@@ -177,7 +174,6 @@ fn main() {
         paths: Paths::in_dir(&out),
         factory: Arc::new(|_, _| None),
         pricer: Arc::new(|_, _| 0),
-        features: Features::default(),
     })
     .expect("an engine");
     engine.set_import_home(home.clone());
@@ -234,7 +230,7 @@ fn main() {
             .map(|m| m.id)
             .collect();
         let d = disk(&conversations, &ids, &mut pages);
-        let on_disk = d.main + d.tree + d.index + d.view + d.meta;
+        let on_disk = d.main + d.index + d.state + d.meta;
         total_src += src;
         total_disk += on_disk;
         println!(
@@ -256,12 +252,11 @@ fn main() {
             println!("  problem: {p:?}");
         }
         println!(
-            "  on disk: {} = journal {} + tree {} + indexes {} + views {} + metas {}",
+            "  on disk: {} = journal {} + index {} + state {} + metas {}",
             mb(on_disk),
             mb(d.main),
-            mb(d.tree),
             mb(d.index),
-            mb(d.view),
+            mb(d.state),
             mb(d.meta)
         );
         println!(

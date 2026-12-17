@@ -9,7 +9,6 @@ fn root(i: u64, kind: Kind, text: &str, more: bool) -> Root {
         date: 0,
         images: vec![],
         imported: false,
-        line: None,
         more,
     }
 }
@@ -66,9 +65,9 @@ fn pages_join_and_steps_fold() {
     let roots: BTreeMap<u64, Root> = [
         root(0, Kind::User, "long ", true),
         root(1, Kind::User, "question", false),
-        root(2, Kind::Tool, "zoom {}", false),
+        root(2, Kind::Tool, "recall {\"id\":0}", false),
         root(3, Kind::Echo, "lines", false),
-        root(4, Kind::Tool, "date {}", false),
+        root(4, Kind::Tool, "recall {\"id\":1}", false),
         root(5, Kind::Echo, "2026", false),
         root(6, Kind::Agent, "answer", false),
         root(7, Kind::User, "next", false),
@@ -90,7 +89,7 @@ fn pages_join_and_steps_fold() {
                 seen: 4,
                 activity: {
                     let mut a = Box::<Activity>::default();
-                    for call in ["zoom {}", "date {}"] {
+                    for call in ["recall {\"id\":0}", "recall {\"id\":1}"] {
                         a.call(call);
                         a.result("ok");
                     }

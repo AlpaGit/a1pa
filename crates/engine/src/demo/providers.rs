@@ -174,5 +174,5 @@ pub(super) fn providers(engine: &Engine) {
     usage.window_read("google-account", "seven_day_gemini", 0.12, Some(432_000));
     usage.plan("google-account-2", "Google AI Pro".into());
     usage.window_read("google-account-2", "five_hour_gemini", 0.15, Some(14_400));
-    usage.add("openai", Usage::default(), 1_240_000, false, None);
+    usage.add("openai", Usage::default(), 1_240_000, None);
 }

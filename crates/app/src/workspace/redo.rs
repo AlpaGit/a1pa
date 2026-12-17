@@ -53,6 +53,7 @@ pub(super) enum Redo {
     },
     Schedule(String),
     Preset(Box<Preset>),
+    Redirect(Box<alpaa_engine::redirect::ModelRedirect>),
     /// The pane of this conversation closed again.
     Pane(String),
     Unpin(String),
@@ -173,6 +174,7 @@ impl Workspace {
             },
             Undoable::Schedule { schedule, .. } => Redo::Schedule(schedule.id.clone()),
             Undoable::Preset { preset, .. } => Redo::Preset(preset.clone()),
+            Undoable::Redirect { rule, .. } => Redo::Redirect(rule.clone()),
             Undoable::Pane(closed) => Redo::Pane(closed.conv.clone()),
             Undoable::Unpin { id, .. } => Redo::Unpin(id.clone()),
             Undoable::Hide { connector, model } => Redo::Hide {
@@ -238,7 +240,7 @@ impl Workspace {
             let model = self.model.read(cx);
             // Copied: the settings as they are now (once per Redo).
             let config = model.engine.config();
-            let seen = |id: &str| model.list.iter().find(|m| m.id == id).map(Seen::of);
+            let seen = |id: &str| model.meta(id).map(Seen::of);
             group.redos.iter().all(|r| r.holds(&config, seen))
         };
         // Changed since the undo: acting would hit something else, so the chain ends.
@@ -267,6 +269,7 @@ impl Workspace {
             Redo::Wake { id, kept } => self.stop_wake(&id, &kept.name, cx),
             Redo::Schedule(id) => self.remove_schedule(&id, cx),
             Redo::Preset(kept) => self.remove_preset(&kept.name, cx),
+            Redo::Redirect(kept) => self.remove_redirect(&kept.from, cx),
             Redo::Pane(id) => {
                 if let Some(k) = self.model.read(cx).panes.find(&id) {
                     self.close_pane(k, window, cx);

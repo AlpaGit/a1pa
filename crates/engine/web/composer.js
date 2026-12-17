@@ -3,7 +3,7 @@
 // queue above it (each message with Edit and Send now), what the conversation does in one calm
 // line, and what it runs on (model, account, the agent's mode), picked from here.
 
-import { S, answersByMessage, attachFiles, call, calling, compactsOf, cutoverOf, draft, filesOf, isCommand, joinFiles, pickOf, pictureOf, prepareCopy, removeFile as dropFile, rename, saveDraftNow, send, sendQueued, setMode, setPick, setSettled, stop, thread, typed, unqueue, workInCopy } from "./state.js";
+import { S, answersByMessage, attachFiles, call, calling, cutoverOf, draft, filesOf, isCommand, joinFiles, pickOf, pictureOf, prepareCopy, removeFile as dropFile, rename, saveDraftNow, send, sendQueued, setMode, setPick, setSettled, stop, thread, typed, unqueue, workInCopy } from "./state.js";
 import { fromWords as copyFrom, held as copyHeld, inCopy } from "./copies.js";
 import { cliOf as cliCommands, completed, offered, pickFor, runs, typed as slashTyped } from "./slash.js";
 import { makeMentionList } from "./mention-list.js";
@@ -177,10 +177,9 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
     const pick = pickOf(conv);
     const view = pick && S.connectors.find((c) => c.config.id === pick.connector);
     const m = S.list.get(conv);
-    const on = compactsOf(conv);
-    if (!view || !isAccount(view.config.kind)) return { name: "", commands: [], smart: on };
+    if (!view || !isAccount(view.config.kind)) return { name: "", commands: [] };
     const name = view.config.kind === "chatgpt-account" ? "Codex" : "Claude Code";
-    return cliCommands(view, on, (m && m.folders) || [], name);
+    return cliCommands(view, (m && m.folders) || [], name);
   }
 
   /** The list for the field, or null. */
@@ -444,7 +443,7 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
     const m = id && S.list.get(id);
     const th = id && S.threads.get(id);
     const ready = m && (m.mode === "plan" || !m.mode) && m.plan && m.plan[1] != null;
-    const idle = th && th.turn !== "Running" && th.turn !== "Settling";
+    const idle = th && th.turn !== "Running";
     const show = !!(ready && idle && th.count === m.plan[1] + 1);
     planBox.hidden = !show;
     if (!show) return planBox.replaceChildren();
@@ -603,7 +602,7 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
       text = t("join_failed");
       tone = "warning";
     } else if (S.contextEmpty === id) {
-      // The conversation picked had nothing summarized to give yet.
+      // The selected conversation had no messages to attach.
       text = t("context_empty");
     } else if (!turnSays(th) && copyHeld(S.list.get(id), S.copyLine)) {
       // A pull request from a fork: its setup waits for the user's word, said over the line that
@@ -626,9 +625,6 @@ export function makeComposer({ onSent, onResize, onNew, onOpen }) {
     } else if (th.turn === "Running") {
       mark = el("span.pulse");
       text = t("running");
-    } else if (th.turn === "Settling") {
-      mark = el("span.pulse.faint");
-      text = t("settling");
     } else if (th.turn && th.turn.Waiting && th.turn.Waiting.limit) {
       const until = th.turn.Waiting.until;
       mark = icon("clock");

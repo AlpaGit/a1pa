@@ -219,12 +219,9 @@ pub fn parse(hex: &str) -> Option<[u8; 16]> {
     Some(id)
 }
 
-/// The store: one file per content, in `<data>/files`.
-// TEMP: a file no message, draft or queue references any more stays: one taken out of a draft
-// before it was sent, and a text file sent (its words are in the journal). The collection that
-// takes them away reads the references (messages' images, `kept at files/` in their texts,
-// drafts, queues, messages on their way) and waits for: conversations deleted for good, which do
-// not exist yet (the trash keeps everything).
+/// The store: one file per content, in `<data>/files`. A file nothing names any more (a
+/// conversation deleted for good, one taken out of a draft before it was sent) goes once a day
+/// has passed since it was last kept (`purge::sweep`).
 // Clone: a folder's path, handed to a turn's tools to read what a zoom opens.
 #[derive(Clone)]
 pub struct Store {
@@ -256,6 +253,7 @@ impl Store {
         let path = self.path(&id);
         if path.exists() {
             std::fs::remove_file(scratch)?;
+            touch(&path);
             return Ok(id);
         }
         match std::fs::rename(scratch, &path) {
@@ -289,6 +287,7 @@ impl Store {
             .metadata()
             .is_ok_and(|m| m.len() == bytes.len() as u64)
         {
+            touch(&self.path(&id));
             return Ok(id);
         }
         self.write(|out, hash| {
@@ -358,6 +357,7 @@ impl Store {
         let path = self.path(&id);
         if kept {
             let _ = std::fs::remove_file(&tmp);
+            touch(&path);
             return Ok(id);
         }
         match std::fs::rename(&tmp, &path) {
@@ -477,6 +477,19 @@ impl Store {
     }
 }
 
+/// A file kept already, kept again: dated now, so that the collection of the files nothing names
+/// (`purge::sweep`) leaves it for its grace, whatever names it from now on. A file that will not
+/// take the date keeps its own (said in the log): it is only collected once nothing names it.
+fn touch(path: &std::path::Path) {
+    let dated = std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    if let Err(e) = dated {
+        tracing::debug!("dating {} again: {e}", path.display());
+    }
+}
+
 /// The start of the name of a file being written (`Store::write`).
 const TMP: &str = ".w.";
 /// How a message names a kept file (`Store::link`): the words before it, and its folder as seen
@@ -516,7 +529,8 @@ mod tests {
     }
 
     /// A file kept again by its path leaves the one kept as it is: its link (`files/<id>.png`)
-    /// still names the same bytes on the disk, never a second copy.
+    /// still names the same bytes on the disk, never a second copy; it is only dated again
+    /// (the collection of the files nothing names leaves it its grace).
     #[test]
     fn a_file_kept_again_by_its_path_stays_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
@@ -524,7 +538,7 @@ mod tests {
         let src = dir.path().join("shot.png");
         std::fs::write(&src, b"\x89PNG\r\n\x1a\nsome pixels").unwrap();
         let id = store.put_path(&src).unwrap();
-        store.link(&id, Some("png"));
+        let link = dir.path().join(store.link(&id, Some("png")));
         let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
         std::fs::File::options()
             .write(true)
@@ -534,7 +548,10 @@ mod tests {
             .unwrap();
         assert_eq!(store.put_path(&src).unwrap(), id);
         let kept = std::fs::metadata(store.path(&id)).unwrap();
-        assert_eq!(kept.modified().unwrap(), long_ago, "not written again");
+        assert!(kept.modified().unwrap() > long_ago, "dated again");
+        // Still one file under two names: what is written through the link is the file's.
+        std::fs::write(&link, b"through the link").unwrap();
+        assert_eq!(std::fs::read(store.path(&id)).unwrap(), b"through the link");
         let files = std::fs::read_dir(store.dir()).unwrap().count();
         assert_eq!(files, 2, "the file and its link, no scratch left");
     }

@@ -21,23 +21,12 @@ pub struct Templates {
 }
 
 impl Model {
-    /// The commands of conversation `id`'s CLI, as its field runs them: what the `/` list and a
-    /// reply's links offer (none while Smart-Compact is on: its turns start with the view, and
-    /// the CLI would read them as words).
+    /// Commands offered by the conversation's CLI, for the `/` list and links in replies.
     pub fn slash_cli(&self, id: &str) -> slash::Cli<'_> {
         let Some(meta) = self.meta(id) else {
             return slash::Cli::NONE;
         };
-        let smart = alpaa_engine::smart::compacts(meta, self.engine.smart_defaults());
-        let connector = match &meta.pick {
-            Some(p) => std::borrow::Cow::Borrowed(p.connector.as_str()),
-            None => match self.engine.default_connector() {
-                Some(c) => std::borrow::Cow::Owned(c),
-                None => return slash::Cli::NONE,
-            },
-        };
-        let view = self.connectors.iter().find(|v| v.config.id == *connector);
-        slash::Cli::of(view, smart, &meta.folders)
+        slash::Cli::of(self.connector_for(meta), &meta.folders)
     }
 
     /// The templates last read for conversation `id` (none before the first read; "" for the

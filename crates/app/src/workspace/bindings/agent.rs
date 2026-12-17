@@ -82,12 +82,6 @@ impl Workspace {
             this.model.update(cx, |m, cx| m.prepare_copy(cx))
         }))
         .on_action(cx.listener(|this, _: &ModeAsSettings, _, cx| this.agent_mode(None, cx)))
-        .on_action(cx.listener(|this, _: &SmartCompactFlip, _, cx| {
-            this.model.update(cx, |m, cx| m.flip_smart(cx))
-        }))
-        .on_action(cx.listener(|this, _: &SmartCompactAsSettings, _, cx| {
-            this.model.update(cx, |m, cx| m.set_compact(None, cx))
-        }))
         .on_action(cx.listener(|this, _: &ReviewFlip, _, cx| {
             this.model.update(cx, |m, cx| m.flip_review(cx))
         }))

@@ -278,14 +278,41 @@ impl Inner {
                     self.resume_limited();
                 }
             }
-            // A read that fails says nothing of the account: never signed out for it (an
-            // expired session is the CLI's to refresh at its next call), its last figures
-            // kept, its next read later (`cadence`).
+            // A read that fails keeps the account's last figures, its next read later
+            // (`cadence`). It says the account signed out only when its provider refused the
+            // session for good (a refresh revoked): an expired token is the CLI's to refresh at
+            // its next call, and its status file may still say signed in.
             Some(Err(why)) => {
                 self.cadence.tried(&c.id, now_ms(), None);
                 tracing::debug!("connector {}: the plan windows: {why}", c.id);
+                if alpaa_connectors::signed_out(&why) {
+                    self.link(&c.id, crate::Link::Disconnected);
+                }
             }
             None => {}
+        }
+    }
+
+    /// Whether account `c`'s session works, as a read of its windows tells (no model call):
+    /// what tells a status file that says signed in from a session its provider refused. A read
+    /// that works is recorded. Without a reader (a test, a demo) or on a scenario's machine,
+    /// its status is taken at its word: no CLI is started.
+    pub(crate) async fn session_works(self: &Arc<Self>, c: &ConnectorConfig) -> bool {
+        if self.pretend.get().is_some() {
+            return true;
+        }
+        let Some(reader) = self.plans.get().cloned() else {
+            return true;
+        };
+        let era = self.usage.lock().era(&c.id);
+        match reader(c, &self.paths, Duration::ZERO).await {
+            Some(Ok(limits)) if self.still_signed_in(c, era) => {
+                self.record_plan(&c.id, limits, era);
+                true
+            }
+            Some(Ok(_)) => true,
+            Some(Err(why)) => !alpaa_connectors::signed_out(&why),
+            None => false,
         }
     }
 

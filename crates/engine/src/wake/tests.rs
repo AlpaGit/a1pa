@@ -256,7 +256,6 @@ fn the_tools_set_run_and_remove_a_wake_up() {
             paths: crate::config::Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     e.add_connector(crate::demo::connector());
@@ -385,7 +384,6 @@ fn a_wake_up_waits_and_never_piles_up() {
             paths: crate::config::Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     e.add_connector(crate::demo::connector());
@@ -431,7 +429,6 @@ fn a_branch_takes_over_the_wake_ups() {
             paths: crate::config::Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     e.add_connector(crate::demo::connector());
@@ -446,4 +443,38 @@ fn a_branch_takes_over_the_wake_ups() {
     let edited = Some(crate::Edited::Words("Look again.".into()));
     let branch = inner.branch_on(None, &id, 0, edited, None).unwrap();
     assert_eq!((wakes(&id), wakes(&branch.id)), (0, 1));
+}
+
+#[test]
+fn wakes_due_rearms_alarm_when_due_wake_is_elsewhere() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (e, _rx) = crate::Engine::start_on(
+        rt.handle().clone(),
+        crate::Options {
+            paths: crate::config::Paths::in_dir(dir.path()),
+            factory: Arc::new(|_, _| None),
+            pricer: Arc::new(|_, _| 0),
+        },
+    );
+    e.add_connector(crate::demo::connector());
+    let a = e.create().id;
+    let b = e.create().id;
+    let inner = &e.inner;
+    let set = serde_json::json!({ "name": "ci", "every": "1h", "instruction": "Look." });
+    inner.wake_tool(&a, prompt::SET, &set);
+    inner.wake_tool(&b, prompt::SET, &set);
+    let later = now_ms() + 3_600_000;
+    inner.convs.lock().update(&a, |m| m.wakes[0].next = 1);
+    inner.convs.lock().update(&b, |m| m.wakes[0].next = later);
+    // Conversation A is now held by another process: `wakes_due` runs no wake and makes no meta
+    // change, yet must still re-arm `wakes` for Conversation B.
+    inner.shared.set_elsewhere(&a, true);
+    inner.wakes_due();
+    let armed = inner.wakes.0.lock().as_ref().map(|(at, _)| *at);
+    assert_eq!(armed, Some(later));
 }

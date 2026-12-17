@@ -17,7 +17,6 @@ async fn native_traffic_survives_late_completion_and_resumption() {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     let id = engine.create().id;
@@ -101,7 +100,6 @@ async fn a_subagents_thread_is_told_then_kept_beside_its_conversation() {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     let id = engine.create().id;
@@ -213,7 +211,6 @@ async fn a_running_subagent_is_kept_when_the_engine_leaves() {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     let id = engine.create().id;

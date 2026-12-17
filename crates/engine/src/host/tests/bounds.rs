@@ -253,7 +253,7 @@ fn a_client_follows_the_settings_without_asking() {
     let (inner, (told, at_list)) = (Arc::downgrade(&engine.inner), mpsc::channel());
     let (want_id, want) = (id.clone(), picked.clone());
     engine.inner.events.tap(Box::new(move |ev, _| {
-        let EngineEvent::Conversations(list) = ev else {
+        let Some(list) = ev.metas() else {
             return true;
         };
         let shown = list
@@ -270,12 +270,11 @@ fn a_client_follows_the_settings_without_asking() {
         Some(picked.clone()),
         "the settings written before the list is told"
     );
-    bev.engine("the pick in the list", |e| match e {
-        EngineEvent::Conversations(list) => list
+    bev.engine("the pick in the list", |e| {
+        e.metas()?
             .iter()
             .any(|m| m.id == id && m.pick.as_ref() == Some(&picked))
-            .then_some(()),
-        _ => None,
+            .then_some(())
     });
     assert_eq!(
         b.settings().default_pick,

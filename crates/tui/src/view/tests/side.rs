@@ -159,10 +159,8 @@ fn a_side_chat_in_english_wide() {
                 aside("And the hour?", "", 2),
             ]),
         );
-        told(&mut a, SideUpdate::Settling { at: 2 });
         let (lines, _) = draw(&mut a, 120, 40);
-        show("en 120x40 side chat settling", &lines);
-        assert!(has(&lines, "Reading the conversation"), "{lines:#?}");
+        show("en 120x40 side chat in progress", &lines);
         assert!(has(&lines, "Thursday, as agreed."), "{lines:#?}");
     });
 }

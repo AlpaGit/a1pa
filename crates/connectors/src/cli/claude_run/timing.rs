@@ -35,7 +35,6 @@ impl<'a> Timing<'a> {
         };
         tracing::debug!(
             call = timing.id,
-            summary_call = ?crate::latency::summary_id(),
             model = timing.model,
             side = ask.tools.is_none(),
             waited,

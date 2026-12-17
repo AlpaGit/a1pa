@@ -93,7 +93,7 @@ export const S = {
    * not be, until the next files or message; a message waiting for its files ({ id, now }). */
   joining: new Map(),
   joinFailed: null,
-  /** The conversation where the context of another one asked last had nothing summarized yet. */
+  /** The conversation whose last attachment request found an empty conversation. */
   contextEmpty: null,
   sendWhenJoined: null,
   /** Kept files' pictures, by file id, as addresses the page shows; those asked of the engine. */
@@ -1185,8 +1185,8 @@ export function putFolderBack(id, before, gone, by) {
 }
 
 /**
- * Conversation `from`'s memory, its key points or its whole view (`shape`), read by the PC and
- * joined to conversation `id`'s draft as a text file; nothing summarized there yet is said under
+ * Messages from conversation `from`, read by the PC in `shape` and attached to conversation
+ * `id`'s draft as a text file. If there are no messages, the notice appears under
  * the composer.
  */
 export function joinContext(id, from, shape) {
@@ -1481,18 +1481,6 @@ export function pickOf(id) {
   return (m && m.pick) || defaultPick();
 }
 
-/** Whether conversation `id` summarizes, as the PC decides it (`alpaa_engine::smart::state`):
- *  its own choice, else the settings' switch, off on a GPT model, which manages its own context
- *  (`gpt-...`, also behind a provider's prefix). */
-export function compactsOf(id) {
-  const m = S.list.get(id);
-  if (m?.python_only) return true;
-  if (typeof m?.smart?.on === "boolean") return m.smart.on;
-  if (S.config?.smart_compact === false) return false;
-  const model = pickOf(id)?.model;
-  return !(typeof model === "string" && /^gpt-/i.test(model.split("/").pop()));
-}
-
 /** Whether a message sent now answers a card of the thread: one showed a moment without a
  *  keystroke since it came (the engine declines it for the user, and the message goes to the same
  *  call; AGENTS.md §3, "Focus"). The main button sends then; else the message waits in the queue
@@ -1552,7 +1540,7 @@ export function stopRedrawForTests() {
 export function calling(th) {
   const s = th && th.turn;
   if (!s) return false;
-  if (s === "Running" || s === "Settling") return true;
+  if (s === "Running") return true;
   return !!(s.Waiting && s.Waiting.in_call);
 }
 

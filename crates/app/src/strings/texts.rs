@@ -6,7 +6,6 @@ alpaa_engine::texts! {
     new_conversation { fr: "Nouvelle conversation", en: "New conversation" }
     untitled { fr: "Nouvelle conversation", en: "New conversation" }
     search { fr: "Rechercher", en: "Search" }
-    memory { fr: "Mémoire", en: "Memory" }
     trash { fr: "Corbeille", en: "Trash" }
     /// The palette's entry that opens the user's own keys.
     edit_keys { fr: "Modifier les raccourcis clavier", en: "Edit the keyboard shortcuts" }
@@ -59,8 +58,36 @@ alpaa_engine::texts! {
     stash_put_bare { fr: "Brouillon mis de côté", en: "Draft put aside" }
     stash_empty_bare { fr: "Aucun brouillon mis de côté", en: "No draft put aside" }
     trash_empty {
-        fr: "La corbeille est vide : ce que tu supprimes y attend, prêt à revenir.",
-        en: "The trash is empty: what you delete waits here, ready to come back.",
+        fr: "La corbeille est vide : ce que tu supprimes y attend 30 jours, prêt à revenir.",
+        en: "The trash is empty: what you delete waits here for 30 days, ready to come back.",
+    }
+    trash_keeps {
+        fr: "Ce qui est ici depuis 30 jours est supprimé pour de bon.",
+        en: "What has been here for 30 days is deleted for good.",
+    }
+    /// The trash page's action and the palette's; the notice once it is done, with Undo.
+    empty_trash { fr: "Vider la corbeille", en: "Empty trash" }
+    trash_emptied_one {
+        fr: "1 conversation va être supprimée pour de bon",
+        en: "1 conversation is about to be deleted for good",
+    }
+    trash_emptied_many {
+        fr: "{n} conversations vont être supprimées pour de bon",
+        en: "{n} conversations are about to be deleted for good",
+    }
+    trash_emptied_notices { fr: "Corbeille vidée {n} fois", en: "Trash emptied {n} times" }
+    /// The palette's action: every settled conversation to the trash, with Undo.
+    trash_settled_action {
+        fr: "Mettre les rangées à la corbeille",
+        en: "Move settled conversations to the trash",
+    }
+    settled_trashed_one {
+        fr: "1 conversation rangée mise à la corbeille",
+        en: "1 settled conversation moved to the trash",
+    }
+    settled_trashed_many {
+        fr: "{n} conversations rangées mises à la corbeille",
+        en: "{n} settled conversations moved to the trash",
     }
     restore { fr: "Restaurer", en: "Restore" }
     minimize { fr: "Réduire", en: "Minimize" }
@@ -187,7 +214,6 @@ alpaa_engine::texts! {
     week_group { fr: "7 derniers jours", en: "Previous 7 days" }
     month_group { fr: "30 derniers jours", en: "Previous 30 days" }
     older_group { fr: "Plus ancien", en: "Older" }
-    memory_settling { fr: "Mémoire…", en: "Memory…" }
     /// The main button while a turn runs and something is written.
     queue { fr: "Mettre en file", en: "Queue" }
     /// The main button while a card waits on the user: the message declines it and goes to the
@@ -577,15 +603,6 @@ alpaa_engine::texts! {
         en: "git did not answer in time: you can try again.",
     }
     dismiss { fr: "Masquer", en: "Hide" }
-    inspector_stats {
-        fr: "{count} messages, vue de {lines} lignes ({size}), {building} résumés en cours",
-        en: "{count} messages, view of {lines} lines ({size}), {building} summaries in progress",
-    }
-    inspector_none {
-        fr: "Ouvre une conversation pour voir sa mémoire.",
-        en: "Open a conversation to see its memory.",
-    }
-    not_summarized { fr: "(pas encore résumé)", en: "(not summarized yet)" }
     /// A setting in the palette: "Theme: Dark".
     palette_setting { fr: "{what} : {value}", en: "{what}: {value}" }
     /// Conversations from other apps: the palette's action and the settings' section.
@@ -678,11 +695,49 @@ alpaa_engine::texts! {
     import_tools { fr: "Étapes d'outils", en: "Tool steps" }
     import_tools_include { fr: "Inclure", en: "Include" }
     import_tools_body {
-        fr: "Importer aussi les appels d'outils et leurs résultats : bien plus de place et de résumés.",
-        en: "Also import tool calls and their results: far more space and summaries.",
+        fr: "Importer aussi les appels d'outils et leurs résultats. Cela prend plus de place sur le disque.",
+        en: "Also import tool calls and their results. This uses more disk space.",
     }
     /// The words of the badge on a1pa's button in the taskbar (`badge`): conversations of the
     /// list, never their sub-agents.
     badge_waiting_one { fr: "1 conversation attend ta réponse", en: "1 conversation waits for your answer" }
     badge_waiting_many { fr: "{n} conversations attendent ta réponse", en: "{n} conversations wait for your answer" }
+    requests_title { fr: "Demandes", en: "Requests" }
+    requests_show_panel { fr: "Demandes en attente", en: "Pending requests" }
+    requests_refresh { fr: "Actualiser les demandes", en: "Refresh requests" }
+    requests_settings { fr: "Configurer la source", en: "Configure source" }
+    requests_empty { fr: "Aucune demande en attente pour ce projet.", en: "No pending requests for this project." }
+    requests_unconfigured { fr: "Aucune source configurée. Ajoute [requests] dans .a1pa/worktree.toml ou renseigne l'adresse ci-dessous.", en: "No source configured. Add [requests] in .a1pa/worktree.toml or enter the URL below." }
+    requests_auto_source { fr: "Source automatique via .a1pa/worktree.toml", en: "Automatic source via .a1pa/worktree.toml" }
+    requests_url_hint { fr: "Adresse de l'API (ex. https://play-bubble.net/api/v1/staff/projects/stasis/tasks)", en: "API URL (e.g. https://play-bubble.net/api/v1/staff/projects/stasis/tasks)" }
+    requests_token_hint { fr: "Jeton local (Bearer, gardé hors Git)", en: "Local bearer token (kept outside Git)" }
+    requests_token_from_file { fr: "Jeton lu depuis le fichier local configuré", en: "Token read from configured local file" }
+    requests_save { fr: "Enregistrer", en: "Save" }
+    requests_saved { fr: "Source des demandes enregistrée", en: "Requests source saved" }
+    requests_orchestrator { fr: "Orchestrateur", en: "Orchestrator" }
+    requests_no_orchestrator { fr: "Aucun orchestrateur lié", en: "No orchestrator linked" }
+    requests_link_current { fr: "Lier cette conversation", en: "Link current conversation" }
+    requests_set_orchestrator { fr: "Définir comme orchestrateur du projet", en: "Set as project orchestrator" }
+    requests_unset_orchestrator { fr: "Retirer comme orchestrateur", en: "Unset as orchestrator" }
+    requests_orchestrator_set { fr: "Orchestrateur défini pour {project}", en: "Orchestrator set for {project}" }
+    requests_orchestrator_cleared { fr: "Orchestrateur retiré pour {project}", en: "Orchestrator cleared for {project}" }
+    requests_auto_relay_on { fr: "Relais auto actif", en: "Auto-relay on" }
+    requests_auto_relay_off { fr: "Relais auto coupé", en: "Auto-relay off" }
+    requests_pending_section { fr: "En attente ({n})", en: "Pending ({n})" }
+    requests_doing_section { fr: "En cours ({n})", en: "In progress ({n})" }
+    requests_model_label { fr: "Modèle", en: "Model" }
+    requests_model_default { fr: "Modèle de l'orchestrateur", en: "Orchestrator model" }
+    requests_prepare { fr: "Préparer", en: "Prepare" }
+    requests_send { fr: "Envoyer", en: "Send" }
+    requests_rephrase { fr: "Reformuler techniquement", en: "Rephrase technically" }
+    requests_rephrasing { fr: "Reformulation en cours", en: "Rephrasing" }
+    requests_stop { fr: "Arrêter", en: "Stop" }
+    requests_drop { fr: "Abandonner", en: "Drop" }
+    requests_open_discord { fr: "Voir sur Discord", en: "Open on Discord" }
+    requests_sent_notice { fr: "Demande #{id} envoyée et passée en cours", en: "Request #{id} sent and marked in progress" }
+    requests_prepared_notice { fr: "Demande #{id} prête dans le champ (images et contexte possibles)", en: "Request #{id} ready in composer (you can add images or context)" }
+    requests_dropped_notice { fr: "Demande #{id} abandonnée", en: "Request #{id} dropped" }
+    requests_arrived_one { fr: "Nouvelle demande #{id} : {title}", en: "New request #{id}: {title}" }
+    requests_arrived_many { fr: "{n} nouvelles demandes (dont #{id} : {title})", en: "{n} new requests (including #{id}: {title})" }
+    requests_project_badge { fr: "{n} demande(s) en attente", en: "{n} pending request(s)" }
 }

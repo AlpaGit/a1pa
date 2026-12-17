@@ -26,7 +26,7 @@ impl Call<'_> {
         let options = &params["options"];
         let policy = match &self.tools {
             Some(_) => ask::policy(self.work.as_ref(), &kind, &self.allowed),
-            // A compaction has no one to ask.
+            // A background call has no one to ask.
             None => Policy::Reject,
         };
         match policy {

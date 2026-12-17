@@ -2,7 +2,7 @@
 
 use super::*;
 fn payload(k: u8) -> Vec<u8> {
-    let mut p = vec![super::super::record::TAG_NODE, 0, k];
+    let mut p = vec![super::super::record::TAG_MSG, k];
     p.extend(std::iter::repeat_n(b'x', 40 + k as usize));
     p
 }

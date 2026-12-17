@@ -5,14 +5,14 @@
 // list). The arrows move in it, Tab or Enter (on a keyboard) picks, as a tap does, Escape puts it
 // away while the field keeps its words. A file picked is named in the field with the range typed
 // before the pick and, unless a coding agent works in the folders (it reads the file itself),
-// joins the draft, read and kept by the PC; a conversation picked is named and its key points
-// join the draft, by the "+" menu's path.
+// joins the draft, read and kept by the PC; a conversation picked is named and its short excerpt
+// joins the draft, by the "+" menu's path.
 
 import { S, call, ensureCreated, filesOf, joinContext, joinPicked, typed } from "./state.js";
 import { ROWS, answers, at, named, offered, pathOf, spelled, written } from "./mention.js";
 import { el, fill, icon, t } from "./ui.js";
 
-/** A conversation's key points as a draft names them (`plus::context::name`). */
+/** The short excerpt's name in a draft (`plus::context::name`). */
 function pointsName(title) {
   const shown = title.trim() || t("context_untitled");
   return t("context_points_name").replace("{title}", shown.replace(/[/\\]/g, " "));
@@ -132,7 +132,7 @@ export function makeMentionList({ field, idOf, onWritten }) {
   }
 
   /** Line `k` picked: a file named and joined (unless a coding agent reads it itself), or a
-   * conversation named and its key points joined. */
+   * conversation named and its short excerpt joined. */
   function choose(k) {
     const o = offer();
     const id = idOf();

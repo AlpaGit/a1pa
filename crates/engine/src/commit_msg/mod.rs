@@ -4,7 +4,7 @@
 //! is offered. It streams to the git panel, which shows it in the commit field, editable.
 //!
 //! The model: the one the settings name (`Config::commit_model`), else the middle model of the
-//! conversation's own connector (its light one when it offers no middle one), the compactors,
+//! conversation's own connector (its light one when it offers no middle one),
 //! the same of any other connector, and the conversation's model last. Each is tried in turn
 //! when one fails; an outage that lasts is tried again a few times, quietly. The tiers are what
 //! the models declare (`Offering::middle_model`, `light_model`), never a provider's name.
@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 pub use prompt::SYSTEM;
 pub(crate) use prompt::{cut, rules};
 
-use crate::compactor::Tier;
+use crate::auxiliary::Tier;
 use crate::context::{Counts, Weighed};
 use crate::git::GitUpdate;
 use crate::limits::{self, Told};
@@ -100,7 +100,7 @@ impl Inner {
 
     /// The models for a short piece of writing on the side (a commit message, a title),
     /// preferred first: `first`, the middle model of the conversation's connector (else its light
-    /// one), the compactors, the same of the other connectors, the conversation's own model
+    /// one), the same of the other connectors, the conversation's own model
     /// last (for a conversation on a server of this machine, `Inner::on_machine`, only what the
     /// user set and its own model); those that can take a call now first.
     pub(crate) fn writer_picks(
@@ -108,13 +108,14 @@ impl Inner {
         conversation: Option<&str>,
         first: Option<Pick>,
     ) -> Vec<Pick> {
-        // Owned: the user's compactors and the connectors' ids, out of the settings' lock
-        // before each connector is asked (which reads them again).
-        let (compactors, ids): (Vec<Pick>, Vec<String>) = {
-            let cfg = self.config.read();
-            let ids = cfg.connectors.iter().map(|c| c.id.clone()).collect();
-            (cfg.compactor.clone(), ids)
-        };
+        // Owned: let go of the config before reading each connector's catalog.
+        let ids: Vec<_> = self
+            .config
+            .read()
+            .connectors
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
         // At its normal speed: the speed the conversation chose is for its turns, not for a
         // small task on the side.
         let own = conversation
@@ -129,7 +130,6 @@ impl Inner {
         if !local && let Some(own) = &own {
             picks.extend(writer(&own.connector));
         }
-        picks.extend(compactors);
         if !local {
             for c in &ids {
                 picks.extend(writer(c));
@@ -138,6 +138,7 @@ impl Inner {
         picks.extend(own);
         let mut seen: Vec<Pick> = Vec::new();
         for p in picks {
+            let p = crate::redirect::resolve_inner(self, &p).unwrap_or(p);
             // The same model of the same connector is asked once, whatever its effort.
             let twice = seen
                 .iter()
@@ -336,7 +337,7 @@ pub(crate) async fn ask_once(
             send(None);
         }
         ev => {
-            spent |= crate::compactor::account_seen(inner, pick, ev, &mut told, about, &mut counts)
+            spent |= crate::auxiliary::account_seen(inner, pick, ev, &mut told, about, &mut counts)
         }
     };
     let end = loop {

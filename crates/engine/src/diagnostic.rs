@@ -404,7 +404,6 @@ mod tests {
             paths: crate::config::Paths::in_dir(dir.path()),
             factory: std::sync::Arc::new(|_, _| None),
             pricer: std::sync::Arc::new(|_, _| 0),
-            features: Default::default(),
         };
         let (engine, _rx) = Engine::start_on(rt.handle().clone(), options);
         engine.add_connector(ConnectorConfig {

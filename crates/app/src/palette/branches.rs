@@ -164,7 +164,7 @@ fn ranked<'a>(
 pub(super) fn entries(model: &Model, family: &[String]) -> Vec<Entry> {
     let current = model.current.as_deref();
     let root = current
-        .and_then(|id| crate::family::root_of(&model.list, id))
+        .and_then(|id| model.root_of(id))
         .and_then(|id| model.meta(id));
     // Owned entries: the picker keeps its labels, search keys and ids after the model borrow.
     ranked(

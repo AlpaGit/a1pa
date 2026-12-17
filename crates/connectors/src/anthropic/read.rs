@@ -307,7 +307,7 @@ mod tests {
             json!({"type": "thinking", "thinking": "hm", "signature": "s"}),
             json!({"type": "text", "text": "Hello "}),
             json!({"type": "text", "text": "world"}),
-            json!({"type": "tool_use", "id": "t", "name": "zoom", "input": {}}),
+            json!({"type": "tool_use", "id": "t", "name": "recall", "input": {}}),
             json!({"type": "text", "text": "after"}),
         ];
         assert_eq!(

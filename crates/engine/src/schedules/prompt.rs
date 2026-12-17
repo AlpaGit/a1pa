@@ -261,7 +261,7 @@ impl Inner {
 
 /// The task a run of `s`, due at `at`, hands its conversation, as a child of the conversation
 /// that scheduled it (titled `owner`, id `by`): the head a child's task takes, so its report
-/// goes back there and it is never read as a compaction.
+/// goes back there.
 pub(crate) fn run_task(owner: &str, by: &str, s: &Schedule) -> String {
     crate::subchats::prompt::task(owner, by, &s.text, None)
 }

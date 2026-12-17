@@ -92,8 +92,7 @@ pub fn run(modern: bool) -> i32 {
                     "mcpCapabilities": {"http": true},
                 });
                 if modern {
-                    caps["sessionCapabilities"] =
-                        json!({"resume": {}, "systemPrompt": {"mode": {"override": {}}}});
+                    caps["sessionCapabilities"] = json!({"resume": {}, "fork": {}, "systemPrompt": {"mode": {"override": {}}}});
                 }
                 if std::env::var_os("FAKE_ACP_CLOSE").is_some() {
                     caps["sessionCapabilities"]["close"] = json!({});
@@ -176,6 +175,14 @@ pub fn run(modern: bool) -> i32 {
                 result(&id, json!({}));
             }
             "session/resume" => result(&id, json!({"configOptions": options("m1", &profile)})),
+            // A new session from another's history, under an id of its own.
+            "session/fork" => {
+                let from = p["sessionId"].as_str().unwrap_or_default();
+                result(
+                    &id,
+                    json!({"sessionId": format!("{from}-fork"), "configOptions": options("m1", &profile)}),
+                );
+            }
             "session/set_config_option" if p["value"] == "broken" => {
                 out(
                     json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "No such agent"}}),

@@ -9,7 +9,7 @@
 //! folders are linked once, by a junction on Windows (which needs no rights, unlike a symbolic
 //! link), by a symbolic link elsewhere. Codex's sessions and what it keeps of them are shared
 //! whole (`CODEX.whole`), and so are Claude Code's (`CLAUDE_SESSIONS`): a session one account
-//! opened goes on in another, with Smart-Compact off, when the conversation changes account. An
+//! opened goes on in another, when the conversation changes account. An
 //! account whose folder held Claude Code sessions of its own before moves them into the shared
 //! store once, at a1pa's start (`join_claude_sessions`). The login (`auth.json`, `.credentials.json`),
 //! Claude Code's own state (`.claude.json`: the account it is signed in as, its MCP servers of
@@ -18,8 +18,10 @@
 use std::io;
 use std::path::Path;
 
+mod erase;
 mod sessions;
 
+pub use erase::erase_claude_sessions;
 pub use sessions::{Joined, join_claude_sessions};
 
 /// What an account in a folder of its own shares of its CLI's own folder.

@@ -1,6 +1,6 @@
 //! One call on OpenCode's server: its events listened to first (`/event`, every event of the
 //! folder's instance, ours picked by session), the session opened (a new one, its permissions
-//! set by the mode; with Smart-Compact off, the conversation's own), the prompt sent
+//! set by the mode, or the conversation's own), the prompt sent
 //! (`prompt_async`: our system prompt, the model, its variant, the conversation's agent), then
 //! what streams read until the session is idle again. A message handed meanwhile is a prompt of
 //! its own, which steers the turn; a stop aborts the session's work.
@@ -29,7 +29,7 @@ use crate::cli::process::IDLE;
 
 /// The permissions a session is opened with: everything asks a1pa (which answers by the mode,
 /// else the user), but what only reads; full access lets everything go, unless the session is
-/// kept across calls (Smart-Compact off), which outlives a change of mode. The folders a1pa
+/// kept across calls, which outlives a change of mode. The folders a1pa
 /// reads without asking (its attachments', the conversation's others) are no outside folders;
 /// the `question` tool, which only a person at OpenCode answers, is off.
 fn permissions(work: Option<&Work>, allow_extra: bool, kept: bool) -> Value {
@@ -407,7 +407,7 @@ async fn open(
     }
 }
 
-/// A session of one call (Smart-Compact on) removed once the call is over: the user's list of
+/// A session of one call removed once the call is over: the user's list of
 /// sessions on the server keeps only theirs and the conversations' kept ones.
 async fn drop_session(server: &Server, dir: Option<&str>, session: &str, one_call: bool) {
     if !one_call {

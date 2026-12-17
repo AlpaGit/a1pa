@@ -31,7 +31,6 @@ fn the_clis_commands_and_the_palette() {
     for l in [Lang::Fr, Lang::En] {
         in_lang(l, || {
             let mut a = app();
-            a.list.iter_mut().find(|m| m.id == "a").unwrap().smart.on = Some(false);
             a.connectors[0].commands = vec![alpaa_engine::slash::OfferedCommand {
                 name: "review".into(),
                 description: "Review a pull request".into(),

@@ -50,11 +50,11 @@ fn the_known_keys_are_the_written_ones() {
             speed: None,
         }),
         default_mode: alpaa_core::Mode::Auto,
-        smart_compact: Some(false),
         resume_turns: Some(false),
         review: Some(false),
         notifications: Some(false),
         long_cache: Some(true),
+        auto_update: Some(false),
         tidy_copies: Some(true),
         auto_answers: Some(true),
         browser: crate::browser::preferences::Preferences(Some(toml::Value::Boolean(false))),
@@ -65,18 +65,20 @@ fn the_known_keys_are_the_written_ones() {
         },
         handoff: Some(20_000),
         rules: "r".into(),
-        compactor: vec![Pick {
-            connector: "a".into(),
-            model: "m".into(),
-            effort: None,
-            speed: None,
-        }],
         switch: SwitchConfig {
             out: vec!["b".into()],
             paid: vec!["a".into()],
             week_line: Some(0.95),
             ..SwitchConfig::default()
         },
+        redirects: vec![crate::redirect::ModelRedirect {
+            from: "opus".into(),
+            connector: "a".into(),
+            model: "m".into(),
+            effort: Some("high".into()),
+            enabled: true,
+            more: toml::Table::new(),
+        }],
         connectors: vec![ConnectorConfig {
             id: "a".into(),
             kind: ConnectorKind::AnthropicApi,
@@ -154,6 +156,7 @@ fn the_known_keys_are_the_written_ones() {
         hidden_entries: vec!["phone".into()],
         text_scale: Some(110),
         put_away_days: Some(3),
+        trash_settled_days: Some(90),
         list_grouping: Some(crate::sections::Grouping::Status),
         thread_view: Some(crate::fold::ThreadView::Turns),
         commit_model: Some(Pick {

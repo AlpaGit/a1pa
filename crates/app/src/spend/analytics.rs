@@ -3,7 +3,7 @@
 //! On top, the grid of the year (a cell per day, per week or per month, darker with use), its
 //! cells chosen with the pointer or the keys (a zone of Tab: the arrows walk it, Enter chooses);
 //! then the period chosen (the last 30 days until a cell is): its total and cost where known, its
-//! bars, what turns, Smart-Compact and the rest took, its models, where the agents' time went,
+//! bars, what turns and the rest took, its models, where the agents' time went,
 //! and the conversations that consumed most or built and tested longest (a click opens one).
 //! Read from the engine's tally off the UI's thread, when the page shows and after calls
 //! (`ask_analytics`); everything here is in the user's language, the numbers readable without

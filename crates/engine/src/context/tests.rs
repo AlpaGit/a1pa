@@ -40,29 +40,6 @@ fn cached_traffic_does_not_disguise_context_after_compaction() {
     assert!(line.contains("Peak context: 521.0 k"), "{line}");
 }
 
-/// The view's lines weigh by their level, read off their names (the levels add up as the view
-/// does); a line that names none (the tags around the view) counts in no level.
-#[test]
-fn the_view_weighs_by_level() {
-    let view = [
-        Block::new("<chat>\n0+4|aaaaaaaaaaa\n4+2|bbbbb\n", false),
-        Block::new("6+1|cc\n7+1|dd\n</chat>\n", true),
-    ];
-    let level = |level: u8, bytes: usize| Level {
-        level,
-        bytes: bytes as u64,
-        tokens: 0,
-    };
-    assert_eq!(
-        levels(&view),
-        vec![
-            level(0, "6+1|cc".len() + 1 + "7+1|dd".len() + 1),
-            level(1, "4+2|bbbbb".len() + 1),
-            level(2, "0+4|aaaaaaaaaaa".len() + 1),
-        ]
-    );
-}
-
 /// A spread's bytes become tokens at its rate, each part's, level's and file's; the images'
 /// fixed estimate stays as it is, and the instruction files' part is their sum.
 #[test]
@@ -87,7 +64,6 @@ fn a_spread_makes_its_bytes_tokens_at_its_rate() {
     assert_eq!(s.tokens_of(Part::System), 1_000);
     assert_eq!(s.tokens_of(Part::Files), 1_600);
     assert_eq!(s.tokens_of(Part::Instructions), 300);
-    assert_eq!(s.levels[0].tokens, 3);
     assert_eq!(s.text_bytes(), 3_300 + 9 + 990);
     s.rated(Rate {
         centi: 400,

@@ -173,6 +173,10 @@ pub fn run(args: &[String]) -> i32 {
         std::env::var(alpaa_connectors::antigravity::FILE_TOKEN_STORAGE_ENV).unwrap_or_default();
     let _ = std::fs::write(dir.join("token-storage"), storage);
     let agent = after("--agent").cloned();
+    let native = std::env::var_os("FAKE_AGY_NATIVE").is_some();
+    if native {
+        assert!(agent.is_none(), "native calls use agy's own agent");
+    }
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
     let mut session = SESSION.to_string();
@@ -206,7 +210,7 @@ pub fn run(args: &[String]) -> i32 {
                     .is_some_and(|s| s["type"] == "http" && s["name"] == "a1pa");
                 assert_eq!(
                     named,
-                    agent.as_deref() == Some("a1pa"),
+                    agent.as_deref() == Some("a1pa") || native,
                     "our MCP server goes with a turn's agent only: {servers:?}"
                 );
                 // agy keeps each session in its folder.
@@ -233,10 +237,6 @@ pub fn run(args: &[String]) -> i32 {
                     out(json!({"jsonrpc": "2.0", "id": id,
                         "error": {"code": -32002, "message": "Session not found"}}));
                 }
-            }
-            // Told to hold here: it says so, then never answers (the call is stopped).
-            "session/set_config_option" if std::env::var_os("FAKE_AGY_HOLD").is_some() => {
-                let _ = std::fs::write(dir.join("holding"), "");
             }
             "session/set_config_option" => {
                 let model = match p["configId"].as_str() {
@@ -314,7 +314,7 @@ pub fn run(args: &[String]) -> i32 {
                 let _ = std::fs::write(kept(&dir, &session), count.to_string());
                 // As agy does, the servers of its `mcp_config.json` the agent names.
                 let reached = reached(&dir, agent.as_deref());
-                if std::env::var_os("FAKE_AGY_COUNT").is_some() {
+                if native {
                     say(&format!("OK {count}"));
                 } else if reached.is_empty() {
                     say("OK");

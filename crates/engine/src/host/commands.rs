@@ -193,10 +193,6 @@ commands! {
     fn worklist_run(list: String, on: bool, from: Option<String>);
     fn worklist_export(list: String) -> Option<String>;
     fn worklist_import(project: Option<PathBuf>, text: String) -> Result<String, String>;
-    /// Smart-Compact for the conversation; None: as the settings say.
-    fn set_compact(id: String, on: Option<bool>);
-    /// Smart-Compact for the conversations that follow the settings.
-    fn set_smart_compact(on: bool);
     /// The user's answer to one of the coding agent's approvals: the first answer wins.
     fn answer(id: String, approval: String, decision: Decision);
     /// The user's answers to the agent's questions (`questions`): one question, every
@@ -254,6 +250,13 @@ commands! {
     /// The project of a folder (or a project itself) in development, or in production
     /// (`cutover`), the rest of what was said of it kept as the engine has it.
     fn set_project_dev(key: PathBuf, dev: bool);
+    /// External project requests (`requests`): refresh, state transitions, send and rephrase.
+    fn refresh_requests(project: Option<PathBuf>);
+    fn start_request(project: PathBuf, id: i64);
+    fn drop_request(project: PathBuf, id: i64, reason: Option<String>);
+    fn send_request(project: PathBuf, id: i64, target_conv: String, pick: Option<Pick>, text: String);
+    fn rephrase_request(project: PathBuf, id: i64, draft: String, target_pick: Option<Pick>) -> u64;
+    fn stop_rephrase_request(project: PathBuf);
     /// A side chat (`side`): told as kept, a question asked, stopped, brought back, cleared.
     fn side_chat(id: String);
     fn side_ask(id: String, question: String);
@@ -270,6 +273,8 @@ commands! {
     /// none waits.
     fn run_plan(id: String, words: String, mode: Option<Mode>);
     fn branch(id: String, at: u64, text: Option<String>) -> Option<Meta>;
+    /// A fork of the conversation (`fork`): through a message (None: as it stands).
+    fn fork(id: String, through: Option<u64>) -> Option<Meta>;
     fn search(query: String, limit: usize) -> Found;
     /// The messages the user sent and the texts cleared from a field, holding the words typed,
     /// the newest first (`history`).
@@ -378,6 +383,8 @@ commands! {
     fn apply_setting(change: crate::setting_list::Change);
     /// The automatic switch changed (its strategy, lines, rotation, order).
     fn switch_change(change: crate::setting_list::SwitchChange);
+    /// A permanent model redirect rule changed (add, update, toggle, remove, restore).
+    fn redirect_change(change: crate::redirect::RedirectChange);
     /// The order the connectors that make images are asked in; empty: automatic.
     fn set_image_order(order: Vec<String>);
     /// The model that writes commit messages, chosen in a terminal; None: automatic.
@@ -538,6 +545,7 @@ impl Command {
                 | Command::set_pick { .. }
                 | Command::set_mode { .. }
                 | Command::continue_with_python { .. }
+                | Command::fork { .. }
                 | Command::set_profile { .. }
                 | Command::save_preset { .. }
                 | Command::apply_preset { .. }
@@ -557,8 +565,6 @@ impl Command {
                 | Command::worklist_edit { .. }
                 | Command::worklist_run { .. }
                 | Command::worklist_import { .. }
-                | Command::set_compact { .. }
-                | Command::set_smart_compact { .. }
                 | Command::set_review { .. }
                 | Command::set_web { .. }
                 | Command::set_unreleased { .. }
@@ -591,6 +597,7 @@ impl Command {
                 | Command::add_account { .. }
                 | Command::apply_setting { .. }
                 | Command::switch_change { .. }
+                | Command::redirect_change { .. }
                 | Command::set_image_order { .. }
                 | Command::set_commit_model { .. }
                 | Command::set_skill { .. }
@@ -791,6 +798,23 @@ impl At<'_> {
         }
         let edit = text.map(crate::Edited::Words);
         self.engine.branch_as(self.writer, id, at, edit)
+    }
+
+    /// Sent again, a fork of `id` made since it was first sent is the one it made on the host
+    /// that went: that one, not another (each call takes effect once).
+    fn fork(&self, id: &str, through: Option<u64>) -> Option<Meta> {
+        if let Some(since) = self.again {
+            // The metas copied out of the list's lock, for a call sent again only (rare).
+            let made = self.engine.inner.convs.lock().list().into_iter().find(|m| {
+                m.created >= since
+                    && m.launched_by.is_none()
+                    && m.forked.as_ref().is_some_and(|p| p.id == id)
+            });
+            if made.is_some() {
+                return made;
+            }
+        }
+        block_on(self.engine.fork(id, through))
     }
 
     /// Sent again, a fresh start from `id` made since it was first sent is the one it made on the

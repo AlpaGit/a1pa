@@ -75,6 +75,8 @@ pub enum PaletteEvent {
     Slash(alpaa_engine::slash::Cmd, String),
     /// The switch's rotation changed, or a project tied to a connector.
     Rotation(alpaa_engine::rotation::Gesture),
+    /// A permanent model redirect changed.
+    Redirect(alpaa_engine::redirect::RedirectChange),
     /// "Always" on an answered question of the conversation shown.
     Always(u32, usize),
     /// A gesture on the rooms.
@@ -139,6 +141,7 @@ pub(super) fn of(does: &Does, typed: &str) -> PaletteEvent {
         Does::Script(does) => PaletteEvent::Script(does.clone()),
         Does::Task(does) => PaletteEvent::Task(does.clone()),
         Does::Rotation(g) => PaletteEvent::Rotation(g.clone()),
+        Does::Redirect(change) => PaletteEvent::Redirect(change.clone()),
         Does::Room(does) => PaletteEvent::Room(does.clone()),
         Does::Worklist(id) => PaletteEvent::Worklist(id.clone()),
         Does::WorklistDo(does) => PaletteEvent::WorklistDo(does.clone()),

@@ -243,10 +243,9 @@ pub struct Meta {
     /// One Python tool instead of the normal harness. Absent in existing conversations.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub python_only: bool,
-    /// Its Smart-Compact: its own choice, where it changed, its agent's session while it is off
-    /// (`smart`). Not written while it holds nothing.
-    #[serde(default, skip_serializing_if = "crate::smart::Smart::is_empty")]
-    pub smart: crate::smart::Smart,
+    /// Keep the original wire key so existing provider sessions resume after an upgrade.
+    #[serde(default, rename = "smart", skip_serializing_if = "Sessions::is_empty")]
+    pub sessions: Sessions,
     /// Its turns' review by a1pa's own reviewer (`review`); None: as the settings say
     /// (`Config::review`). Not written while none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -374,6 +373,11 @@ pub struct Meta {
     /// written while none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carries_on: Option<String>,
+    /// The conversation it was forked from and where (`fork`): a conversation of its own, in the
+    /// list or in its launcher's track, whose journal reads its past in that one's, as a
+    /// branch's does (`chat::past`). Not written while none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked: Option<Parent>,
     /// Plan mode as the user turned it on (`plus::plan`): the mode it goes back to, and the plan
     /// a turn answered, ready to run. Not written outside Plan; one a newer version wrote in
     /// another shape reads as none here.
@@ -393,15 +397,23 @@ pub struct Meta {
 /// 10, the scoped words of the work lists' tools and of `generate_image` (`SCOPED_TOOLS`), and
 /// 11, `generate_image` from an image (`IMAGE_FROM`), 12, `start_chat`'s `agent`
 /// (`AGENT_PARAM`), 13, the browser's three tools (`BROWSER_TOOLS`), 14, an explicit
-/// durable end of a child (`END_CHILD`), 16, the bench's (`BENCH_TOOLS`), and 17, `show_image`
-/// (`SHOW_IMAGE`).
-pub const PROMPT: u8 = 17;
+/// durable end of a child (`END_CHILD`), 16, the bench's (`BENCH_TOOLS`), 17, `show_image`
+/// (`SHOW_IMAGE`), 18, `discord` (`DISCORD_TOOL`), and 19, `fork_chat` (`FORK_TOOL`).
+pub const PROMPT: u8 = 19;
+/// The first `Meta::prompt` whose tools take `fork_chat` (`subchats::fork`: its agent forks its
+/// own conversation), wherever they are served (a1pa's own loop and the local MCP server): one
+/// that began before keeps the tools it began with, its cache whole.
+pub const FORK_TOOL: u8 = 19;
 /// First fixed local MCP kit offering the private application desktop's tools.
 pub const BENCH_TOOLS: u8 = 16;
 /// The first `Meta::prompt` whose tools take `show_image` (`show_image`: images shown to the user
 /// in the chat), wherever they are served (a1pa's own loop and the local MCP server): one that
 /// began before keeps the tools it began with, its cache whole.
 pub const SHOW_IMAGE: u8 = 17;
+/// The first `Meta::prompt` whose tools take `discord` (read-only access to the user's Discord
+/// through the local bridge), wherever they are served (a1pa's own loop and the local MCP
+/// server): one that began before keeps the tools it began with, its cache whole.
+pub const DISCORD_TOOL: u8 = 18;
 /// The Python-only surface, selected by a separate flag rather than a permission mode.
 pub const PYTHON: u8 = 15;
 
@@ -670,4 +682,55 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D
         Some(Folders::One(f)) => vec![f],
         Some(Folders::Many(v)) => v,
     })
+}
+
+/// The native session is stored alongside the conversation. Older metadata may also
+/// contain obsolete preferences, which serde ignores.
+// Clone: part of Meta, shared with every interface.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sessions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Session>,
+    /// `session` is the one of the conversation it was forked from, gone on as a copy at its
+    /// next call where the provider copies sessions (`Native::fork`), its own after. Not
+    /// written while false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
+}
+
+impl Sessions {
+    fn is_empty(&self) -> bool {
+        self.session.is_none() && !self.fork
+    }
+}
+
+/// Provider, session id, journal position and working folder.
+// Clone: a part of `Meta`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    from = "(String, String, u64, String)",
+    into = "(String, String, u64, String)"
+)]
+pub struct Session {
+    pub connector: String,
+    pub id: String,
+    pub upto: u64,
+    pub folder: String,
+}
+
+impl From<(String, String, u64, String)> for Session {
+    fn from((connector, id, upto, folder): (String, String, u64, String)) -> Session {
+        Session {
+            connector,
+            id,
+            upto,
+            folder,
+        }
+    }
+}
+
+impl From<Session> for (String, String, u64, String) {
+    fn from(s: Session) -> (String, String, u64, String) {
+        (s.connector, s.id, s.upto, s.folder)
+    }
 }

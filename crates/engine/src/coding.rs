@@ -284,21 +284,6 @@ impl Inner {
         Some(if stranger { work.from_stranger() } else { work })
     }
 
-    /// The key a provider whose cache follows a session makes that session's: the conversation's
-    /// id, or its first ancestor's, whose view a branch starts from (docs/MEMORY.md §8).
-    pub(crate) fn cache_key(&self, id: &str) -> String {
-        let convs = self.convs.lock();
-        let mut key = id.to_string();
-        // A bounded walk: a broken chain of parents never loops.
-        for _ in 0..64 {
-            match convs.get(&key).and_then(|m| m.parent.as_ref()) {
-                Some(parent) if convs.get(&parent.id).is_some() => key = parent.id.clone(),
-                _ => break,
-            }
-        }
-        key
-    }
-
     /// A provider cannot downgrade a conversation's execution policy.
     pub(crate) fn ran_in(&self, _id: &str, _asked: Mode, _mode: Mode) {}
 }
@@ -308,7 +293,6 @@ pub(crate) struct Coding {
     pub inner: Arc<Inner>,
     pub id: String,
     pub work: Option<Work>,
-    pub key: String,
     /// The call it serves, by its number (`Approvals::asker`): a message of the user's answers
     /// the requests of the call running now, never those of a process kept after its call.
     pub asker: u64,
@@ -337,7 +321,6 @@ impl Coding {
             // Owned: the coding host outlives the call that made it.
             id: id.to_string(),
             work,
-            key: inner.cache_key(id),
             asker: inner.approvals.asker(id),
             // Owned: a held CLI's usage keeps its original account and speed.
             pick: pick.clone(),
@@ -376,25 +359,13 @@ pub(crate) fn tell(inner: &Arc<Inner>) -> Tell {
     })
 }
 
-/// What the turn's state says of the call, where the system prompt tells turns from compactions
-/// (Smart-Compact on): a question written like a task ("first extract all the relevant
-/// information") was taken for a compaction. After the view, never in the system prompt
-/// (docs/MEMORY.md §7).
-const TURN: &str = "This is a turn, not a compaction.\n";
-
-/// The turn's state, after the view: the time, for a coding agent its folders and mode, any
-/// linked folders that could not be opened or created, and with Smart-Compact on (`smart`) that
-/// the call is a turn.
-pub(crate) fn state(work: Option<&alpaa_core::Work>, smart: bool) -> String {
-    state_with(work, &[], smart)
+/// Time and working folders for a question.
+pub(crate) fn state(work: Option<&alpaa_core::Work>) -> String {
+    state_with(work, &[])
 }
 
 /// Like `state`, noting any linked folders that could neither be opened nor created.
-pub(crate) fn state_with(
-    work: Option<&alpaa_core::Work>,
-    unavailable: &[PathBuf],
-    smart: bool,
-) -> String {
+pub(crate) fn state_with(work: Option<&alpaa_core::Work>, unavailable: &[PathBuf]) -> String {
     use std::fmt::Write as _;
     // Allocated: the state's block, owned by the call (a few hundred bytes, once per turn); each
     // part below is written into it, never through a string of its own.
@@ -427,9 +398,6 @@ pub(crate) fn state_with(
             out.push('\n');
         }
         out.push_str("When taking screenshots, save them under .a1pa/screenshots/ in the first working folder, or a subfolder of it. Use unique descriptive filenames to preserve earlier progress.\n");
-    }
-    if smart {
-        out.push_str(TURN);
     }
     out.push('\n');
     out

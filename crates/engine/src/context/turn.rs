@@ -145,7 +145,7 @@ impl Inner {
 
     /// Sets what the provider counted (`first` and `last` requests of the call), learns the
     /// model's rate on it, adds the call to this run's average, then tells it. `fresh`: the
-    /// call sent all it holds (Smart-Compact on), so its count is of what was weighed and, for an
+    /// call sent all it holds, so its count is of what was weighed and, for an
     /// account's CLI, of what the CLI adds beside. `files`: the request carried images or PDFs,
     /// whose tokens are only estimated: nothing is learned from it.
     #[allow(clippy::too_many_arguments)]

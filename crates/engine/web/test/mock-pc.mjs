@@ -117,6 +117,8 @@ function bootJs() {
     ["scripts/said.rs", "scripts.", true, false],
     ["bang/mod.rs", "bang.", true, false],
     ["ready/said.rs", "ready.", true, false],
+    ["python/said.rs", "python.", true, false],
+    ["slash/said.rs", "", true, false],
   ]) {
     const src = fs.readFileSync(path.join(engineSrc, file), "utf8");
     const found = [...(words ? src.matchAll(re) : []), ...(names ? src.matchAll(tuple) : [])];
@@ -132,9 +134,7 @@ function bootJs() {
     fr[name] = word(`${upper}_FR`);
     en[name] = word(`${upper}_EN`);
   }
-  // The memory's own tools, by name, as `tools.rs` lists them.
-  const tools = fs.readFileSync(path.join(engineSrc, "tools.rs"), "utf8");
-  const memory_tools = [...tools.matchAll(/name: "(\w+)"\.into\(\)/g)].map((m) => m[1]);
+  const memory_tools = ["recall"];
   // The waiting line's verbs, by name in the order a turn draws them (`waiting::VERBS`).
   const waiting = fs.readFileSync(path.join(engineSrc, "waiting.rs"), "utf8");
   const verbs = [];
@@ -363,7 +363,7 @@ const DAY = 86400000;
 const now = Date.now();
 
 function root(i, kind, text, date, more = false) {
-  return { i, kind, text, date, images: [], imported: false, line: null, more };
+  return { i, kind, text, date, images: [], imported: false, more };
 }
 
 const PROSE_REPLY = `Voici un plan en trois temps, pensé pour ne jamais couper le service.
@@ -429,13 +429,12 @@ function conv(id, title, updated, opts = {}) {
   return c;
 }
 
-// Where a turn's and a compaction's context went (`EngineEvent::Context`), as a coding agent's
+// Where a turn's and a title's context went (`EngineEvent::Context`), as a coding agent's
 // would: its parts in bytes and tokens, its instruction files, what the provider counted.
 const share = (part, bytes, tokens) => ({ part, bytes, tokens: tokens ?? Math.ceil(bytes / 3.3) });
 const turnSpread = {
   call: "turn",
   shares: [share("system", 4200), share("skills", 6900), share("tools", 2100), share("instructions", 26400), share("agent", 0, 14000), share("memory", 135000), share("state", 180), share("messages", 2970)],
-  levels: [{ level: 0, bytes: 30000, tokens: 9091 }, { level: 1, bytes: 45000, tokens: 13637 }, { level: 3, bytes: 60000, tokens: 18182 }],
   skills: [{ name: "rust", bytes: 4800, tokens: 1455, whole: true }, { name: "testing", bytes: 2100, tokens: 637, whole: false }],
   instructions: [{ path: "D:\\work\\shop\\AGENTS.md", bytes: 26400, tokens: 8000 }],
   window: 200000,
@@ -443,24 +442,23 @@ const turnSpread = {
   average: [share("system", 4200), share("skills", 6900), share("tools", 2100), share("instructions", 26400), share("agent", 0, 14000), share("memory", 128000), share("state", 180), share("messages", 2400)],
   rate: { centi: 330, learned: false },
 };
-const compactionSpread = {
-  call: "compaction",
-  shares: [share("system", 4200), share("memory", 24000), share("task", 690), share("source", 1020)],
-  levels: [{ level: 2, bytes: 24000, tokens: 7273 }],
+const titleSpread = {
+  call: "title",
+  shares: [share("system", 4200), share("messages", 24000), share("task", 690)],
   skills: [],
   instructions: [],
   window: 200000,
   counted: { first: 9100, read: 8700, wrote: 400, last: 9100 },
-  average: [share("system", 4200), share("memory", 23000), share("task", 690), share("source", 980)],
+  average: [share("system", 4200), share("messages", 24000), share("task", 690)],
   rate: { centi: 342, learned: true },
 };
 
 conv("c-migration", "Plan de migration vers Postgres", now - 4 * MIN, {
-  spreads: [turnSpread, compactionSpread],
+  spreads: [turnSpread, titleSpread],
   meta: { pick: { connector: "claude", model: "opus", speed: "fast" } },
   roots: [
     root(0, "user", "On doit migrer notre base MySQL vers Postgres sans couper le service. Tu proposes quoi ?", now - 6 * MIN),
-    root(1, "tool", "zoom {\"line\": 12}", now - 6 * MIN),
+    root(1, "tool", "recall {\"id\": 0}", now - 6 * MIN),
     root(2, "echo", "…", now - 6 * MIN),
     root(3, "a1pa", PROSE_REPLY, now - 5 * MIN),
     root(4, "user", "Parfait. Et pour les index, on les crée avant ou après la copie ?\n\nschema.sql:\n```\nCREATE INDEX idx_orders_user ON orders (user_id);\nCREATE INDEX idx_orders_date ON orders (created_at);\n```", now - 4 * MIN),
@@ -793,7 +791,7 @@ const views = () => [
     config: { id: "claude", kind: "anthropic-account", name: "Perso" },
     link: "Connected",
     usage_place: 0,
-    usage: { day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, today_compaction_micros: 0, windows: { five_hour: { used: 0.42, resets_at: now + 130 * MIN, seen_at: now }, seven_day_opus: { used: 0.2, resets_at: now + 4 * DAY, seen_at: now } }, plan: "max" },
+    usage: { day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, windows: { five_hour: { used: 0.42, resets_at: now + 130 * MIN, seen_at: now }, seven_day_opus: { used: 0.2, resets_at: now + 4 * DAY, seen_at: now } }, plan: "max" },
     limited: null,
     limited_models: {},
     modes: ["plan", "supervised", "edits", "auto", "full"],
@@ -806,7 +804,7 @@ const views = () => [
     config: { id: "chatgpt", kind: "chatgpt-account", name: "Boulot" },
     link: "Connected",
     usage_place: 2,
-    usage: { day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, today_compaction_micros: 0, windows: { five_hour: { used: 0.86, resets_at: now + 40 * MIN, seen_at: now }, seven_day: { used: 0.35, resets_at: now + 5 * DAY, seen_at: now } }, plan: "pro", resets: 2 },
+    usage: { day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, windows: { five_hour: { used: 0.86, resets_at: now + 40 * MIN, seen_at: now }, seven_day: { used: 0.35, resets_at: now + 5 * DAY, seen_at: now } }, plan: "pro", resets: 2 },
     limited: null,
     limited_models: { "gpt-6.1-terra": now + 3 * 60 * MIN },
     modes: ["plan", "supervised", "edits", "auto", "full"],
@@ -815,7 +813,7 @@ const views = () => [
     config: { id: "api", kind: "anthropic-api", name: "Clé API" },
     link: "Connected",
     usage_place: 1,
-    usage: { day: "", today: {}, today_micros: 1230000, total: {}, total_micros: 9100000, today_compaction_micros: 0, windows: {}, month: { micros: 38500000, speeds: { fast: 4200000 } } },
+    usage: { day: "", today: {}, today_micros: 1230000, total: {}, total_micros: 9100000, windows: {}, month: { micros: 38500000, speeds: { fast: 4200000 } } },
     limited: null,
     limited_models: {},
     modes: [],
@@ -840,7 +838,7 @@ const views = () => [
     },
     link: "Connected",
     usage_place: 4,
-    usage: { day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, today_compaction_micros: 0, windows: {} },
+    usage: { day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, windows: {} },
     limited: null,
     limited_models: {},
     modes: ["plan", "supervised", "edits", "full"],
@@ -851,7 +849,7 @@ const views = () => [
     link: "Connected",
     usage_place: 3,
     usage: {
-      day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, today_compaction_micros: 0,
+      day: "", today: {}, today_micros: 0, total: {}, total_micros: 0,
       windows: {
         five_hour_3p: { used: 0, seen_at: now },
         five_hour_gemini: { used: 0.03, resets_at: now + 198 * MIN, seen_at: now },
@@ -869,7 +867,7 @@ const views = () => [
     config: { id: "antigravity", kind: "agent", name: "Antigravity", agent: { command: "agy_acp_server", args: [], models: [{ id: "gemini-4-neon", name: "Gemini 4 Neon" }] } },
     link: "Connected",
     usage_place: 5,
-    usage: { day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, today_compaction_micros: 0, windows: { limit: { used: 1, resets_at: now + 5 * DAY + 6 * 60 * MIN, seen_at: now } } },
+    usage: { day: "", today: {}, today_micros: 0, total: {}, total_micros: 0, windows: { limit: { used: 1, resets_at: now + 5 * DAY + 6 * 60 * MIN, seen_at: now } } },
     limited: now + 5 * DAY + 6 * 60 * MIN,
     limited_models: {},
     modes: ["plan", "supervised", "edits", "full"],
@@ -948,8 +946,7 @@ const MODELS = {
       ],
     },
     { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
-    // Searches a conversation's memory on its own from the high effort only (`Model::recalls_from`).
-    { id: "gpt-6-luna", label: "GPT-6 Luna", efforts: LEVELS, effort: "medium", recall: "high" },
+    { id: "gpt-6-luna", label: "GPT-6 Luna", efforts: LEVELS, effort: "medium" },
   ],
   api: [
     { id: "claude-opus-5-5", label: "Opus 5.5" },
@@ -1182,13 +1179,13 @@ function session(ws) {
       case "script_output":
         if (!SCRIPT_RUNS.some((r) => r.name === a.name)) return reply(null);
         return reply(a.seen === 1 ? { seq: 1 } : { seq: 1, text: SCRIPT_OUTPUTS[a.name] || "" });
-      // What a conversation took since it began: an API key's turns and its summaries.
+      // What a conversation took since it began: an API key's turns and other calls.
       case "used": {
         const share = (input, read, write, output, micros) => ({ tokens: { input, cache_read: read, cache_write: write, output }, micros });
         const turns = share(42_000, 1_180_000, 61_000, 38_000, 1_870_000);
-        const summaries = share(9_000, 140_000, 12_000, 7_000, 160_000);
+        const other = share(9_000, 140_000, 12_000, 7_000, 160_000);
         const total = share(51_000, 1_320_000, 73_000, 45_000, 2_030_000);
-        return reply(c ? { total, turns, summaries, other: share(0, 0, 0, 0, 0), priced: true } : null);
+        return reply(c ? { total, turns, other, priced: true } : null);
       }
       case "stop_jobs":
         if (c) {
@@ -1306,8 +1303,8 @@ function session(ws) {
       case "context": {
         const from = byId(a.from);
         if (!from) return reply(null);
-        const form = a.shape === "points" ? "points clés" : "vue";
-        return reply({ name: `${from.meta.title}, ${form}.md`, text: "Key points:\n\nOn migre par réplication logique." });
+        const form = a.shape === "points" ? "extrait court" : "extrait long";
+        return reply({ name: `${from.meta.title}, ${form}.md`, text: "On migre par réplication logique." });
       }
       // An agent's line changed: in its place, gone once it holds its name only.
       case "set_ready_agent": {
@@ -1358,7 +1355,7 @@ function session(ws) {
         const ranked = rank === "Build" ? top.filter((c) => c.time[0] > 0).sort((x, y) => y.time[0] - x.time[0]) : top;
         return reply({
           today, first, days, from: today - 29, to: today,
-          total: share(42000000, 4320000), saved_micros: 6150000, by_model: [], turns: share(40000000, 4320000), summaries: share(2000000, 0), other: share(0, 0),
+          total: share(42000000, 4320000), saved_micros: 6150000, by_model: [], turns: share(40000000, 4320000), other: share(2000000, 0),
           top: ranked, rank, time: [6 * 60 * min + 32 * min, 8 * 60 * min + 8 * min, 103 * min, 33 * min, 224 * min],
           reviews: { started: 14, findings: 23, addressed: 17 },
         });

@@ -77,7 +77,7 @@ pub struct ServerModel {
 }
 
 /// What a model can do, as a request needs it: its settings, or safe values for a model nobody
-/// described (typed by hand, or since gone from the server's list): tools on (the memory's zoom
+/// described (typed by hand, or since gone from the server's list): tools on (journal recall
 /// needs them, and today's chat models take them), nothing else assumed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Facts {
@@ -89,9 +89,7 @@ pub(crate) struct Facts {
     pub cache: CacheStyle,
 }
 
-/// The context assumed for a model nobody described: the floor of today's chat models (a model
-/// that holds less is set by hand, and a model given less than it holds gets a coarser view of
-/// the same memory, never an error: docs/MEMORY.md §7).
+/// Default context window for a model whose server supplied no size.
 pub const UNKNOWN_CONTEXT: u64 = 32_768;
 
 /// The most tokens a Messages response is asked for when nobody told the model's own: the
@@ -125,8 +123,6 @@ pub struct ServerConfig {
     /// Chat Completions: asks for the usage at the end of a stream (`stream_options`). Off for
     /// a server that refuses a field it lacks and sends its usage anyway.
     pub usage_option: bool,
-    /// How many calls may run on it at once.
-    pub jobs: u32,
 }
 
 /// What every request of a server shares.
@@ -135,7 +131,6 @@ pub(crate) struct Server {
     pub(crate) idle: Duration,
     pub(crate) models: Vec<ServerModel>,
     usage_option: bool,
-    jobs: u32,
     /// What the server refused and is no longer sent (`repair`): the models that take no tools,
     /// and whether `stream_options` goes. Learned once per run of the app, at the price of one
     /// refused request.
@@ -242,7 +237,6 @@ impl Server {
                 lookback: if explicit { 20 } else { 0 },
                 ttl_ms: UNKNOWN_TTL.as_millis() as u64,
             },
-            concurrency: self.jobs,
             // Nobody told its limits: images go as the memory made them (docs/MEMORY.md §2.5).
             images: ImageCaps::ANY,
             pdf_bytes: 0,
@@ -282,7 +276,6 @@ impl ServerApi {
             idle: config.idle.filter(|d| !d.is_zero()).unwrap_or(IDLE),
             models: config.models,
             usage_option: config.usage_option,
-            jobs: config.jobs.max(1),
             no_tools: Default::default(),
             no_usage_option: Default::default(),
         });

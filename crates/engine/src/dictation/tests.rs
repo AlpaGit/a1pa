@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use alpaa_memory::prompt::Features;
 use futures::FutureExt;
 
 use super::*;
@@ -15,7 +14,6 @@ fn engine(dir: &std::path::Path) -> Engine {
             paths: Paths::in_dir(dir),
             factory,
             pricer: Arc::new(|_, _| 0),
-            features: Features::default(),
         },
     );
     engine

@@ -2,7 +2,7 @@
 //! as a reply's, `content::bubble`), its actions beside it, and its versions.
 
 use alpaa_ui::focus::focus_ring;
-use alpaa_ui::{ActiveTheme, IconButton, IconName, radius, size, space};
+use alpaa_ui::{ActiveTheme, IconButton, IconName, StyledExt, TextSize, radius, size, space};
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::FluentBuilder,
@@ -14,6 +14,14 @@ use super::ThreadView;
 use crate::strings as s;
 
 impl ThreadView {
+    /// When the message starting at `first` was logged, as the thread shows it
+    /// (`strings::message_time`); None for a message with no date.
+    pub(super) fn message_time(&self, first: u64, cx: &Context<Self>) -> Option<String> {
+        let thread = self.model.read(cx).thread_of(self.id.as_deref())?;
+        let date = thread.roots.get(&first)?.date;
+        s::message_time(date, chrono::Local::now())
+    }
+
     /// The row of the user's message starting at `first`; `revealed`: the keyboard's cursor is on
     /// it, its buttons show as on hover.
     pub(super) fn render_user(
@@ -108,7 +116,15 @@ impl ThreadView {
                     .children(
                         self.versions_of(first)
                             .map(|(shown, all)| self.render_versions(first, shown, all, cx)),
-                    ),
+                    )
+                    // When it was sent, quiet, under it, as a message says it.
+                    .children(self.message_time(first, cx).map(|when| {
+                        div()
+                            .px(space::S1)
+                            .text_scale(TextSize::Xs)
+                            .text_color(theme.text_faint)
+                            .child(when)
+                    })),
             )
             .into_any_element()
     }

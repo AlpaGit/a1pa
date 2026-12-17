@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use alpaa_core::{Kind, Part};
-use alpaa_memory::prompt::Features;
+use alpaa_core::Kind;
 use alpaa_memory::store::{MsgRecord, Store};
 use serde_json::json;
 
@@ -30,7 +29,6 @@ pub(super) fn start(root: &Path) -> Engine {
             paths,
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Features::default(),
         },
     );
     engine
@@ -92,11 +90,11 @@ pub(super) fn meta_of(engine: &Engine, key: &str) -> Meta {
 }
 
 /// A conversation's folder, opened on disk (the search may read it a moment: waited for).
-fn open(dir: &Path) -> (Store, Option<alpaa_memory::store::Saved>) {
+fn open(dir: &Path) -> Store {
     let start = Instant::now();
     loop {
         match Store::open(dir) {
-            Ok((s, saved, _)) => return (s, saved),
+            Ok((s, _, _)) => return s,
             Err(e) => {
                 assert!(start.elapsed() < Duration::from_secs(20), "{e}");
                 std::thread::sleep(Duration::from_millis(20));
@@ -108,7 +106,7 @@ fn open(dir: &Path) -> (Store, Option<alpaa_memory::store::Saved>) {
 /// A conversation's journal, read on disk (it is not open in the engine).
 pub(super) fn journal(root: &Path, id: &str) -> Vec<MsgRecord> {
     let dir = root.join("app").join("data").join("conversations").join(id);
-    let (store, _) = open(&dir);
+    let store = open(&dir);
     (0..store.logged())
         .map(|i| store.message(i).unwrap().unwrap())
         .collect()
@@ -247,7 +245,7 @@ async fn a_step_cut_short_is_never_logged_twice() {
             .join("data")
             .join("conversations")
             .join(&meta.id);
-        let (mut store, _) = open(&dir);
+        let mut store = open(&dir);
         let second = Msg::new(Kind::User, "second".into(), 1).unwrap();
         store.append_messages(&second.records()).unwrap();
         store.close();
@@ -381,7 +379,7 @@ async fn exports_import_each_chat_once_and_say_what_is_no_export() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_jsonl_memory_comes_whole_with_its_tree_and_views() {
+async fn a_jsonl_journal_keeps_its_messages_and_pages() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let dir = root
@@ -393,8 +391,7 @@ async fn a_jsonl_memory_comes_whole_with_its_tree_and_views() {
         .join("1");
     let msgs = [
         json!({ "kind": "user", "text": "hello", "i": 0, "size": 11, "date": "2026-10-19T20:54:16Z" }),
-        json!({ "kind": "agentname", "text": "hi there", "i": 1, "size": 18, "date": "2026-10-19T20:54:17Z",
-            "line": "agentname: greets" }),
+        json!({ "kind": "agentname", "text": "hi there", "i": 1, "size": 18, "date": "2026-10-19T20:54:17Z" }),
         json!({ "kind": "tool", "text": "ls {}", "i": 2, "size": 11, "date": "2026-10-19T20:54:18Z", "more": true }),
         json!({ "kind": "tool", "text": " more", "i": 3, "size": 11, "date": "2026-10-19T20:54:18Z" }),
     ];
@@ -402,26 +399,7 @@ async fn a_jsonl_memory_comes_whole_with_its_tree_and_views() {
         &dir.join("main").join("2026-10-19.jsonl"),
         &msgs.iter().map(|m| line(m.clone())).collect::<String>(),
     );
-    write_file(
-        &dir.join("tree").join("2026-10-19.jsonl"),
-        &[
-            json!({ "l": 0, "i": 0, "text": "user: hello", "size": 11 }),
-            json!({ "l": 0, "i": 1, "text": "agentname: hi there", "size": 18 }),
-            json!({ "l": 1, "i": 0, "text": "user: hello\nagentname: hi there", "size": 30 }),
-            json!({ "l": 3, "i": 0, "text": "beyond the messages", "size": 19 }),
-        ]
-        .iter()
-        .map(|m| line(m.clone()))
-        .collect::<String>(),
-    );
     std::fs::write(dir.join("main.index"), vec![0u8; 16 * 4]).unwrap();
-    std::fs::write(
-        dir.join("view.json"),
-        serde_json::to_vec(&json!({ "parts": [[1, 0], [0, 2], [0, 3]], "batch": false,
-            "seen": { "parts": [[1, 0], [0, 2], [0, 3]], "batch": false } }))
-        .unwrap(),
-    )
-    .unwrap();
     let engine = start(root);
     let v = run(&engine, What::Local(Origin::Jsonl)).await;
     assert_eq!(v.last.expect("an outcome").messages, 4);
@@ -438,28 +416,7 @@ async fn a_jsonl_memory_comes_whole_with_its_tree_and_views() {
             (Kind::Tool, true, false),
         ]
     );
-    assert_eq!(recs[1].line.as_deref(), Some("agentname: greets"));
-    let conv = root
-        .join("app")
-        .join("data")
-        .join("conversations")
-        .join(&meta.id);
-    let (store, saved) = open(&conv);
-    assert_eq!(
-        store.node(Part::new(1, 0)).unwrap().as_deref(),
-        Some("user: hello\nagentname: hi there")
-    );
-    assert_eq!(
-        store.node(Part::new(3, 0)).unwrap(),
-        None,
-        "past its messages"
-    );
-    let saved = saved.expect("its views");
-    assert_eq!(
-        saved.view.parts,
-        vec![Part::new(1, 0), Part::new(0, 2), Part::new(0, 3)]
-    );
-    drop(store);
+    assert_eq!(recs[1].text, "hi there");
     engine.shutdown();
 }
 

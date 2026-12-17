@@ -302,7 +302,6 @@ mod tests {
                 paths: crate::config::Paths::in_dir(dir.path()),
                 factory,
                 pricer: Arc::new(|_, _| 0),
-                features: alpaa_memory::prompt::Features::default(),
             },
         );
         let mut c = crate::connect::tests::of(ConnectorKind::GoogleAccount);
@@ -330,7 +329,6 @@ mod tests {
                     ..Default::default()
                 },
                 0,
-                false,
                 None,
             );
         }

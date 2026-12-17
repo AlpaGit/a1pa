@@ -14,7 +14,6 @@ fn engine(rt: &tokio::runtime::Runtime, dir: &std::path::Path) -> Engine {
             paths: Paths::in_dir(dir),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     engine
@@ -175,10 +174,22 @@ fn new_conversations_are_offered_it_and_older_ones_keep_their_tools() {
         .update(&old, |m| m.prompt = SHOW_IMAGE - 1);
     assert!(engine.inner.show_tool_offered(&new));
     assert!(!engine.inner.show_tool_offered(&old));
-    let served = |began| crate::mcp::listed(true, true, None, true, true, true, began);
+    let served = |began| {
+        crate::mcp::listed(crate::tools::kit::Served {
+            bench: began >= crate::conversations::BENCH_TOOLS,
+            show: began >= SHOW_IMAGE,
+            discord: false,
+            end: began >= crate::conversations::END_CHILD,
+            timed: true,
+            images: None,
+            scoped: true,
+            agents: true,
+            browser: true,
+            fork: false,
+        })
+    };
     let turn = |show| {
         specs(Kit::Turn(Turn {
-            compacts: true,
             goal: true,
             ours: Some(Ours {
                 end: true,
@@ -193,6 +204,8 @@ fn new_conversations_are_offered_it_and_older_ones_keep_their_tools() {
                 image: None,
                 browser: true,
                 show,
+                discord: false,
+                fork: false,
             }),
         }))
     };

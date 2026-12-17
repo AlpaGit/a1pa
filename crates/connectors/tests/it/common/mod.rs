@@ -200,7 +200,7 @@ async fn serve(
     }
 }
 
-/// A tool host with one tool, `zoom`; its first call hands the running call a message.
+/// A tool host with one tool, `lookup`; its first call hands the running call a message.
 pub struct FakeTools {
     pub calls: Mutex<Vec<(String, Value)>>,
     pub inbox: Mutex<Option<UnboundedSender<alpaa_core::Input>>>,
@@ -225,8 +225,8 @@ impl ToolHost for FakeTools {
 
     fn specs(&self) -> Arc<[ToolSpec]> {
         Arc::new([ToolSpec {
-            name: "zoom".into(),
-            description: "Open a line of the view.".into(),
+            name: "lookup".into(),
+            description: "Read a page of records.".into(),
             schema: json!({"type": "object", "properties": {"id": {"type": "integer"}, "n": {"type": "integer"}}, "required": ["id", "n"]}),
         }])
     }

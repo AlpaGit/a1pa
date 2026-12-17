@@ -232,7 +232,7 @@ impl Composer {
             // Allocated: the tooltip's two sentences.
             words = format!("{words}. {also}");
         }
-        // Where the last turn's context went, in one line (the inspector says it whole).
+        // Where the last turn's context went, in one line.
         if let Some(spread) = model
             .thread_of(self.draft_of.as_deref())
             .and_then(|t| t.spreads.of(alpaa_engine::context::Call::Turn))

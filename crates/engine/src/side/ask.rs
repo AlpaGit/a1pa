@@ -19,10 +19,6 @@ use crate::commit_msg::ask_once;
 use crate::context::{Call, Part, Spread, Weighed};
 use crate::conversations::now_ms;
 
-/// How long a side question waits for the conversation's summaries before it goes with the view
-/// as it is built: a side question is quick, and never waits on a compactor that is down.
-const SETTLE: Duration = Duration::from_secs(20);
-
 /// How often the answer being written is told (AGENTS.md §3, "Streaming").
 const PACE: Duration = Duration::from_millis(50);
 
@@ -172,19 +168,7 @@ async fn answer(
 ) -> Result<String, Option<SideFailure>> {
     let turn = turn(before, question);
     let told = Mutex::new(None::<Instant>);
-    let settling = |waits: bool| match waits {
-        true => tell(inner, id, SideUpdate::Settling { at }),
-        // The wait is over: the call goes (nothing written yet).
-        false => tell(
-            inner,
-            id,
-            SideUpdate::Text {
-                at,
-                text: String::new(),
-            },
-        ),
-    };
-    aside(inner, id, turn, History::Handoff, &settling, &|said| {
+    aside(inner, id, turn, History::Handoff, &|said| {
         let Some(text) = said else {
             // A new attempt starts over: what the failed one wrote goes.
             *told.lock() = None;
@@ -220,7 +204,7 @@ async fn answer(
     .map_err(Some)
 }
 
-/// How much of the history a call aside reads with Smart-Compact off, where no view holds it
+/// How much of the history a call aside reads
 /// (a tag: copied freely).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum History {
@@ -245,20 +229,21 @@ pub(super) fn widest(budget: usize, context: u64) -> usize {
 
 /// A call of a turn of the hidden branch at the end of conversation `id` (docs/MEMORY.md §8
 /// bis), with `turn` as its messages (after `HEAD`): the conversation's model at its speed, the
-/// same system prompt and view, no tool, nothing logged. `settling` hears when it starts
-/// waiting for the summaries (true) and stops (false); `send` hears the text as it streams (None:
-/// a new attempt starts over). A side question, and the brief of a fresh start (`fresh`), which
-/// reads the `history` it asks for when Smart-Compact is off.
+/// same instructions and recent history, no tools. The answer streams through the callback.
 pub(crate) async fn aside(
     inner: &Arc<Inner>,
     id: &str,
     turn: String,
     history: History,
-    settling: &impl Fn(bool),
     send: &impl Fn(Option<&str>),
 ) -> Result<String, SideFailure> {
-    // At the conversation's speed, as a turn would ask it (one its model lacks left out).
-    let Some(pick) = inner.pick_of(id).map(|p| inner.runnable(p)) else {
+    // At the conversation's speed, as a turn would ask it (one its model lacks left out),
+    // honoring permanent model redirects.
+    let Some(pick) = inner
+        .pick_of(id)
+        .map(|p| crate::redirect::resolve_inner(inner, &p).unwrap_or(p))
+        .map(|p| inner.runnable(p))
+    else {
         return Err(SideFailure::NoConnector);
     };
     let Some(provider) = inner.provider(&pick.connector) else {
@@ -268,30 +253,7 @@ pub(crate) async fn aside(
         return Err(SideFailure::Down);
     };
     let end = chat.mem.count();
-    let smart = inner.compacts(id);
-    let (system, context) = if smart {
-        // What the conversation holds, summarized as a turn would read it; not waited on long.
-        let mut settle = Box::pin(chat.mem.settle(end));
-        if futures::FutureExt::now_or_never(&mut settle).is_none() {
-            settling(true);
-            let _ = tokio::time::timeout(SETTLE, settle).await;
-            settling(false);
-        }
-        let system = inner.system(id);
-        // A model whose context cannot hold the view gets a coarser one, as a turn does.
-        let room = crate::chat::ask::view_room(
-            provider.caps(&pick.model).context,
-            system.len() + turn.len(),
-        );
-        let blocks = match room {
-            Some(room) => chat.mem.view_within(end, room),
-            None => chat.mem.view(end),
-        };
-        (system, blocks)
-    } else {
-        // Smart-Compact off (docs/MEMORY.md §9 bis): no view is built, and the agent keeps its
-        // own prompt: the user's instructions alone go, then the conversation as a new session
-        // is handed it.
+    let (system, context) = {
         // The user's instructions, shared with the call (built once per question), and the
         // handoff's budget, read under one look at the config.
         let (system, budget): (Arc<str>, usize) = {
@@ -318,7 +280,7 @@ pub(crate) async fn aside(
     spread.add(Part::System, system.len());
     spread.add_view(&context);
     // Allocated: the turn's state, once per question.
-    let state = crate::coding::state(None, smart);
+    let state = crate::coding::state(None);
     spread.add(Part::State, state.len());
     spread.add(Part::Messages, turn.len());
     let ask = call(pick, system, context, state, turn);

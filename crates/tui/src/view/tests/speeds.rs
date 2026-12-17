@@ -8,7 +8,7 @@ use alpaa_engine::lang::Lang;
 use crossterm::event::KeyCode;
 
 use super::{ctrl, draw, in_lang, key, row_of, show};
-use crate::app::tests::{app, connector, pick};
+use crate::app::tests::{app, pick};
 
 #[test]
 fn the_panel_shows_the_speed_the_effort_and_its_slider() {
@@ -54,51 +54,6 @@ fn the_panel_shows_the_speed_the_effort_and_its_slider() {
                 a.input(key(KeyCode::Esc));
                 assert!(a.overlay.is_none());
             }
-        });
-    }
-}
-
-/// A model that searches its memory on its own only from some effort says from which under its
-/// slider, whatever the level in force: stepping it moves no line.
-#[test]
-fn the_panel_says_from_which_effort_a_model_searches_its_memory() {
-    for (l, said) in [
-        (Lang::En, "Below High effort, this model"),
-        (Lang::Fr, "En dessous de l'effort Élevé, ce modèle"),
-    ] {
-        in_lang(l, || {
-            let mut a = app();
-            a.connectors.push(connector(
-                "codex",
-                alpaa_engine::config::ConnectorKind::ChatgptAccount,
-                "ChatGPT",
-                None,
-            ));
-            a.list[0].pick = Some(pick("codex", "gpt-6-luna"));
-            a.input(ctrl('p'));
-            // A GPT model manages its own context by default: no memory to search, nothing said.
-            let (lines, _) = draw(&mut a, 120, 40);
-            assert!(row_of(&lines, said).is_none(), "Smart-Compact off");
-            a.list[0].smart.on = Some(true);
-            for (w, h) in [(120, 40), (80, 24)] {
-                let (lines, _) = draw(&mut a, w, h);
-                show(&format!("{l:?} {w}x{h} model panel recall"), &lines);
-                let note = row_of(&lines, said).expect("the note");
-                assert!(note > row_of(&lines, "o----").expect("the slider"));
-                a.input(key(KeyCode::Right));
-                a.input(key(KeyCode::Right));
-                let (again, _) = draw(&mut a, w, h);
-                assert_eq!(
-                    row_of(&again, said),
-                    Some(note),
-                    "high in force, the same line"
-                );
-                a.input(key(KeyCode::Left));
-                a.input(key(KeyCode::Left));
-            }
-            a.list[0].pick = Some(pick("codex", "gpt-6.1-terra"));
-            let (lines, _) = draw(&mut a, 120, 40);
-            assert!(row_of(&lines, said).is_none(), "a model with no floor");
         });
     }
 }

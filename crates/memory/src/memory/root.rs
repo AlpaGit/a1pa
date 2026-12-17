@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::MsgRecord;
 
-/// A message (one page) of the chat. Serializable: it travels to the front ends a host serves.
+const IMAGE_PREFIX: &str = "\n[image docs/images/";
+
+/// One journal page. Each front end can retain its own copy of an event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Root {
     pub i: u64,
@@ -15,7 +17,6 @@ pub struct Root {
     pub date: i64,
     pub images: Vec<crate::store::ImageId>,
     pub imported: bool,
-    pub line: Option<String>,
     pub more: bool,
 }
 
@@ -28,23 +29,38 @@ impl Root {
             date: r.date,
             images: r.images,
             imported: r.imported,
-            line: r.line,
             more: r.more,
         }
     }
 
-    /// The message as models read it, tagged by its author: an imported chat's AI is "ai".
-    pub fn show(&self) -> String {
-        let who = if self.imported && matches!(self.kind, Kind::Agent | Kind::Tool) {
+    fn author(&self) -> &'static str {
+        if self.imported && matches!(self.kind, Kind::Agent | Kind::Tool) {
             "ai"
         } else {
             self.kind.tag()
-        };
-        let mut out = format!("{who}: {}", self.text);
+        }
+    }
+
+    fn shown_len(&self) -> usize {
+        self.author().len()
+            + 2
+            + self.text.len()
+            + self.images.len() * (IMAGE_PREFIX.len() + 32 + 1)
+    }
+
+    /// The message as models read it, tagged by its author: an imported chat's AI is "ai".
+    pub fn show(&self) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        // Build the caller's owned text directly, including hex ids, with one allocation.
+        let mut out = String::with_capacity(self.shown_len());
+        out.push_str(self.author());
+        out.push_str(": ");
+        out.push_str(&self.text);
         for id in &self.images {
-            out.push_str("\n[image docs/images/");
-            for b in id {
-                out.push_str(&format!("{b:02x}"));
+            out.push_str(IMAGE_PREFIX);
+            for &b in id {
+                out.push(char::from(HEX[usize::from(b >> 4)]));
+                out.push(char::from(HEX[usize::from(b & 15)]));
             }
             out.push(']');
         }
@@ -53,6 +69,6 @@ impl Root {
 
     /// Its size: the bytes of `show` (docs/MEMORY.md §2.2).
     pub fn size(&self) -> u64 {
-        self.show().len() as u64
+        self.shown_len() as u64
     }
 }

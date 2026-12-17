@@ -30,13 +30,13 @@ pub(crate) use apart::Aparts;
 pub use apart::follows_cli;
 pub use build::{
     CommandReader, ImageMaker, PlanReader, command_reader, factory, image_maker, plan_reader,
-    pricer, reset_spender,
+    pricer, reset_spender, session_eraser,
 };
 pub use efforts::{efforts, takes_effort, takes_efforts};
 pub use label::model_label;
 pub use offering::Offering;
 
-/// How often a login in progress checks whether the account is signed in, and for how long.
+/// How often a login in progress checks whether it ended, and for how long.
 const LOGIN_POLL: Duration = Duration::from_secs(2);
 const LOGIN_FOR: Duration = Duration::from_secs(600);
 
@@ -50,7 +50,6 @@ const DEMO: &[Model] = &[
         speeds: &[alpaa_core::FAST, alpaa_core::ULTRAFAST],
         default_effort: Some("medium"),
         context: 200_000,
-        recalls_from: None,
     },
     Model {
         id: demo::REFUSING,
@@ -60,7 +59,6 @@ const DEMO: &[Model] = &[
         speeds: &[],
         default_effort: Some("medium"),
         context: 200_000,
-        recalls_from: None,
     },
     Model {
         id: demo::LIMITED,
@@ -70,7 +68,6 @@ const DEMO: &[Model] = &[
         speeds: &[],
         default_effort: Some("medium"),
         context: 200_000,
-        recalls_from: None,
     },
 ];
 
@@ -114,8 +111,7 @@ pub fn account_dir(c: &ConnectorConfig, paths: &Paths) -> PathBuf {
 /// Whether connectors `a` and `b` reach each other's sessions: the same connector, two ChatGPT
 /// accounts, whose folders share the user's Codex sessions, or two Claude accounts, whose folders
 /// share the user's Claude Code sessions or bring one from the account that held it
-/// (`alpaa_connectors` `cli::home`). A session one opened goes on in the other (Smart-Compact
-/// off).
+/// (`alpaa_connectors` `cli::home`).
 pub(crate) fn share_sessions(config: &crate::config::Config, a: &str, b: &str) -> bool {
     let kind = |id: &str| config.connector(id).map(|c| c.kind);
     let shares = matches!(
@@ -405,7 +401,15 @@ impl Engine {
                 // Its CLI is looked for on the PATH of the user's login shell.
                 crate::login_env::ready().await;
                 let pretend = inner.pretend.get().copied();
-                match status(&c, &inner.paths, pretend).await {
+                let mut link = status(&c, &inner.paths, pretend).await;
+                // Signed out by a call or a read, it says signed in by its status file alone
+                // (`codex login status` reads only it, a revoked session included): its session
+                // is tried before it counts as connected again.
+                let out = inner.links.lock().get(&c.id) == Some(&Link::Disconnected);
+                if out && link == Some(Link::Connected) && !inner.session_works(&c).await {
+                    link = Some(Link::Disconnected);
+                }
+                match link {
                     Some(Link::Connected) => {
                         inner.reconnected(&c.id);
                         // Read if its pace says so (`plans::cadence`): at the start, it does.
@@ -438,67 +442,25 @@ impl Engine {
         }
     }
 
-    /// Runs an account's official login in its own console (the browser opens), then waits until
-    /// the account is signed in and answers what waited on it (docs/CONNECTORS.md §5.3). Never
-    /// blocks.
+    /// Runs an account's official login in its own console (the browser opens), then answers
+    /// what waited on it once the login ended signed in (docs/CONNECTORS.md §5.3). An account of
+    /// a CLI signs in as `sign_in_apart` does: its login always runs, whatever its status file
+    /// says (it may say signed in with a session its provider revoked), and only a login that
+    /// ended well, then left the folder signed in, counts. Never blocks.
     pub fn login(&self, c: ConnectorConfig) {
         // A scenario's machine logs in nothing: no console opens for a capture.
         if self.inner.pretend.get().is_some() {
             tracing::info!("connector {}: a scenario starts no login", c.id);
             return;
         }
-        if c.kind == ConnectorKind::Agent {
-            self.inner.login_agent(c);
-            return;
+        match c.kind {
+            ConnectorKind::Agent => self.inner.login_agent(c),
+            ConnectorKind::GoogleAccount => self.inner.login_google(c),
+            ConnectorKind::AnthropicAccount | ConnectorKind::ChatgptAccount => {
+                self.sign_in_apart(&c.id)
+            }
+            _ => tracing::info!("connector {}: nothing to sign in", c.id),
         }
-        if c.kind == ConnectorKind::GoogleAccount {
-            self.inner.login_google(c);
-            return;
-        }
-        let inner = self.inner.clone();
-        self.inner.rt.spawn(async move {
-            // Its CLI is looked for on the PATH of the user's login shell.
-            crate::login_env::ready().await;
-            let paths = inner.paths.clone();
-            if status(&c, &paths, None).await == Some(Link::Connected) {
-                inner.reconnected(&c.id);
-                return;
-            }
-            let config = cli_config(&c, &paths);
-            let kind = c.kind;
-            let started = tokio::task::spawn_blocking(move || -> Result<(), String> {
-                std::fs::create_dir_all(&config.config_dir).map_err(|e| e.to_string())?;
-                let cmd = match kind {
-                    ConnectorKind::AnthropicAccount => ClaudeCodeCli::new(config).login_command(),
-                    ConnectorKind::ChatgptAccount => CodexCli::new(config).login_command(),
-                    _ => return Err("not an account".into()),
-                }
-                .map_err(|e| e.to_string())?;
-                let mut command = cmd.command();
-                own_console(&mut command);
-                command.spawn().map(drop).map_err(|e| e.to_string())
-            })
-            .await;
-            match started {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    tracing::warn!("starting a login: {e}");
-                    return;
-                }
-                Err(e) => {
-                    tracing::warn!("starting a login: {e}");
-                    return;
-                }
-            }
-            let start = tokio::time::Instant::now();
-            while start.elapsed() < LOGIN_FOR {
-                tokio::time::sleep(LOGIN_POLL).await;
-                if status(&c, &paths, None).await == Some(Link::Connected) {
-                    inner.reconnected(&c.id);
-                    return;
-                }
-            }
-        });
     }
 }
 

@@ -1,5 +1,5 @@
 //! A turn's steps unfolded, the same in every interface: one line per call (what it did, on
-//! what), then what the calls changed, file by file (`crate::changes`), within the shares a
+//! what), each followed by what it changed, file by file (`crate::changes`), within the shares a
 //! thread can show. Read from the messages logged, pages joined.
 
 use std::path::{Path, PathBuf};
@@ -194,6 +194,8 @@ fn refusal(result: &str) -> &'static str {
 /// A file the steps changed, ready to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shown {
+    /// The call that made it: its place among the steps' calls, as `lines` numbers them.
+    pub call: usize,
     /// From the conversation's folder that holds it (a CLI logs it whole, and its end is what
     /// tells it apart), else whole.
     pub path: String,
@@ -205,8 +207,10 @@ pub struct Shown {
     pub more: usize,
 }
 
-/// What the calls of `roots` changed, file by file, with the conversation's `folders`; empty
-/// when they changed nothing. A call whose result has not come changed nothing yet, as far as
+/// What the calls of `roots` changed, call by call and file by file, with the conversation's
+/// `folders`; empty when they changed nothing. Each file names its call (`Shown::call`, the
+/// place `lines` gives it): an interface draws a change under the call that made it, never all
+/// of them after the last call. A call whose result has not come changed nothing yet, as far as
 /// anyone knows; the n-th result answers the n-th call.
 pub fn changed<'a>(roots: impl IntoIterator<Item = &'a Root>, folders: &[PathBuf]) -> Vec<Shown> {
     // Owned: a call's pages are joined into one text (read once per new call).
@@ -228,47 +232,49 @@ pub fn changed<'a>(roots: impl IntoIterator<Item = &'a Root>, folders: &[PathBuf
             _ => {}
         }
     }
-    let done = calls
-        .iter()
-        .enumerate()
-        .map(|(n, call)| (call.as_str(), through.get(n).copied().unwrap_or(false)));
     let mut left = TURN_MOST;
-    changes::changes(done)
-        .into_iter()
-        .map(|f| {
-            let path = Path::new(&f.path);
-            // From its folder, a new string; outside them, the path itself, moved.
-            let inside = folders
-                .iter()
-                .find_map(|d| path.strip_prefix(d).ok())
-                .map(|p| p.to_string_lossy().into_owned())
-                .filter(|p| !p.is_empty());
-            let take = f.lines.len().min(FILE_MOST).min(left);
-            left -= take;
-            let more = f.lines.len() - take;
-            let mut lines = f.lines;
-            lines.truncate(take);
-            for l in &mut lines {
-                // A tab is four columns, as an editor draws it (a font draws none); a new string
-                // only for a line that has one.
-                if l.text.contains('\t') {
-                    l.text = l.text.replace('\t', "    ");
-                }
-                // Cut in place, marked: no copy of a line kept whole.
-                if let Some((at, _)) = l.text.char_indices().nth(LINE_MOST) {
-                    l.text.truncate(at);
-                    l.text.push('…');
-                }
+    // Each call read alone: a file changed twice shows under each of its calls, as it was then.
+    let done = calls.iter().enumerate().flat_map(|(n, call)| {
+        let done = through.get(n).copied().unwrap_or(false);
+        changes::changes([(call.as_str(), done)])
+            .into_iter()
+            .map(move |f| (n, f))
+    });
+    done.map(|(call, f)| {
+        let path = Path::new(&f.path);
+        // From its folder, a new string; outside them, the path itself, moved.
+        let inside = folders
+            .iter()
+            .find_map(|d| path.strip_prefix(d).ok())
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|p| !p.is_empty());
+        let take = f.lines.len().min(FILE_MOST).min(left);
+        left -= take;
+        let more = f.lines.len() - take;
+        let mut lines = f.lines;
+        lines.truncate(take);
+        for l in &mut lines {
+            // A tab is four columns, as an editor draws it (a font draws none); a new string
+            // only for a line that has one.
+            if l.text.contains('\t') {
+                l.text = l.text.replace('\t', "    ");
             }
-            Shown {
-                path: inside.unwrap_or(f.path),
-                added: f.added,
-                removed: f.removed,
-                lines,
-                more,
+            // Cut in place, marked: no copy of a line kept whole.
+            if let Some((at, _)) = l.text.char_indices().nth(LINE_MOST) {
+                l.text.truncate(at);
+                l.text.push('…');
             }
-        })
-        .collect()
+        }
+        Shown {
+            call,
+            path: inside.unwrap_or(f.path),
+            added: f.added,
+            removed: f.removed,
+            lines,
+            more,
+        }
+    })
+    .collect()
 }
 
 /// The sign a line of a change is drawn with.
@@ -292,7 +298,6 @@ mod tests {
             date: 0,
             images: vec![],
             imported: false,
-            line: None,
             more,
         }
     }
@@ -312,7 +317,7 @@ mod tests {
             root(12, Kind::Echo, "error: command failed\n", true),
             root(13, Kind::Echo, "hello\nexit 1", false),
             root(14, Kind::Tool, r#"Bash {"command":"echo next"}"#, false),
-            root(15, Kind::Tool, r#"zoom {"id":1}"#, false),
+            root(15, Kind::Tool, r#"recall {"id":1}"#, false),
         ];
         let steps = lines(&roots, true);
         let text = |(first, last)| -> String {
@@ -390,6 +395,9 @@ mod tests {
             2,
             "the refused edit changed nothing: {files:?}"
         );
+        // Each under the call that made it: the first call, then the third.
+        let calls: Vec<usize> = files.iter().map(|f| f.call).collect();
+        assert_eq!(calls, [0, 2]);
         let a = &files[0];
         assert_eq!(Path::new(&a.path), Path::new("src/a.rs"));
         assert_eq!((a.added, a.removed), (FILE_MOST + 5, 0));

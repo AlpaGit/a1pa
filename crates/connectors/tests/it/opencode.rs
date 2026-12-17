@@ -347,7 +347,7 @@ async fn a_turn_streams_and_asks() {
 }
 
 /// A stop while the session works in silence: heard at once, the session's work aborted and the
-/// call's own session removed from the server (Smart-Compact on), nothing left running there.
+/// call's own session removed from the server, nothing left running there.
 #[tokio::test]
 async fn a_stop_is_heard_at_once_and_leaves_nothing_running() {
     let (url, seen) = serve(None).await;

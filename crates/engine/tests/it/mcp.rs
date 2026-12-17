@@ -7,7 +7,6 @@ use std::time::Duration;
 use alpaa_core::{Ask, BoxFuture, CacheCaps, Caps, End, Event, Kind, Pick, Provider};
 use alpaa_engine::config::{ConnectorConfig, ConnectorKind, Paths};
 use alpaa_engine::{Engine, EngineEvent, Options, TurnState};
-use alpaa_memory::prompt::Features;
 use parking_lot::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -30,7 +29,6 @@ impl Provider for Account {
                 lookback: 0,
                 ttl_ms: 300_000,
             },
-            concurrency: 8,
             images: alpaa_core::ImageCaps::ANY,
             pdf_bytes: 0,
         }
@@ -92,7 +90,6 @@ async fn the_mcp_server_holds_against_bad_clients() {
             paths: Paths::in_dir(dir.path()),
             factory,
             pricer: Arc::new(|_, _| 0),
-            features: Features::default(),
         },
     );
     engine.add_connector(ConnectorConfig {
@@ -116,7 +113,7 @@ async fn the_mcp_server_holds_against_bad_clients() {
         })
     });
     let meta = engine.create();
-    // With a file it names by where a1pa keeps it: a zoom gives that place on this machine.
+    // With a file it names by where a1pa keeps it: a recall gives that place on this machine.
     let pdf = engine.put_file("a.pdf".into(), b"%PDF-1.7 kept").unwrap();
     engine.send_out(
         &meta.id,
@@ -163,7 +160,7 @@ async fn the_mcp_server_holds_against_bad_clients() {
     assert!(raw(addr, many.as_bytes()).await.starts_with("HTTP/1.1 431"));
     // Only a1pa's own CLIs are answered: a page of a web site (it names its own host, or sends
     // its origin) gets nothing.
-    let body = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"zoom","arguments":{"id":0,"n":1}}}"#;
+    let body = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"recall","arguments":{"id":0}}}"#;
     let ask = |extra: &str| {
         format!(
             "POST {path} HTTP/1.1\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -181,7 +178,7 @@ async fn the_mcp_server_holds_against_bad_clients() {
     // And the server still answers a good one.
     let good = ask(&format!("Host: {addr}\r\n"));
     let got = raw(addr, good.as_bytes()).await;
-    assert!(got.contains("0+0|user: remember this"), "{got}");
+    assert!(got.contains("0|user: remember this"), "{got}");
     let kept = Paths::in_dir(dir.path()).data.join("files");
     let here = format!("kept at {}", kept.display()).replace('\\', "\\\\");
     assert!(got.contains(&here), "{got}");

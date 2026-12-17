@@ -62,6 +62,19 @@ impl FrontPort {
             let _ = tx.send(Msg::PythonContinued { from, made });
         });
     }
+    pub(super) fn fork_asked(&self, id: &str, through: Option<u64>) {
+        // Shared across the worker thread; request and reply own the originating id.
+        let (front, tx, from) = (Arc::clone(&self.front), self.tx.clone(), id.to_owned());
+        self.asked("a1pa-fork", move || {
+            // The wire request owns its id; the reply keeps the origin for the Undo.
+            let made = front
+                .fork(from.clone(), through)
+                .flatten()
+                // The event queue owns the large meta without enlarging every other message.
+                .map(Box::new);
+            let _ = tx.send(Msg::Forked { from, made });
+        });
+    }
     pub(super) fn browser_asked(&self, owner: &str) {
         // Shared with the worker; the conversation identifier must outlive this call.
         let (front, tx, owner) = (Arc::clone(&self.front), self.tx.clone(), owner.to_owned());

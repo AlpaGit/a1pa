@@ -112,7 +112,6 @@ alpaa_engine::texts! {
         fr: "Le texte de ton éditeur n'est pas en UTF-8 : il reste dans {path}",
         en: "Your editor's text is not UTF-8: it stays in {path}",
     }
-    settling { fr: "Mémoire…", en: "Memory…" }
     running { fr: "Réponse en cours", en: "Answering" }
     /// The coding agent waits for an approval.
     waiting_you { fr: "L'agent attend ta réponse", en: "The agent waits for your answer" }
@@ -365,37 +364,6 @@ alpaa_engine::texts! {
     }
     unknown_option { fr: "Option inconnue : {arg}", en: "Unknown option: {arg}" }
     option_needs_id { fr: "L'option {arg} attend un identifiant", en: "Option {arg} needs an id" }
-    /// Smart-Compact (docs/MEMORY.md §9 bis): the conversation shown's own choice, and the
-    /// setting, from the palette; the same name in both languages.
-    action_smart_off_here {
-        fr: "Smart-Compact : couper pour cette conversation",
-        en: "Smart-Compact: turn off for this conversation",
-    }
-    action_smart_on_here {
-        fr: "Smart-Compact : activer pour cette conversation",
-        en: "Smart-Compact: turn on for this conversation",
-    }
-    action_smart_as_settings {
-        fr: "Smart-Compact : comme dans les réglages pour cette conversation",
-        en: "Smart-Compact: as in settings for this conversation",
-    }
-    action_smart_off_everywhere {
-        fr: "Smart-Compact : couper dans les réglages",
-        en: "Smart-Compact: turn off in settings",
-    }
-    action_smart_on_everywhere {
-        fr: "Smart-Compact : activer dans les réglages",
-        en: "Smart-Compact: turn on in settings",
-    }
-    /// Where Smart-Compact went off or on: a quiet line of the thread.
-    smart_turned_off {
-        fr: "Smart-Compact coupé : l'agent gère son propre contexte",
-        en: "Smart-Compact off: the agent manages its own context",
-    }
-    smart_turned_on {
-        fr: "Smart-Compact actif : a1pa résume la conversation",
-        en: "Smart-Compact on: a1pa summarizes the conversation",
-    }
     palette { fr: "Commandes", en: "Commands" }
     palette_placeholder {
         fr: "Une commande, une conversation, un message",

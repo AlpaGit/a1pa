@@ -1,6 +1,5 @@
 //! A conversation's goal: an objective that keeps its agent working across turns until a
-//! reviewer confirms it is met. One loop, in the engine, the same for every connector, with
-//! Smart-Compact on or off; a CLI's own goal is never used.
+//! reviewer confirms it is met. The engine runs the same loop for all connectors.
 //!
 //! - Set by the user (`/goal`, the palette, the panel; logged as the user's `/goal …`), or by the
 //!   agent at the user's request, through the `goal` tool (`prompt::spec`).
@@ -358,19 +357,22 @@ fn set(inner: &Inner, id: &str, goal: Option<Goal>) {
     inner.emit_conversations();
 }
 
-/// Changes the goal in place, if there is one, and tells the front ends.
+/// Changes the goal in place, if there is one and `f` alters it, then tells the front ends.
 pub(crate) fn edit(inner: &Inner, id: &str, f: impl FnOnce(&mut Goal)) {
     let changed = {
         let mut convs = inner.convs.lock();
-        if convs.get(id).is_none_or(|m| m.goal.is_none()) {
-            false
-        } else {
-            convs.update(id, |m| {
-                if let Some(g) = m.goal.as_mut() {
-                    f(g);
-                }
-            });
-            true
+        let next = convs.get(id).and_then(|m| m.goal.as_ref()).and_then(|old| {
+            // Cloned: one small Goal so a no-op edit skips both disk persistence and full-list emit.
+            let mut next = old.clone();
+            f(&mut next);
+            (next != *old).then_some(next)
+        });
+        match next {
+            Some(next) => {
+                convs.update(id, |m| m.goal = Some(next));
+                true
+            }
+            None => false,
         }
     };
     if changed {

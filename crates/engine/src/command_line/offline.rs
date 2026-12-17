@@ -47,16 +47,37 @@ pub fn tail(paths: &Paths, id: &str, n: u64) -> Option<Vec<Logged>> {
     let want = n.clamp(1, TAIL_MAX) + 1;
     // Allocated: the pages read, the last ones only, once per command.
     let (mut pages, mut ends) = (BTreeMap::new(), 0u64);
-    let read = alpaa_memory::store::messages_back(&dir, |i, rec| {
-        if !rec.more {
-            ends += 1;
+    // A branch's own pages first, then its past in its parent's journal, and so on up
+    // (`chat::past`): each journal below the cut of the one read before it.
+    let past = meta.parent.or(meta.forked).map(|p| p.id);
+    let (mut at, mut parent, mut below) = (dir, past, u64::MAX);
+    loop {
+        let cut = alpaa_memory::base_of(&at).ok().flatten();
+        let first = cut.unwrap_or(0);
+        let read = alpaa_memory::store::messages_back(&at, |i, rec| {
+            let i = first + i;
+            if i >= below {
+                return true;
+            }
+            if !rec.more {
+                ends += 1;
+            }
+            pages.insert(i, Root::from_record(i, rec));
+            ends <= want
+        });
+        // Nothing is written for it, a log line neither: a journal not made yet reads as empty.
+        if let Err(e) = read {
+            tracing::debug!("logs: reading conversation {id} with no engine: {e}");
         }
-        pages.insert(i, Root::from_record(i, rec));
-        ends <= want
-    });
-    // Nothing is written for it, a log line neither: a journal not made yet reads as empty.
-    if let Err(e) = read {
-        tracing::debug!("logs: reading conversation {id} with no engine: {e}");
+        let (Some(cut), Some(up)) = (cut, parent.take()) else {
+            break;
+        };
+        if ends > want || cut == 0 {
+            break;
+        }
+        at = paths.conversations().join(&up);
+        parent = past_parent(&at);
+        below = cut;
     }
     let count = pages.keys().next_back().map_or(0, |last| last + 1);
     let lowest = pages.keys().next().copied().unwrap_or(0);
@@ -86,4 +107,21 @@ pub fn tail(paths: &Paths, id: &str, n: u64) -> Option<Vec<Logged>> {
             .filter(|l| !(stopped && l.id <= lowest))
             .collect(),
     )
+}
+
+/// The parent of the journal in `dir`: its meta's, or what a kept journal says of itself.
+fn past_parent(dir: &Path) -> Option<String> {
+    let parent = match std::fs::read(dir.join("meta.json")) {
+        Ok(bytes) => {
+            let meta = serde_json::from_slice::<Meta>(&bytes).ok()?;
+            meta.parent.or(meta.forked)
+        }
+        Err(_) => {
+            let bytes = std::fs::read(dir.join(crate::chat::past::PAST)).ok()?;
+            serde_json::from_slice::<crate::chat::past::Past>(&bytes)
+                .ok()?
+                .parent
+        }
+    };
+    parent.map(|p| p.id)
 }

@@ -11,6 +11,38 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use parking_lot::{Condvar, Mutex};
+
+/// Active startup `prune` count: `materialize` waits until startup pruning completes so an
+/// expired content-addressed folder is never reused and then deleted out from under an agent.
+static PRUNING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+struct PruneGuard;
+
+impl PruneGuard {
+    fn enter() -> Self {
+        *PRUNING.0.lock() += 1;
+        Self
+    }
+}
+
+impl Drop for PruneGuard {
+    fn drop(&mut self) {
+        let mut active = PRUNING.0.lock();
+        *active = active.saturating_sub(1);
+        if *active == 0 {
+            PRUNING.1.notify_all();
+        }
+    }
+}
+
+fn wait_for_prune() {
+    let mut active = PRUNING.0.lock();
+    while *active > 0 {
+        PRUNING.1.wait(&mut active);
+    }
+}
+
 use sha2::{Digest, Sha256};
 
 use super::Skill;
@@ -157,6 +189,7 @@ pub fn valid_name(name: &str) -> bool {
 /// place: two calls of the same set never mix their files, and a set whose folder is not whole
 /// (an earlier write cut short) is written again.
 pub fn materialize(data: &Path, skills: &[Given]) -> Option<PathBuf> {
+    wait_for_prune();
     // Allocated: the skills the agent can read, by a name both CLIs take, each with its side
     // files, once per call.
     let skills: Vec<(Given, Vec<Side>)> = skills
@@ -219,9 +252,20 @@ pub fn materialize(data: &Path, skills: &[Given]) -> Option<PathBuf> {
     }
 }
 
+/// Schedules `prune` on `rt`'s blocking pool while blocking any concurrent `materialize` from
+/// reusing an expired set before the prune completes.
+pub fn prune_in_background(data: PathBuf, rt: &tokio::runtime::Handle) {
+    let guard = PruneGuard::enter();
+    rt.spawn_blocking(move || {
+        let _guard = guard;
+        prune(&data);
+    });
+}
+
 /// Removes the sets of skills under `data` not written in the last hour: at the start, when no
 /// agent of a1pa's runs (they end with it), so each set is written again on its first use.
 pub fn prune(data: &Path) {
+    let _guard = PruneGuard::enter();
     let Ok(entries) = std::fs::read_dir(data.join("skills")) else {
         return;
     };

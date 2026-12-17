@@ -33,7 +33,6 @@ fn connector(
             idle: None,
             models,
             usage_option: true,
-            jobs: 64,
         },
         Flights::new(Duration::from_secs(8)),
     )
@@ -109,14 +108,14 @@ async fn a_chat_server_streams_thoughts_a_reply_and_its_usage() {
     assert_eq!(body["stream_options"], json!({"include_usage": true}));
     assert_eq!(body["max_tokens"], 4096);
     assert_eq!(body["reasoning_effort"], "high");
-    assert_eq!(body["tools"][0]["function"]["name"], "zoom");
+    assert_eq!(body["tools"][0]["function"]["name"], "lookup");
 }
 
 #[tokio::test]
 async fn tool_calls_are_built_from_their_pieces_and_go_back_with_their_results() {
     let server = Server::start(vec![
         stream(&[
-            delta(json!({"tool_calls": [{"index": 0, "id": "call_a", "type": "function", "function": {"name": "zoom", "arguments": ""}}]})),
+            delta(json!({"tool_calls": [{"index": 0, "id": "call_a", "type": "function", "function": {"name": "lookup", "arguments": ""}}]})),
             delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": "{\"id\": 0,"}}]})),
             delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": " \"n\": 1}"}}]})),
             finish("tool_calls"),
@@ -130,12 +129,12 @@ async fn tool_calls_are_built_from_their_pieces_and_go_back_with_their_results()
     assert!(end.ok, "{}", end.text);
     assert_eq!(
         tools.calls.lock().unwrap().clone(),
-        vec![("zoom".to_string(), json!({"id": 0, "n": 1}))]
+        vec![("lookup".to_string(), json!({"id": 0, "n": 1}))]
     );
     assert_eq!(
         entries(&events),
         vec![
-            (Kind::Tool, "zoom {\"id\": 0, \"n\": 1}".into()),
+            (Kind::Tool, "lookup {\"id\": 0, \"n\": 1}".into()),
             (Kind::Echo, "0+1|hello".into()),
             (Kind::Agent, "Done.".into()),
         ]
@@ -143,7 +142,7 @@ async fn tool_calls_are_built_from_their_pieces_and_go_back_with_their_results()
     let second = &server.requests()[1].body["messages"];
     assert_eq!(
         second[2],
-        json!({"role": "assistant", "content": null, "tool_calls": [{"id": "call_a", "type": "function", "function": {"name": "zoom", "arguments": "{\"id\": 0, \"n\": 1}"}}]})
+        json!({"role": "assistant", "content": null, "tool_calls": [{"id": "call_a", "type": "function", "function": {"name": "lookup", "arguments": "{\"id\": 0, \"n\": 1}"}}]})
     );
     assert_eq!(
         second[3],
@@ -158,7 +157,7 @@ async fn thoughts_go_back_in_their_field_between_tool_calls_and_are_never_logged
             delta(json!({"reasoning_content": "Look it up."})),
             delta(json!({"reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "Look "}]})),
             delta(json!({"reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "it up.", "signature": "sig"}]})),
-            delta(json!({"tool_calls": [{"index": 0, "id": "t1", "function": {"name": "zoom", "arguments": "{\"id\":0,\"n\":1}"}, "extra_content": {"google": {"thought_signature": "s1"}}}]})),
+            delta(json!({"tool_calls": [{"index": 0, "id": "t1", "function": {"name": "lookup", "arguments": "{\"id\":0,\"n\":1}"}, "extra_content": {"google": {"thought_signature": "s1"}}}]})),
             finish("tool_calls"),
         ]),
         // Thinking chunks in the content, as some servers stream them.
@@ -389,7 +388,6 @@ async fn a_users_header_replaces_the_protocols_own_and_done_ends_a_reply_with_no
             idle: None,
             models: vec![model("m")],
             usage_option: false,
-            jobs: 1,
         },
         Flights::new(Duration::from_secs(8)),
     );
@@ -422,7 +420,7 @@ async fn a_messages_server_runs_tools_tells_its_usage_and_sorts_its_failures() {
     let server = Server::start(vec![
         Reply::sse(&[
             json!({"type": "message_start", "message": {"id": "m1", "usage": {"input_tokens": 10, "output_tokens": 0}}}),
-            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tu_1", "name": "zoom", "input": {}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tu_1", "name": "lookup", "input": {}}}),
             json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"id\": 0, \"n\": 1}"}}),
             json!({"type": "content_block_stop", "index": 0}),
             json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 7}}),
@@ -448,7 +446,7 @@ async fn a_messages_server_runs_tools_tells_its_usage_and_sorts_its_failures() {
     assert!(end.ok, "{}", end.text);
     assert_eq!(
         tools.calls.lock().unwrap().clone(),
-        vec![("zoom".to_string(), json!({"id": 0, "n": 1}))]
+        vec![("lookup".to_string(), json!({"id": 0, "n": 1}))]
     );
     assert_eq!(texts(&events), "Done.");
     let told: u64 = usages(&events).iter().map(|u| u.output).sum();

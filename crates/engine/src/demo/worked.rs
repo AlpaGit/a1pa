@@ -149,7 +149,6 @@ pub(super) fn seed(
                     date: *date,
                     images: Vec::new(),
                     imported: false,
-                    line: None,
                     more: false,
                 })
                 .collect();

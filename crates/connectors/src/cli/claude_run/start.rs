@@ -31,7 +31,7 @@ pub(super) struct Started {
     pub writing: JoinHandle<()>,
     /// The call's own folder (its prompt, its hook's): it goes with the process.
     pub scratch: Scratch,
-    /// Smart-Compact off: the conversation's own session.
+    /// The conversation's own session.
     pub native: Option<Native>,
     /// Our tools' MCP server, when the call has them.
     pub mcp: Option<String>,
@@ -76,7 +76,7 @@ impl Claude {
         timing.mark("waiting_for_admission");
         let (room, pass) = tokio::select! {
             // Shared priority token: admission owns it across its asynchronous waits.
-            entered = self.account.enter_traced(lane.clone(), Some(timing.id())) => entered,
+            entered = self.account.enter_traced(*lane, Some(timing.id())) => entered,
             _ = stop.cancelled() => return Err(lost()),
         };
         timing.mark("preparing_process");
@@ -89,8 +89,8 @@ impl Claude {
                 ));
             }
         };
-        // Smart-Compact off: the conversation's own session, Claude Code's own prompt with the
-        // user's instructions after it (docs/MEMORY.md §9 bis); else ours, a fresh session.
+        // The conversation's own session, Claude Code's own prompt with the
+        // user's instructions after it. Auxiliary calls use a fresh session.
         let native = ask.tools.as_ref().and_then(|t| t.native());
         // Its session where every account finds it: the user's store, linked in the account's
         // folder.
@@ -110,7 +110,7 @@ impl Claude {
         }
         // A chat works in a folder of its own that never changes: Claude Code names its working
         // directory in the context it puts before our text, and a folder per call would make
-        // each call's prefix differ from there on, view included.
+        // each call's prefix differ from there on.
         let cwd = match work {
             Some(w) => w.cwd().to_path_buf(),
             None => match steady("claude").await {

@@ -237,7 +237,14 @@ async fn pass(
             if !logs {
                 return Ok(());
             }
-            let base = match meta.parent.as_ref().filter(|p| p.id != id) {
+            // A parent deleted for good left its branch's past to the branch: indexed here. A
+            // fork's past is its original's, as a branch's (indexed once, there).
+            let parent = meta
+                .parent
+                .as_ref()
+                .or(meta.forked.as_ref())
+                .filter(|p| p.id != id && inner.convs.lock().get(&p.id).is_some());
+            let base = match parent {
                 Some(p) => cut(inner, p).await,
                 None => 0,
             };

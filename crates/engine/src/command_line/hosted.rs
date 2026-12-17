@@ -192,7 +192,6 @@ pub fn main() -> i32 {
         paths: paths.clone(),
         factory: connect::factory(demo),
         pricer: connect::pricer(),
-        features: Default::default(),
     };
     let front = Front::start(&data, options, |_| {});
     let mut busy = Instant::now();
@@ -213,6 +212,7 @@ pub fn main() -> i32 {
                     engine.read_models(crate::key_models::reader());
                     engine.spend_resets(connect::reset_spender());
                     engine.make_images(connect::image_maker());
+                    engine.erase_sessions(connect::session_eraser());
                     engine.check_accounts();
                     engine.keep_git_bash();
                     engine.tidy_scratch();

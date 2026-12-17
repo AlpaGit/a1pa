@@ -4,8 +4,34 @@ use std::path::PathBuf;
 use alpaa_engine::conversations::Meta;
 use alpaa_engine::projects::Projects;
 use alpaa_engine::sections::{Grouping, Placed, Section};
+use alpaa_engine::subchats::track::Tracks;
 
 use super::*;
+use crate::family::Family;
+
+fn family_refs(families: &[Family]) -> Vec<FamilyRef<'_>> {
+    families.iter().map(Family::borrowed).collect()
+}
+
+fn expand_list(
+    rows: Vec<SideRow>,
+    list: &[Meta],
+    closed: &mut std::collections::HashSet<String>,
+    current: Option<&str>,
+    reveal: bool,
+    held: Option<&[SideRow]>,
+) -> (
+    Vec<SideRow>,
+    std::collections::HashMap<String, crate::workspace::side_tree::Node>,
+    Option<String>,
+) {
+    let tracks = Tracks::new(list);
+    let by_id: std::collections::HashMap<&str, &Meta> =
+        list.iter().map(|m| (m.id.as_str(), m)).collect();
+    let (_, children) =
+        crate::family::split_with_tracks(list, &tracks, |id| by_id.get(id).copied());
+    crate::workspace::side_tree::expand(rows, &children, &tracks, closed, current, reveal, held)
+}
 
 /// The tests' moment, 2026-11-08 at 10:00 local time (ms since the epoch): nothing they lay out
 /// depends on the day they run.
@@ -42,7 +68,7 @@ fn family(id: &str, updated: i64) -> Family {
             back: None,
             mode: None,
             python_only: false,
-            smart: Default::default(),
+            sessions: Default::default(),
             review: None,
             web: None,
             unreleased: false,
@@ -66,6 +92,7 @@ fn family(id: &str, updated: i64) -> Family {
             ended: false,
             room: None,
             carries_on: None,
+            forked: None,
             plan: None,
         },
         pinned: None,
@@ -112,7 +139,8 @@ fn rows(families: &[Family], projects: &[Option<PathBuf>], grouping: Grouping) -
         open: &open,
         more: &Default::default(),
     };
-    grouped(families, &placed, &Projects::default(), &layout)
+    let refs = family_refs(families);
+    grouped(&refs, &placed, &Projects::default(), &layout)
 }
 
 /// With no project, the list is the one it always was: the pinned under their section, then
@@ -186,7 +214,7 @@ fn a_held_list_moves_no_row() {
     ];
     // A reply in c: by recency it would come first.
     let fresh = vec![family("c", 40), family("a", 30), family("b", 20)];
-    let rows = held(&old, fresh.clone(), &shown(&fresh), Some("a"));
+    let rows = held(&old, &family_refs(&fresh), &shown(&fresh), Some("a"));
     assert_eq!(
         names(&rows),
         ["#Today", "a", "b", "#Yesterday", "c", "[Settled 2]"]
@@ -204,18 +232,18 @@ fn a_held_list_moves_no_row() {
         family("c", 10),
     ];
     assert_eq!(
-        names(&held(&old, fresh.clone(), &shown(&fresh), Some("a"))),
+        names(&held(&old, &family_refs(&fresh), &shown(&fresh), Some("a"))),
         ["#Today", "a", "b", "#Yesterday", "c", "[Settled 2]", "d"]
     );
     assert_eq!(
-        names(&held(&old, fresh.clone(), &shown(&fresh), Some("d"))),
+        names(&held(&old, &family_refs(&fresh), &shown(&fresh), Some("d"))),
         ["#Today", "d", "a", "b", "#Yesterday", "c", "[Settled 2]"]
     );
 
     // c to the trash: its heading goes with it.
     let fresh = vec![family("a", 30), family("b", 20)];
     assert_eq!(
-        names(&held(&old, fresh.clone(), &shown(&fresh), Some("a"))),
+        names(&held(&old, &family_refs(&fresh), &shown(&fresh), Some("a"))),
         ["#Today", "a", "b", "[Settled 2]"]
     );
 }
@@ -274,7 +302,7 @@ fn a_held_list_keeps_a_folded_section_folded() {
     let families = vec![family("a", 40), family("y", 2), family("z", 1)];
     let now = shown(&families[..1]);
     assert_eq!(
-        names(&held(&old, families, &now, Some("a"))),
+        names(&held(&old, &family_refs(&families), &now, Some("a"))),
         ["#Today", "a", "[Settled 2]"]
     );
 }
@@ -339,15 +367,8 @@ fn the_sidebar_tree_keeps_launchers_branches_and_the_selected_child_together() {
             .collect()
     };
     let mut closed = std::collections::HashSet::new();
-    let (rows, nodes, selected) = crate::workspace::side_tree::expand(
-        roots(),
-        crate::family::track_families(&list),
-        &list,
-        &mut closed,
-        Some("grandchild"),
-        false,
-        None,
-    );
+    let (rows, nodes, selected) =
+        expand_list(roots(), &list, &mut closed, Some("grandchild"), false, None);
     assert_eq!(names(&rows), ["parent", "child", "grandchild"]);
     assert_eq!(nodes["child"].parent.as_deref(), Some("parent"));
     assert_eq!(nodes["grandchild"].parent.as_deref(), Some("child"));
@@ -360,20 +381,12 @@ fn the_sidebar_tree_keeps_launchers_branches_and_the_selected_child_together() {
         panic!("the child's family is missing");
     }
     closed.insert("child".into());
-    let (rows, _, selected) = crate::workspace::side_tree::expand(
-        roots(),
-        crate::family::track_families(&list),
-        &list,
-        &mut closed,
-        Some("grandchild"),
-        false,
-        None,
-    );
+    let (rows, _, selected) =
+        expand_list(roots(), &list, &mut closed, Some("grandchild"), false, None);
     assert_eq!(names(&rows), ["parent", "child"]);
     assert_eq!(selected.as_deref(), Some("child"));
-    let (held, nodes, _) = crate::workspace::side_tree::expand(
+    let (held, nodes, _) = expand_list(
         roots(),
-        crate::family::track_families(&list),
         &list,
         &mut closed,
         Some("grandchild"),
@@ -383,15 +396,8 @@ fn the_sidebar_tree_keeps_launchers_branches_and_the_selected_child_together() {
     assert_eq!(names(&held), ["parent", "child"]);
     assert!(nodes["child"].children && !nodes["child"].open);
     closed.insert("parent".into());
-    let (rows, _, selected) = crate::workspace::side_tree::expand(
-        roots(),
-        crate::family::track_families(&list),
-        &list,
-        &mut closed,
-        Some("grandchild"),
-        true,
-        None,
-    );
+    let (rows, _, selected) =
+        expand_list(roots(), &list, &mut closed, Some("grandchild"), true, None);
     assert_eq!(names(&rows), ["parent", "child", "grandchild"]);
     assert_eq!(selected.as_deref(), Some("grandchild"));
     assert!(closed.is_empty());
@@ -411,9 +417,8 @@ fn tree_stems_continue_past_descendants_until_the_last_sibling() {
         .into_iter()
         .map(|f| SideRow::Conversation(Box::new(f)))
         .collect();
-    let (rows, nodes, _) = crate::workspace::side_tree::expand(
+    let (rows, nodes, _) = expand_list(
         roots,
-        crate::family::track_families(&list),
         &list,
         &mut std::collections::HashSet::new(),
         None,
@@ -442,51 +447,19 @@ fn a_tree_under_the_pointer_keeps_siblings_in_place_and_defers_a_new_agent() {
             .collect()
     };
     let mut closed = std::collections::HashSet::new();
-    let (old, _, _) = crate::workspace::side_tree::expand(
-        roots(&list),
-        crate::family::track_families(&list),
-        &list,
-        &mut closed,
-        None,
-        false,
-        None,
-    );
+    let (old, _, _) = expand_list(roots(&list), &list, &mut closed, None, false, None);
     assert_eq!(names(&old), ["parent", "b", "a"]);
     list[1].updated = 10;
     let mut new = family("new", 20).latest;
     new.launched_by = Some("parent".into());
     list.push(new);
-    let (held, _, _) = crate::workspace::side_tree::expand(
-        roots(&list),
-        crate::family::track_families(&list),
-        &list,
-        &mut closed,
-        None,
-        false,
-        Some(&old),
-    );
+    let (held, _, _) = expand_list(roots(&list), &list, &mut closed, None, false, Some(&old));
     assert_eq!(names(&held), ["parent", "b", "a"]);
-    let (fresh, _, _) = crate::workspace::side_tree::expand(
-        roots(&list),
-        crate::family::track_families(&list),
-        &list,
-        &mut closed,
-        None,
-        false,
-        None,
-    );
+    let (fresh, _, _) = expand_list(roots(&list), &list, &mut closed, None, false, None);
     assert_eq!(names(&fresh), ["parent", "new", "a", "b"]);
     // Detaching a child gives it a normal top-level row without copying its conversation.
     list[1].launched_by = None;
-    let (detached, nodes, _) = crate::workspace::side_tree::expand(
-        roots(&list),
-        crate::family::track_families(&list),
-        &list,
-        &mut closed,
-        None,
-        false,
-        None,
-    );
+    let (detached, nodes, _) = expand_list(roots(&list), &list, &mut closed, None, false, None);
     assert_eq!(names(&detached), ["a", "parent", "new", "b"]);
     assert_eq!(nodes["a"].depth, 0);
     assert!(nodes["a"].parent.is_none());

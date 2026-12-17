@@ -1,4 +1,4 @@
-//! The Analytics' period in detail: its chart (`paint`), what turns, Smart-Compact
+//! The Analytics' period in detail: its chart (`paint`), what turns
 //! and the rest took, and its models (the agents' time: `time`; the ranking: `rank`).
 
 use std::rc::Rc;
@@ -131,8 +131,7 @@ impl Spend {
             .into_any_element()
     }
 
-    /// What turns, Smart-Compact summaries and the rest took: a thin bar split by them, then a
-    /// row each with its figures.
+    /// A bar splits turns from the rest, then a row gives the figures for each.
     pub(super) fn render_purposes(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let Some(data) = &self.analytics.data else {
@@ -146,13 +145,6 @@ impl Spend {
                 said::purpose_turns(),
                 None,
                 theme.heat[4],
-            ),
-            (
-                data.summaries,
-                data.summaries_unpriced,
-                said::purpose_summaries(),
-                None,
-                theme.heat[3],
             ),
             (
                 data.other,

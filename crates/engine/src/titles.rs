@@ -168,7 +168,7 @@ fn set_if_unchanged(inner: &Arc<Inner>, id: &str, was: &str, title: String) {
 /// The first message of the user and the first reply after it, if both are there.
 fn first_exchange(inner: &Inner, id: &str) -> Option<(String, String)> {
     let chat = inner.chats.lock().get(id).cloned()?;
-    let count = chat.mem.snapshot().count;
+    let count = chat.mem.count();
     let mut user: Option<String> = None;
     for i in 0..count.min(64) {
         let root = chat.mem.message(i)?;

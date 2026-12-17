@@ -128,12 +128,12 @@ impl Config {
             list_width: get(&table, "list_width"),
             default_pick: get(&table, "default_pick"),
             default_mode: get(&table, "default_mode").unwrap_or(d.default_mode),
-            smart_compact: get(&table, "smart_compact"),
             resume_turns: get(&table, "resume_turns"),
             agent_apps_on_desktop: get(&table, "agent_apps_on_desktop"),
             review: get(&table, "review"),
             notifications: get(&table, "notifications"),
             long_cache: get(&table, "long_cache"),
+            auto_update: get(&table, "auto_update"),
             auto_answers: get(&table, "auto_answers"),
             subagents: get(&table, "subagents").unwrap_or_default(),
             browser: get(&table, "browser").unwrap_or_default(),
@@ -141,7 +141,6 @@ impl Config {
             agent_shell: get(&table, "agent_shell").unwrap_or(d.agent_shell),
             handoff: get(&table, "handoff"),
             rules: get(&table, "rules").unwrap_or(d.rules),
-            compactor: each(&table, "compactor"),
             switch: {
                 let mut switch: SwitchConfig = get(&table, "switch").unwrap_or(d.switch);
                 switch.older(&table);
@@ -159,6 +158,7 @@ impl Config {
             skills: get(&table, "skills").unwrap_or_default(),
 
             put_away_days: get(&table, "put_away_days"),
+            trash_settled_days: get(&table, "trash_settled_days"),
             list_grouping: get(&table, "list_grouping"),
             thread_view: get(&table, "thread_view"),
             signature: get(&table, "signature"),
@@ -166,6 +166,7 @@ impl Config {
             dictation: get(&table, "dictation").unwrap_or(d.dictation),
             presets: kept(&table, "preset", crate::presets::lenient),
             agents: kept(&table, "agent", crate::ready::lenient),
+            redirects: kept(&table, "redirect", crate::redirect::lenient),
             mcp: get(&table, "mcp").unwrap_or_default(),
             connectors,
             prices: {

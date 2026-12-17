@@ -43,6 +43,7 @@ impl Workspace {
                 });
             }
             Undoable::Import { ids } => self.trash_imported(ids, cx),
+            Undoable::Fork { id, from } => self.trash_fork(id, from, cx),
             Undoable::Always(rule) => self.model.update(cx, |m, cx| m.always_undo(*rule, cx)),
             Undoable::Rules(added) => self.model.update(cx, |m, cx| m.tool_rules_undo(added, cx)),
             Undoable::Room(undo) => self.model.update(cx, |m, cx| m.room_undo(*undo, cx)),
@@ -73,6 +74,12 @@ impl Workspace {
                 });
             }
             Undoable::Preset { at, preset } => engine.put_preset(at, *preset),
+            Undoable::Redirect { at, rule } => {
+                engine.redirect_change(alpaa_engine::redirect::RedirectChange::Restore {
+                    index: at,
+                    rule: *rule,
+                });
+            }
             Undoable::Ready(was) => _ = engine.set_ready_agent(*was),
             Undoable::Schedule { at, schedule } => engine.put_schedule(at, *schedule),
             Undoable::Wake { id, at, wake } => engine.put_wake(&id, at, *wake),
@@ -138,6 +145,8 @@ impl Workspace {
             }
             // Taken back before its time was up: no reset is spent.
             Undoable::Reset { .. } => {}
+            // Taken back before its time was up: nothing is deleted, the trash shows it again.
+            Undoable::EmptyTrash { ids } => self.trash.update(cx, |t, cx| t.show_again(&ids, cx)),
             Undoable::Pane(closed) => self.model.update(cx, |m, cx| m.reopen_pane(closed, cx)),
         }
     }

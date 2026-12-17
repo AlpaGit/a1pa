@@ -68,6 +68,7 @@ mod tasks;
 mod titlebar;
 mod track;
 mod undoable;
+mod update_notice;
 mod view;
 mod zones;
 
@@ -81,7 +82,6 @@ use gpui::{
 
 use crate::composer::Composer;
 use crate::git_panel::{DiffEvent, DiffView, GitPanel, GitPanelEvent};
-use crate::inspector::Inspector;
 use crate::model::{Change, Model};
 use crate::palette::Palette;
 use crate::phone::{PhoneEvent, PhonePage};
@@ -100,7 +100,6 @@ const ACCOUNTS_EVERY: Duration = Duration::from_secs(60);
 pub enum Page {
     Thread,
     Settings,
-    Memory,
     Trash,
     /// "Connect a phone": its QR code's token lives as long as the page shows (`view`).
     Phone,
@@ -137,7 +136,6 @@ pub struct Workspace {
     settings: Entity<Settings>,
     /// The settings' index, in the list's place while the settings show in a wide window.
     settings_nav: Entity<crate::settings::SettingsNav>,
-    inspector: Entity<Inspector>,
     trash: Entity<TrashView>,
     /// The agents' processes (`crate::machine`): read only while it shows.
     machine: Entity<crate::machine::MachineView>,
@@ -160,6 +158,8 @@ pub struct Workspace {
     bench: Entity<crate::bench_panel::BenchPanel>,
     /// The work lists' panel, in the git panel's place when it is open (`worklist_panel`).
     worklist: Entity<crate::worklist_panel::WorklistPanel>,
+    /// External project requests panel, in the same right-hand slot (`requests_panel`).
+    requests: Entity<crate::requests_panel::RequestsPanel>,
     /// A changed file's lines, as `git diff` shows them (`Page::Diff`).
     diff: Entity<DiffView>,
     palette: Option<Entity<Palette>>,
@@ -227,6 +227,9 @@ pub struct Workspace {
     /// What the list's layout last read of the conversations' states (`side_order::facts`): a
     /// turn, a failure or a mark changed, it is laid out again.
     side_facts: u64,
+    /// Digest of thread-side attention states feeding the taskbar badge (`side_order::badge_facts`):
+    /// skips rescanning thousands of conversations on routine `Logged` tool events.
+    badge_facts: u64,
     /// A row's card, asked for or showing (`side_card`).
     side_card: Option<side_card::SideCard>,
     /// Draws the list again when a row's time changes words (`side_card`).
@@ -239,6 +242,10 @@ pub struct Workspace {
     notice: Option<Notice>,
     /// Where the notice shows on each page, and the one that went, drawn leaving.
     notice_place: notice_view::NoticePlace,
+    /// Where the window says a newer version is in place (`update_notice`), and the end of its
+    /// notice's time.
+    update_shown: update_notice::UpdateShown,
+    _update_end: Option<gpui::Task<()>>,
     /// Cmd/Ctrl+Z undoes the action the notice tells, even from a field, until the user types
     /// in one (AGENTS.md §3: undo rather than confirm).
     undo_armed: bool,
@@ -291,7 +298,6 @@ impl Workspace {
         let settings = cx.new(|cx| Settings::new(model.clone(), window, cx));
         // A share of the page, which the index reads and drives.
         let settings_nav = cx.new(|cx| crate::settings::SettingsNav::new(settings.clone(), cx));
-        let inspector = cx.new(|cx| Inspector::new(model.clone(), cx));
         let trash = cx.new(|cx| TrashView::new(model.clone(), cx));
         // A handle to the model (a count), as each page holds one.
         let machine = cx.new(|_| crate::machine::MachineView::new(model.clone()));
@@ -308,6 +314,8 @@ impl Workspace {
         let bench = cx.new(|cx| crate::bench_panel::BenchPanel::new(model.clone(), window, cx));
         let worklist =
             cx.new(|cx| crate::worklist_panel::WorklistPanel::new(model.clone(), window, cx));
+        let requests =
+            cx.new(|cx| crate::requests_panel::RequestsPanel::new(model.clone(), window, cx));
         let diff = cx.new(|cx| DiffView::new(model.clone(), cx));
         // A handle to the window's own view, for its observer (which keeps only a weak one).
         let me = cx.entity();
@@ -352,6 +360,7 @@ impl Workspace {
                     SettingsEvent::UndoImport => this.undo_import(cx),
                     SettingsEvent::RemovePhone(key) => this.remove_phone(key, cx),
                     SettingsEvent::RemovePreset(name) => this.remove_preset(name, cx),
+                    SettingsEvent::RemoveRedirect(from) => this.remove_redirect(from, cx),
                     SettingsEvent::ReadyBack(agent) => this.ready_back(*agent, cx),
                     SettingsEvent::SetKeys {
                         action,
@@ -411,15 +420,12 @@ impl Workspace {
                 window,
                 |this: &mut Workspace, _, ch: &Change, window, cx| match ch {
                     // The imports' progress redraws the settings only.
-                    Change::Stream(_)
-                    | Change::Memory(_)
-                    | Change::Context(_)
-                    | Change::Older(_)
-                    | Change::Import => {}
+                    Change::Stream(_) | Change::Older(_) | Change::Import => {}
                     // A pane opened, closed or made active: the views follow.
                     Change::Panes => {
                         this.follow_panes(window, cx);
                         this.follow_room(cx);
+                        this.follow_side_pulse(cx);
                     }
                     // A room opened from the palette: beside the conversation shown.
                     Change::Beside(id) => this.open_room(id, window, cx),
@@ -428,6 +434,11 @@ impl Workspace {
                         this.follow_room(cx);
                         this.follow_badge(window, cx);
                         cx.notify();
+                    }
+                    Change::Config => cx.notify(),
+                    Change::Requests => cx.notify(),
+                    Change::RequestsArrived(notice) => {
+                        this.requests_arrived(notice, window, cx);
                     }
                     Change::Git(folder) => {
                         this.follow_git(folder, cx);
@@ -440,6 +451,17 @@ impl Workspace {
                     Change::Detach { id } => this.detach_child(id.clone(), cx),
                     // Copied: the selection takes the id past the change's borrow.
                     Change::Open { id } => this.select(&id.clone(), window, cx),
+                    // A fork made: opened, offered back (5 s, Cmd/Ctrl+Z), the original then shown.
+                    Change::Forked { id, from } => {
+                        // Copied: the change is borrowed while the workspace changes.
+                        this.select(&id.clone(), window, cx);
+                        // Copied: the notice keeps them for its Undo.
+                        let undo = Undoable::Fork {
+                            id: id.clone(),
+                            from: from.clone(),
+                        };
+                        this.notify(alpaa_engine::fork::said::fork_made(), Some(undo), cx);
+                    }
                     Change::OpenCliAgent { id, call } => {
                         // Copied: the dialog keeps what it shows.
                         this.open_cli_agent(id.clone(), call.clone(), window, cx)
@@ -537,17 +559,37 @@ impl Workspace {
                         this.follow_phones(cx);
                         cx.notify();
                     }
+                    Change::Update => this.follow_update(cx),
                     // An item of a work list verified: said calmly, nothing to undo.
                     Change::WorklistDone(text) => this.notify(text, None, cx),
                     Change::ResetSpent { connector, said } => this.reset_said(connector, said, cx),
                     Change::CallBack { id, moment } => this.call_back(id, *moment, window, cx),
-                    // A turn began or ended somewhere: the list's mark at work follows.
-                    Change::Thread(_) => {
+                    // A turn began or ended somewhere: update sidebar facts, risen marks, and the
+                    // taskbar badge only when relevant state changed, avoiding full-archive badge
+                    // scans and full-window repaints on routine background tool logs.
+                    Change::Thread(id) => {
                         this.follow_side_pulse(cx);
-                        this.follow_risen(cx);
-                        this.follow_side_facts(cx);
-                        this.follow_badge(window, cx);
-                        cx.notify();
+                        let risen_changed = this.refresh_risen(id, cx);
+                        let facts_changed = this.follow_side_facts(cx);
+                        let badge_now = side_order::badge_facts(this.model.read(cx));
+                        let badge_changed = badge_now != this.badge_facts;
+                        if badge_changed {
+                            this.badge_facts = badge_now;
+                            this.follow_badge(window, cx);
+                        }
+                        let affects_view = risen_changed || facts_changed || badge_changed || {
+                            let model = this.model.read(cx);
+                            let root = model.root_of(id).unwrap_or(id);
+                            model.panes.holds(id)
+                                || this.side_tree.contains_key(root)
+                                || this.side_tops.get(id).is_some_and(|top| {
+                                    let top_root = model.root_of(top).unwrap_or(top);
+                                    this.side_tree.contains_key(top_root)
+                                })
+                        };
+                        if affects_view {
+                            cx.notify();
+                        }
                     }
                     _ => cx.notify(),
                 },
@@ -599,6 +641,54 @@ impl Workspace {
                                 .map(|(list, edits)| Undoable::Worklist { list, edits });
                             this.notify(text, undo, cx);
                         }
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &requests,
+                window,
+                |this: &mut Workspace, _, ev: &crate::requests_panel::RequestsEvent, window, cx| {
+                    use crate::requests_panel::RequestsEvent;
+                    match ev {
+                        RequestsEvent::Close => {
+                            this.set_requests(false, cx);
+                            this.composer.read(cx).focus(window, cx);
+                        }
+                        RequestsEvent::Open(id) => {
+                            this.select(id, window, cx);
+                            this.show(Page::Thread, window, cx);
+                        }
+                        RequestsEvent::Prepare {
+                            project,
+                            id,
+                            pick,
+                            text,
+                        } => {
+                            this.prepare_request(
+                                project.clone(),
+                                *id,
+                                pick.clone(),
+                                text.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                        RequestsEvent::Send {
+                            project,
+                            id,
+                            pick,
+                            text,
+                        } => {
+                            this.send_request_now(
+                                project.clone(),
+                                *id,
+                                pick.clone(),
+                                text.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                        RequestsEvent::Notice(text) => this.notify(text, None, cx),
                     }
                 },
             ),
@@ -684,6 +774,7 @@ impl Workspace {
                     this.composer.update(cx, |c, cx| c.set_inverted(false, cx));
                 }
                 this.notice_seen(active, cx);
+                this.update_seen(active, cx);
                 this.git.update(cx, |g, cx| g.set_active(active, cx));
                 // Back to the window, the TEMP markers of the conversation shown's folders, which
                 // an agent or an editor outside may have changed (`unfinished`).
@@ -764,7 +855,6 @@ impl Workspace {
             settings,
             settings_nav,
 
-            inspector,
             trash,
             machine,
             phone,
@@ -779,6 +869,7 @@ impl Workspace {
             progress,
             bench,
             worklist,
+            requests,
             diff,
             palette: None,
             _palette_sub: None,
@@ -810,6 +901,7 @@ impl Workspace {
             side_more: Default::default(),
             project_icons: Default::default(),
             side_facts: 0,
+            badge_facts: 0,
             side_card: None,
             _row_times: None,
             listed_current: None,
@@ -817,6 +909,8 @@ impl Workspace {
             row_menu: None,
             notice: None,
             notice_place: Default::default(),
+            update_shown: Default::default(),
+            _update_end: None,
             undo_armed: false,
             undo_key: notice::OncePerPress::default(),
             gestures: gestures::Gestures::default(),
@@ -842,6 +936,7 @@ impl Workspace {
             _load: None,
         };
         this.relist(cx);
+        this.badge_facts = side_order::badge_facts(this.model.read(cx));
         this.follow_room(cx);
         crate::badge::watch(window);
         this.follow_badge(window, cx);
@@ -864,6 +959,8 @@ impl Workspace {
             if alpaa_engine::versions::put_back() {
                 this.notify(alpaa_engine::versions::put_back_said(), None, cx);
             }
+            // A newer version already in place (said before this window followed the engine).
+            this.follow_update(cx);
             // The user's keys file, read before this window followed it.
             this.follow_keys(cx);
         });

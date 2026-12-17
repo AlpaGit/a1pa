@@ -10,6 +10,9 @@ use crate::strings as s;
 pub enum Undoable {
     /// Conversations an import made (`import_open`): undone, they go to the trash.
     Import { ids: Vec<String> },
+    /// A fork the user made (`Model::fork`): undone, it goes to the trash, the conversation it
+    /// was forked from shown in its place.
+    Fork { id: String, from: String },
     /// Conversations put in the trash, the one that was shown, and the panes that showed them
     /// (closed with them, back with them).
     Trash {
@@ -44,6 +47,11 @@ pub enum Undoable {
     Preset {
         at: usize,
         preset: Box<alpaa_engine::presets::Preset>,
+    },
+    /// A permanent model redirect removed, and its place in the list. Boxed: keeps the enum lean.
+    Redirect {
+        at: usize,
+        rule: Box<alpaa_engine::redirect::ModelRedirect>,
     },
     /// A ready-made agent taken back to a1pa's: what the user had changed of it. Boxed: larger
     /// than most actions.
@@ -98,6 +106,9 @@ pub enum Undoable {
     /// A banked reset of this ChatGPT account, spent once the notice goes unused (its time up,
     /// or closed): undone, nothing is spent (AGENTS.md §3.7, `reset`).
     Reset { connector: String },
+    /// The trash emptied, what it held at the click deleted for good once the notice goes unused
+    /// (its time up, or closed): undone, nothing is deleted (AGENTS.md §3.7).
+    EmptyTrash { ids: Vec<String> },
     /// An optimizing work's files put back: the work back in them (`alpaa_engine::optimize`).
     Optimize { conversation: String },
     /// Rules a project kept in one tool only, added to their shared files: taken back out.
@@ -144,9 +155,11 @@ impl Undoable {
         let text = match self {
             Undoable::Trash { .. } => s::deleted_many(),
             Undoable::Import { .. } => alpaa_engine::import::said::done_many(),
+            Undoable::Fork { .. } => alpaa_engine::fork::said::fork_made_many(),
             Undoable::Connector { .. } => s::connectors_removed_many(),
             Undoable::ServerModel { .. } => s::server_models_removed_many(),
             Undoable::Preset { .. } => alpaa_engine::presets::presets_removed_many(),
+            Undoable::Redirect { .. } => alpaa_engine::redirect::said::removed_many(),
             Undoable::Ready(_) => alpaa_engine::ready::said::back_done_many(),
             Undoable::Keys { .. } => s::shortcuts_changed_many(),
             Undoable::Schedule { .. } => alpaa_engine::schedules::said::schedules_removed_many(),
@@ -164,6 +177,7 @@ impl Undoable {
             Undoable::Side(_) => alpaa_engine::side::said::side_cleared_many(),
             Undoable::Entry(_) => s::entries_hidden_many(),
             Undoable::Reset { .. } => alpaa_engine::usage::said::use_reset(),
+            Undoable::EmptyTrash { .. } => s::trash_emptied_notices(),
             Undoable::Pane(_) => s::panes_closed_many(),
             Undoable::Optimize { .. } => alpaa_engine::optimize::said::optimize_undone_many(),
             Undoable::Always(_) => alpaa_engine::questions::said::decisions_always_many(),
@@ -184,9 +198,11 @@ impl Undoable {
         match self {
             Undoable::Trash { .. } => IconName::Trash,
             Undoable::Import { .. } => IconName::Download,
+            Undoable::Fork { .. } => IconName::GitBranch,
             Undoable::Connector { .. } => IconName::LogOut,
             Undoable::ServerModel { .. } => IconName::Trash,
             Undoable::Preset { .. } => IconName::Trash,
+            Undoable::Redirect { .. } => IconName::Trash,
             Undoable::Ready(_) => IconName::Undo,
             Undoable::Keys { .. } => IconName::Key,
             Undoable::Schedule { .. } => IconName::Trash,
@@ -207,6 +223,7 @@ impl Undoable {
             Undoable::Hide { .. } => IconName::EyeOff,
             Undoable::Entry(_) => IconName::EyeOff,
             Undoable::Reset { .. } => IconName::RefreshCw,
+            Undoable::EmptyTrash { .. } => IconName::Trash,
             Undoable::Phone(_) => IconName::Smartphone,
             Undoable::File { .. } => IconName::Paperclip,
             Undoable::Side(_) => IconName::Trash,

@@ -34,7 +34,7 @@ pub(crate) struct Server {
 }
 
 /// The MCP URL serving conversation `id`'s tools, the server started (or started again) if it
-/// does not run. None: no port could be bound now; the call goes without zoom (logged), and the
+/// does not run. None: no port could be bound now; the call goes without recall (logged), and the
 /// next turn tries again.
 pub(crate) fn url_for(inner: &Arc<Inner>, id: &str) -> Option<String> {
     let port = {
@@ -57,7 +57,7 @@ fn start(inner: &Arc<Inner>) -> Option<u16> {
         Ok(x) => x,
         Err(e) => {
             tracing::warn!(
-                "the memory's MCP server could not start ({e}): this turn goes without zoom; tried again at the next one"
+                "the memory's MCP server could not start ({e}): this turn goes without recall; tried again at the next one"
             );
             return None;
         }
@@ -273,8 +273,7 @@ async fn answer(inner: &Weak<Inner>, conv: &str, msg: Value) -> (u16, Option<Val
     }
 }
 
-/// The tools the server lists for a conversation: the memory's (zoom and date with Smart-Compact
-/// on, recall with it off), the goal's and the skills', from every conversation's first turn on
+/// Conversation tools include recall, goals and skills from the first turn on
 /// (the tools stay fixed), those that start, write to, read and stop other conversations
 /// (`subchats`), the conversation's own wake-ups (`wake`), its questions to the user (`ask`,
 /// `questions`), its room's (`rooms`), the work lists' (`worklists`), the project's scripts'
@@ -284,27 +283,8 @@ async fn answer(inner: &Weak<Inner>, conv: &str, msg: Value) -> (u16, Option<Val
 /// makes images (`image_gen::spec`); `agents`: `start_chat` takes `agent` (one that began with it,
 /// `conversations::AGENT_PARAM`); `began` gives the bench's and `show_image` to one that began
 /// with them. Made once per set of switches (`tools::kit`), then shared.
-pub(crate) fn listed(
-    compacts: bool,
-    timed: bool,
-    images: Option<u8>,
-    scoped: bool,
-    agents: bool,
-    browser: bool,
-    began: u8,
-) -> std::sync::Arc<[alpaa_core::ToolSpec]> {
-    use crate::tools::kit;
-    kit::specs(kit::Kit::Served(kit::Served {
-        bench: began >= crate::conversations::BENCH_TOOLS,
-        show: began >= crate::conversations::SHOW_IMAGE,
-        end: began >= crate::conversations::END_CHILD,
-        compacts,
-        timed,
-        images,
-        scoped,
-        agents,
-        browser,
-    }))
+pub(crate) fn listed(served: crate::tools::kit::Served) -> std::sync::Arc<[alpaa_core::ToolSpec]> {
+    crate::tools::kit::specs(crate::tools::kit::Kit::Served(served))
 }
 
 async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
@@ -318,9 +298,7 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
             "serverInfo": { "name": "a1pa", "version": env!("CARGO_PKG_VERSION") },
         }),
         "ping" => json!({}),
-        // Zoom and date with Smart-Compact on, recall with it off (docs/MEMORY.md §9 bis).
         "tools/list" => {
-            let compacts = inner.upgrade().is_none_or(|i| i.compacts(conv));
             let timed = inner.upgrade().is_some_and(|i| i.timed_tools(conv));
             let images = inner
                 .upgrade()
@@ -331,11 +309,25 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
             let browser = inner
                 .upgrade()
                 .is_some_and(|i| i.browser_tools_offered(conv));
+            let discord = inner
+                .upgrade()
+                .is_some_and(|i| i.discord_tool_offered(conv));
             let began = inner.upgrade().map_or(0, |i| i.began(conv));
             let specs = if inner.upgrade().is_some_and(|i| i.python_only(conv)) {
                 crate::python::specs()
             } else {
-                listed(compacts, timed, images, scoped, agents, browser, began)
+                listed(crate::tools::kit::Served {
+                    bench: began >= crate::conversations::BENCH_TOOLS,
+                    show: began >= crate::conversations::SHOW_IMAGE,
+                    discord,
+                    end: began >= crate::conversations::END_CHILD,
+                    timed,
+                    images,
+                    scoped,
+                    agents,
+                    browser,
+                    fork: began >= crate::conversations::FORK_TOOL,
+                })
             };
             // Each tool marked to load at once where a client defers MCP tools until searched:
             // Antigravity's (agy 1.5.13) offers them through a generic `call_mcp_tool` otherwise,
@@ -489,6 +481,21 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
                     let failed = text.starts_with("error:");
                     json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
                 }
+                Some((chat, i)) if name == crate::discord::TOOL && i.discord_tool_offered(conv) => {
+                    // Shared cancellation handle: Stop aborts a pending bridge call promptly.
+                    let halt = chat.st.lock().halt.clone();
+                    let call = i.discord_tool(&args);
+                    let text = match halt {
+                        Some(halt) => tokio::select! {
+                            biased;
+                            _ = halt.cancelled() => "error: the user stopped the discord call.".to_string(),
+                            said = call => said.text,
+                        },
+                        None => call.await.text,
+                    };
+                    let failed = text.starts_with("error:");
+                    json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
+                }
                 Some((_, i)) if name == crate::unfinished::TOOL => {
                     let text = i.unfinished_tool(conv, &args).await;
                     json!({ "content": [{ "type": "text", "text": text }], "isError": false })
@@ -524,7 +531,6 @@ mod tests {
                 paths: Paths::in_dir(dir),
                 factory: Arc::new(|_, _| None),
                 pricer: Arc::new(|_, _| 0),
-                features: Default::default(),
             },
         );
         let _ = engine

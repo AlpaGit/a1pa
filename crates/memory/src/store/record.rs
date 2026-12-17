@@ -5,36 +5,25 @@
 //! index rebuild never depends on counting records (a lost segment shifts nothing); its size is
 //! recomputed, never stored.
 
-use alpaa_core::{Kind, Part};
+use alpaa_core::Kind;
 
 /// An image reference: the first 128 bits of its content hash.
 pub type ImageId = [u8; 16];
 
-/// A message (one page) as stored.
+/// A message (one page) as stored. Importers can retain a copy after appending a batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MsgRecord {
     pub kind: Kind,
     /// Milliseconds since the Unix epoch.
     pub date: i64,
     pub text: String,
-    /// The line it was logged with, its node's source (docs/MEMORY.md §3).
-    pub line: Option<String>,
     pub images: Vec<ImageId>,
     pub imported: bool,
     /// Logged as one with the next page.
     pub more: bool,
 }
 
-/// A tree node as stored.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NodeRecord {
-    pub l: u32,
-    pub i: u64,
-    pub text: String,
-}
-
 pub const TAG_MSG: u8 = 1;
-pub const TAG_NODE: u8 = 2;
 /// A segment's first record: the logical offset it starts at (docs/STORAGE.md §3.1).
 pub const TAG_BASE: u8 = 3;
 /// Only inside a sealed frame: raw bytes a check found damaged, kept as they were so that sealing
@@ -60,7 +49,6 @@ pub enum DecodeError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Msg(u64),
-    Node(Part),
     Base(u64),
 }
 
@@ -133,6 +121,7 @@ impl<'a> Reader<'a> {
 impl MsgRecord {
     /// Its payload as message `i`.
     pub fn encode(&self, i: u64) -> Vec<u8> {
+        // Each page gets one contiguous payload for the journal append.
         let mut out = Vec::with_capacity(self.text.len() + 20);
         let mut flags = 0;
         if self.imported {
@@ -141,16 +130,10 @@ impl MsgRecord {
         if self.more {
             flags |= F_MORE;
         }
-        if self.line.is_some() {
-            flags |= F_LINE;
-        }
         if !self.images.is_empty() {
             flags |= F_IMAGES;
         }
         Self::put_head(&mut out, i, self.kind, flags, self.date, &self.text);
-        if let Some(line) = &self.line {
-            put_bytes(&mut out, line.as_bytes());
-        }
         if !self.images.is_empty() {
             put_varint(&mut out, self.images.len() as u64);
             for id in &self.images {
@@ -160,7 +143,7 @@ impl MsgRecord {
         out
     }
 
-    /// The payload of a message with no line, no images and no flags, as message `i`, written at
+    /// The payload of a message with no images and no flags, as message `i`, written at
     /// the end of `out`, its text borrowed: what `encode` makes of such a record (a subagent's
     /// thread, `agents`, writes each entry so into one buffer it reuses).
     pub fn plain_into(out: &mut Vec<u8>, i: u64, kind: Kind, date: i64, text: &str) {
@@ -192,11 +175,11 @@ impl MsgRecord {
         let flags = r.u8()?;
         let date = i64::try_from(r.varint()?).map_err(|_| DecodeError::Malformed)?;
         let text = r.string()?;
-        let line = if flags & F_LINE != 0 {
-            Some(r.string()?)
-        } else {
-            None
-        };
+        // Older messages may carry an extra length-prefixed field before the images.
+        if flags & F_LINE != 0 {
+            r.bytes()?;
+        }
+        // Own the ids independently of the borrowed payload, empty until the first image.
         let mut images = Vec::new();
         if flags & F_IMAGES != 0 {
             let n = r.varint()?;
@@ -208,37 +191,11 @@ impl MsgRecord {
             kind,
             date,
             text,
-            line,
             images,
             imported: flags & F_IMPORTED != 0,
             more: flags & F_MORE != 0,
         };
         Ok((i, rec))
-    }
-}
-
-impl NodeRecord {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.text.len() + 12);
-        out.push(TAG_NODE);
-        out.push(self.l as u8);
-        put_varint(&mut out, self.i);
-        put_bytes(&mut out, self.text.as_bytes());
-        out
-    }
-
-    pub fn decode(payload: &[u8]) -> Result<NodeRecord, DecodeError> {
-        let mut r = Reader {
-            buf: payload,
-            at: 0,
-        };
-        if r.u8()? != TAG_NODE {
-            return Err(DecodeError::Malformed);
-        }
-        let l = u32::from(r.u8()?);
-        let i = r.varint()?;
-        let text = r.string()?;
-        Ok(NodeRecord { l, i, text })
     }
 }
 
@@ -258,12 +215,6 @@ pub fn key(payload: &[u8]) -> Option<Key> {
     };
     match r.u8().ok()? {
         TAG_MSG => Some(Key::Msg(r.varint().ok()?)),
-        TAG_NODE => {
-            let l = u32::from(r.u8().ok()?);
-            let i = r.varint().ok()?;
-            // Its slot, `(2i + 1) × 2^l − 1`, must fit in 64 bits.
-            (l < 63 && i < (u64::MAX >> (l + 1))).then_some(Key::Node(Part::new(l, i)))
-        }
         TAG_BASE if payload.len() == 9 => {
             Some(Key::Base(u64::from_le_bytes(payload[1..].try_into().ok()?)))
         }
@@ -274,7 +225,7 @@ pub fn key(payload: &[u8]) -> Option<Key> {
 /// Whether a payload whose checksum matched is one of ours: zeros a crash left behind frame
 /// themselves as a valid empty record.
 pub fn plausible(payload: &[u8]) -> bool {
-    matches!(payload.first(), Some(&(TAG_MSG | TAG_NODE | TAG_BASE)))
+    matches!(payload.first(), Some(&(TAG_MSG | TAG_BASE)))
 }
 
 /// Frames a payload: `varint length | crc32c | payload`.
@@ -354,7 +305,6 @@ mod tests {
             kind: Kind::Agent,
             date: 1_762_550_000_123,
             text: "Bonjour, ça va ? \u{1F642}".into(),
-            line: Some("a line".into()),
             images: vec![[7; 16], [9; 16]],
             imported: true,
             more: true,
@@ -365,7 +315,6 @@ mod tests {
         );
         assert_eq!(key(&msg.encode(70_000)), Some(Key::Msg(70_000)));
         let plain = MsgRecord {
-            line: None,
             images: vec![],
             imported: false,
             more: false,
@@ -378,14 +327,23 @@ mod tests {
     }
 
     #[test]
-    fn nodes_round_trip() {
-        let node = NodeRecord {
-            l: 3,
-            i: 5,
-            text: "user: hi; a1pa: hello".into(),
-        };
-        assert_eq!(NodeRecord::decode(&node.encode()), Ok(node.clone()));
-        assert_eq!(key(&node.encode()), Some(Key::Node(Part::new(3, 5))));
+    fn legacy_record_keeps_image_ids_after_the_extra_field() {
+        let mut bytes = vec![
+            TAG_MSG,
+            8,
+            Kind::User.code(),
+            F_LINE | F_IMAGES,
+            12,
+            2,
+            b'h',
+            b'i',
+        ];
+        put_bytes(&mut bytes, b"legacy");
+        bytes.push(1);
+        bytes.extend_from_slice(&[42; 16]);
+        let (id, msg) = MsgRecord::decode(&bytes).unwrap();
+        assert_eq!((id, msg.text.as_str()), (8, "hi"));
+        assert_eq!(msg.images, [[42; 16]]);
     }
 
     #[test]

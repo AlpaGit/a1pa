@@ -17,7 +17,6 @@ fn engine() -> (tokio::runtime::Runtime, tempfile::TempDir, Engine) {
             paths: Paths::in_dir(dir.path()),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     (rt, dir, e)

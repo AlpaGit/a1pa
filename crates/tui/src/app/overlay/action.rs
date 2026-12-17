@@ -31,6 +31,8 @@ pub enum Action {
     AgentOptions,
     SubagentLimits,
     ContinueWithPython(bool),
+    /// The conversation shown forked as it stands (`alpaa_engine::fork`).
+    Fork,
     GlobalSubagentLimits,
     List,
     Previous,
@@ -57,13 +59,6 @@ pub enum Action {
     AddAgent(usize),
     /// The ACP registry's agents, read on this gesture.
     Registry,
-    /// Smart-Compact for the conversation shown: off, on, or as the settings say; and in the
-    /// settings (docs/MEMORY.md §9 bis).
-    SmartOffHere,
-    SmartOnHere,
-    SmartAsSettings,
-    SmartOffEverywhere,
-    SmartOnEverywhere,
     /// The API keys' cache kept an hour, in the settings (`Config::long_cache`).
     LongCacheOn,
     LongCacheOff,
@@ -183,6 +178,8 @@ pub enum Action {
     Providers,
     /// The automatic switch's settings, in their dialog.
     Switch,
+    /// Permanent model redirections, in their dialog.
+    Redirects,
     /// The skills, in their dialog.
     Skills,
     /// The user's MCP servers, in their dialog.
@@ -260,6 +257,7 @@ impl Action {
             Action::AgentOptions => alpaa_engine::python::said::options(),
             Action::SubagentLimits => alpaa_engine::subchats::limits::said::settings(),
             Action::ContinueWithPython(on) => alpaa_engine::python::said::action(on),
+            Action::Fork => alpaa_engine::fork::said::fork_action(),
             Action::GlobalSubagentLimits => alpaa_engine::subchats::limits::said::title(),
             Action::List => texts::action_list(),
             Action::Previous => texts::action_previous(),
@@ -275,11 +273,6 @@ impl Action {
             Action::Signature => signature::names::title(),
             Action::AddServer => texts::action_add_server(),
             Action::AddAgent(_) => texts::action_add_agent(),
-            Action::SmartOffHere => texts::action_smart_off_here(),
-            Action::SmartOnHere => texts::action_smart_on_here(),
-            Action::SmartAsSettings => texts::action_smart_as_settings(),
-            Action::SmartOffEverywhere => texts::action_smart_off_everywhere(),
-            Action::SmartOnEverywhere => texts::action_smart_on_everywhere(),
             Action::LongCacheOn => alpaa_engine::setting_list::said::long_cache_on(),
             Action::LongCacheOff => alpaa_engine::setting_list::said::long_cache_off(),
             Action::ProjectDev => alpaa_engine::cutover::said::mark_dev(),
@@ -349,6 +342,7 @@ impl Action {
             Action::Registry => texts::action_registry(),
             Action::Providers => texts::action_providers(),
             Action::Switch => alpaa_engine::rotation::said::auto_switch(),
+            Action::Redirects => alpaa_engine::redirect::said::title(),
             Action::Skills => alpaa_engine::skills::said::title(),
             Action::McpServers => alpaa_engine::user_mcp::said::mcp_title(),
             Action::Scripts => alpaa_engine::scripts::said::title(),
@@ -413,6 +407,7 @@ impl Action {
             | Action::AddAgent(_)
             | Action::Providers
             | Action::Switch
+            | Action::Redirects
             | Action::Skills
             | Action::McpServers
             | Action::Scripts
@@ -426,11 +421,6 @@ impl Action {
             | Action::UseReset
             | Action::Phone
             | Action::Import
-            | Action::SmartOffHere
-            | Action::SmartOnHere
-            | Action::SmartAsSettings
-            | Action::SmartOffEverywhere
-            | Action::SmartOnEverywhere
             | Action::LongCacheOn
             | Action::LongCacheOff
             | Action::ReviewOffHere
@@ -497,6 +487,7 @@ impl Action {
             | Action::SubagentLimits
             | Action::AgentOptions
             | Action::ContinueWithPython(_)
+            | Action::Fork
             | Action::GlobalSubagentLimits
             | Action::ReadyAgent(_)
             | Action::Export => "",

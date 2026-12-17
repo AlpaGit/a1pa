@@ -3,7 +3,10 @@
 //! An open conversation is read through its memory. Another one is opened on disk for the time of
 //! one read, holding the conversation's opening gate: an opening that comes meanwhile waits a
 //! moment, never fails on the lock. A conversation with nothing logged yet (a branch not forked
-//! yet) is never opened here: a folder made by a read would look forked.
+//! yet) is never opened here: a folder made by a read would look forked. A branch's journal holds
+//! its own pages from its cut on (`chat::past`): read on disk, they keep their numbers, and its
+//! past is read in its parent's journal only when that parent was deleted for good (the past is
+//! indexed with the parent while it lives).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,13 +20,14 @@ use crate::chat::Chat;
 pub(crate) enum Reader {
     /// An open conversation, and its messages when the read began (on disk for good if the read
     /// asked for it).
-    Open {
-        chat: Arc<Chat>,
-        count: u64,
-    },
+    Open { chat: Arc<Chat>, count: u64 },
     Disk {
         store: Box<Store>,
         dir: PathBuf,
+        /// The branch's cut: its store's page 0 is page `cut` (0 for a journal of its own).
+        cut: u64,
+        /// Where its pages before the cut are read, when it is read there (a kept journal).
+        past: Option<alpaa_memory::Memory>,
     },
 }
 
@@ -32,12 +36,12 @@ impl Reader {
     pub fn count(&self) -> u64 {
         match self {
             Reader::Open { count, .. } => *count,
-            Reader::Disk { store, .. } => {
+            Reader::Disk { store, cut, .. } => {
                 let mut k = store.logged();
                 while k > 0 && matches!(store.message(k - 1), Ok(Some(r)) if r.more) {
                     k -= 1;
                 }
-                k
+                cut + k
             }
         }
     }
@@ -46,7 +50,16 @@ impl Reader {
     pub fn page(&self, i: u64) -> std::io::Result<Option<Root>> {
         match self {
             Reader::Open { chat, .. } => chat.mem.try_message(i),
-            Reader::Disk { store, .. } => Ok(store.message(i)?.map(|r| Root::from_record(i, r))),
+            Reader::Disk {
+                store, cut, past, ..
+            } => match (i.checked_sub(*cut), past) {
+                (Some(own), _) => Ok(store.message(own)?.map(|r| Root::from_record(i, r))),
+                (None, Some(past)) => past.try_message(i),
+                (None, None) => Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "a branch's past is read in its parent's journal",
+                )),
+            },
         }
     }
 
@@ -96,20 +109,44 @@ pub(crate) async fn with<T: Send + 'static>(
         return with_open(chat, durable, f).await;
     }
     let dir = inner.paths.conversations().join(id);
+    // A branch whose parent was deleted for good reads its past in the journal kept for it.
+    let gone = {
+        let convs = inner.convs.lock();
+        let meta = convs.get(id);
+        // Copied: a short id, out of the list's lock.
+        let up = meta.and_then(|m| {
+            m.parent
+                .as_ref()
+                .or(m.forked.as_ref())
+                .map(|p| p.id.clone())
+        });
+        up.filter(|p| convs.get(p).is_none())
+    };
+    let past = match gone {
+        Some(p) => {
+            inner
+                .past_memory(&p, crate::chat::OpenPriority::Background)
+                .await
+        }
+        None => None,
+    };
     #[cfg(test)]
     let search = inner.search.clone();
     tokio::task::spawn_blocking(move || {
         if !dir.join("main").is_dir() {
             return None;
         }
+        let cut = match alpaa_memory::base_of(&dir) {
+            Ok(cut) => cut.unwrap_or(0),
+            Err(e) => {
+                tracing::debug!("search: {} not read now: {e}", dir.display());
+                return None;
+            }
+        };
         match Store::open(&dir) {
             Ok((store, _, opening)) => {
-                let (m, t) = (&opening.main, &opening.tree);
-                if m.damaged + t.damaged + m.cut + t.cut + m.headers + t.headers > 0
-                    || !m.dropped.is_empty()
-                    || !t.dropped.is_empty()
-                    || opening.reindexed
-                {
+                let m = &opening.main;
+                if m.damaged + m.cut + m.headers > 0 || !m.dropped.is_empty() || opening.reindexed {
                     tracing::info!("search: {} repaired on open: {opening:?}", dir.display());
                 }
                 #[cfg(test)]
@@ -119,6 +156,8 @@ pub(crate) async fn with<T: Send + 'static>(
                 Some(f(&Reader::Disk {
                     store: Box::new(store),
                     dir,
+                    cut,
+                    past,
                 }))
             }
             Err(e) => {

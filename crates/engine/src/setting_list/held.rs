@@ -8,7 +8,11 @@ use super::{Section, Setting, section_of};
 /// The cards of `section`, each the settings it holds, in the page's order.
 pub fn held(section: Section) -> &'static [&'static [Setting]] {
     match section {
-        Section::Connectors => &[&[Setting::Connectors], &[Setting::AutoSwitch]],
+        Section::Connectors => &[
+            &[Setting::Connectors],
+            &[Setting::AutoSwitch],
+            &[Setting::ModelRedirects],
+        ],
         Section::Models => &[
             &[Setting::Presets],
             &[
@@ -32,6 +36,7 @@ pub fn held(section: Section) -> &'static [&'static [Setting]] {
         Section::Conversations => &[&[
             Setting::ListGrouping,
             Setting::PutAway,
+            Setting::TrashSettled,
             Setting::Notifications,
         ]],
         Section::Schedules => &[&[Setting::Schedules]],
@@ -52,15 +57,11 @@ pub fn held(section: Section) -> &'static [&'static [Setting]] {
             &[Setting::McpServers],
         ],
         Section::Skills => &[&[Setting::Skills]],
-        Section::Memory => &[&[
-            Setting::SmartCompact,
-            Setting::ResumeTurns,
-            Setting::LongCache,
-        ]],
+        Section::Memory => &[&[Setting::ResumeTurns, Setting::LongCache]],
         Section::Phone => &[&[Setting::Phone]],
         Section::Import => &[&[Setting::Import]],
         Section::Keys => &[&[Setting::Keys]],
-        Section::About => &[&[Setting::About]],
+        Section::About => &[&[Setting::About, Setting::AutoUpdate]],
     }
 }
 

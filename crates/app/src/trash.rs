@@ -27,6 +27,9 @@ pub struct TrashView {
     /// Allocated once with the view (an `Rc` the area and autoscroll share): one made at each
     /// drawing would be another each frame.
     scroll: ScrollHandle,
+    /// Conversations the trash was emptied of, whose notice still offers Undo: shown no more,
+    /// deleted for good once it goes unused (`Undoable::EmptyTrash`).
+    hidden: std::collections::HashSet<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -42,6 +45,7 @@ impl TrashView {
         TrashView {
             model,
             scroll: ScrollHandle::new(),
+            hidden: std::collections::HashSet::new(),
             _subs: subs,
         }
     }
@@ -49,6 +53,26 @@ impl TrashView {
     /// The page opens: at its top.
     pub fn opened(&self) {
         self.scroll.set_offset(gpui::Point::default());
+    }
+
+    /// Conversations `ids` shown no more: the trash was emptied of them.
+    pub fn hide(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        // Owned: the ids outlive the notice that holds them.
+        self.hidden.extend(ids.iter().cloned());
+        cx.notify();
+    }
+
+    /// Conversations `ids` shown again: the emptying was undone.
+    pub fn show_again(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        for id in ids {
+            self.hidden.remove(id);
+        }
+        cx.notify();
+    }
+
+    /// Whether conversation `id` is shown no more (its emptying waits for its notice).
+    pub fn is_hidden(&self, id: &str) -> bool {
+        self.hidden.contains(id)
     }
 
     /// The trashed conversations by family, most recently deleted first.
@@ -71,7 +95,7 @@ impl TrashView {
         let list: Vec<_> = model
             .list
             .iter()
-            .filter(|m| m.trashed.is_some())
+            .filter(|m| m.trashed.is_some() && !self.hidden.contains(&m.id))
             .map(|m| {
                 // Copied: the families are made from metas set as if out of the trash.
                 let mut m = m.clone();
@@ -132,9 +156,44 @@ impl Render for TrashView {
                             .child(
                                 div()
                                     .pb(space::S4)
-                                    .text_scale(TextSize::Xl)
-                                    .text_color(theme.text)
-                                    .child(s::trash()),
+                                    .flex()
+                                    .items_start()
+                                    .gap(space::S4)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(space::S1)
+                                            .child(
+                                                div()
+                                                    .text_scale(TextSize::Xl)
+                                                    .text_color(theme.text)
+                                                    .child(s::trash()),
+                                            )
+                                            .when(!families.is_empty(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .text_scale(TextSize::Sm)
+                                                        .text_color(theme.text_muted)
+                                                        .child(s::trash_keeps()),
+                                                )
+                                            }),
+                                    )
+                                    .when(!families.is_empty(), |d| {
+                                        d.child(
+                                            Button::new("empty-trash", s::empty_trash())
+                                                .variant(ButtonVariant::Secondary)
+                                                .small()
+                                                .on_click(|_, window, cx| {
+                                                    window.dispatch_action(
+                                                        Box::new(crate::actions::EmptyTrash),
+                                                        cx,
+                                                    )
+                                                }),
+                                        )
+                                    }),
                             )
                             .when(families.is_empty(), |d| {
                                 d.child(

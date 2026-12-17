@@ -34,14 +34,17 @@ pub(crate) fn state_of(model: &Model, m: &Meta) -> State {
 /// Each child of `id` with what it does now (its family of branches' most pressing member, or
 /// what calls the user further down its track), borrowed from the model.
 pub(crate) fn children_of<'a>(model: &'a Model, id: &str) -> Vec<(Child<'a>, State)> {
-    let kids = track::children(&model.list, id);
+    let kids = model.track_children(id);
     if kids.is_empty() {
         return Vec::new();
     }
-    let below = track::Tracks::new(&model.list).below(&model.list, |m| state_of(model, m).calls());
+    // Allocated: one pair per active child (typically a handful), never scanning unrelated chats.
     kids.into_iter()
         .map(|c| {
-            let deeper = c.members.iter().any(|m| below.contains(m.id.as_str()));
+            let deeper = c
+                .members
+                .iter()
+                .any(|m| model.has_track_descendant(m, |d| state_of(model, d).calls()));
             let state = track::most(
                 c.members
                     .iter()
@@ -74,13 +77,11 @@ fn current_children<'a>(model: &'a Model, id: &str) -> Vec<(Child<'a>, State)> {
     if children.is_empty() {
         return children;
     }
-    let below = track::Tracks::new(&model.list).below(&model.list, |m| holds_work(model, m));
     children.retain(|(child, state)| {
         (*state != State::AtRest && child.members.iter().any(|m| !m.ended))
-            || child
-                .members
-                .iter()
-                .any(|m| holds_work(model, m) || below.contains(m.id.as_str()))
+            || child.members.iter().any(|m| {
+                holds_work(model, m) || model.has_track_descendant(m, |d| holds_work(model, d))
+            })
     });
     children
 }

@@ -172,16 +172,22 @@ impl Link {
                 engine(EngineEvent::Conversations(list))
             }
             Out::Metas { set, gone } => {
-                let set = set.into_iter().map(unlisted).collect();
-                let list = apply(&mut self.st.lock().list, set, &gone);
-                engine(EngineEvent::Conversations(list))
+                // Allocated: unlisted metas update the client cache and forward as a small delta.
+                let set: Vec<Meta> = set.into_iter().map(unlisted).collect();
+                apply_in_place(&mut self.st.lock().list, &set, &gone);
+                engine(EngineEvent::Metas { set, gone })
             }
             Out::CaughtUp => Some(FrontEvent::Link(LinkState::CaughtUp {
                 same_run: self.st.lock().same_run,
             })),
             Out::Config(c) => {
                 self.st.lock().config = *c;
-                None
+                // Forward an empty config-only delta so remote front ends refresh `default_pick`
+                // even when no conversation metadata changed (e.g. effort or speed on empty screen).
+                engine(EngineEvent::Metas {
+                    set: Vec::new(),
+                    gone: Vec::new(),
+                })
             }
             Out::Reply { n, value } => {
                 self.answered(n, value);
@@ -269,15 +275,30 @@ fn writer(stream: &TcpStream) -> Option<SyncSender<Arc<[u8]>>> {
     Some(tx)
 }
 
-/// The list as told before, with what changed: the list as it is now.
-fn apply(list: &mut Vec<Meta>, set: Vec<Meta>, gone: &[String]) -> Vec<Meta> {
+/// Applies an incremental delta in place to the client's cached list without cloning unchanged
+/// entries; only re-sorts when an entry's `updated` timestamp changed or entries were added.
+fn apply_in_place(list: &mut Vec<Meta>, set: &[Meta], gone: &[String]) {
+    let mut reorder = false;
+    if !gone.is_empty() {
+        list.retain(|m| !gone.contains(&m.id));
+    }
     for m in set {
         match list.iter_mut().find(|x| x.id == m.id) {
-            Some(x) => *x = m,
-            None => list.push(m),
+            Some(x) => {
+                if x.updated != m.updated {
+                    reorder = true;
+                }
+                // Cloned: cached list keeps its copy while the delta moves to the front end.
+                *x = m.clone();
+            }
+            None => {
+                // Cloned: new conversation added to the cached list.
+                list.push(m.clone());
+                reorder = true;
+            }
         }
     }
-    list.retain(|m| !gone.contains(&m.id));
-    sort_list(list);
-    list.clone()
+    if reorder {
+        sort_list(list);
+    }
 }

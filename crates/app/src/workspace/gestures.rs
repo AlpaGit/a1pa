@@ -202,9 +202,7 @@ impl Workspace {
     /// the trash, shown in no pane.
     fn reopens<'a>(&self, cx: &'a gpui::App) -> impl Fn(&str) -> bool + 'a {
         let m = self.model.read(cx);
-        move |id: &str| {
-            !m.panes.holds(id) && m.list.iter().any(|c| c.id == id && c.trashed.is_none())
-        }
+        move |id: &str| !m.panes.holds(id) && m.meta(id).is_some_and(|c| c.trashed.is_none())
     }
 
     /// Whether Cmd/Ctrl+Shift+T opens a pane again now (the palette's entry).

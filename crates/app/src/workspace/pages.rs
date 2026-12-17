@@ -19,6 +19,7 @@ impl Workspace {
         if open {
             self.progress.update(cx, |p, cx| p.set_open(false, cx));
             self.worklist.update(cx, |w, cx| w.set_open(false, cx));
+            self.requests.update(cx, |r, cx| r.set_open(false, cx));
             self.browser.update(cx, |b, cx| b.set_open(false, cx));
             self.bench.update(cx, |b, cx| b.set_open(false, cx));
         }
@@ -34,6 +35,7 @@ impl Workspace {
     pub(super) fn set_worklist(&mut self, open: bool, cx: &mut Context<Self>) {
         if open {
             self.progress.update(cx, |p, cx| p.set_open(false, cx));
+            self.requests.update(cx, |r, cx| r.set_open(false, cx));
             self.browser.update(cx, |b, cx| b.set_open(false, cx));
             self.bench.update(cx, |b, cx| b.set_open(false, cx));
         }
@@ -42,6 +44,154 @@ impl Workspace {
         }
         self.worklist.update(cx, |w, cx| w.set_open(open, cx));
         cx.notify();
+    }
+
+    /// Opens or closes the external project requests panel, in the same right-hand slot.
+    pub(super) fn set_requests(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.progress.update(cx, |p, cx| p.set_open(false, cx));
+            self.worklist.update(cx, |w, cx| w.set_open(false, cx));
+            self.browser.update(cx, |b, cx| b.set_open(false, cx));
+            self.bench.update(cx, |b, cx| b.set_open(false, cx));
+        }
+        if open && self.git.read(cx).is_open() {
+            self.set_git(false, cx);
+        }
+        self.requests.update(cx, |r, cx| r.set_open(open, cx));
+        cx.notify();
+    }
+
+    pub(super) fn toggle_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.requests.read(cx).is_open();
+        self.set_requests(open, cx);
+        if open {
+            self.requests.read(cx).focus(window);
+        } else {
+            self.composer.read(cx).focus(window, cx);
+        }
+    }
+
+    /// Opens the requests panel focused on `project`.
+    pub(super) fn show_requests(
+        &mut self,
+        project: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_requests(true, cx);
+        self.requests
+            .update(cx, |r, cx| r.show_project(project, cx));
+        self.requests.read(cx).focus(window);
+    }
+
+    /// Picks the target conversation for a request on `project`: its live orchestrator if one is
+    /// linked, else creates a new conversation in `project` (applying `pick` when chosen).
+    fn target_for_request(
+        &mut self,
+        project: &std::path::Path,
+        pick: Option<alpaa_core::Pick>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (String, bool) {
+        let orch = {
+            let m = self.model.read(cx);
+            m.projects
+                .state(project)
+                .orchestrator
+                .filter(|id| m.meta(id).is_some_and(|meta| meta.trashed.is_none()))
+        };
+        if let Some(id) = orch {
+            self.select(&id, window, cx);
+            self.show(Page::Thread, window, cx);
+            return (id, true);
+        }
+        let id = self.model.update(cx, |m, cx| {
+            m.new_conversation_in(vec![project.to_path_buf()], cx)
+        });
+        if let Some(pick) = pick {
+            self.model.read(cx).engine.set_pick(&id, pick);
+        }
+        self.show(Page::Thread, window, cx);
+        (id, false)
+    }
+
+    /// Opens the orchestrator (or a new chat in `project`) and prefills the composer so Alpa can
+    /// paste images, adjust context, and send when ready.
+    pub(super) fn prepare_request(
+        &mut self,
+        project: std::path::PathBuf,
+        id: i64,
+        pick: Option<alpaa_core::Pick>,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (conv_id, _used_orch) = self.target_for_request(&project, pick, window, cx);
+        self.model.update(cx, |m, _| {
+            m.prepared_requests.insert(conv_id, (project, id));
+        });
+        self.composer.update(cx, |c, cx| c.prefill_draft(text, cx));
+        self.composer.read(cx).focus(window, cx);
+        self.notify(
+            &s::requests_prepared_notice().replace("{id}", &id.to_string()),
+            None,
+            cx,
+        );
+    }
+
+    /// Sends a request directly to the orchestrator (or a new chat in `project`) and marks it
+    /// started on the tracker.
+    pub(super) fn send_request_now(
+        &mut self,
+        project: std::path::PathBuf,
+        id: i64,
+        pick: Option<alpaa_core::Pick>,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (conv_id, used_orch) = self.target_for_request(&project, pick.clone(), window, cx);
+        // Only change the conversation's model when launching a fresh chat, never silently
+        // override the orchestrator's own model (the model hint is already in the prompt text).
+        let apply_pick = (!used_orch).then_some(pick).flatten();
+        self.model
+            .read(cx)
+            .engine
+            .send_request(project, id, conv_id, apply_pick, text);
+        self.notify(
+            &s::requests_sent_notice().replace("{id}", &id.to_string()),
+            None,
+            cx,
+        );
+    }
+
+    /// Sets or clears conversation `conv_id` as the orchestrator of its project.
+    pub(super) fn toggle_orchestrator(&mut self, conv_id: String, cx: &mut Context<Self>) {
+        let Some((project, project_name, was_orch)) = ({
+            let m = self.model.read(cx);
+            let folder = m.meta(&conv_id).and_then(|meta| meta.folders.first());
+            folder.map(|f| {
+                let key = m.projects.of(f).to_path_buf();
+                let name = m.projects.name(&key);
+                let is_orch =
+                    m.projects.state(&key).orchestrator.as_deref() == Some(conv_id.as_str());
+                (key, name, is_orch)
+            })
+        }) else {
+            return;
+        };
+        let was = self.model.read(cx).projects.state(&project);
+        let next = alpaa_engine::projects::ProjectState {
+            orchestrator: (!was_orch).then_some(conv_id),
+            ..was
+        };
+        let line = if was_orch {
+            s::requests_orchestrator_cleared().replace("{project}", &project_name)
+        } else {
+            s::requests_orchestrator_set().replace("{project}", &project_name)
+        };
+        self.set_project_state(project, next, cx);
+        self.notify(&line, None, cx);
     }
 
     pub(super) fn toggle_worklist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -62,6 +212,7 @@ impl Workspace {
         if open {
             self.set_git(false, cx);
             self.set_worklist(false, cx);
+            self.set_requests(false, cx);
             self.browser.update(cx, |b, cx| b.set_open(false, cx));
             self.bench.update(cx, |b, cx| b.set_open(false, cx));
         }
@@ -84,6 +235,7 @@ impl Workspace {
             self.progress.update(cx, |p, cx| p.set_open(false, cx));
             self.set_git(false, cx);
             self.set_worklist(false, cx);
+            self.set_requests(false, cx);
             self.bench.update(cx, |b, cx| b.set_open(false, cx));
         }
         self.browser.update(cx, |b, cx| {
@@ -105,6 +257,7 @@ impl Workspace {
             self.progress.update(cx, |p, cx| p.set_open(false, cx));
             self.set_git(false, cx);
             self.set_worklist(false, cx);
+            self.set_requests(false, cx);
             self.browser.update(cx, |b, cx| b.set_open(false, cx));
         }
         self.bench.update(cx, |b, cx| {
@@ -215,17 +368,16 @@ impl Workspace {
         } else {
             page
         };
-        self.notice_place
-            .page_shown(self.page, self.notice.is_some());
+        self.notice_place.page_shown(
+            self.page,
+            self.notice.is_some() || !self.update_toast_hidden(),
+        );
         self.notice_seen(self.window_active, cx);
         if self.page == Page::Phone {
             self.phone.update(cx, |p, cx| p.opened(cx));
         }
         if self.page == Page::Trash {
             self.trash.update(cx, |t, _| t.opened());
-        }
-        if self.page == Page::Memory {
-            self.inspector.update(cx, |i, cx| i.shown(cx));
         }
         self.follow_pairing(cx);
         self.follow_looking(cx);

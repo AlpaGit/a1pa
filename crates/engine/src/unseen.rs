@@ -124,8 +124,8 @@ impl Seen {
     }
 
     /// The most telling mark of `ids` (a failure first).
-    pub fn worst<'a>(&self, ids: impl Iterator<Item = &'a String>) -> Option<(&'a String, Unseen)> {
-        ids.filter_map(|id| self.of(id).map(|u| (id, u)))
+    pub fn worst<T: AsRef<str>>(&self, ids: impl Iterator<Item = T>) -> Option<(T, Unseen)> {
+        ids.filter_map(|id| self.of(id.as_ref()).map(|u| (id, u)))
             .min_by_key(|(_, u)| *u != Unseen::Failed)
     }
 

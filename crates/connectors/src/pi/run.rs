@@ -109,7 +109,7 @@ pub(super) async fn turn(
         }
     };
     cmd.args(["--mode", "rpc"]);
-    // Smart-Compact on: a session of no file, each call; off: the conversation's own.
+    // Only a conversation keeps a session file.
     if native.is_none() {
         cmd.arg("--no-session");
     }

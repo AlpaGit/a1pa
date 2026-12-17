@@ -63,7 +63,7 @@
 - **Message de commit, titre et description d'une PR** : le modèle du palier intermédiaire que déclare le catalogue
   (`middle` : Sonnet, Terra ; le léger d'un connecteur qui n'en offre pas), jamais choisi par le nom du fournisseur,
   dans cet ordre : le « Modèle des messages de commit » des réglages (automatique par défaut), le connecteur de la
-  conversation, les compacteurs, les autres connecteurs, puis le modèle de la conversation. Il lit ce qu'un commit
+  conversation, les autres connecteurs, puis le modèle de la conversation. Il lit ce qu'un commit
   prendrait (coupé à un budget, tête et queue gardées), les 20 derniers sujets et les règles de commit du dépôt
   (`AGENTS.md`, `CONTRIBUTING.md`, `CLAUDE.md`). Ce n'est ni un tour ni un message journalisé ; l'usage et les limites
   sont comptés. Une panne est réessayée en silence trois fois ; ce qui demande l'utilisateur se dit en une ligne

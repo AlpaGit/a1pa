@@ -1,5 +1,5 @@
 //! Where a call's context goes (item 41 of the list): each part of the request a1pa sends (a
-//! turn, a compaction, a title, a commit message, a side question, a goal's review, a conflict's
+//! turn, a title, a commit message, a side question, a goal's review, a conflict's
 //! resolution), weighed in bytes where the request is built, as tokens at the model's rate
 //! (`rates`), then set against what the provider counted for the call's first request. What a
 //! coding agent's CLI adds by itself shows apart: the instruction files it loads (`files`),
@@ -34,8 +34,6 @@ pub enum Call {
     /// A turn: the view and the messages (docs/MEMORY.md §7).
     #[default]
     Turn,
-    /// A summary of a node (docs/MEMORY.md §4).
-    Compaction,
     /// A conversation's title.
     Title,
     /// A commit message for the conversation's folder.
@@ -46,17 +44,12 @@ pub enum Call {
     Review,
     /// The resolution of a file in conflict, for the conversation's folder.
     Resolve,
-    /// A summary of the conversation's history, Smart-Compact off (docs/MEMORY.md §9 bis): an
-    /// API's, or the `/compact` of a coding agent's session at rest.
-    Summary,
 }
 
 impl Call {
     /// Every kind, in the order the front ends offer them.
-    pub const ALL: [Call; 8] = [
+    pub const ALL: [Call; 6] = [
         Call::Turn,
-        Call::Compaction,
-        Call::Summary,
         Call::Title,
         Call::Commit,
         Call::Side,
@@ -75,7 +68,7 @@ pub enum Part {
     Skills,
     /// The definitions of the tools a1pa gives (memory, goal, skill).
     Tools,
-    /// The view of the memory (docs/MEMORY.md §5), or with Smart-Compact off, the history.
+    /// Conversation history supplied with the request.
     Memory,
     /// The turn's state after the view: the time, folders, mode, that the call is a turn, goal,
     /// work list.
@@ -88,12 +81,9 @@ pub enum Part {
     Instructions,
     /// What the CLI adds beyond: its own prompt, its tools and servers, as counted.
     Agent,
-    /// What the call is asked, after what it reads: a compaction's task and its ruler (and the
-    /// note after a line too long), the last words of a title's, a commit message's or a
+    /// What the call is asked, after what it reads: the last words of a title's, a commit message's or a
     /// review's request.
     Task,
-    /// The lines or the message a compaction compresses.
-    Source,
     /// The repository's own rules about commits.
     Rules,
     /// The repository's latest commit subjects.
@@ -107,14 +97,6 @@ pub enum Part {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Share {
     pub part: Part,
-    pub bytes: u64,
-    pub tokens: u64,
-}
-
-/// The view's lines of one level (a line of level `l` covers `2^l` messages). Copied: numbers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Level {
-    pub level: u8,
     pub bytes: u64,
     pub tokens: u64,
 }
@@ -166,8 +148,6 @@ pub struct Spread {
     /// The parts weighed, in the request's order; `Instructions` and `Agent` for a coding
     /// agent's CLI. A part that weighs nothing is left out.
     pub shares: Vec<Share>,
-    /// The view's lines by level, finest first.
-    pub levels: Vec<Level>,
     /// The skills in the skills block, in its order.
     pub skills: Vec<SkillShare>,
     /// The instruction files the CLI loads, each with its weight.
@@ -185,36 +165,6 @@ pub struct Spread {
 /// Bytes as tokens at a rate of `centi` hundredths of a byte a token.
 fn at_rate(bytes: u64, centi: u16) -> u64 {
     (bytes * 100).div_ceil(u64::from(centi.max(1)))
-}
-
-/// The view's bytes by level, read off its lines (`id+n|text`, `n = 2^level`), finest first; a
-/// line that names none (the tags around the view) counts in no level. Tokens come with the
-/// spread's rate (`Spread::rated`).
-pub fn levels(view: &[Block]) -> Vec<Level> {
-    // Owned: the bytes a level, a dozen levels at most.
-    let mut by: Vec<Level> = Vec::new();
-    for line in view.iter().flat_map(|b| b.text.lines()) {
-        let Some(n) = line
-            .split_once('|')
-            .and_then(|(head, _)| head.split_once('+'))
-            .and_then(|(_, n)| n.parse::<u64>().ok())
-            .filter(|n| n.is_power_of_two())
-        else {
-            continue;
-        };
-        let level = n.trailing_zeros() as u8;
-        let bytes = line.len() as u64 + 1;
-        match by.iter_mut().find(|l| l.level == level) {
-            Some(l) => l.bytes += bytes,
-            None => by.push(Level {
-                level,
-                bytes,
-                tokens: 0,
-            }),
-        }
-    }
-    by.sort_by_key(|l| l.level);
-    by
 }
 
 impl Spread {
@@ -254,10 +204,9 @@ impl Spread {
         }
     }
 
-    /// Adds the view `blocks` as the memory, by level too.
+    /// Count the history blocks in this request.
     pub fn add_view(&mut self, blocks: &[Block]) {
         self.add(Part::Memory, blocks.iter().map(|b| b.text.len()).sum());
-        self.levels = levels(blocks);
     }
 
     /// Makes the bytes tokens at `rate`: each part's, each level's, skill's and file's. A part
@@ -270,9 +219,6 @@ impl Spread {
             if s.bytes > 0 {
                 s.tokens = at_rate(s.bytes, c);
             }
-        }
-        for l in &mut self.levels {
-            l.tokens = at_rate(l.bytes, c);
         }
         for k in &mut self.skills {
             k.tokens = at_rate(k.bytes, c);
@@ -352,10 +298,10 @@ impl Spread {
     }
 }
 
-/// A request weighed without its parts told apart (Smart-Compact off, the agent keeps its own
+/// A request weighed without its parts told apart (the agent keeps its own
 /// context): its system prompt, its tools, what its blocks carry, its images and the `pages` of
 /// its PDFs.
-pub fn of_ask(ask: &Ask, window: u64, pages: u64) -> Spread {
+pub(crate) fn of_ask(ask: &Ask, window: u64, pages: u64, skills: Vec<SkillShare>) -> Spread {
     let tool_bytes = ask.tools.as_ref().map_or(0, |t| tool_bytes(&t.specs()));
     let images = ask
         .imgs
@@ -363,12 +309,15 @@ pub fn of_ask(ask: &Ask, window: u64, pages: u64) -> Spread {
         .filter(|i| i.mime != alpaa_core::PDF)
         .count() as u64;
     let mut s = Spread::of(Call::Turn, window);
-    s.add(Part::System, ask.system.len());
+    let skill_bytes = skills.iter().map(|s| s.bytes as usize).sum();
+    s.skills = skills;
+    s.add(Part::System, ask.system.len().saturating_sub(skill_bytes));
+    s.add(Part::Skills, skill_bytes);
     s.add(Part::Tools, tool_bytes);
-    s.add(
-        Part::Messages,
-        ask.blocks.iter().map(|b| b.text.len()).sum(),
-    );
+    if let Some((messages, state)) = ask.blocks.split_last() {
+        s.add(Part::State, state.iter().map(|b| b.text.len()).sum());
+        s.add(Part::Messages, messages.text.len());
+    }
     s.add_tokens(
         Part::Files,
         images * crate::chat::fit::IMAGE_TOKENS + pages * crate::attach::PAGE_TOKENS,

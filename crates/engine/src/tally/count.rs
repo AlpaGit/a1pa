@@ -26,13 +26,7 @@ impl Inner {
         micros: u64,
         about: About<'_>,
     ) {
-        self.usage.lock().add(
-            &pick.connector,
-            usage,
-            micros,
-            about.purpose == Purpose::Summary,
-            speed,
-        );
+        self.usage.lock().add(&pick.connector, usage, micros, speed);
         // The account at work is read more often at rest (`plans::cadence`).
         self.cadence
             .called(&pick.connector, crate::conversations::now_ms());

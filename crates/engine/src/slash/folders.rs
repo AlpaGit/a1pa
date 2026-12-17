@@ -5,11 +5,7 @@
 //! conversation working in those folders (`Cli::of`); a chat keeps the read at rest's, which is
 //! what a chat's call loads.
 //!
-//! Read when a conversation working in folders opens or turns Smart-Compact off, so the list is
-//! ready before `/` is typed: only for an account a conversation in those folders runs on with
-//! Smart-Compact off (the CLI's commands are offered nowhere else), at most once a minute for
-//! the same folders, with no model call. Kept in memory, the latest few per connector, and sent
-//! with its view.
+//! Read when a conversation opens, once per minute per set of folders and account.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -27,6 +23,10 @@ const AGAIN: Duration = Duration::from_secs(60);
 /// How many folders' commands are kept per connector: those of the conversations shown at once.
 const KEEP: usize = 4;
 
+/// How many distinct folder sets remember a recent full-list scan (within `AGAIN`), so a burst of
+/// opens in the same folders never rescans every conversation repeatedly.
+const SCANNED_KEEP: usize = 64;
+
 /// The commands a connector's CLI announces in a conversation's `folders` (cloned with its
 /// connector's view, which every front end is sent).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +39,8 @@ pub struct FolderCommands {
 #[derive(Default)]
 pub struct Folders {
     by: HashMap<String, Vec<Kept>>,
+    /// Folder sets recently scanned across all conversations, latest first (bounded by `SCANNED_KEEP`).
+    scanned: Vec<(Vec<PathBuf>, Instant)>,
 }
 
 struct Kept {
@@ -50,6 +52,34 @@ struct Kept {
 }
 
 impl Folders {
+    /// Whether `connector`'s commands in `folders` were already asked within `AGAIN`.
+    fn is_fresh(&self, connector: &str, folders: &[PathBuf], now: Instant) -> bool {
+        self.by.get(connector).is_some_and(|kept| {
+            kept.iter()
+                .any(|k| k.folders == folders && now.saturating_duration_since(k.asked) < AGAIN)
+        })
+    }
+
+    /// Whether `folders` has not been scanned across the full conversation list within `AGAIN`.
+    /// When true, records `now` so concurrent or repeated opens in the same folders skip rescanning.
+    fn needs_scan(&mut self, folders: &[PathBuf], now: Instant) -> bool {
+        match self.scanned.iter().position(|(f, _)| f == folders) {
+            Some(k) if now.saturating_duration_since(self.scanned[k].1) < AGAIN => false,
+            Some(k) => {
+                let mut again = self.scanned.remove(k);
+                again.1 = now;
+                self.scanned.insert(0, again);
+                true
+            }
+            None => {
+                // Owned: bounded LRU of folder sets recently scanned across all conversations.
+                self.scanned.insert(0, (folders.to_vec(), now));
+                self.scanned.truncate(SCANNED_KEEP);
+                true
+            }
+        }
+    }
+
     /// Whether `connector`'s commands in `folders` are to be read now (never asked, or not
     /// within `AGAIN`): if so, the read counts as asked from `now`.
     fn ask(&mut self, connector: &str, folders: &[PathBuf], now: Instant) -> bool {
@@ -73,7 +103,14 @@ impl Folders {
                         asked: now,
                     },
                 );
-                kept.truncate(KEEP);
+                if kept.len() > KEEP {
+                    // Evicted folder sets must also drop from `scanned` so another connector in
+                    // those folders is not skipped when re-opened within `AGAIN`.
+                    // Allocated: at most one evicted folder list (bounded by insertion of 1).
+                    let evicted: Vec<Vec<PathBuf>> =
+                        kept.drain(KEEP..).map(|k| k.folders).collect();
+                    self.scanned.retain(|(f, _)| !evicted.contains(f));
+                }
                 true
             }
         }
@@ -123,53 +160,72 @@ impl crate::Engine {
 }
 
 impl Inner {
-    /// Conversation `id` opens, or turns Smart-Compact off: the commands its CLI announces in
-    /// its folders are read (`read_folder_commands`).
+    /// Conversation `id` opens: the commands its CLI announces in
+    /// its folders are read unless read lately. Never blocks.
     pub(crate) fn read_commands_of(self: &Arc<Self>, id: &str) {
-        if self.commands.get().is_none() {
-            return;
-        }
-        // Cloned: the folders, out of the conversations' lock (one or two short paths).
-        let folders = self.convs.lock().get(id).map(|m| m.folders.clone());
-        if let Some(folders) = folders {
-            self.read_folder_commands(&folders);
-        }
-    }
-
-    /// The commands the CLI of each account a conversation working in `folders` runs on with
-    /// Smart-Compact off announces there are read, unless read lately; their views follow.
-    /// Never blocks.
-    fn read_folder_commands(self: &Arc<Self>, folders: &[PathBuf]) {
         let Some(reader) = self.commands.get() else {
             return;
         };
-        if folders.is_empty() {
+        // Cloned: the conversation's few folder paths, out of the lock; empty folders return early.
+        let folders = match self.convs.lock().get(id) {
+            Some(m) if !m.folders.is_empty() => m.folders.clone(),
+            _ => return,
+        };
+        let now = Instant::now();
+        // Check the handful of account connectors before scanning every conversation:
+        // if none exist or every one is already fresh for `folders`, nothing will be read.
+        let any_due = {
+            let cfg = self.config.read();
+            let fc = self.folder_commands.lock();
+            cfg.connectors
+                .iter()
+                .any(|c| c.kind.is_account() && !fc.is_fresh(&c.id, &folders, now))
+        };
+        if !any_due {
             return;
         }
-        let d = self.smart_defaults();
         let default = self.default_pick().map(|p| p.connector);
         // Allocated: the few connectors read for, out of the conversations' lock.
         let mut connectors: Vec<String> = Vec::new();
-        for m in self.convs.lock().iter() {
-            if m.folders != folders || crate::smart::compacts(m, d) {
-                continue;
+        if self.folder_commands.lock().needs_scan(&folders, now) {
+            for m in self.convs.lock().iter() {
+                if m.folders != folders {
+                    continue;
+                }
+                let connector = m.pick.as_ref().map(|p| &p.connector).or(default.as_ref());
+                if let Some(c) = connector.filter(|c| !connectors.contains(c)) {
+                    // Cloned: one connector's id, read for below.
+                    connectors.push(c.clone());
+                }
             }
-            let connector = m.pick.as_ref().map(|p| &p.connector).or(default.as_ref());
-            if let Some(c) = connector.filter(|c| !connectors.contains(c)) {
-                // Cloned: one connector's id, read for below.
-                connectors.push(c.clone());
-            }
+        } else if let Some(c) = self
+            .convs
+            .lock()
+            .get(id)
+            .filter(|m| m.folders == folders)
+            .and_then(|m| {
+                // Cloned: this conversation's connector id when `folders` was already scanned.
+                m.pick.as_ref().map(|p| p.connector.clone()).or(default)
+            })
+        {
+            connectors.push(c);
         }
+        self.spawn_folder_reads(reader, &folders, connectors, now);
+    }
+
+    fn spawn_folder_reads(
+        self: &Arc<Self>,
+        reader: &crate::connect::CommandReader,
+        folders: &[PathBuf],
+        connectors: Vec<String>,
+        now: Instant,
+    ) {
         for id in connectors {
+            // Cloned: connector config moves into the async read task out of the config lock.
             let Some(c) = self.config.read().connector(&id).cloned() else {
                 continue;
             };
-            if !c.kind.is_account()
-                || !self
-                    .folder_commands
-                    .lock()
-                    .ask(&id, folders, Instant::now())
-            {
+            if !c.kind.is_account() || !self.folder_commands.lock().ask(&id, folders, now) {
                 continue;
             }
             // Shared with the read, which outlives this call; folders owned by it alike.
@@ -236,5 +292,39 @@ mod tests {
         }
         assert!(f.ask("c", &a, t + AGAIN), "the oldest left out: read anew");
         assert!(f.of("other").is_empty(), "another connector's are its own");
+    }
+
+    #[test]
+    fn needs_scan_suppresses_repeats_and_is_fresh_matches_window() {
+        let mut f = Folders::default();
+        let t = Instant::now();
+        let a = [PathBuf::from("a")];
+        assert!(!f.is_fresh("c", &a, t));
+        assert!(f.ask("c", &a, t));
+        assert!(f.is_fresh("c", &a, t + Duration::from_secs(10)));
+        assert!(!f.is_fresh("c", &a, t + AGAIN));
+
+        assert!(f.needs_scan(&a, t));
+        assert!(!f.needs_scan(&a, t + Duration::from_secs(10)));
+        assert!(f.needs_scan(&a, t + AGAIN));
+
+        for k in 0..SCANNED_KEEP {
+            assert!(f.needs_scan(&[PathBuf::from(format!("dir-{k}"))], t + AGAIN));
+        }
+        assert!(
+            f.needs_scan(&a, t + AGAIN),
+            "evicted past SCANNED_KEEP: scanned anew"
+        );
+
+        // Evicting `a` from `by["c"]` past KEEP must also drop `a` from `scanned`.
+        assert!(f.ask("c", &a, t + AGAIN));
+        assert!(!f.needs_scan(&a, t + AGAIN));
+        for k in 0..KEEP {
+            assert!(f.ask("c", &[PathBuf::from(format!("keep-{k}"))], t + AGAIN));
+        }
+        assert!(
+            f.needs_scan(&a, t + AGAIN),
+            "evicting `a` past KEEP must invalidate its `scanned` entry"
+        );
     }
 }

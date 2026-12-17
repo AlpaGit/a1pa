@@ -1,9 +1,8 @@
 //! How Claude Code is started: its arguments, the environment it gets, its status's JSON.
 //!
 //! Flags (verified with `claude --help`, 2.1.319): `-p` with `stream-json` in and out, partial
-//! messages, `--no-session-persistence` (a fresh session, nothing saved), our system prompt from
-//! a file (`--system-prompt-file`: a view is too long for a command line, and Claude Code's own
-//! prompt, with its date, folder and git status, never goes), our MCP server (`--mcp-config`).
+//! messages, our MCP server (`--mcp-config`). An auxiliary call starts a fresh session with
+//! `--no-session-persistence` and uses its own prompt (`--system-prompt-file`).
 //!
 //! A chat (no folder): `--tools ""` (none of its own), our MCP server only
 //! (`--strict-mcp-config`), `--permission-mode dontAsk` with only our tools allowed,
@@ -19,7 +18,7 @@
 //! `claude_ask`), `AskUserQuestion` too: its questions show as the conversation's question cards,
 //! and their answers go back in its input.
 //!
-//! With Smart-Compact off (docs/MEMORY.md §9 bis), a turn goes on the conversation's own session
+//! A turn goes on the conversation's own session
 //! (`native_args`): saved, a new one under an id of ours (`--session-id`) or the one before
 //! resumed (`--resume`), Claude Code's own system prompt with the user's instructions after it
 //! (`--append-system-prompt-file`), and its own auto-compaction, which asks nothing.
@@ -174,9 +173,9 @@ pub(crate) fn args(
     with_head(head(model, effort, prompt), mcp, work)
 }
 
-/// The arguments of one call: on the conversation's own session with Smart-Compact off
+/// The arguments of one call: on the conversation's own session
 /// (`native`: the one to resume, or a new one under an id drawn here), else a fresh session
-/// with our system prompt, in `prompt` (which holds the user's instructions with it off).
+/// with our system prompt in `prompt`.
 pub(crate) fn call_args(
     ask: &Ask,
     native: Option<&Native>,
@@ -188,29 +187,38 @@ pub(crate) fn call_args(
     let Some(native) = native else {
         return args(model, effort, prompt, mcp, work);
     };
-    // Allocated: a new session's id is drawn here; a resumed one is the conversation's.
-    let id = native
-        .resume
-        .clone()
-        .unwrap_or_else(super::claude_session::new_id);
+    // A resumed session lends its id. Only a new session needs a UUID string.
+    let generated;
+    let id = match native.resume.as_deref() {
+        Some(id) => id,
+        None => {
+            generated = super::claude_session::new_id();
+            &generated
+        }
+    };
+    // A fork goes on a copy of the session under an id of its own (`--fork-session`).
+    let forked = (native.fork && native.resume.is_some()).then(super::claude_session::new_id);
     let own = Own {
-        id: &id,
+        id,
         resume: native.resume.is_some(),
+        fork: forked.as_deref(),
         append: (!ask.system.trim().is_empty()).then_some(prompt),
     };
     native_args(model, effort, &own, mcp, work)
 }
 
-/// The conversation's own session a call goes on with, Smart-Compact off.
+/// The conversation's own session a call goes on with.
 pub(crate) struct Own<'a> {
     pub id: &'a str,
     /// The session is resumed (else a new one starts under `id`).
     pub resume: bool,
+    /// Resumed as a copy under this new id, the session `id` left as it is.
+    pub fork: Option<&'a str>,
     /// The user's instructions, after Claude Code's own prompt.
     pub append: Option<&'a Path>,
 }
 
-/// The arguments of a call on the conversation's own session (`Own`), Smart-Compact off; the
+/// The arguments of a call on the conversation's own session (`Own`); the
 /// rest as `args`.
 pub(crate) fn native_args(
     model: &str,
@@ -226,6 +234,10 @@ pub(crate) fn native_args(
         "--session-id"
     };
     head.extend([session.into(), own.id.into()]);
+    // Claude Code takes a new session's id beside `--resume` only with `--fork-session`.
+    if let (true, Some(new)) = (own.resume, own.fork) {
+        head.extend(["--fork-session".into(), "--session-id".into(), new.into()]);
+    }
     if let Some(append) = own.append {
         head.extend([
             "--append-system-prompt-file".into(),
@@ -248,7 +260,7 @@ fn with_head(mut out: Vec<String>, mcp: Option<&str>, work: Option<&Work>) -> Ve
     // tool behind it (the model sees its name alone) unless its server is marked `alwaysLoad`,
     // which also makes the call wait for the server's tools before the first prompt
     // (code.claude.com/docs/en/mcp, "Exempt a server from deferral", read 2026-11-09). Ours are
-    // few, fixed, and needed on every turn: the memory's zoom, the goal, the skills.
+    // few, fixed, and needed on every turn: journal recall, the goal, the skills.
     let servers = match mcp {
         Some(url) => {
             json!({"mcpServers": {SERVER: {"type": "http", "url": url, "alwaysLoad": true}}})
@@ -383,7 +395,7 @@ const STREAM: [&str; 7] = [
     "--include-partial-messages",
 ];
 
-/// What a call starts with, Smart-Compact on: the stream, a fresh session, our system prompt,
+/// What an auxiliary call starts with: the stream, a fresh session, our system prompt,
 /// the model.
 fn head(model: &str, effort: Option<&str>, prompt: &Path) -> Vec<String> {
     // Allocated: the command line, once per call.

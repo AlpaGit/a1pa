@@ -47,6 +47,7 @@ impl ToolHost for Resumed {
     fn native(&self) -> Option<Native> {
         Some(Native {
             resume: Some("s".into()),
+            fork: false,
             command: false,
         })
     }

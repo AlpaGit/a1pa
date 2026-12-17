@@ -1,6 +1,4 @@
-//! The recall tool, with Smart-Compact off (docs/MEMORY.md §9 bis): the journal word for word, a
-//! page at a time. A new session is handed some of the chat before it; recall reads the rest, as
-//! `zoom` opens a line of the view with Smart-Compact on.
+//! Read the journal word for word, one page at a time.
 
 use alpaa_core::ToolSpec;
 use alpaa_memory::Memory;
@@ -110,6 +108,6 @@ mod tests {
             recall(&mem, 9),
             "No message 9: the chat holds messages 0 to 6."
         );
-        mem.close().await;
+        mem.close();
     }
 }

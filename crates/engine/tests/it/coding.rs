@@ -56,7 +56,6 @@ async fn an_agent_without_a_project_always_uses_full_access() {
         let work = tools.work().expect("native tools without a project");
         assert_eq!(work.cwd(), home);
         assert_eq!(work.mode, Mode::Full);
-        assert_eq!(tools.conversation().as_deref(), Some(meta.id.as_str()));
         assert!(work.skills().unwrap().join("skills").is_dir());
         assert!(
             engine
@@ -81,6 +80,8 @@ async fn full_access_approves_native_requests_without_waiting() {
         dir.path(),
         vec![("acct", ConnectorKind::AnthropicAccount, fake.clone())],
     );
+    // The adversarial review, off by default, turned on as the user does in the settings.
+    engine.apply_setting(alpaa_engine::setting_list::Change::Review(true));
     let meta = engine.create_in(vec![project.clone()]);
     engine.set_mode(&meta.id, Some(Mode::Supervised));
     engine.send(&meta.id, "hi".into());
@@ -108,9 +109,8 @@ async fn full_access_approves_native_requests_without_waiting() {
             .with_skills(skills.clone())
             .of_conversation(meta.id.clone()))
     );
-    assert_eq!(tools.conversation(), Some(meta.id.clone()));
     assert!(engine.skills(Some(&meta.id)).reaches);
-    // The adversarial review goes as a skill, on by default; the conversation's choice wins
+    // The adversarial review goes as a skill, on in the settings; the conversation's choice wins
     // over the setting, and back to the setting it follows it.
     assert!(skills.join("skills/adversarial-review/SKILL.md").is_file());
     let review = |engine: &alpaa_engine::Engine| {
@@ -239,11 +239,10 @@ async fn an_api_connector_keeps_memory_tools_without_native_work() {
     until(&mut rx, Duration::from_secs(20), replied).await;
     let tools = api.turn_asks()[0].tools.clone().unwrap();
     assert_eq!(tools.work(), None);
-    assert_eq!(tools.conversation(), None);
 }
 
 #[tokio::test]
-async fn a_branch_keeps_the_mode_and_the_cache_key_of_its_root() {
+async fn a_branch_keeps_the_mode_of_its_root() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("proj");
     std::fs::create_dir_all(&project).unwrap();
@@ -261,11 +260,6 @@ async fn a_branch_keeps_the_mode_and_the_cache_key_of_its_root() {
     until(&mut rx, Duration::from_secs(20), replied).await;
     let asks = fake.turn_asks();
     let tools = asks.last().unwrap().tools.clone().unwrap();
-    assert_eq!(
-        tools.conversation(),
-        Some(meta.id.clone()),
-        "its root's key"
-    );
     assert_eq!(tools.work().map(|w| w.mode), Some(Mode::Full));
 }
 

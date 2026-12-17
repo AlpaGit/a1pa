@@ -20,6 +20,7 @@ impl<P: Port> App<P> {
             Msg::BrowserProfiles { owner, profiles } => self.browser_profiles_came(owner, profiles),
             Msg::BrowserImported { owner, report } => self.browser_import_came(owner, report),
             Msg::PythonContinued { from, made } => self.python_continued(from, made),
+            Msg::Forked { from, made } => self.forked(from, made),
             Msg::BenchState { owner, answer } => self.bench_came(owner, answer),
             Msg::BrowserState {
                 owner,
@@ -129,26 +130,45 @@ impl<P: Port> App<P> {
     fn take(&mut self, ev: EngineEvent) {
         match ev {
             EngineEvent::Conversations(list) => {
+                self.default_pick = self.port.default_pick();
                 self.subagent_limits = None;
                 // A question that waits now, a goal met or blocked: may call the user back.
                 self.listed_moments(&list);
                 // The row the keys move stays on its conversation when the list moves.
                 let held = self.listed_family().map(|f| f.root);
                 self.list = list;
-                if let Some(cur) = self.current.clone() {
-                    self.remember_branch(&cur);
+                self.after_conversations(held);
+            }
+            EngineEvent::Metas { set, gone } => {
+                self.default_pick = self.port.default_pick();
+                if set.is_empty() && gone.is_empty() {
+                    return;
                 }
-                let rows = self.listed();
-                self.list_sel = held
-                    .and_then(|r| {
-                        rows.iter()
-                            .position(|row| row.family().is_some_and(|f| f.root == r))
-                    })
-                    .unwrap_or(self.list_sel)
-                    .min(rows.len().saturating_sub(1));
-                self.goal_dialog_follows();
-                self.decisions_follow();
-                self.try_start();
+                self.subagent_limits = None;
+                self.listed_moments(&set);
+                let held = self.listed_family().map(|f| f.root);
+                let mut reorder = false;
+                if !gone.is_empty() {
+                    self.list.retain(|m| !gone.contains(&m.id));
+                }
+                for m in set {
+                    match self.list.iter_mut().find(|x| x.id == m.id) {
+                        Some(x) => {
+                            if x.updated != m.updated {
+                                reorder = true;
+                            }
+                            *x = m;
+                        }
+                        None => {
+                            self.list.push(m);
+                            reorder = true;
+                        }
+                    }
+                }
+                if reorder {
+                    alpaa_engine::conversations::sort_list(&mut self.list);
+                }
+                self.after_conversations(held);
             }
             EngineEvent::Projects(projects) => self.projects = projects,
             EngineEvent::RulesJudged => self.look_instructions(),
@@ -265,9 +285,38 @@ impl<P: Port> App<P> {
                         .find(|v| v.config.id == c)
                         .map_or(c.to_string(), |v| v.config.name.clone())
                 };
+                let (from_said, to_said) = if why == alpaa_engine::redirect::WHY
+                    && let Some(mark) = self.list.iter().find(|m| m.id == id).and_then(|m| {
+                        m.marks
+                            .iter()
+                            .rev()
+                            .find(|mk| mk.why == alpaa_engine::redirect::WHY)
+                    }) {
+                    let model_label = |c: &str, m: &str| match self
+                        .connectors
+                        .iter()
+                        .find(|v| v.config.id == c)
+                    {
+                        Some(v) => alpaa_engine::connect::Offering::of(v).label(m, texts::demo()),
+                        None => alpaa_engine::connect::model_label(m, texts::demo()),
+                    };
+                    let fm = model_label(&mark.from.0, &mark.from.1);
+                    let tm = model_label(&mark.to.0, &mark.to.1);
+                    if mark.from.0 == mark.to.0 {
+                        (fm, tm)
+                    } else {
+                        // Allocated: model + account labels for the switch note.
+                        (
+                            format!("{fm} ({})", name(&mark.from.0)),
+                            format!("{tm} ({})", name(&mark.to.0)),
+                        )
+                    }
+                } else {
+                    (name(&from), name(&to))
+                };
                 let line = texts::switched()
-                    .replace("{to}", &name(&to))
-                    .replace("{from}", &name(&from))
+                    .replace("{to}", &to_said)
+                    .replace("{from}", &from_said)
                     .replace("{why}", &texts::switch_why(&why));
                 let t = self.threads.entry(id).or_default();
                 let at = t.count.unwrap_or(0);
@@ -300,6 +349,8 @@ impl<P: Port> App<P> {
                 }
             },
             EngineEvent::GitBash(state) => self.git_bash = state,
+            // Only a newer version in place is said here (one line, `view::status`).
+            EngineEvent::Update(state) => self.update_ready = state.ready(),
             // This terminal hosts the engine: its own view of the phones; else the host's word,
             // to this front end alone while it holds the pairing.
             EngineEvent::Phones(v) => {
@@ -307,7 +358,10 @@ impl<P: Port> App<P> {
             }
             EngineEvent::Pairing(v) => self.see_pairing(v),
             EngineEvent::ResetSpent { connector, said } => self.reset_said(&connector, said),
-            EngineEvent::Memory { .. } | EngineEvent::Git { .. } => {}
+            EngineEvent::Requests(_)
+            | EngineEvent::RequestsArrived(_)
+            | EngineEvent::RequestRephrase { .. }
+            | EngineEvent::Git { .. } => {}
             EngineEvent::Context { id, spread } => {
                 // A call ended: what the conversation used is read again while its dialog shows.
                 let shown = matches!(self.overlay, Some(super::overlay::Overlay::Spread(..)))
@@ -410,6 +464,9 @@ impl<P: Port> App<P> {
                     _ => self.seen.forget_away(),
                 }
                 self.other_build = None;
+                self.hosting = matches!(state, LinkState::Hosting);
+                // And where its update stands (the welcome's, or the host's own).
+                self.update_ready = false;
                 // The engine linked to tells Git Bash as it stands (a host's own start, or the
                 // welcome of a client): the former one's word is void.
                 self.git_bash = Default::default();
@@ -619,5 +676,23 @@ impl<P: Port> App<P> {
         }
         at.saturating_duration_since(now)
             .min(Duration::from_secs(1))
+    }
+
+    fn after_conversations(&mut self, held: Option<String>) {
+        // Cloned: short conversation id outlives the immutable borrow across `remember_branch`.
+        if let Some(cur) = self.current.clone() {
+            self.remember_branch(&cur);
+        }
+        let rows = self.listed();
+        self.list_sel = held
+            .and_then(|r| {
+                rows.iter()
+                    .position(|row| row.family().is_some_and(|f| f.root == r))
+            })
+            .unwrap_or(self.list_sel)
+            .min(rows.len().saturating_sub(1));
+        self.goal_dialog_follows();
+        self.decisions_follow();
+        self.try_start();
     }
 }

@@ -141,8 +141,8 @@ fn results() {
         doing(&files).as_deref(),
         Some("update src/a.rs\n@@ -1 +1 @@\n-a\n+b\n\nadd src/b.rs\n+new")
     );
-    let ours = json!({"id": "z", "type": "mcpToolCall", "server": "a1pa", "tool": "zoom", "arguments": {"id": 0, "n": 2}, "status": "completed", "result": {"content": [{"type": "text", "text": "0+1|hello"}]}});
-    assert_eq!(call(&ours).as_deref(), Some(r#"zoom {"id":0,"n":2}"#));
+    let ours = json!({"id": "z", "type": "mcpToolCall", "server": "a1pa", "tool": "recall", "arguments": {"id": 0, "n": 2}, "status": "completed", "result": {"content": [{"type": "text", "text": "0+1|hello"}]}});
+    assert_eq!(call(&ours).as_deref(), Some(r#"recall {"id":0,"n":2}"#));
     assert_eq!(echo(&ours, None), "0+1|hello");
     let theirs = json!({"id": "g", "type": "mcpToolCall", "server": "github", "tool": "get_issue", "arguments": {"n": 1}, "status": "failed", "error": {"message": "404"}});
     assert_eq!(

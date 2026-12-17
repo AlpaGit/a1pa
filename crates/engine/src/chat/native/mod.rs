@@ -1,20 +1,6 @@
-//! A turn with Smart-Compact off (docs/MEMORY.md §9 bis): the agent manages its own context.
-//!
-//! - A provider with sessions of its own (Claude Code, Codex: `Provider::sessions`) goes on with
-//!   the conversation's session, resumed each turn, handed only what it has not seen: the new
-//!   messages, after any that came while it was away. It compacts itself, asking nothing. One it
-//!   cannot resume (another connector, another folder, none yet, or gone) gives way to a new one,
-//!   handed a budgeted selection of the chat before it (`handoff`).
-//! - A provider without (an API key) is handed the chat as messages, cached as usual, summarized
-//!   once as it nears the model's window (`api`).
-//! - Both reach the rest of the journal through the recall tool (`recall`).
-//!
-//! The system prompt is the agent's own, with the user's instructions after it: a1pa's prompt
-//! describes a view and its zoom, which a turn with Smart-Compact off has not.
-
+//! Resume the provider's session or replay recent messages. Both use recall for the journal.
 pub(crate) mod api;
 mod handoff;
-pub(crate) mod idle;
 pub(crate) mod recall;
 
 #[cfg(test)]
@@ -24,18 +10,17 @@ use std::sync::Arc;
 
 use alpaa_core::{Ask, Block, End, Native, Past, Pick, Provider};
 use parking_lot::Mutex;
-use tokio_util::sync::CancellationToken;
 
 pub(crate) use handoff::{HANDOFF, HANDOFF_MAX, Reader, handoff};
 
 use super::{Chat, Range};
 use crate::Inner;
+use crate::conversations::Session;
 use crate::skills::turn::Reach;
-use crate::smart::Session;
 use crate::tools::MemoryTools;
 
-/// What a turn with Smart-Compact off hands its connector, and what it learns back.
-pub(crate) struct Off {
+/// What a turn hands its connector, and what it learns back.
+pub(crate) struct Context {
     /// The session to go on with (a provider with sessions); None: the chat as messages.
     pub native: Option<Native>,
     /// The chat so far, for a provider without sessions.
@@ -48,10 +33,9 @@ pub(crate) struct Off {
     pub folder: String,
 }
 
-/// The call of a turn with Smart-Compact off, for the messages `msgs` (the first ones waiting),
+/// The call of a turn, for the messages `msgs` (the first ones waiting),
 /// and what the turn reads back of it once it ends, with the skills read for it before
-/// (`skills`, off the async runtime). A summary that fails (an API chat nearing its window) ends
-/// the turn as its call would.
+/// (`skills`, off the async runtime).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn ask(
     inner: &Arc<Inner>,
@@ -60,10 +44,9 @@ pub(super) async fn ask(
     provider: &Arc<dyn Provider>,
     msgs: &[Range],
     reader: &mut crate::attach::Reader,
-    halt: &CancellationToken,
     skills: crate::skills::turn::ForTurn,
     prepared: Option<&crate::coding::PreparedFolders>,
-) -> Result<(Ask, Arc<Off>), End> {
+) -> (Ask, Arc<Context>, Vec<crate::context::SkillShare>) {
     let first = msgs.first().map_or(chat.mem.count(), |m| m.0);
     // Allocated: the new messages' text, as the session is sent it, and their images (or a
     // note in their place for a model that reads none, `attach`).
@@ -83,7 +66,7 @@ pub(super) async fn ask(
         .read()
         .connector(&pick.connector)
         .is_some_and(|c| c.kind.is_account() || c.kind == crate::config::ConnectorKind::Agent);
-    // The goal tool, as with Smart-Compact on (`ask::smart`).
+    // The goal tool in our API loop.
     let goal_tool = !account && provider.caps(&pick.model).tools;
     // The goal, if any, before the new messages: the session reads it each turn, after any
     // compaction of its own; never logged. Not before a command of the CLI sent alone (it would
@@ -120,14 +103,14 @@ pub(super) async fn ask(
         .and_then(|c| c.work.as_ref())
         .map(|w| w.cwd().display().to_string())
         .unwrap_or_default();
-    let (off, text) = if provider.sessions() {
+    let (context, text) = if provider.sessions() {
         // The accounts' own sessions in the store they share, before any session is kept.
         inner.sessions_joined().await;
-        let session = resumable(inner, &chat.id, pick, &folder);
+        let session = resumable(inner, &chat.id, pick, &folder, provider.forks());
         let budget = inner.config.read().handoff();
-        let (resume, from) = match session {
-            Some(s) => (Some(s.id), s.upto),
-            None => (None, 0),
+        let (resume, from, fork) = match session {
+            Some((s, fork)) => (Some(s.id), s.upto, fork),
+            None => (None, 0, false),
         };
         let reader = handoff::Reader::Session {
             resumed: resume.is_some(),
@@ -144,8 +127,12 @@ pub(super) async fn ask(
         let news = if command { news } else { with_goal(news) };
         // The cut subagents go with the messages, never with a command alone.
         chat.st.lock().agents_told = cut_told && !command;
-        let off = Off {
-            native: Some(Native { resume, command }),
+        let context = Context {
+            native: Some(Native {
+                resume,
+                command,
+                fork,
+            }),
             past: Vec::new(),
             told: Mutex::new(None),
             // Cloned: kept with the turn, to keep the session it runs on.
@@ -153,10 +140,10 @@ pub(super) async fn ask(
             folder,
         };
         // Allocated: the one block the session is sent, the handoff (if any) before the news.
-        (off, before + &news)
+        (context, before + &news)
     } else {
-        let past = api::past(inner, chat, pick, provider, first, halt).await?;
-        let off = Off {
+        let past = api::past(inner, chat, provider.caps(&pick.model).context, first);
+        let context = Context {
             native: None,
             past,
             told: Mutex::new(None),
@@ -165,12 +152,12 @@ pub(super) async fn ask(
             folder,
         };
         chat.st.lock().agents_told = cut_told;
-        (off, with_goal(news))
+        (context, with_goal(news))
     };
     let mcp = account
         .then(|| crate::mcp::url_for(inner, &chat.id))
         .flatten();
-    // As a turn with Smart-Compact on (`ask::smart`): a CLI's coding agent that got a1pa's plugin
+    // A CLI's coding agent that got a1pa's plugin
     // lists the offered skills itself, and where no tool to load one reaches the model, the
     // present ones go alone.
     let lister = inner
@@ -183,17 +170,41 @@ pub(super) async fn ask(
             .as_ref()
             .and_then(|c| c.work.as_ref())
             .is_some_and(|w| w.skills().is_some());
-    let loads = if account { mcp.is_some() } else { goal_tool };
-    let reach = Reach::of(plugin, loads);
-    let system = session_system(inner, &judged, reach, provider.caps(&pick.model).context);
+    let python = inner.python_only(&chat.id);
+    let loads = !python && if account { mcp.is_some() } else { goal_tool };
+    let reach = Reach::of(!python && plugin, loads);
+    let python_work = python
+        .then(|| inner.work_with_prepared(&chat.id, Some(pick), prepared))
+        .flatten();
+    let work = python_work
+        .as_ref()
+        .or_else(|| coding.as_ref().and_then(|c| c.work.as_ref()));
+    let mut state = if work.is_some() || python {
+        crate::coding::state_with(work, prepared.map_or(&[], |p| p.unavailable.as_slice()))
+    } else {
+        String::new()
+    };
+    if python {
+        state.push_str("Use only python(code) for execution. Read the project's applicable instructions through Python before working. Use recall(id) to read journal messages.\n");
+        state.push_str(inner.python_state(&chat.id));
+    }
+    if let Some(block) = crate::jobs::still_running(&inner.jobs.left_by_agent(&chat.id)) {
+        state.push_str(&block);
+    }
+    let marks_on = judged.iter().any(|j| {
+        j.skill.name == crate::unfinished::SKILL && j.state == crate::skills::State::Present
+    });
+    if let Some(block) = inner.unfinished_block(&chat.id, marks_on, mcp.is_some()) {
+        state.push_str(&block);
+    }
     // Shared: the call's tools tell the session; the turn reads it once the call ends.
-    let off = Arc::new(off);
+    let context = Arc::new(context);
     let tools = Arc::new(MemoryTools {
         // Cloned: a memory is a shared handle; the tools answer from it during the call.
         mem: chat.mem.clone(),
         mcp,
         coding,
-        off: Some(Arc::clone(&off)),
+        context: Arc::clone(&context),
         seen: reader.vision,
         // Cloned: a folder's path, for the tools to name kept files during the call.
         files: inner.files.clone(),
@@ -203,28 +214,39 @@ pub(super) async fn ask(
         // Shared with the call's tools; the id copied for them.
         ours: goal_tool.then(|| (Arc::clone(inner), chat.id.clone())),
         web: goal_tool && inner.web_search_offered(&chat.id),
-        thread: None,
     });
+    // Keep commands verbatim. Ordinary turns receive the working folders, kernel
+    // and ongoing work relevant to this call, outside the stable system prompt.
+    let command = context.native.as_ref().is_some_and(|n| n.command);
+    let mut blocks = Vec::new();
+    if !command && !state.is_empty() {
+        blocks.push(Block::new(state, false));
+    }
+    blocks.push(Block::new(text, true));
+    let window = provider.caps(&pick.model).context;
+    let fixed = blocks.iter().map(|b| b.text.len()).sum::<usize>()
+        + crate::context::tool_bytes(&alpaa_core::ToolHost::specs(tools.as_ref()));
+    let (system, each) = session_system(inner, &judged, reach, window, fixed);
     let ask = Ask {
         // Cloned: the call owns its pick.
         pick: pick.clone(),
         system: system.into(),
-        blocks: vec![Block::new(text, true)],
+        blocks,
         imgs,
         tools: Some(tools),
         foreground: true,
     };
-    Ok((ask, off))
+    (ask, context, each)
 }
 
-/// The system prompt a session's call adds to the agent's own (Smart-Compact off,
+/// The system prompt a session's call adds to the agent's own (
 /// docs/MEMORY.md §9 bis): the user's instructions (allocated: the call owns its prompt), then
 /// the skills (`skills`, as `reach` says the model gets the others), the same each turn while
 /// they stay the same, taking an eighth of the model's window at most (`fit::capped`). An API
 /// reads them with the chat as messages; Claude Code reads its appended prompt again at each call
-/// of its session (its `/compact` at rest too, which reads their cache); Codex keeps it with its
+/// of its session; Codex keeps it with its
 /// thread from its start.
-// TEMP: Codex's own thread with Smart-Compact off getting the present skills in its developer
+// TEMP: Codex's own thread getting the present skills in its developer
 // instructions is not checked with the real CLI (waits for: a real trial of Codex, once its
 // weekly window allows it).
 pub(crate) fn session_system(
@@ -232,13 +254,17 @@ pub(crate) fn session_system(
     skills: &[crate::skills::engine::Judged],
     reach: Reach,
     context: u64,
-) -> String {
+    fixed: usize,
+) -> (String, Vec<crate::context::SkillShare>) {
     let mut system: String = inner.config.read().rules.as_str().into();
     // Allocated: each block once per call (a few kilobytes).
-    let whole = crate::skills::turn::block(skills, reach, true);
-    let named = crate::skills::turn::block(skills, reach, false);
-    let lens = [&whole, &named, &None].map(|b| b.as_ref().map_or(0, String::len));
-    let chosen = match crate::chat::fit::capped(context, lens) {
+    let whole = crate::skills::turn::written(skills, reach, true);
+    let named = crate::skills::turn::written(skills, reach, false);
+    let lens = [&whole, &named, &None].map(|b| b.as_ref().map_or(0, |w| w.text.len()));
+    // Reserve room for the rest of the request and its framing on small models.
+    let bytes = context.saturating_mul(crate::chat::fit::TOKEN_BYTES);
+    let free = (bytes - bytes / 4).saturating_sub((fixed + system.len() + 64) as u64);
+    let chosen = match crate::chat::fit::capped(context, lens, free) {
         crate::chat::fit::Skills::Whole => whole,
         crate::chat::fit::Skills::Named => named,
         crate::chat::fit::Skills::Without => None,
@@ -247,28 +273,54 @@ pub(crate) fn session_system(
         if !system.is_empty() {
             system.push_str("\n\n");
         }
-        system.push_str(&block);
+        system.push_str(&block.text);
+        return (system, block.each);
     }
-    system
+    (system, Vec::new())
 }
 
 /// The conversation's session, if the turn can go on with it: the same connector (or another
 /// that keeps its sessions in the same store: two ChatGPT accounts, two Claude accounts), the
-/// same folder.
-fn resumable(inner: &Inner, id: &str, pick: &Pick, folder: &str) -> Option<Session> {
+/// same folder; with whether it is the one of the conversation it was forked from, to copy
+/// (`forks`: the provider can; else a fork starts a session of its own).
+fn resumable(
+    inner: &Inner,
+    id: &str,
+    pick: &Pick,
+    folder: &str,
+    forks: bool,
+) -> Option<(Session, bool)> {
     let convs = inner.convs.lock();
-    let session = convs.get(id)?.smart.session.as_ref()?;
+    let meta = convs.get(id)?;
+    let sessions = &meta.sessions;
+    let session = sessions.session.as_ref()?;
+    if sessions.fork && !forks {
+        return None;
+    }
+    // A copy is made now, of the session as it is: one the original went on with past the cut
+    // would bring its later words. A fork starts its own then (`fork`).
+    let grown = |p: &crate::conversations::Parent| {
+        convs.get(&p.id).is_some_and(|o| {
+            o.sessions
+                .session
+                .as_ref()
+                .is_some_and(|s| s.id == session.id && s.upto > p.at)
+        })
+    };
+    if sessions.fork && meta.forked.as_ref().is_some_and(grown) {
+        return None;
+    }
     let shared =
         crate::connect::share_sessions(&inner.config.read(), &session.connector, &pick.connector);
     // Cloned: read out of the conversations' lock, a few dozen bytes once per turn.
-    (shared && session.folder == folder).then(|| session.clone())
+    (shared && session.folder == folder).then(|| (session.clone(), sessions.fork))
 }
 
 /// Whether a call on the chat as messages (an API) was refused as too long for the model, the
-/// first time in a row: the next try goes on a summary made at once. A second refusal in a row
+/// first time in a row: the next try goes on a shorter history. A second refusal in a row
 /// ends as any refusal does; an answer resets it.
-pub(super) fn too_long(chat: &Chat, off: &Off, end: &End) -> bool {
-    if off.native.is_some() {
+pub(super) fn too_long(chat: &Chat, context: &Context, end: &End) -> bool {
+    if context.native.is_some() || context.past.is_empty() {
         return false;
     }
     let mut st = chat.st.lock();
@@ -282,26 +334,24 @@ pub(super) fn too_long(chat: &Chat, off: &Off, end: &End) -> bool {
     shrink
 }
 
-/// What a call with Smart-Compact off told of its session, kept with the conversation (unless
-/// Smart-Compact came back on meanwhile: the session goes with it); true if the session it was
-/// to resume is gone (the turn goes again at once, on a new session).
-pub(super) fn after(inner: &Inner, chat: &Chat, off: &Off) -> bool {
-    let told = off.told.lock().take();
-    let resumed = off.native.as_ref().is_some_and(|n| n.resume.is_some());
+/// Keep the session reported by the provider. Retry once from the journal if it was lost.
+pub(super) fn after(inner: &Inner, chat: &Chat, context: &Context) -> bool {
+    let told = context.told.lock().take();
+    let resumed = context.native.as_ref().is_some_and(|n| n.resume.is_some());
     match told {
-        Some(Some(_)) if inner.compacts(&chat.id) => false,
         Some(Some(id)) => {
             let session = Session {
                 // Cloned: the meta keeps its own.
-                connector: off.connector.clone(),
+                connector: context.connector.clone(),
                 id,
                 upto: chat.mem.count(),
-                folder: off.folder.clone(),
+                folder: context.folder.clone(),
             };
-            inner
-                .convs
-                .lock()
-                .update(&chat.id, |m| m.smart.session = Some(session));
+            // A fork's copy is its own from now on.
+            inner.convs.lock().update(&chat.id, |m| {
+                m.sessions.session = Some(session);
+                m.sessions.fork = false;
+            });
             false
         }
         Some(None) if resumed => {
@@ -309,10 +359,10 @@ pub(super) fn after(inner: &Inner, chat: &Chat, off: &Off) -> bool {
                 "conversation {}: its agent's session is gone; a new one starts",
                 chat.id
             );
-            inner
-                .convs
-                .lock()
-                .update(&chat.id, |m| m.smart.session = None);
+            inner.convs.lock().update(&chat.id, |m| {
+                m.sessions.session = None;
+                m.sessions.fork = false;
+            });
             true
         }
         _ => false,

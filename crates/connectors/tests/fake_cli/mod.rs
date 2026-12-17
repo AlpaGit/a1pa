@@ -142,8 +142,10 @@ fn claude(args: &[String]) -> i32 {
     } else {
         "missing"
     };
+    // The mode it was started in, as Claude Code says it (a chat and Python alone: `dontAsk`).
+    let mode = after(args, "--permission-mode").unwrap_or("default");
     out(
-        json!({"type": "system", "subtype": "init", "mcp_servers": [{"name": "a1pa", "status": connected}]}),
+        json!({"type": "system", "subtype": "init", "permissionMode": mode, "mcp_servers": [{"name": "a1pa", "status": connected}]}),
     );
     let mut turn = 0;
     for line in std::io::stdin().lock().lines() {
@@ -154,10 +156,6 @@ fn claude(args: &[String]) -> i32 {
             .unwrap_or_default()
             .to_string();
         match text.as_str() {
-            "summary-hold" => {
-                claude_reply(&format!("summary started {}", std::process::id()));
-                std::thread::sleep(Duration::from_secs(600));
-            }
             "hang" => std::thread::sleep(Duration::from_secs(600)),
             "malformed" => {
                 println!("not-json");
@@ -209,7 +207,7 @@ fn claude(args: &[String]) -> i32 {
             }
             "tools" => {
                 out(
-                    json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "mcp__a1pa__zoom", "input": {"id": 0, "n": 2}}]}, "parent_tool_use_id": null}),
+                    json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "mcp__a1pa__lookup", "input": {"id": 0, "n": 2}}]}, "parent_tool_use_id": null}),
                 );
                 out(
                     json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "0+1|hello"}]}]}, "parent_tool_use_id": null}),

@@ -37,6 +37,7 @@ macro_rules! words {
 }
 
 mod archive;
+mod fork;
 pub mod limits;
 pub(crate) mod mail;
 pub mod prompt;

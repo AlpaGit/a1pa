@@ -75,6 +75,9 @@ static OWN_TRIAL: OnceLock<PathBuf> = OnceLock::new();
 static PUT_BACK_RUN: AtomicBool = AtomicBool::new(false);
 /// Whether `started` ran already: its trial is passed once.
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// The path this process started from, read first thing: the program's place in its install,
+/// where a newer version is put (the file running may be renamed aside since).
+static START: OnceLock<PathBuf> = OnceLock::new();
 
 /// First thing in `main`: whether this run is on trial, or the version put back, the variables
 /// taken out of the environment.
@@ -84,6 +87,9 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 /// Called before this process starts any thread: no other thread reads or writes the
 /// environment meanwhile.
 pub unsafe fn begin() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = START.set(exe);
+    }
     system::remember_exe();
     let trial = std::env::var_os(TRIAL).map(PathBuf::from);
     let put_back = std::env::var_os(PUT_BACK).is_some();
@@ -139,6 +145,31 @@ pub fn previous_kept() -> bool {
             .zip(exe.file_name())
             .is_some_and(|(dir, name)| dir.join(PREVIOUS).join(name).is_file())
     })
+}
+
+/// The path this process started from (`begin`): its program's place, holding a newer version
+/// once one was put there.
+pub fn start_path() -> Option<&'static Path> {
+    START.get().map(PathBuf::as_path)
+}
+
+/// The file this process runs, opened when it started: it follows the file through a rename
+/// (Windows; elsewhere none).
+pub(crate) fn own_file() -> Option<&'static std::fs::File> {
+    system::own_file()
+}
+
+/// Starts the program again from the path this process started from (a newer version, once one
+/// is in place), with no arguments: the window. Called last, once this process let its data
+/// folder go, so the new one hosts it. `front`: the new run may come to the front (the user
+/// asked a moment ago).
+pub fn relaunch(front: bool) -> io::Result<()> {
+    let program = start_path().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    let child = std::process::Command::new(program)
+        .stdin(std::process::Stdio::null())
+        .spawn()?;
+    system::after_spawn(front.then(|| child.id()));
+    Ok(())
 }
 
 /// Whether this run is the version put back after one that did not start: said once.
@@ -306,7 +337,7 @@ fn decide(dir: &Path, name: &OsStr, say: &Say<'_>) -> Decision {
 }
 
 /// The mark of program `name` in the install at `dir`: its name without its extension.
-fn mark_of(dir: &Path, name: &OsStr) -> PathBuf {
+pub(crate) fn mark_of(dir: &Path, name: &OsStr) -> PathBuf {
     let stem = Path::new(name).file_stem().unwrap_or(name);
     dir.join(TRIAL_DIR).join(stem)
 }

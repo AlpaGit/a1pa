@@ -13,9 +13,7 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 pub(super) fn keeps(target: &str) -> bool {
     matches!(
         target,
-        "alpaa_connectors::cli::claude_run::timing"
-            | "alpaa_connectors::cli::account::timing"
-            | "alpaa_engine::compactor::timing"
+        "alpaa_connectors::cli::claude_run::timing" | "alpaa_connectors::cli::account::timing"
     )
 }
 

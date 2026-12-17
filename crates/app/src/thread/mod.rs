@@ -41,7 +41,6 @@ mod sync;
 mod timeline;
 mod todos;
 mod tool_details;
-mod turned;
 mod user_row;
 mod waiting_line;
 pub(crate) use waiting_line::mark as work_mark;
@@ -124,6 +123,9 @@ pub struct ThreadView {
     /// How much of the reply being written is drawn, and which start of it.
     live_len: usize,
     live_gen: u64,
+    /// The model's thought while it thinks, whole, as it comes (its whole words only), and how
+    /// much of it is drawn: never a cut tail.
+    thought: Entity<Markdown>,
     thinking_len: usize,
     /// The pace the reply being written shows at, its source's rhythm learned for the
     /// conversation shown.
@@ -144,6 +146,9 @@ pub struct ThreadView {
     /// them, on this thread), the request shown at the top for it, and that request's words
     /// (`request`).
     drawn: Rc<request::Drawn>,
+    /// What each row of an item showed when it was last measured (`scroll::shape_of`): a row
+    /// above the view that changed since is measured again (`remeasure_above`).
+    measured_as: std::collections::HashMap<u64, u64>,
     request_drawn: Option<u64>,
     request: request::Words,
     /// The wait's end the count-down is drawn for, and what draws it again when its text changes.
@@ -250,8 +255,15 @@ impl ThreadView {
             }),
         ];
         let live = cx.new(|_| Markdown::new(""));
+        let thought = cx.new(|_| {
+            Markdown::new("").body(alpaa_ui::markdown::Body {
+                size: alpaa_ui::TextSize::Sm,
+                weight: gpui::FontWeight::NORMAL,
+                tone: alpaa_ui::markdown::Tone::Faint,
+            })
+        });
         let forks = Forks::new(&model.read(cx).list);
-        let forks_rev = model.read(cx).list_rev;
+        let forks_rev = model.read(cx).forks_rev;
         let mut this = ThreadView {
             model,
             pane,
@@ -278,6 +290,7 @@ impl ThreadView {
             live,
             live_len: 0,
             live_gen: 0,
+            thought,
             thinking_len: 0,
             pace: Default::default(),
             _stream_frame: None,
@@ -288,6 +301,7 @@ impl ThreadView {
             pill_drawn: false,
             _pill_timer: None,
             drawn: Rc::default(),
+            measured_as: std::collections::HashMap::new(),
             request_drawn: None,
             request: request::Words::default(),
             count_down_to: None,
@@ -381,13 +395,13 @@ impl ThreadView {
             // forks are indexed again, once. The panes changed: this one may show another
             // conversation (the one it showed went to the trash).
             Change::List | Change::Panes => {
-                // A folder, Smart-Compact or the model changed: what a reply offers follows
+                // A folder or the model changed: what a reply offers follows
                 // (its templates read again for other folders).
                 self.sync_commands(cx);
                 let model = self.model.read(cx);
-                if model.list_rev != self.forks_rev {
+                if model.forks_rev != self.forks_rev {
                     self.forks = Forks::new(&model.list);
-                    self.forks_rev = model.list_rev;
+                    self.forks_rev = model.forks_rev;
                     self.versions.clear();
                 }
                 // A question answered: its card's words go, drawn or not.

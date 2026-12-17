@@ -2,12 +2,12 @@
 //! (docs/STORAGE.md §1 and §2, docs/MEMORY.md §2.4, §14), and failed on the code the review
 //! found.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::Path;
 
-use alpaa_core::{Kind, Part};
+use alpaa_core::Kind;
 use alpaa_memory::store::record::unframe;
-use alpaa_memory::store::{KeptView, MsgRecord, NodeRecord, Store};
+use alpaa_memory::store::{MsgRecord, Store};
 
 fn msg(k: u64) -> MsgRecord {
     MsgRecord {
@@ -21,7 +21,6 @@ fn msg(k: u64) -> MsgRecord {
             "message {k}: {}",
             "lorem ipsum dolor sit amet ".repeat((k % 7) as usize + 1)
         ),
-        line: None,
         images: vec![],
         imported: false,
         more: false,
@@ -58,8 +57,7 @@ fn review_a_damaged_record_mid_segment_deletes_every_later_record() {
         let (mut s, _, _) = Store::open(dir.path()).unwrap();
         s.append_messages(&(0..10).map(msg).collect::<Vec<_>>())
             .unwrap();
-        s.save(KeptView::default(), KeptView::default(), vec![])
-            .unwrap();
+        s.save(&[]).unwrap();
     }
     let seg = dir.path().join("main").join("000000.seg");
     let before = fs::metadata(&seg).unwrap().len();
@@ -95,8 +93,7 @@ fn review_a_damaged_header_of_the_active_segment_wipes_it() {
         let (mut s, _, _) = Store::open(dir.path()).unwrap();
         s.append_messages(&(0..10).map(msg).collect::<Vec<_>>())
             .unwrap();
-        s.save(KeptView::default(), KeptView::default(), vec![])
-            .unwrap();
+        s.save(&[]).unwrap();
     }
     let seg = dir.path().join("main").join("000000.seg");
     flip(&seg, 1);
@@ -123,8 +120,7 @@ fn review_a_damaged_sealed_segment_without_its_raw_copy_is_deleted_and_ids_shift
         s.seal_all().unwrap();
         s.append_messages(&(3000..3010).map(msg).collect::<Vec<_>>())
             .unwrap();
-        s.save(KeptView::default(), KeptView::default(), vec![])
-            .unwrap();
+        s.save(&[]).unwrap();
     }
     let zst = dir.path().join("main").join("000000.zst");
     assert!(zst.exists() && !dir.path().join("main").join("000000.seg").exists());
@@ -149,7 +145,7 @@ fn review_a_damaged_sealed_segment_without_its_raw_copy_is_deleted_and_ids_shift
     );
 }
 
-/// MEMORY §2.4, §14: a missing or damaged view file triggers a rebuild; the store must still open
+/// MEMORY §2.4, §14: a missing or damaged checkpoint triggers a rebuild; the store must still open
 /// ("Opening repairs what a crash or damage left; it never refuses"). One damaged zstd frame in a
 /// sealed segment makes the rebuild scan fail, and `Store::open` returns an error: the
 /// conversation can no longer be opened at all.
@@ -162,12 +158,11 @@ fn review_one_damaged_sealed_frame_makes_the_conversation_unopenable() {
             .unwrap();
         s.roll(1).unwrap();
         s.seal_all().unwrap();
-        s.save(KeptView::default(), KeptView::default(), vec![])
-            .unwrap();
+        s.save(&[]).unwrap();
     }
     let zst = dir.path().join("main").join("000000.zst");
     flip(&zst, 8 + 200);
-    fs::remove_file(dir.path().join("view.bin")).unwrap();
+    fs::remove_file(dir.path().join("main.state")).unwrap();
     let opened = Store::open(dir.path());
     if let Err(e) = &opened {
         println!("Store::open refused: {e}");
@@ -178,45 +173,25 @@ fn review_one_damaged_sealed_frame_makes_the_conversation_unopenable() {
     );
 }
 
-/// MEMORY §2.4, §14: "Un index absent ou incohérent est reconstruit". Only the main index is
-/// checked (`index_valid`); an emptied tree index is trusted, so every built node reads as not
-/// built: nodes get compacted again (built twice) and the saved view can no longer be restored.
 #[test]
-fn review_an_emptied_tree_index_is_not_rebuilt() {
+fn a_damaged_last_frame_keeps_its_page_ids_reserved() {
     let dir = tempfile::tempdir().unwrap();
     {
-        let (mut s, _, _) = Store::open(dir.path()).unwrap();
-        s.append_messages(&(0..50).map(msg).collect::<Vec<_>>())
-            .unwrap();
-        s.append_nodes(&[
-            NodeRecord {
-                l: 2,
-                i: 1,
-                text: "x".into(),
-            },
-            NodeRecord {
-                l: 0,
-                i: 3,
-                text: "y".into(),
-            },
-        ])
-        .unwrap();
-        s.save(KeptView::default(), KeptView::default(), vec![])
-            .unwrap();
+        let (mut store, _, _) = Store::open(dir.path()).unwrap();
+        store.append_messages(&[msg(0), msg(1)]).unwrap();
+        store.roll(1).unwrap();
+        store.seal_all().unwrap();
+        store.save(&[]).unwrap();
     }
-    OpenOptions::new()
-        .write(true)
-        .open(dir.path().join("tree.idx"))
-        .unwrap()
-        .set_len(0)
-        .unwrap();
-    let (s, _, opening) = Store::open(dir.path()).unwrap();
-    println!("reindexed: {}", opening.reindexed);
+    flip(&dir.path().join("main").join("000000.zst"), 30);
+    let (mut store, _, _) = Store::open(dir.path()).unwrap();
+    assert_eq!(store.logged(), 2);
     assert_eq!(
-        s.node(Part::new(2, 1)).unwrap().as_deref(),
-        Some("x"),
-        "a built node vanished"
+        store.message(1).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
     );
+    store.append_messages(&[msg(2)]).unwrap();
+    assert_eq!(store.message(2).unwrap(), Some(msg(2)));
 }
 
 /// MEMORY §14 / AGENTS §3: opening never refuses. A damaged header on a raw segment that is not
@@ -231,8 +206,7 @@ fn review_a_damaged_header_on_a_rolled_raw_segment_refuses_to_open() {
         s.roll(1).unwrap();
         s.append_messages(&(20..30).map(msg).collect::<Vec<_>>())
             .unwrap();
-        s.save(KeptView::default(), KeptView::default(), vec![])
-            .unwrap();
+        s.save(&[]).unwrap();
     }
     flip(&dir.path().join("main").join("000000.seg"), 0);
     let opened = Store::open(dir.path());

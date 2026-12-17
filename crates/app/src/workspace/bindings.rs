@@ -229,9 +229,6 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &AnalyticsByTokens, window, cx| {
             this.analytics_ranked(alpaa_engine::timing::Rank::Tokens, window, cx)
         }))
-        .on_action(
-            cx.listener(|this, _: &OpenMemory, window, cx| this.show(Page::Memory, window, cx)),
-        )
         .on_action(cx.listener(|this, _: &OptimizeInstructions, window, cx| {
             this.show(Page::Thread, window, cx);
             this.model.update(cx, |m, cx| m.optimize(None, cx));
@@ -239,6 +236,8 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &OpenTrash, window, cx| this.show(Page::Trash, window, cx)),
         )
+        .on_action(cx.listener(|this, _: &EmptyTrash, _, cx| this.empty_trash(cx)))
+        .on_action(cx.listener(|this, _: &TrashSettledNow, _, cx| this.trash_settled(cx)))
         .on_action(
             cx.listener(|this, _: &OpenMachine, window, cx| this.show(Page::Machine, window, cx)),
         )
@@ -330,6 +329,9 @@ impl Workspace {
         .on_action(
             cx.listener(|this, _: &ToggleWorklist, window, cx| this.toggle_worklist(window, cx)),
         )
+        .on_action(
+            cx.listener(|this, _: &ToggleRequests, window, cx| this.toggle_requests(window, cx)),
+        )
         .on_action(cx.listener(|this, _: &GitPull, _, cx| {
             this.model.update(cx, |m, cx| m.git_run(Op::Pull, cx))
         }))
@@ -375,7 +377,7 @@ impl Workspace {
                 .model
                 .read(cx)
                 .engine
-                .diagnostic(env!("CARGO_PKG_VERSION"));
+                .diagnostic(alpaa_engine::update::version_shown());
             cx.spawn(async move |this, cx| {
                 let text = built.await;
                 let _ = this.update(cx, |this, cx| {
@@ -396,6 +398,12 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &PinConversation, window, cx| this.pin_key(window, cx)))
         .on_action(cx.listener(|this, _: &OpenSideChat, window, cx| this.open_side(window, cx)))
         .on_action(cx.listener(|this, _: &StartFresh, window, cx| this.open_fresh(window, cx)))
+        .on_action(cx.listener(|this, _: &ForkConversation, _, cx| {
+            // Copied: the id out of the model's borrow.
+            if let Some(id) = this.model.read(cx).current.clone() {
+                this.model.update(cx, |m, cx| m.fork(&id, None, cx));
+            }
+        }))
         .on_action(
             cx.listener(|this, _: &SetGoal, window, cx| this.goal_words("", true, window, cx)),
         )
@@ -440,6 +448,10 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &Stop, window, cx| this.escape(window, cx)))
         // Quitting quits for real, whatever keeps a1pa working (`background`).
         .on_action(|_: &Quit, _, cx| crate::background::quit(cx))
+        .on_action(cx.listener(|this, _: &RestartToUpdate, _, cx| this.restart_to_update(cx)))
+        .on_action(cx.listener(|this, _: &CheckForUpdate, _, cx| {
+            this.model.read(cx).engine.check_update();
+        }))
         .on_action(cx.listener(|this, _: &NextZone, window, cx| this.next_zone(false, window, cx)))
         .on_action(
             cx.listener(|this, _: &PreviousZone, window, cx| this.next_zone(true, window, cx)),

@@ -73,6 +73,9 @@ impl Model {
             false => alpaa_engine::Going::Answer(cards),
         };
         self.engine.send_to_models(&id, out, also, going);
+        if let Some((project, req_id)) = self.prepared_requests.remove(&id) {
+            self.engine.start_request(project, req_id);
+        }
         cx.notify();
     }
 
@@ -98,9 +101,7 @@ impl Model {
         self.copy_said.remove(id);
         self.sync_said.remove(id);
         let files = self
-            .list
-            .iter_mut()
-            .find(|m| m.id == id)
+            .meta_mut(id)
             .map(|m| std::mem::take(&mut m.files))
             .unwrap_or_default();
         alpaa_engine::conversations::Out { text, files }
@@ -147,6 +148,9 @@ impl Model {
         let out = self.take_files(&id, text);
         self.engine
             .send_to_models(&id, out, also, alpaa_engine::Going::Now);
+        if let Some((project, req_id)) = self.prepared_requests.remove(&id) {
+            self.engine.start_request(project, req_id);
+        }
         cx.notify();
     }
 

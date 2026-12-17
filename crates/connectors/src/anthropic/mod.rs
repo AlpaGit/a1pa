@@ -4,7 +4,7 @@
 //! Cache: the system prompt carries `cache_control`, and so does each marked block; a marked
 //! end also sets the top-level `cache_control`, which then follows the tool loop's growing tail
 //! (Anthropic counts it apart: four in all per request). What every call shares (tools, system)
-//! stays cached whatever its view does, so a view written anew writes only itself.
+//! can stay cached as the message history changes.
 //!
 //! A stream builds blocks from pieces; `tool_use` and `end_turn` end a step, `pause_turn` asks
 //! again, an `error` event is passing. It pings while the model thinks, so 5 silent minutes

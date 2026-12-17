@@ -70,7 +70,6 @@ fn start(dir: &std::path::Path) -> Engine {
             paths: Paths::in_dir(dir),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     engine

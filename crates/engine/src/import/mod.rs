@@ -1,11 +1,10 @@
-//! Conversations from other apps (docs/MEMORY.md §9): Claude Code's and Codex's sessions and
-//! Antigravity's conversations (its app's and its CLI's) on this computer, the JSONL memory format
-//! of docs/MEMORY.md §2.1, and the exports ChatGPT and Claude email (a zip, or its
+//! Conversations from other apps: Claude Code's and Codex's sessions and
+//! Antigravity's conversations (its app's and its CLI's) on this computer, legacy JSONL journals,
+//! and the exports ChatGPT and Claude email (a zip, or its
 //! `conversations.json`).
 //!
 //! Each source conversation becomes one conversation, at its own dates and under its own title.
-//! Its messages are logged as they were, oldest first, `imported` (side 1 of the tree: they never
-//! delay a turn), with the kinds of docs/MEMORY.md §9: a note saying where the conversation comes
+//! Its messages are logged as they were, oldest first, marked `imported`: a note saying where the conversation comes
 //! from, the user's words, and the other AI's replies (`ai`). Thoughts are never imported. Tool
 //! calls and their results come only if the user asks for them: calls as `tool` (shown `ai` to
 //! the models, §2.2), results as `echo`, cut to their head and tail like any tool output (§2.5).
@@ -19,7 +18,7 @@
 //! - `antigravity`, `pb`: Antigravity's conversations, a SQLite database each, read step by step
 //!   from where the last import stopped (`pb`: their protobuf, read without its schema).
 //! - `export`, `zip`: the websites' exports, streamed one chat at a time.
-//! - `jsonl`: the JSONL memory format, copied whole: messages, tree and views.
+//! - `jsonl`: legacy message pages, in their original order and without a leading note.
 //! - `detect`: what this computer holds.
 //! - `write`: a source conversation into its conversation, step by step.
 //! - `job`: the queue of imports, their undo; `run`: one import, a few sessions at once.
@@ -53,7 +52,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use job::tests_home;
-pub(crate) use job::{Importer, halt, resume};
+pub(crate) use job::{Importer, halt, left_out, resume};
 pub use listing::{Found, Imported, Importing, Listing, Shelf, State};
 
 use crate::Engine;

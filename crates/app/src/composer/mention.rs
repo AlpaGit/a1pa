@@ -5,7 +5,7 @@
 //! field (`@src/main.rs`, a range typed in the word kept: `@src/main.rs#20-45`) and, unless a
 //! coding agent works in the folders (it reads the file itself, by a path it resolves), joins the
 //! draft as a text file named by its path (`Model::join_file`). A conversation picked is named
-//! (`@Title`) and its key points join the draft as a text file, by the "+" menu's path
+//! (`@Title`) and its short excerpt joins the draft as a text file, by the "+" menu's path
 //! (`Model::join_context`): the same file twice is joined once (by its content).
 //!
 //! The offer is read when the field's words or its caret change, never on a frame: its rows stay

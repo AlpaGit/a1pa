@@ -57,8 +57,6 @@ impl Inner {
             (Some(from), Some(to)) => self.mark_branch(meta, at, from, to, edit.is_none()),
             _ => meta,
         };
-        // And its Smart-Compact: its choice, and where it changed before the cut.
-        let meta = self.inherit_smart(meta, &parent, at);
         // And in its mode, its agent's profile, and its goal (not one met): the branch's first
         // turn is reviewed at its end.
         let goal = parent
@@ -152,7 +150,7 @@ impl Inner {
         // Shared with the opening's task, which outlives this call; the branch's id copied for it.
         let (inner, bid) = (Arc::clone(self), meta.id.clone());
         self.rt.spawn(async move {
-            if let Some(chat) = inner.chat(&bid).await
+            if let Some(chat) = inner.chat_urgent(&bid).await
                 && let Some(w) = w
             {
                 inner.events.send_to(
@@ -314,7 +312,6 @@ mod tests {
                 paths: crate::config::Paths::in_dir(dir.path()),
                 factory: Arc::new(|_, _| None),
                 pricer: Arc::new(|_, _| 0),
-                features: Default::default(),
             },
         );
         e.add_connector(crate::demo::connector());

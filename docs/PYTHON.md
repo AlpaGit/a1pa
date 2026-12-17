@@ -9,22 +9,21 @@ plus seul, comme lors d'une continuation habituelle.
 
 ## Mémoire et instructions
 
-La mémoire Smart-Compact reste active, même si le réglage général est coupé. Son journal, ses résumés,
-ses vues, le prompt système et les appels neufs de chaque tour ne changent pas. Python expose `zoom`
-et `date`, par les chemins existants du moteur. Un zoom entier reprend aussi les images du message
-pour un modèle qui les lit. Le noyau n'a pas accès à la mémoire par un index de recherche.
+Le mode Python seul suit les mêmes règles de journal, de session et d’historique que les autres
+conversations ([MEMORY.md](MEMORY.md), §2 à §5). Le modèle relit les messages et les étapes d’outils
+par pages avec la fonction Python `recall(id)`. La recherche de l’interface reste indépendante.
 
 Le noyau est un état externe, comme un processus ou un fichier de travail. Ses variables ne sont
 jamais ajoutées au contexte automatiquement. Le modèle doit les consulter explicitement en Python.
-Le début du tour dit, après la vue, si le noyau existe encore ou si le prochain appel en ouvre un neuf.
+Le début du tour dit si le noyau existe encore ou si le prochain appel en ouvre un neuf.
 Les fichiers déjà écrits restent sur disque ; une cellule passée n'est jamais rejouée automatiquement.
 
 Les règles utilisateur et les skills présents restent ceux du moteur. Les outils de chargement de
-skills absents de cette variante ne sont pas annoncés. Les dossiers figurent dans l'état après la
-vue, y compris pour une API. Le descriptif fixe de Python et l'état demandent de lire les instructions
+skills absents de cette variante ne sont pas annoncés. L’état du tour indique les dossiers, y compris
+pour une API. Le descriptif fixe de Python et l’état demandent de lire les instructions
 du projet, leurs références et les instructions applicables des ancêtres et sous-dossiers avant
 d'agir. Les API lisent ces fichiers avec Python ; les CLI gardent aussi leur chargement habituel
-des instructions du dossier. Aucun bloc de règles tronqué n'est injecté avant la vue.
+des instructions du dossier. Aucun bloc de règles tronqué n'est injecté.
 
 ## Droits et fonctions
 
@@ -36,7 +35,7 @@ Une seule définition d'outil : `python(code)`. La dernière expression est affi
 impressions et les exceptions de la cellule. Les grandes sorties gardent leur tête et leur fin ;
 les grandes valeurs peuvent rester dans les variables du noyau. Fonctions préimportées :
 
-- `zoom(id, n=1, at=0)` et `date(id)`.
+- `recall(id)` lit le journal de cette conversation à partir de la page demandée.
 - `background(command, cwd=None, shell=False)`, `job_output(id)` et `stop_job(id)`. Préférer une liste
   d'arguments ; `shell=True` choisit explicitement le shell. La sortie est drainée, les commandes
   sont visibles dans la page des processus et leur fin arrive une seule fois par le courrier existant.

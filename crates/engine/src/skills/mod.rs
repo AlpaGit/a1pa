@@ -22,7 +22,7 @@ mod head;
 pub mod said;
 pub mod turn;
 
-pub use deliver::{Given, materialize, prune};
+pub use deliver::{Given, materialize, prune, prune_in_background};
 pub use engine::{SkillView, Skills, show_folder};
 pub use facts::Facts;
 

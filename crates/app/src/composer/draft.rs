@@ -272,6 +272,14 @@ impl Composer {
             .update(cx, |i, cx| i.set_text_folded(&text, folds, cx));
     }
 
+    /// Replaces the field's text programmatically (e.g. a prepared project request) and persists
+    /// it as the conversation's draft so nothing is lost.
+    pub fn prefill_draft(&mut self, text: String, cx: &mut Context<Self>) {
+        self.show(text, cx);
+        self.save_draft(cx);
+        cx.notify();
+    }
+
     /// Keeps the draft: at once for the app, on disk a moment after the last keystroke.
     pub(super) fn save_draft(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.draft_of.clone() else {

@@ -17,7 +17,7 @@ as a message.
    quote in the brief what matters of them.
 2. Brief it without your conclusion: the question, the facts, the files it needs by their full path, the
    constraints. Do not say what you think or what you expect it to find: a reviewer handed the answer tends to
-   confirm it. Leave `context` out: this conversation's key points carry its reasoning.
+   confirm it. Leave `context` out: this conversation's messages carry its reasoning.
 3. Ask it to recommend, not to act: it changes no file and runs nothing that changes anything (mode `plan` when it
    works in folders), and gives its recommendation as its reply, without asking to leave plan mode.
 4. Start it with `start_chat`. Never wait for it and never poll it.

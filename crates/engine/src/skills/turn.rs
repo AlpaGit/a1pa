@@ -1,9 +1,9 @@
 //! Skills in a1pa's turns (docs/CONNECTORS.md §6.12, docs/MEMORY.md §7.4): every turn of a
-//! conversation reads one block before its view, the same while its skills stay the same: the
+//! conversation reads one block before its history, the same while its skills stay the same: the
 //! present skills whole, then the offered ones by name and description, which the model loads
 //! with the `skill` tool when a task matches, as a coding agent's CLI does. A coding agent of
 //! Claude Code or Codex lists the offered ones itself (a1pa's plugin, its roots): its block holds
-//! the present ones only. Compactions get none.
+//! the present ones only.
 
 use std::sync::Arc;
 
@@ -83,6 +83,7 @@ pub(crate) struct Written {
 }
 
 /// The block a turn reads before its view for skills `judged` (`written`), its text alone.
+#[cfg(test)]
 pub(crate) fn block(judged: &[Judged], reach: Reach, whole: bool) -> Option<String> {
     written(judged, reach, whole).map(|w| w.text)
 }

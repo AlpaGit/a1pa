@@ -72,11 +72,18 @@ impl Inner {
         if also.is_empty() {
             return also;
         }
-        let own = self.pick_of(id);
+        let own = self
+            .pick_of(id)
+            .map(|p| crate::redirect::resolve_inner(self, &p).unwrap_or(p));
+        // Allocated: kept picks and their post-redirect targets for deduplication (a handful).
         let mut kept: Vec<Pick> = Vec::with_capacity(also.len());
+        let mut eff: Vec<Pick> = Vec::with_capacity(also.len());
         for p in also {
-            let same = |q: &Pick| q.connector == p.connector && q.model == p.model;
-            if !own.as_ref().is_some_and(same) && !kept.iter().any(same) {
+            // Cloned only when not redirected, so `eff` tracks each candidate's effective target.
+            let resolved = crate::redirect::resolve_inner(self, &p).unwrap_or_else(|| p.clone());
+            let same = |q: &Pick| q.connector == resolved.connector && q.model == resolved.model;
+            if !own.as_ref().is_some_and(same) && !eff.iter().any(same) {
+                eff.push(resolved);
                 kept.push(p);
             }
         }

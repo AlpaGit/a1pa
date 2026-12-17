@@ -27,7 +27,6 @@ fn setup(rt: &tokio::runtime::Runtime, dir: &std::path::Path, connector: bool) -
             paths: Paths::in_dir(dir),
             factory: demo::factory(Duration::ZERO, None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     if connector {
@@ -45,7 +44,7 @@ fn setup(rt: &tokio::runtime::Runtime, dir: &std::path::Path, connector: bool) -
     // Seeded on the engine's runtime: the exchange is there once the conversation holds it
     // (in milliseconds; the bound is for a machine under load).
     let seeded = (0..1000).any(|_| {
-        let there = e.snapshot(&id).is_some_and(|s| s.count == 2);
+        let there = e.message_count(&id) == Some(2);
         if !there {
             std::thread::sleep(Duration::from_millis(20));
         }

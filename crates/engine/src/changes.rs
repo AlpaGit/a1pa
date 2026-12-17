@@ -1,6 +1,7 @@
 //! What a turn's calls changed in its folders, file by file, read from the calls as they are
 //! logged (docs/CONNECTORS.md §6.6: Claude Code's `Edit`, `MultiEdit`, `Write`, `NotebookEdit`
-//! with their whole input, Codex's `fileChange` with its diffs): the same for every interface,
+//! with their whole input, Codex's `fileChange` with its diffs, an ACP agent's `edit` with its
+//! tool's input): the same for every interface,
 //! with no file read and nothing run. A call refused or failed (its result an `error:`) changed
 //! nothing; a change made otherwise (a command that writes) is not seen.
 
@@ -129,6 +130,10 @@ pub fn changes<'a>(calls: impl IntoIterator<Item = (&'a str, bool)>) -> Vec<File
                     .lines()
                     .for_each(|l| f.push(Mark::Added, l));
             }
+            // An agent of the Agent Client Protocol logs a change under its kind (`acp::update`),
+            // its own tool's input whole: read by the fields such tools name their file, the
+            // text replaced and its replacement, or the text written.
+            "edit" => agent_edit(&mut files, &input),
             "fileChange" => {
                 for c in input["changes"].as_array().into_iter().flatten() {
                     let whole = match c["kind"]["type"].as_str() {
@@ -144,6 +149,43 @@ pub fn changes<'a>(calls: impl IntoIterator<Item = (&'a str, bool)>) -> Vec<File
     }
     files.retain(|f| !f.path.is_empty() && !f.lines.is_empty());
     files
+}
+
+/// The fields an agent's edit tool names its file by, the text it replaces, its replacement,
+/// and the text a write puts in the file: as the agents seen in the journals spell them
+/// (`edit_file`, `write_file`), and as Claude Code's tools do.
+const PATH: &[&str] = &["Path", "path", "file_path"];
+const OLD: &[&str] = &["Target", "old_string"];
+const NEW: &[&str] = &["Replacement", "new_string"];
+const BODY: &[&str] = &["Content", "content"];
+
+/// The first of `keys` that `v` holds as a string (an empty one too: a replacement by nothing).
+fn any_text<'v>(v: &'v Value, keys: &[&str]) -> Option<&'v str> {
+    keys.iter().find_map(|k| v[*k].as_str())
+}
+
+/// An edit of an agent of the Agent Client Protocol: its replacements (one, or a list in
+/// `Edits`), else the text it writes, each line added; nothing when it names no file.
+fn agent_edit(files: &mut Vec<FileChange>, input: &Value) {
+    let path = any_text(input, PATH)
+        .filter(|p| !p.is_empty())
+        .or_else(|| input["paths"][0].as_str());
+    let Some(path) = path else { return };
+    let edits = input["Edits"]
+        .as_array()
+        .map_or(std::slice::from_ref(input), Vec::as_slice);
+    let f = file(files, path);
+    let mut replaced = false;
+    for e in edits {
+        let (old, new) = (any_text(e, OLD), any_text(e, NEW));
+        if old.is_some() || new.is_some() {
+            f.replace(old.unwrap_or_default(), new.unwrap_or_default());
+            replaced = true;
+        }
+    }
+    if !replaced && let Some(body) = any_text(input, BODY) {
+        body.lines().for_each(|l| f.push(Mark::Added, l));
+    }
 }
 
 /// The entry of `path` in `files`, added at the end the first time.
@@ -250,6 +292,33 @@ mod tests {
         );
         assert_eq!(marks(&got[1]), [(Mark::Removed, "bye")]);
         assert_eq!(marks(&got[2]), [(Mark::Added, "@@ -1 +1 @@")]);
+    }
+
+    /// An agent of the Agent Client Protocol's edits, as it logs them: one replacement, a list
+    /// of them, a whole file written; an edit that names no file shows nothing.
+    #[test]
+    fn an_agents_edits_show_what_they_changed() {
+        let one = r#"edit {"title":"File a.rs","tool":"edit_file","Path":"D:\\w\\a.rs","Target":"x = 1","Replacement":"x = 2","paths":["D:\\w\\a.rs"]}"#;
+        let many = r#"edit {"tool":"edit_file","Edits":[{"Target":"a","Replacement":"b"},{"Target":"gone","Replacement":""}],"Path":"b.rs"}"#;
+        let write =
+            r#"edit {"tool":"write_file","Content":"one\ntwo","Overwrite":true,"Path":"c.rs"}"#;
+        let nameless = r#"edit {"title":"Edit"}"#;
+        let got = changes([(one, true), (many, true), (write, true), (nameless, true)]);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got[0].path, "D:\\w\\a.rs");
+        assert_eq!(
+            marks(&got[0]),
+            [(Mark::Removed, "x = 1"), (Mark::Added, "x = 2")]
+        );
+        assert_eq!(
+            marks(&got[1]),
+            [
+                (Mark::Removed, "a"),
+                (Mark::Added, "b"),
+                (Mark::Removed, "gone")
+            ]
+        );
+        assert_eq!(marks(&got[2]), [(Mark::Added, "one"), (Mark::Added, "two")]);
     }
 
     #[test]

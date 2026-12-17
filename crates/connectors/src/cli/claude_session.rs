@@ -1,32 +1,14 @@
-//! What a Claude Code session is handed and what it took: the call's first message, laid out so
-//! its view is read from the cache from one turn to the next, and the mode it started in.
-//!
-//! The cache (docs/MEMORY.md §6, docs/CONNECTORS.md §6.7). Claude Code marks two cache entries
-//! itself: the end of its system prompt and the end of the last message. Our whole text used to
-//! go as one block of that message, so nothing in it ended an entry before its end, and each
-//! turn wrote the view anew. Each block of the call now goes as a text block of its own, and a
-//! marked block (the view's mark, §5.4) carries `cache_control`: Claude Code hands the blocks of a
-//! user message to the API as they come, marks included, adding its own on the last one
-//! (verified in its 2.1.319 binary, and live). The entry the view's mark wrote on one turn is a
-//! prefix of the next turn's view between batches, which the API finds by looking back from the
-//! new mark: the view is read from the cache, as with the API connector. Two settings of its
-//! environment make it hold (`claude_env::env`): its context of the session goes before our
-//! text, not after it, and every entry lives 5 minutes, ours as its own.
+//! Claude Code accepts separate text blocks with cache marks and adds its own mark
+//! on the last block. Its session retains the conversation between turns.
 
 use alpaa_core::{Block, Img, Mode};
 use serde_json::{Value, json};
 
 use crate::anthropic;
 
-/// How many marks of ours a message may carry: the API takes 4 a request, and Claude Code uses
-/// 2 (the end of its system prompt, the end of the last message), more in a version that marks
-/// more. One is all the view needs: the API looks back from it for the entry the turn before
-/// wrote.
-const MARKS: usize = 1;
-
 /// The call's first message as a line of Claude Code's input: a text block per block (an empty
 /// one left out, as the API refuses it), the marked ones but the last with `cache_control` (the
-/// last block is the one Claude Code marks), at most `MARKS` of them (the latest), then the
+/// last block is the one Claude Code marks), only the latest of them, then the
 /// images. A command of Claude Code's the user sent (`command`, a single block with no image)
 /// goes as the message's whole text, as typed: the way its documentation sends a command
 /// (code.claude.com, Agent SDK, Slash commands, read 2026-11-09: "Send a command by including it
@@ -38,8 +20,9 @@ pub(crate) fn first(blocks: &[Block], imgs: &[Img], command: bool) -> String {
         return format!("{line}\n");
     }
     let last = blocks.len().saturating_sub(1);
-    let marked: Vec<usize> = (0..last).filter(|&i| blocks[i].mark).collect();
-    let kept = &marked[marked.len().saturating_sub(MARKS)..];
+    // A single intermediate mark leaves room for Claude Code's own marks under the API limit.
+    let kept = blocks[..last].iter().rposition(|b| b.mark);
+    // Owned JSON values for the outgoing message, one per nonempty block.
     let mut content: Vec<Value> = blocks
         .iter()
         .enumerate()
@@ -47,7 +30,7 @@ pub(crate) fn first(blocks: &[Block], imgs: &[Img], command: bool) -> String {
         .map(|(i, b)| {
             // Never a slash command of Claude Code's: the user's words (`words`).
             let mut block = json!({"type": "text", "text": super::words::as_words(&b.text)});
-            if kept.contains(&i) {
+            if kept == Some(i) {
                 block["cache_control"] = json!({"type": "ephemeral"});
             }
             block
@@ -57,7 +40,7 @@ pub(crate) fn first(blocks: &[Block], imgs: &[Img], command: bool) -> String {
     line(content)
 }
 
-/// A new session's id, Smart-Compact off: a random version 4 UUID, as `--session-id` takes it.
+/// A new session's id: a random version 4 UUID, as `--session-id` takes it.
 pub(crate) fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     // Each `RandomState` is seeded anew: two draws, with the time, make the 128 bits.
@@ -119,12 +102,12 @@ mod tests {
     }
 
     #[test]
-    fn the_views_mark_goes_to_the_api_and_the_last_block_is_left_to_claude_code() {
+    fn the_cache_mark_goes_to_the_api_and_the_last_block_is_left_to_claude_code() {
         let blocks = [
-            Block::new("<chat>\n", false),
-            Block::new("0+1|a\n1+1|b\n2+1|c\n3+1|d\n", true),
-            Block::new("4+1|e\n</chat>\n", false),
-            Block::new("Now: 2026-11-08 07:00 (Sunday)\n\n", false),
+            Block::new("Project instructions", false),
+            Block::new("Working folder", true),
+            Block::new("Previous answer", false),
+            Block::new("Current goal", false),
             Block::new("", false),
             Block::new("Turn: the user's new message:\n\nhi", true),
         ];
@@ -139,7 +122,7 @@ mod tests {
         let marked: Vec<usize> = (0..got.len())
             .filter(|&i| got[i].get("cache_control").is_some())
             .collect();
-        assert_eq!(marked, [1], "the view's mark only");
+        assert_eq!(marked, [1], "the earlier mark only");
         assert_eq!(got[1]["cache_control"], json!({"type": "ephemeral"}));
     }
 

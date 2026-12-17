@@ -1,6 +1,6 @@
 //! The folders of the system's temporary folder a CLI's call works with: one of its own for a
 //! call (`Scratch`), removed with it, and a chat's steady one (`steady`), kept. A call whose
-//! process ends before its folder is removed (killed, a crash, a quit while a summary runs, a
+//! process ends before its folder is removed (killed, a crash, a quit during a background call, a
 //! folder still held when the process went) leaves it behind: the next a1pa that hosts the
 //! engine removes it (`tidy`), knowing it by its name and its process gone (AGENTS.md §3, every
 //! blocker repairs itself; docs/STORAGE.md, no byte kept without a reason).

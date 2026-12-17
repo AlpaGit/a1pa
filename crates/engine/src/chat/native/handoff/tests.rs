@@ -117,7 +117,7 @@ async fn a_handoff_replays_the_chat_not_its_steps() {
     let aside = handoff(&mem, 0, 5, HANDOFF, Reader::Aside);
     assert!(aside.starts_with("Messages 0 to 4 of this chat came first."));
     assert!(!aside.contains("recall") && aside.contains("first question"));
-    mem.close().await;
+    mem.close();
 }
 
 /// The budget holds over a long chat: the newest whole messages fill it, never more.
@@ -143,7 +143,7 @@ async fn a_long_chat_fills_the_budget_and_no_more() {
     );
     assert!(text.contains("<message id=\"399\" role=\"assistant\">"));
     assert!(text.contains("<message id=\"398\" role=\"user\">"));
-    mem.close().await;
+    mem.close();
 }
 
 /// A message that starts before the pages read back and ends after is read whole, under its
@@ -152,11 +152,11 @@ async fn a_long_chat_fills_the_budget_and_no_more() {
 async fn a_long_message_is_read_from_its_first_page() {
     let long = "x".repeat(alpaa_memory::text::CAP + 1);
     let (_dir, mem) = memory_of(&[(Kind::User, "q".into()), (Kind::Agent, long.clone())]);
-    let read = newest(&mem, 0, 3, 1, u64::MAX, u64::MAX);
+    let read = newest(&mem, 0, 3, 1, u64::MAX, u64::MAX, 3);
     assert_eq!(ids(&read), vec![1]);
     assert_eq!(read[0].end, 3);
     assert_eq!(read[0].text, long);
-    mem.close().await;
+    mem.close();
 }
 
 /// The marks count in the budget, the one after the last excerpt too.
@@ -169,7 +169,7 @@ async fn the_marks_count_in_the_budget() {
         (Kind::Agent, "d".repeat(5_000)),
     ]);
     let head = head(0, 4, NEW).len();
-    let two = newest(&mem, 2, 3, SCAN, u64::MAX, u64::MAX)[0].cost();
+    let two = newest(&mem, 2, 3, SCAN, u64::MAX, u64::MAX, 3)[0].cost();
     // Room for the last question and one mark: two marks would pass the budget.
     let tight = head + two + MARK;
     let text = handoff(&mem, 0, 4, tight, NEW);
@@ -180,5 +180,17 @@ async fn the_marks_count_in_the_budget() {
     assert!(text.len() <= room, "{} > {room}", text.len());
     assert!(text.contains("[messages 0 to 1 left out]") && text.contains("[message 3 left out]"));
     assert!(text.contains("<message id=\"2\" role=\"user\">"), "{text}");
-    mem.close().await;
+    mem.close();
+}
+
+#[test]
+fn an_answer_logged_after_a_queued_request_is_still_history() {
+    let (_dir, mem) = memory_of(&[
+        (Kind::User, "first".into()),
+        (Kind::User, "queued".into()),
+        (Kind::Agent, "answer".into()),
+        (Kind::User, "later".into()),
+    ]);
+    let past = newest(&mem, 0, 4, u64::MAX, u64::MAX, u64::MAX, 1);
+    assert_eq!(ids(&past), [2, 0]);
 }

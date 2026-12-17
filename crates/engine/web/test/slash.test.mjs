@@ -15,7 +15,6 @@ const REG = [
 const TEMPLATES = [{ name: "revue", about: "x", model: null, body: "Review $1 then $ARGUMENTS" }];
 const CLI = {
   name: "Claude Code",
-  smart: false,
   commands: [
     // As Claude Code 2.1.319 announces it: `review` is another name of `code-review`.
     { name: "code-review", description: "Review the current diff, or a PR number/branch/path target", aliases: ["review"] },
@@ -48,13 +47,11 @@ test("the list filters while the word is typed", () => {
   assert.equal(names("/model gpt"), null);
   assert.equal(names("//mod"), null);
   assert.equal(names("mod"), null);
-  const smart = { ...CLI, smart: true };
-  assert.deepEqual(names("/comp", "en", smart), []);
   const list = offered("/review", REG, "en", about, TEMPLATES, CLI);
   assert.deepEqual([list[0].kind, list[0].cli], ["cli", "Claude Code"]);
   assert.equal(completed(list[0]), "/review ");
   assert.equal(completed(offered("/sto", REG, "en", about, [], CLI)[0]), "/stop");
-  assert.ok(runs(CLI, "/compact") && runs(CLI, "/review 12") && !runs(smart, "/compact"));
+  assert.ok(runs(CLI, "/compact") && runs(CLI, "/review 12"));
   assert.ok(!runs(CLI, "/nothing") && !runs(CLI, "//review") && !runs(CLI, "review"));
   assert.ok(runs(CLI, "/code-review"), "by its name as by its other one");
   assert.deepEqual(names("/code"), ["code-review"]);
@@ -65,11 +62,10 @@ test("the CLI's commands follow the conversation's folders", () => {
     commands: [{ name: "context" }],
     in_folders: [{ folders: ["project"], commands: [{ name: "context" }, { name: "pineapple" }] }],
   };
-  const of = (folders, smart) => cliOf(view, smart, folders, "Claude Code").commands.map((c) => c.name).join(" ");
-  assert.equal(of(["project"], false), "context pineapple");
-  assert.equal(of(["elsewhere"], false), "context");
-  assert.equal(of([], false), "context", "a chat: what it announces at rest");
-  assert.equal(of(["project"], true), "", "Smart-Compact on");
+  const of = (folders) => cliOf(view, folders, "Claude Code").commands.map((c) => c.name).join(" ");
+  assert.equal(of(["project"]), "context pineapple");
+  assert.equal(of(["elsewhere"]), "context");
+  assert.equal(of([]), "context", "a chat: what it announces at rest");
 });
 
 test("a template's model is picked where it is offered", () => {

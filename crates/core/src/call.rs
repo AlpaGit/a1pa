@@ -1,5 +1,4 @@
-//! One call to a model: what goes in, what comes out (docs/MEMORY.md §6 and §7,
-//! docs/CONNECTORS.md).
+//! One call to a model: what goes in, what comes out (docs/CONNECTORS.md).
 
 use std::sync::Arc;
 
@@ -92,7 +91,7 @@ pub trait ToolHost: Send + Sync {
     fn python_only(&self) -> bool {
         false
     }
-    /// The call's tools, the same bytes each time it asks (docs/MEMORY.md §6). Shared: a list
+    /// The call's tools, the same bytes each time it asks. Shared: a list
     /// made once is handed out as it is (the engine makes each kind of conversation's once).
     fn specs(&self) -> Arc<[ToolSpec]>;
     fn call(&self, name: String, input: serde_json::Value) -> BoxFuture<'static, Say>;
@@ -145,24 +144,8 @@ pub trait ToolHost: Send + Sync {
         let _ = mode;
     }
 
-    /// A key that stays the same for every call of one conversation and differs from one
-    /// conversation to another (its id; a branch may give its parent's, whose view it starts
-    /// from). A provider whose prompt cache follows a session (Codex, docs/CONNECTORS.md §6.7)
-    /// makes it that session's, so one turn reads what the one before wrote. None: each call is
-    /// a session of its own, and reads nothing of the last one's.
-    fn conversation(&self) -> Option<String> {
-        None
-    }
-
-    /// A turn with Smart-Compact on, for a provider that keeps one session per conversation from
-    /// turn to turn (a Google account, docs/CONNECTORS.md §1.7). None: not a conversation's turn.
-    fn thread(&self) -> Option<Thread> {
-        None
-    }
-
-    /// Smart-Compact off (docs/MEMORY.md §9 bis): the agent's own session this call goes on, for
-    /// a provider that keeps sessions (`Provider::sessions`). None: a fresh call, as every call
-    /// is with Smart-Compact on.
+    /// The agent's session for this conversation (`Provider::sessions`). Auxiliary calls
+    /// have no session to keep.
     fn native(&self) -> Option<Native> {
         None
     }
@@ -174,7 +157,7 @@ pub trait ToolHost: Send + Sync {
         let _ = id;
     }
 
-    /// Smart-Compact off, for a provider without sessions of its own: the chat so far, as
+    /// For a provider without sessions of its own: the chat so far, as
     /// messages, oldest first, before the call's blocks.
     fn past(&self) -> Vec<Past> {
         Vec::new()
@@ -207,26 +190,16 @@ pub trait ToolHost: Send + Sync {
     fn subagent(&self, _told: crate::Subagent) {}
 }
 
-/// The conversation a turn with Smart-Compact on belongs to (`ToolHost::thread`).
-// Clone: the engine keeps it for the call's host, which hands it to the connector.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Thread {
-    /// The conversation's own id (a branch's, never its parent's).
-    pub id: String,
-    /// Its last turn ran on this same pick, with Smart-Compact on, and nothing came between:
-    /// a session it left holds everything the view's new lines stand for.
-    pub continues: bool,
-    /// The view's ceiling, in bytes (docs/MEMORY.md §4): what a kept session may hold beyond
-    /// the view it opened with, counted with that view.
-    pub room: u64,
-}
-
-/// The agent's own session a call goes on while Smart-Compact is off.
+/// The agent's own session for a conversation.
 // Clone: the engine keeps what it handed the call, to tell what came of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Native {
     /// The session to resume; None: a new one.
     pub resume: Option<String>,
+    /// `resume` is another conversation's session, forked into a new one the call runs on (a
+    /// fork of that conversation, docs/MEMORY.md §8): the original goes on untouched. Only for
+    /// a provider that `forks`.
+    pub fork: bool,
     /// The call's text is a command of the agent's own that the user sent (`/review 12`): it
     /// goes as typed, for the agent to run, never behind the line that makes it words.
     pub command: bool,
@@ -243,7 +216,8 @@ pub struct Past {
     pub mark: bool,
 }
 
-/// A call's input. The system prompt never changes (no date, no state: docs/MEMORY.md §6).
+/// A call's input. The system prompt stays stable across requests for prefix caching.
+// Clone: a retry can reuse a request while the caller owns the original.
 #[derive(Clone)]
 pub struct Ask {
     pub pick: Pick,
@@ -251,13 +225,12 @@ pub struct Ask {
     pub blocks: Vec<Block>,
     /// The images of the call's last block (the turn's messages).
     pub imgs: Vec<Img>,
-    /// None: no tools at all (a compaction, a side question).
+    /// None: no tools at all (a title, a side question).
     pub tools: Option<Arc<dyn ToolHost>>,
     /// Someone waits on the answer (a turn, a side question, a commit message): the call takes
     /// the foreground lane, its reply cut by the output limit goes on, and a request the provider
-    /// rejects fails it at once. False: a summary (a compaction, a title), which ends at a cut
-    /// and waits out a rejection as an outage (docs/MEMORY.md §4.4). It normally leaves room to
-    /// the others; `Provider::call_waited` changes admission only when a turn needs that summary.
+    /// rejects fails it at once. Background work such as titles ends at a cut and treats
+    /// rejected requests as unavailable.
     pub foreground: bool,
 }
 
@@ -399,7 +372,7 @@ impl End {
     }
 }
 
-/// A provider's prompt cache (docs/MEMORY.md §6.1).
+/// A provider's prompt cache.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CacheCaps {
     /// Marks end cache entries (Anthropic); else the provider caches prefixes on its own.
@@ -448,8 +421,6 @@ pub struct Caps {
     /// Its context window, in tokens.
     pub context: u64,
     pub cache: CacheCaps,
-    /// How many summaries may run at once on it (the user's own calls are never held by it).
-    pub concurrency: u32,
     pub images: ImageCaps,
     /// The bytes of PDF documents it reads whole in one request, as its API takes them (0: it
     /// reads none: a PDF is named in the text, where a coding agent opens it itself).
@@ -468,9 +439,14 @@ pub trait Provider: Send + Sync {
     }
 
     /// Whether it keeps sessions of its own, resumed from one call to the next
-    /// (`ToolHost::native`): an agent that compacts its own context while Smart-Compact is off
-    /// (docs/MEMORY.md §9 bis). Else the engine replays the chat as messages (`ToolHost::past`).
+    /// (`ToolHost::native`). Otherwise the engine replays the chat as messages (`ToolHost::past`).
     fn sessions(&self) -> bool {
+        false
+    }
+
+    /// Whether a call can start on a copy of a session of its own (`Native::fork`), the
+    /// original left as it is. Otherwise a fork starts a new session, handed the chat so far.
+    fn forks(&self) -> bool {
         false
     }
 
@@ -482,43 +458,4 @@ pub trait Provider: Send + Sync {
         inbox: UnboundedReceiver<crate::Input>,
         stop: CancellationToken,
     ) -> BoxFuture<'static, End>;
-
-    /// A dependency the user is waiting for, such as an urgent summary. Connectors with a
-    /// background admission queue may bypass that queue, while keeping the request, error
-    /// classification and output handling unchanged. Connectors without one use the same call.
-    fn call_waited(
-        &self,
-        ask: Ask,
-        events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<crate::Input>,
-        stop: CancellationToken,
-    ) -> BoxFuture<'static, End> {
-        self.call(ask, events, inbox, stop)
-    }
-
-    /// A summary: a background call that a turn may come to wait on while it is queued. Its
-    /// promotion only moves its admission; it never cancels the request or changes its
-    /// rejection semantics. A connector with an admission queue marks the call queued while it
-    /// waits for room.
-    fn call_promotable(
-        &self,
-        ask: Ask,
-        events: UnboundedSender<Event>,
-        inbox: UnboundedReceiver<crate::Input>,
-        stop: CancellationToken,
-        admission: crate::Admission,
-    ) -> BoxFuture<'static, End> {
-        if admission.promoted() {
-            self.call_waited(ask, events, inbox, stop)
-        } else {
-            self.call(ask, events, inbox, stop)
-        }
-    }
-
-    /// Whether a summary a turn waits on would start now, without waiting for room in a queue
-    /// of ours (an account's summaries all running). A connector without such a queue always
-    /// has room.
-    fn room(&self) -> bool {
-        true
-    }
 }

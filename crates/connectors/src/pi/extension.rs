@@ -3,7 +3,7 @@
 //!
 //! - the system prompt: read from the file `A1PA_PI_SYSTEM_FILE` names (a variable holds at
 //!   most 32 767 characters on Windows), in place of Pi's own (`A1PA_PI_SYSTEM_MODE` is
-//!   `replace`, Smart-Compact on) or after it (off: the user's instructions);
+//!   `replace` for auxiliary calls) or after it (the user's instructions);
 //! - the mode: outside full access (`A1PA_PI_MODE`), a tool that is not a read asks a1pa first,
 //!   by a confirmation (`extension_ui_request`), which a1pa answers by the mode or by the user;
 //! - our memory's tools: listed from the local MCP server (`A1PA_MCP_URL`) and offered as Pi's

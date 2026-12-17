@@ -7,7 +7,7 @@ use alpaa_core::Mode;
 
 use crate::Engine;
 pub use crate::chat::switch::change::SwitchChange;
-use crate::config::DEFAULT_PUT_AWAY_DAYS;
+use crate::config::{DEFAULT_PUT_AWAY_DAYS, DEFAULT_TRASH_SETTLED_DAYS};
 
 mod all;
 mod held;
@@ -31,6 +31,8 @@ pub enum Setting {
     Browser,
     TextSize,
     PutAway,
+    /// After how many days among the settled ones a conversation goes to the trash (`purge`).
+    TrashSettled,
     ListGrouping,
     /// How a thread shows its turns: whole, or finished turns folded (`fold`).
     ThreadView,
@@ -38,7 +40,8 @@ pub enum Setting {
     Signature,
     Rules,
     AutoSwitch,
-    SmartCompact,
+    /// Permanent model redirection rules (`redirect`).
+    ModelRedirects,
     ResumeTurns,
     /// An API key's cache kept an hour where its provider offers it (`Config::long_cache`).
     LongCache,
@@ -80,6 +83,8 @@ pub enum Setting {
     Keys,
     /// a1pa's version, its update, the diagnostic to copy, the folder of its logs.
     About,
+    /// a1pa looks for a newer version now and then and puts it in place (`update`).
+    AutoUpdate,
 }
 
 /// The settings page's sections, grouped by subject, in the page's order: its index lists them,
@@ -101,7 +106,7 @@ pub enum Section {
     /// The user's instructions, the coding agents' default mode and shell.
     Agents,
     Skills,
-    /// Smart-Compact, turns resumed after a restart, the cache kept an hour.
+    /// Turns resumed after a restart and the cache kept an hour.
     Memory,
     Phone,
     Import,
@@ -131,7 +136,7 @@ pub const SECTIONS: [Section; 13] = [
 /// The section a setting is shown in.
 pub fn section_of(setting: Setting) -> Section {
     match setting {
-        Setting::Connectors | Setting::AutoSwitch => Section::Connectors,
+        Setting::Connectors | Setting::AutoSwitch | Setting::ModelRedirects => Section::Connectors,
         Setting::Presets
         | Setting::HiddenModels
         | Setting::CommitModel
@@ -145,7 +150,10 @@ pub fn section_of(setting: Setting) -> Section {
         | Setting::ThreadView
         | Setting::Language
         | Setting::TerminalTheme => Section::Appearance,
-        Setting::ListGrouping | Setting::PutAway | Setting::Notifications => Section::Conversations,
+        Setting::ListGrouping
+        | Setting::PutAway
+        | Setting::TrashSettled
+        | Setting::Notifications => Section::Conversations,
         Setting::Schedules => Section::Schedules,
         Setting::Dictation => Section::Dictation,
         Setting::Rules
@@ -160,11 +168,11 @@ pub fn section_of(setting: Setting) -> Section {
         | Setting::OutsideAgents
         | Setting::McpServers => Section::Agents,
         Setting::Skills => Section::Skills,
-        Setting::SmartCompact | Setting::ResumeTurns | Setting::LongCache => Section::Memory,
+        Setting::ResumeTurns | Setting::LongCache => Section::Memory,
         Setting::Phone => Section::Phone,
         Setting::Import => Section::Import,
         Setting::Keys => Section::Keys,
-        Setting::About => Section::About,
+        Setting::About | Setting::AutoUpdate => Section::About,
     }
 }
 
@@ -235,12 +243,13 @@ pub fn about_of(setting: Setting) -> Option<&'static About> {
 pub enum Change {
     /// After how many days a conversation goes in the list's folded section (0: never).
     PutAway(u32),
+    /// After how many days among the settled ones a conversation goes to the trash (0: never).
+    TrashSettled(u32),
     /// How the conversation list is laid out.
     ListGrouping(crate::sections::Grouping),
     /// How a thread shows its turns.
     ThreadView(crate::fold::ThreadView),
     AutoSwitch(bool),
-    SmartCompact(bool),
     ResumeTurns(bool),
     /// An API key's cache kept an hour where its provider offers it.
     LongCache(bool),
@@ -261,6 +270,8 @@ pub enum Change {
     Theme(crate::config::ThemeChoice),
     /// The interfaces' language, chosen in a terminal: the window follows it.
     Language(crate::lang::LanguageChoice),
+    /// a1pa's own updates looked for now and then (`update`).
+    AutoUpdate(bool),
 }
 
 impl Engine {
@@ -269,6 +280,9 @@ impl Engine {
         match change {
             Change::PutAway(days) => self
                 .set_config(|c| c.put_away_days = (days != DEFAULT_PUT_AWAY_DAYS).then_some(days)),
+            Change::TrashSettled(days) => self.set_config(|c| {
+                c.trash_settled_days = (days != DEFAULT_TRASH_SETTLED_DAYS).then_some(days)
+            }),
             Change::ListGrouping(g) => self.set_config(|c| {
                 c.list_grouping = (g != crate::sections::Grouping::default()).then_some(g)
             }),
@@ -276,11 +290,18 @@ impl Engine {
                 c.thread_view = (v != crate::fold::ThreadView::default()).then_some(v)
             }),
             Change::AutoSwitch(on) => self.set_switch(on),
-            Change::SmartCompact(on) => self.set_smart_compact(on),
             Change::ResumeTurns(on) => self.set_config(|c| c.resume_turns = (!on).then_some(false)),
             // The connectors are built again with it (`Inner::set_config`).
             Change::LongCache(on) => self.set_config(|c| c.long_cache = on.then_some(true)),
             Change::Notifications(on) => self.set_config(|c| c.notifications = on.then_some(true)),
+            // Read at each look's time (`update`): nothing else to start or stop.
+            Change::AutoUpdate(on) => {
+                self.set_config(|c| c.auto_update = (!on).then_some(false));
+                // Turned on: a look now, not at the next one's time.
+                if on {
+                    self.check_update();
+                }
+            }
             Change::AgentApps(desktop) => self.set_config(|c| {
                 c.agent_apps_on_desktop = desktop.then_some(true);
                 c.unknown.forget_agent_apps();
@@ -302,7 +323,7 @@ impl Engine {
                 c.subagents = limits;
                 c.unknown.forget_subagents();
             }),
-            Change::Review(on) => self.set_config(|c| c.review = (!on).then_some(false)),
+            Change::Review(on) => self.set_config(|c| c.review = on.then_some(true)),
             Change::TidyCopies(on) => self.set_config(|c| c.tidy_copies = on.then_some(true)),
             Change::AutoAnswers(on) => {
                 self.set_config(|c| c.auto_answers = on.then_some(true));
@@ -382,19 +403,19 @@ mod tests {
             default_pick: _,
             default_mode: _,
             subagents: _,
-            smart_compact: _,
             resume_turns: _,
             review: _,
             notifications: _,
             long_cache: _,
+            auto_update: _,
             auto_answers: _,
             tidy_copies: _,
             agent_shell: _,
             agent_apps_on_desktop: _,
             handoff: _,
             rules: _,
-            compactor: _,
             switch: _,
+            redirects: _,
             connectors: _,
             prices: _,
             tui: _,
@@ -402,6 +423,7 @@ mod tests {
             hidden_models: _,
             hidden_entries: _,
             put_away_days: _,
+            trash_settled_days: _,
             list_grouping: _,
             thread_view: _,
             commit_model: _,
@@ -427,19 +449,19 @@ mod tests {
             "default_pick",
             "default_mode",
             "subagents",
-            "smart_compact",
             "resume_turns",
             "review",
             "notifications",
             "long_cache",
+            "auto_update",
             "auto_answers",
             "tidy_copies",
             "agent_shell",
             "agent_apps_on_desktop",
             "handoff",
             "rules",
-            "compactor",
             "switch",
+            "redirect",
             "connector",
             "prices",
             "tui",
@@ -447,6 +469,7 @@ mod tests {
             "hidden_models",
             "hidden_entries",
             "put_away_days",
+            "trash_settled_days",
             "list_grouping",
             "thread_view",
             "commit_model",

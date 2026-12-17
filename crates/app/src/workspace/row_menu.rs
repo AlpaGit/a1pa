@@ -38,7 +38,8 @@ impl Workspace {
         let risen = super::side_rows::risen(model);
         let Some((id, snoozed, settled, marked)) = self.side_rows.iter().find_map(|r| match r {
             SideRow::Conversation(f) if f.root == root => {
-                let placed = super::side_rows::place_of(f, model, &risen);
+                let f_ref = f.borrowed();
+                let placed = super::side_rows::place_of(&f_ref, model, &risen);
                 let target = model.family_member(f);
                 Some((
                     // Copied: the menu's handlers own the id they act on.
@@ -139,6 +140,33 @@ impl Workspace {
                     .into(),
             );
         }
+        // Orchestrator assignment when the conversation belongs to a project.
+        let orch_info = {
+            let m = self.model.read(cx);
+            m.meta(&rename_id)
+                .and_then(|meta| meta.folders.first())
+                .map(|folder| {
+                    let key = m.projects.of(folder);
+                    m.projects.state(key).orchestrator.as_deref() == Some(rename_id.as_str())
+                })
+        };
+        if let Some(is_orch) = orch_info {
+            let (orch_id, w_orch) = (rename_id.clone(), cx.entity().downgrade());
+            entries.push(
+                MenuItem::new(if is_orch {
+                    s::requests_unset_orchestrator()
+                } else {
+                    s::requests_set_orchestrator()
+                })
+                .icon(IconName::Users)
+                .on_select(move |_, cx| {
+                    w_orch
+                        .update(cx, |this, cx| this.toggle_orchestrator(orch_id.clone(), cx))
+                        .ok();
+                })
+                .into(),
+            );
+        }
         // Copied: the item's handler owns the id it starts fresh from, and its own handle.
         let (fresh_id, w7) = (rename_id.clone(), cx.entity().downgrade());
         // A fresh start from a conversation that holds something (as far as this window knows)
@@ -163,6 +191,25 @@ impl Workspace {
                             });
                         })
                         .ok();
+                    })
+                    .into(),
+            );
+        }
+        // Copied: the item's handler owns the id it forks.
+        let fork_id = rename_id.clone();
+        let fork = self
+            .model
+            .read(cx)
+            .meta(&fork_id)
+            .is_some_and(|m| alpaa_engine::fork::offered(m, count));
+        if fork {
+            // Shared: the item's handler holds the model's handle.
+            let model = self.model.clone();
+            entries.push(
+                MenuItem::new(alpaa_engine::fork::said::fork_action())
+                    .icon(IconName::GitBranch)
+                    .on_select(move |_, cx| {
+                        model.update(cx, |m, cx| m.fork(&fork_id, None, cx));
                     })
                     .into(),
             );

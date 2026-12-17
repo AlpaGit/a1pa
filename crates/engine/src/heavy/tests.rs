@@ -84,7 +84,6 @@ async fn a_heavy_entry_names_its_conversation_and_goes_to_the_trash() {
             paths: Paths::in_dir(&dir.path().join("data")),
             factory: Arc::new(|_, _| None),
             pricer: Arc::new(|_, _| 0),
-            features: Default::default(),
         },
     );
     let maker = engine.create_in(vec![repo.clone()]);

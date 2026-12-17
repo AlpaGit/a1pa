@@ -76,6 +76,7 @@ pub(crate) fn listed() -> Vec<Group> {
                     alpaa_engine::export::said::export_action(),
                 ),
                 a(StartFresh, alpaa_engine::fresh::said::fresh_action()),
+                a(ForkConversation, alpaa_engine::fork::said::fork_action()),
                 a(OpenSideChat, alpaa_engine::side::said::side_title()),
                 a(
                     OpenParent,
@@ -199,8 +200,6 @@ pub(crate) fn listed() -> Vec<Group> {
                 a(ResumeGoal, alpaa_engine::goal::said::goal_resume_it()),
                 a(ClearGoal, alpaa_engine::goal::said::goal_clear_it()),
                 a(ToggleGoal, s::does_toggle_goal()),
-                a(SmartCompactFlip, s::does_smart_flip()),
-                a(SmartCompactAsSettings, s::smart_follow_settings()),
                 a(ReviewFlip, s::does_review_flip()),
                 a(
                     ReviewAsSettings,
@@ -245,6 +244,7 @@ pub(crate) fn listed() -> Vec<Group> {
                 a(ShowHeavy, s::heavy_palette()),
                 a(ShowUnfinished, s::does_unfinished()),
                 a(ToggleWorklist, alpaa_engine::worklists::said::show_panel()),
+                a(ToggleRequests, s::requests_show_panel()),
                 a(MoveItemUp, s::does_item_up()),
                 a(MoveItemDown, s::does_item_down()),
             ],
@@ -293,8 +293,9 @@ pub(crate) fn listed() -> Vec<Group> {
                     AnalyticsByTokens,
                     alpaa_engine::timing::said::palette_by_tokens(),
                 ),
-                a(OpenMemory, s::memory()),
                 a(OpenTrash, s::trash()),
+                a(EmptyTrash, s::empty_trash()),
+                a(TrashSettledNow, s::trash_settled_action()),
                 a(OpenMachine, alpaa_engine::machine::said::title()),
                 a(EndProcesses, alpaa_engine::machine::said::end_shown()),
                 a(ConnectPhone, s::connect_phone()),
@@ -303,6 +304,11 @@ pub(crate) fn listed() -> Vec<Group> {
                 a(EditKeys, s::edit_keys()),
                 a(CopyDiagnostic, s::copy_diagnostic()),
                 a(CleanupReport, s::cleanup_report()),
+                a(CheckForUpdate, alpaa_engine::update::said::check_now()),
+                a(
+                    RestartToUpdate,
+                    alpaa_engine::update::said::restart_to_update(),
+                ),
             ],
         },
         Group {

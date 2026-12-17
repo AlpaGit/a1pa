@@ -1,6 +1,6 @@
 //! What every call consumed, day by day: its tokens (input, read from the cache, written to it,
 //! output) as its provider reported them, its cost where a price is known, its model, its
-//! connector, its conversation, its speed, and what it was for (a turn, a Smart-Compact summary,
+//! connector, its conversation, its speed, and what it was for (a turn,
 //! something else: a title, a side question, a commit message); the agents' time that day, by
 //! part (`timing`); and the reviews a1pa started (`reviews`). The Analytics page and the month's
 //! spending of a key read it (`query`).
@@ -59,18 +59,16 @@ pub enum Purpose {
     /// A turn of a conversation (its calls, tool steps included).
     #[default]
     Turn,
-    /// A summary of the memory (Smart-Compact), or the one an agent's own context waits on.
-    Summary,
     /// A title, a side question, a commit message.
-    Other,
+    Other = 2,
 }
 
 impl Purpose {
     fn from_u64(v: u64) -> Option<Purpose> {
         match v {
             0 => Some(Purpose::Turn),
-            1 => Some(Purpose::Summary),
-            2 => Some(Purpose::Other),
+            // Historical auxiliary calls shared the same counters under tag 1.
+            1 | 2 => Some(Purpose::Other),
             _ => None,
         }
     }

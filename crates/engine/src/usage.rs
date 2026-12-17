@@ -139,9 +139,6 @@ pub struct ConnectorUsage {
     pub total: Usage,
     #[serde(default)]
     pub total_micros: u64,
-    /// Turns' and compactions' shares of today's cost.
-    #[serde(default)]
-    pub today_compaction_micros: u64,
     /// The share of today's cost each speed beyond normal took (`fast`, `ultrafast`): nothing
     /// written while every call ran at the normal speed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -243,7 +240,6 @@ impl ConnectorUsage {
             day: day.to_string(),
             today: Usage::default(),
             today_micros: 0,
-            today_compaction_micros: 0,
             today_speed_micros: BTreeMap::new(),
             today_moves: Vec::new(),
             ..self.clone()
@@ -367,22 +363,12 @@ impl UsageBook {
     }
 
     /// What a request used and cost, at the speed it ran at (None: normal).
-    pub fn add(
-        &mut self,
-        connector: &str,
-        usage: Usage,
-        micros: u64,
-        compaction: bool,
-        speed: Option<&str>,
-    ) {
+    pub fn add(&mut self, connector: &str, usage: Usage, micros: u64, speed: Option<&str>) {
         let u = self.entry(connector);
         u.today.add(usage);
         u.total.add(usage);
         u.today_micros += micros;
         u.total_micros += micros;
-        if compaction {
-            u.today_compaction_micros += micros;
-        }
         if let Some(speed) = speed.filter(|_| micros > 0) {
             // Keyed by the speed's word: a few at most, written with the book.
             *u.today_speed_micros.entry(speed.to_string()).or_default() += micros;
