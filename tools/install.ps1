@@ -25,9 +25,9 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
 if (-not $NoBuild -and -not $From) {
-    # The version the build carries, as a build of main by the release workflow names it
-    # (crates/engine/src/update/version.rs): the workspace's, then "-dev." and the count of the
-    # commits. It updates itself from main's builds that come after it.
+    # The version the build carries, as the release workflow names a release of main
+    # (crates/engine/src/update/version.rs): the workspace's major and minor numbers, then the
+    # count of the commits (0.1.27). It updates itself from the releases that come after it.
     # Without git, or with git refusing the folder, the build carries no version (it does not
     # update itself) and the install goes on.
     if (-not $env:A1PA_VERSION) {
@@ -41,9 +41,10 @@ if (-not $NoBuild -and -not $From) {
         } finally {
             $ErrorActionPreference = "Stop"
         }
-        $line = Select-String -LiteralPath (Join-Path $root "Cargo.toml") -Pattern '^version = "([0-9.]+)"' | Select-Object -First 1
+        $line = Select-String -LiteralPath (Join-Path $root "Cargo.toml") -Pattern '^version = "([0-9]+)\.([0-9]+)\.[0-9]+"' | Select-Object -First 1
         if ($count -and $line) {
-            $env:A1PA_VERSION = "$($line.Matches[0].Groups[1].Value)-dev.$count"
+            $groups = $line.Matches[0].Groups
+            $env:A1PA_VERSION = "$($groups[1].Value).$($groups[2].Value).$count"
         }
     }
     # The whole workspace, as every cargo command here (AGENTS.md §5): `-p` resolves other features

@@ -55,6 +55,8 @@ impl Paths {
     /// Everything in `root`, a throwaway folder (a test, a capture, a scripted run): its home
     /// folder too, `data/no-home`, so that no CLI folder of the user's is ever read or written.
     pub fn in_dir(root: &Path) -> Paths {
+        // Its long form: the data folder is compared with what git says of its copies.
+        let root = crate::long_path::long(root);
         let data = root.join("data");
         Paths {
             config: root.join("config.toml"),

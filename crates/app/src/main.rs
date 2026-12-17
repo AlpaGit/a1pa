@@ -249,7 +249,9 @@ mod tests {
         // A folder of its own: it hosts it, so a terminal started there is its client.
         assert!(matches!(claim(&paths, true), Some(Claimed::Now(Some(_)))));
         let throwaway = data_paths(None, true);
-        assert!(throwaway.data.starts_with(std::env::temp_dir()));
+        // The temporary folder in its long form, as the data folder is (`long_path`).
+        let temp = alpaa_engine::long_path::long(&std::env::temp_dir());
+        assert!(throwaway.data.starts_with(&temp));
         assert_ne!(throwaway.data, Paths::detect().data, "never the user's own");
         let given = dir.path().to_string_lossy().into_owned();
         assert_eq!(data_paths(Some(&given), true).data, paths.data);

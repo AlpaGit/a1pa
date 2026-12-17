@@ -469,6 +469,8 @@ impl Inner {
     pub(crate) fn outside_copies(&self, folders: Vec<PathBuf>) -> Vec<PathBuf> {
         folders
             .into_iter()
+            // Each folder in its long form, as git names it (`long_path`).
+            .map(|f| crate::long_path::long(&f))
             .map(|f| match self.copy_at_folder(&f) {
                 Some(c) => in_repo(&f, &c).unwrap_or(f),
                 None => f,

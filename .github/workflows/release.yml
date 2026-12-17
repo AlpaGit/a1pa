@@ -1,13 +1,14 @@
 # Builds a1pa and publishes it on GitHub (docs/INTERFACE.md §7): the Windows installer
 # (packaging/windows/a1pa.iss), a portable Windows zip, a Linux archive and SHA256SUMS.txt.
 #
-# Two channels, which a1pa's updater reads apart:
-# - each push to main: the one pre-release "dev", replaced at each push (its tag moved to the
-#   commit, its files those of the commit), version X.Y.Z-dev.N, where X.Y.Z is the workspace's
-#   version (Cargo.toml) and N the number of commits up to this one;
-# - each tag vX.Y.Z: a release, version X.Y.Z (a tag with a hyphen, v1.2.0-rc.1, a pre-release).
-# Run by hand (Actions, Release, Run workflow), it builds the same files as the run's artifacts and
-# publishes nothing.
+# - Each push to main: a release, the latest, tagged v<version>, version MAJOR.MINOR.N, where
+#   MAJOR.MINOR come from the workspace's version (Cargo.toml) and N is the number of commits up
+#   to this one: it grows at each push and compares as numbers. The 10 newest of these are kept;
+#   older ones go with their tags, and so does the pre-release "dev" of before.
+# - Each tag vX.Y.Z pushed by hand: a release, version X.Y.Z (a tag with a hyphen, v1.2.0-rc.1,
+#   a pre-release), never removed by the CI.
+# a1pa's updater reads the latest release. Run by hand (Actions, Release, Run workflow), the
+# workflow builds the same files as the run's artifacts and publishes nothing.
 #
 # Names stay stable, the updater relies on them: a1pa-<version>-windows-x64-setup.exe,
 # a1pa-<version>-windows-x64.zip, a1pa-<version>-linux-x64.tar.xz, and SHA256SUMS.txt as sha256sum
@@ -53,7 +54,7 @@ jobs:
           filter: tree:0
 
       # FILE_VERSION: the numeric version Windows shows on the installer (four numbers at most,
-      # each 65535 at most), X.Y.Z.N on main.
+      # each 65535 at most).
       - id: version
         run: |
           base=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
@@ -63,8 +64,8 @@ jobs:
             numeric="${version%%[-+]*}"
           else
             count=$(git rev-list --count HEAD)
-            version="$base-dev.$count"
-            numeric="$base.$count"
+            version="${base%.*}.$count"
+            numeric="$version"
           fi
           if ! [[ "$numeric" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]]; then numeric=0.0.0; fi
           for part in ${numeric//./ }; do
@@ -210,28 +211,37 @@ jobs:
           files=(*)
           sha256sum -- "${files[@]}" > SHA256SUMS.txt
           files+=(SHA256SUMS.txt)
+          # The mark of a release made from main, which the pruning below goes by.
+          from_main="Built from main at"
           missing="The Linux archive is missing: its build did not succeed (see the workflow run)."
-          args=(--title "a1pa $VERSION")
+          args=(--title "a1pa $VERSION" --generate-notes)
 
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="$GITHUB_REF_NAME"
-            if gh release view "$tag" > /dev/null 2>&1; then
-              # A run again on the same tag: its files replaced.
-              gh release upload "$tag" "${files[@]}" --clobber
-              exit 0
-            fi
-            args+=(--verify-tag --generate-notes)
+            args+=(--verify-tag)
             if [[ "$tag" == *-* ]]; then args+=(--prerelease); fi
             if [[ "$LINUX" != success ]]; then args+=(--notes "$missing"); fi
           else
-            # main: the one pre-release "dev", made again on this commit. Between the two calls
-            # there is no "dev" for a few seconds, which the updater takes for nothing new.
-            tag=dev
-            notes="Built from main at $GITHUB_SHA. Replaced at each push to main."
+            tag="v$VERSION"
+            notes="$from_main $GITHUB_SHA."
             if [[ "$LINUX" != success ]]; then notes="$notes $missing"; fi
-            args+=(--target "$GITHUB_SHA" --prerelease --notes "$notes")
-            if gh release view dev > /dev/null 2>&1; then
-              gh release delete dev --cleanup-tag --yes
-            fi
+            args+=(--target "$GITHUB_SHA" --latest --notes "$notes")
           fi
-          gh release create "$tag" "${args[@]}" "${files[@]}"
+
+          if gh release view "$tag" > /dev/null 2>&1; then
+            # A run again on the same commit or tag: its files replaced.
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            gh release create "$tag" "${args[@]}" "${files[@]}"
+          fi
+
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            # The 10 newest releases from main stay; the older ones go with their tags, and so
+            # does the rolling pre-release "dev" of before. A tag pushed by hand is never touched.
+            old=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq "[.[] | select(.tag_name != \"dev\" and ((.body // \"\") | startswith(\"$from_main\")))] | sort_by(.created_at) | reverse | .[10:] | .[].tag_name")
+            for gone in $old dev; do
+              if gh release view "$gone" > /dev/null 2>&1; then
+                gh release delete "$gone" --cleanup-tag --yes
+              fi
+            done
+          fi

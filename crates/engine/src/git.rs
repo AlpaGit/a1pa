@@ -446,6 +446,8 @@ impl Engine {
     /// Ties a conversation to one more folder, after the others (a folder it has already stays
     /// where it is).
     pub fn add_folder(&self, id: &str, folder: PathBuf) {
+        // Its long form, as git names it (`long_path`).
+        let folder = crate::long_path::long(&folder);
         self.inner.convs.lock().update(id, |m| {
             if !m.folders.contains(&folder) {
                 m.folders.push(folder);
@@ -458,6 +460,9 @@ impl Engine {
 
     /// Unties a conversation from a folder; the folder itself is left as it is.
     pub fn remove_folder(&self, id: &str, folder: &Path) {
+        // Named as it was kept (`add_folder`).
+        let folder = crate::long_path::long(folder);
+        let folder = folder.as_path();
         self.inner
             .convs
             .lock()
@@ -470,6 +475,8 @@ impl Engine {
     pub fn set_folders(&self, id: &str, folders: Vec<PathBuf>) {
         let mut unique: Vec<PathBuf> = Vec::with_capacity(folders.len());
         for f in folders {
+            // Its long form, as git names it (`long_path`).
+            let f = crate::long_path::long(&f);
             if !unique.contains(&f) {
                 unique.push(f);
             }

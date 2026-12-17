@@ -1008,15 +1008,17 @@ ne peut viser une fenêtre d'une autre conversation, même en donnant son identi
   `tools/install.ps1`), sous Windows, installée là où l'installeur pose a1pa (`%LOCALAPPDATA%\Programs\a1pa`, ou un
   dossier qui a déjà son `uninstall\`) : jamais depuis un dossier de build de cargo, une copie dézippée ailleurs ni
   un dossier donné à `install.ps1 -Dir` (l'installeur y prendrait la place de la vraie installation), que À propos
-  nomme. Un build de main (`X.Y.Z-dev.N`, N le nombre de commits) suit la pré-release roulante `dev`, comparé par N
-  seul ; une release (`X.Y.Z`) suit la dernière release : les deux lignes ne se croisent jamais. Un premier regard
+  nomme. Chaque push sur main est une release, `X.Y.N` (N le nombre de commits de main, `tools/install.ps1` donne
+  la même forme à un build local) ; seule la dernière release est lue, et une version plus grande est plus récente.
+  Une version de l'ancienne forme, `X.Y.Z-dev.N`, se lit `X.Y.N` : la première release qui la suit est plus
+  récente, celle de son propre commit non. Un premier regard
   2 min après l'ouverture de la fenêtre, puis toutes les 4 h (10 min après un regard qui n'a trouvé aucune release,
   une fois), jamais sur le fil de l'interface ni sur ceux du moteur pour ce qui bloque. Chaque regard lit la release
-  publique de sa ligne par l'API REST de GitHub (`releases/tags/dev` ou `releases/latest`), sans compte ni jeton,
+  publique la plus récente par l'API REST de GitHub (`releases/latest`), sans compte ni jeton,
   avec un User-Agent « a1pa » et aucun en-tête qui dise qui demande, et seulement si elle a changé (`If-None-Match`,
   l'ETag de la dernière réponse qui n'offrait rien, gardé en mémoire : GitHub ne compte pas ces demandes, dans sa
-  limite de 60 par heure sans compte). Une réponse 404 (pas encore de release, dépôt pas encore public, `dev` en
-  train d'être refaite) veut dire « rien de nouveau », en silence ; une limite atteinte (403, 429) ou une panne de
+  limite de 60 par heure sans compte). Une réponse 404 (pas encore de release, dépôt pas encore public) veut
+  dire « rien de nouveau », en silence ; une limite atteinte (403, 429) ou une panne de
   GitHub se disent en une ligne. Une version plus récente : son installeur (écrit sur le disque au fil de l'eau,
   jamais plus gros que ce que dit la release) et `SHA256SUMS.txt` téléchargés dans `update/` du dossier de données
   de la machine, la somme SHA-256 vérifiée sur le disque juste avant de lancer l'installeur en silence dans le
@@ -1027,11 +1029,13 @@ ne peut viser une fenêtre d'une autre conversation, même en donnant son identi
   suivant vient à son heure. Réglage « Mises à jour automatiques », actif par défaut (`auto_update = false` écrit
   quand on le coupe, un regard tout de suite quand on le rallume) ; « Rechercher une mise à jour » dans À propos et
   la palette, réglage coupé compris. Une fois une version posée, plus aucun regard jusqu'au redémarrage.
-- **Releases** : `.github/workflows/release.yml` construit et publie a1pa sur GitHub, sur deux canaux. Chaque push sur
-  main (hors changement des seules docs) remplace l'unique pré-release `dev` (son tag déplacé sur le commit, ses
-  fichiers ceux du commit), en version `X.Y.Z-dev.N` : `X.Y.Z` la version du workspace (`Cargo.toml`), `N` le nombre
-  de commits jusqu'à celui-ci. Chaque tag `vX.Y.Z` publie une release en version `X.Y.Z` (un tag avec un tiret,
-  `v1.2.0-rc.1`, une pré-release). Les programmes portent leur version par `A1PA_VERSION` à la build. Les fichiers
+- **Releases** : `.github/workflows/release.yml` construit et publie a1pa sur GitHub. Chaque push sur main (hors
+  changement des seules docs) publie une release normale, marquée « latest », taguée `v<version>`, en version
+  `MAJOR.MINOR.N` : `MAJOR.MINOR` tirés de la version du workspace (`Cargo.toml`), `N` le nombre de commits jusqu'à
+  celui-ci, qui monte à chaque push et se compare en nombres. Les 10 dernières releases faites depuis main restent ; les
+  plus anciennes partent avec leur tag, comme l'ancienne pré-release `dev`, et c'est le workflow qui les retire. Un tag
+  `vX.Y.Z` poussé à la main publie une release en version `X.Y.Z` (un tag avec un tiret, `v1.2.0-rc.1`, une
+  pré-release), que le workflow ne retire jamais. La mise à jour d'a1pa lit la release « latest ». Les programmes portent leur version par `A1PA_VERSION` à la build. Les fichiers
   gardent des noms stables, que la mise à jour d'a1pa lit : `a1pa-<version>-windows-x64-setup.exe`, l'installeur
   (`packaging/windows/a1pa.iss`, Inno Setup), qui lance `tools/install.ps1` sur les fichiers qu'il porte et installe
   donc exactement la même chose au même endroit, pour l'utilisateur seul, sans droits administrateur ;

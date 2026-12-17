@@ -81,6 +81,7 @@ mod leave;
 mod limits;
 pub mod login_env;
 pub mod logs;
+pub mod long_path;
 pub mod machine;
 pub mod marks;
 pub mod mcp;

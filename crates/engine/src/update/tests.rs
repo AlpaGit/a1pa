@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use alpaa_connectors::Conditional;
 
 use super::fetch::{Looked, Source, look};
-use super::release::{LATEST_URL, MAIN_URL, offer, sum_of};
+use super::release::{LATEST_URL, offer, sum_of};
 use super::version::Version;
 use super::{Update, Why};
 
@@ -15,18 +15,17 @@ fn v(s: &str) -> Version<'_> {
 }
 
 #[test]
-fn each_line_follows_its_own_and_never_the_other() {
-    // A build of main: a later build of main only, by its count.
-    assert!(v("0.1.0-dev.10").older_than(&v("0.1.0-dev.11")));
-    assert!(v("0.1.0-dev.10").older_than(&v("0.0.9-dev.11")));
-    assert!(!v("0.1.0-dev.10").older_than(&v("0.1.0-dev.10")));
-    assert!(!v("0.1.0-dev.10").older_than(&v("0.2.0")));
-    // A release: a later release only.
+fn a_greater_number_is_newer_and_the_earlier_builds_stand_by_their_count() {
+    assert!(v("0.1.26").older_than(&v("0.1.27")));
     assert!(v("1.2.3").older_than(&v("1.10.0")));
     assert!(v("1.2.0-rc.1").older_than(&v("1.2.0")));
-    assert!(!v("1.2.0").older_than(&v("1.2.0")));
-    assert!(!v("1.2.0").older_than(&v("1.1.9")));
-    assert!(!v("1.2.0").older_than(&v("9.0.0-dev.1")));
+    assert!(!v("0.1.27").older_than(&v("0.1.27")));
+    assert!(!v("0.1.27").older_than(&v("0.1.9")));
+    // A build of the earlier numbering (and a local one of the same commit count) stands at its
+    // count of commits: the first release after it is newer, the one of its own commit is not.
+    assert!(v("0.1.0-dev.24").older_than(&v("0.1.27")));
+    assert!(!v("0.1.0-dev.27").older_than(&v("0.1.27")));
+    assert!(!v("0.1.0-dev.30").older_than(&v("0.1.27")));
     for wrong in ["", "1.2", "1.2.3.4", "1.2.x", "1.2.3-", "1.2.3-dev.x"] {
         assert_eq!(Version::parse(wrong), None, "{wrong}");
     }
@@ -54,25 +53,25 @@ fn view(tag: &str, version: &str, sums: bool) -> String {
 #[test]
 fn a_release_offers_its_installer_only_when_newer_and_summed() {
     let own = v("0.1.0-dev.10");
-    let got = offer(view("dev", "0.1.0-dev.12", true).as_bytes(), &own)
+    let got = offer(view("v0.1.12", "0.1.12", true).as_bytes(), &own)
         .unwrap()
         .unwrap();
-    let base = "https://github.com/AlpaGit/a1pa/releases/download/dev/";
-    assert_eq!(got.version, "0.1.0-dev.12");
-    assert_eq!(got.setup, "a1pa-0.1.0-dev.12-windows-x64-setup.exe");
+    let base = "https://github.com/AlpaGit/a1pa/releases/download/v0.1.12/";
+    assert_eq!(got.version, "0.1.12");
+    assert_eq!(got.setup, "a1pa-0.1.12-windows-x64-setup.exe");
     assert_eq!(got.setup_url, format!("{base}{}", got.setup));
     assert_eq!(got.sums_url, format!("{base}SHA256SUMS.txt"));
     assert_eq!(got.size, 13);
     assert_eq!(
-        offer(view("dev", "0.1.0-dev.10", true).as_bytes(), &own).unwrap(),
+        offer(view("v0.1.10", "0.1.10", true).as_bytes(), &own).unwrap(),
         None
     );
     assert_eq!(
-        offer(view("dev", "0.1.0-dev.12", false).as_bytes(), &own).unwrap(),
+        offer(view("v0.1.12", "0.1.12", false).as_bytes(), &own).unwrap(),
         None
     );
     assert_eq!(
-        offer(view("v0.2.0", "0.2.0", true).as_bytes(), &own).unwrap(),
+        offer(view("v0.1.9", "0.1.9", true).as_bytes(), &own).unwrap(),
         None
     );
     assert!(offer(b"not json", &own).is_err());
@@ -146,8 +145,8 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// A release of main whose installer is `setup` (13 bytes as the answer says), summed as
 /// `summed`.
 fn main_release(setup: &[u8], summed: &[u8]) -> Fake {
-    let base = "https://github.com/AlpaGit/a1pa/releases/download/dev/";
-    let name = "a1pa-0.1.0-dev.12-windows-x64-setup.exe";
+    let base = "https://github.com/AlpaGit/a1pa/releases/download/v0.1.12/";
+    let name = "a1pa-0.1.12-windows-x64-setup.exe";
     let mut files = std::collections::HashMap::new();
     files.insert(format!("{base}{name}"), setup.to_vec());
     files.insert(
@@ -155,7 +154,7 @@ fn main_release(setup: &[u8], summed: &[u8]) -> Fake {
         format!("{}  {name}\n", sha256_hex(summed)).into_bytes(),
     );
     Fake {
-        answer: view("dev", "0.1.0-dev.12", true),
+        answer: view("v0.1.12", "0.1.12", true),
         files,
         ..Fake::default()
     }
@@ -186,7 +185,7 @@ async fn a_newer_build_is_checked_then_installed_and_a_wrong_one_never() {
         },
     )
     .await;
-    assert_eq!(got, Ok(Looked::Installed("0.1.0-dev.12".into())));
+    assert_eq!(got, Ok(Looked::Installed("0.1.12".into())));
     assert_eq!(
         given.lock().unwrap().as_deref(),
         Some(&b"the installer"[..])
@@ -195,31 +194,22 @@ async fn a_newer_build_is_checked_then_installed_and_a_wrong_one_never() {
         *told.lock().unwrap(),
         [
             Update::Fetching {
-                version: "0.1.0-dev.12".into()
+                version: "0.1.12".into()
             },
             Update::Installing {
-                version: "0.1.0-dev.12".into()
+                version: "0.1.12".into()
             }
         ]
     );
     assert!(!stage.exists(), "the download's folder goes");
-    assert_eq!(fake.asked.lock().unwrap()[0], (MAIN_URL, None));
+    assert_eq!(fake.asked.lock().unwrap()[0], (LATEST_URL, None));
     let ran = Mutex::new(false);
     let install = |_| {
         *ran.lock().unwrap() = true;
         async { Ok(0) }
     };
     // The version that did not start: not offered again.
-    let got = look(
-        &fake,
-        &own,
-        None,
-        Some("0.1.0-dev.12"),
-        &stage,
-        |_| {},
-        install,
-    )
-    .await;
+    let got = look(&fake, &own, None, Some("0.1.12"), &stage, |_| {}, install).await;
     assert_eq!(got, Ok(Looked::Latest(Some(TAG.into()))));
     // Another file than the one summed: never given to the installer.
     let wrong = main_release(b"something els", b"the installer");

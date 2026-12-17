@@ -5,7 +5,7 @@
 //!   terminal's line). Nothing is looked at again and again: the system wakes a sleeping thread
 //!   when the program's folder changes.
 //! - The updater: a look a while after the start, then every few hours, never on an interface's
-//!   thread, for a newer release of this build's line among the public releases on GitHub
+//!   thread, for a newer release among the public releases on GitHub
 //!   (`fetch`: no account, no token, asked only if it changed); downloaded in the background,
 //!   checked against its SHA-256, and put in place by the Windows installer, which runs
 //!   `tools/install.ps1` (the version before kept, the new one on trial: `versions`). A failed
@@ -39,7 +39,7 @@ use crate::{Engine, EngineEvent, Inner};
 const FIRST: Duration = Duration::from_secs(2 * 60);
 /// The looks after it.
 const EVERY: Duration = Duration::from_secs(4 * 60 * 60);
-/// The look after one that found the release being made again.
+/// The look after one that found no release, or its files not there yet.
 const SOON: Duration = Duration::from_secs(10 * 60);
 /// The file, in the machine's data folder, that names the version the updater put in place last:
 /// a run older than it is the version before, back after that one did not start.
@@ -59,7 +59,7 @@ pub enum Update {
     /// It updates itself; nothing looked at yet.
     Idle,
     Checking,
-    /// The version running is the latest of its line.
+    /// The version running is the latest.
     Latest,
     Fetching {
         version: String,
@@ -330,7 +330,7 @@ fn every(inner: &Arc<Inner>) {
                 return;
             }
             let moving = inner.config.read().auto_update() && look(&inner).await;
-            // Once soon after a release being made again, never twice in a row.
+            // Once soon after a look that found nothing there, never twice in a row.
             wait = if moving && wait != SOON { SOON } else { EVERY };
         }
     });

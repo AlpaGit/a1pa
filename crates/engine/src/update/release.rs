@@ -1,6 +1,6 @@
-//! What a release offers, read in GitHub's answer for one release (REST, `releases/tags/dev` or
-//! `releases/latest`): the Windows installer of a newer version on this build's line, where to
-//! fetch it, and the release's `SHA256SUMS.txt`, which gives its SHA-256.
+//! What a release offers, read in GitHub's answer for the latest release (REST,
+//! `releases/latest`): the Windows installer of a newer version, where to fetch it, and the
+//! release's `SHA256SUMS.txt`, which gives its SHA-256.
 
 use std::borrow::Cow;
 
@@ -11,8 +11,7 @@ use super::version::Version;
 /// The file of a release that holds the SHA-256 of the others, as `sha256sum` writes them.
 pub(super) const SUMS: &str = "SHA256SUMS.txt";
 
-/// The pre-release that the builds of main replace one after the other, then the latest release.
-pub(super) const MAIN_URL: &str = "https://api.github.com/repos/AlpaGit/a1pa/releases/tags/dev";
+/// The latest release: each push on main makes one.
 pub(super) const LATEST_URL: &str = "https://api.github.com/repos/AlpaGit/a1pa/releases/latest";
 
 /// A newer version a release offers. Owned: kept across the download, after the answer it was

@@ -1,5 +1,5 @@
 //! One look for a newer version, straight from the public releases on GitHub (no account, no
-//! token, no header that says who asks): the release of this build's line read by the REST API,
+//! token, no header that says who asks): the latest release read by the REST API,
 //! asked only if it changed since the last look (`If-None-Match`: GitHub counts nothing then, and
 //! allows 60 requests an hour without an account); a newer installer downloaded with the
 //! release's sums into a folder of its own, checked against its SHA-256 on the disk, then run
@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use alpaa_connectors::Conditional;
 
-use super::release::{self, LATEST_URL, MAIN_URL, Offer};
+use super::release::{self, LATEST_URL, Offer};
 use super::version::Version;
 use super::{Update, Why};
 
@@ -73,11 +73,10 @@ impl Source for Web {
 /// How a look ended.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Looked {
-    /// The version running is the latest of its line; the tag of the answer that says so, for the
-    /// next look.
+    /// The version running is the latest; the tag of the answer that says so, for the next look.
     Latest(Option<String>),
-    /// No release on the line yet, the repository not public yet, or main's release being made
-    /// again (it is made again at each push): nothing new now, a look again soon.
+    /// No release yet, the repository not public yet, or the release's files gone while they were
+    /// fetched: nothing new now, a look again soon.
     Moving,
     /// A newer version is in place: restarting starts it.
     Installed(String),
@@ -101,9 +100,7 @@ where
     F: FnOnce(PathBuf) -> Fut,
     Fut: Future<Output = io::Result<i32>>,
 {
-    // A build of main follows main's pre-release; a release the latest release.
-    let url = if own.of_main() { MAIN_URL } else { LATEST_URL };
-    let (body, etag) = match source.release(url, etag).await {
+    let (body, etag) = match source.release(LATEST_URL, etag).await {
         Ok(Conditional::NotModified) => return Ok(Looked::Latest(etag.map(str::to_owned))),
         Ok(Conditional::Body { body, etag }) => (body, etag),
         // Not there: no release yet, or not public yet; said as nothing new, in silence.
@@ -141,8 +138,8 @@ where
     })
 }
 
-/// Fetches, checks and installs the offer. True: its files were gone meanwhile (main's release
-/// made again): nothing was installed.
+/// Fetches, checks and installs the offer. True: its files were gone meanwhile (a release still
+/// being published, or taken back): nothing was installed.
 async fn fetch_and_install<F, Fut>(
     source: &impl Source,
     offer: &Offer,

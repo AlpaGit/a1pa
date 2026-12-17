@@ -26,6 +26,7 @@ pub use tempfile::TempDir;
 pub use tree::Tree;
 
 mod heavy;
+mod long;
 mod tree;
 
 /// What every name starts with, before the process's number and its `<id>`.
@@ -49,7 +50,9 @@ static OWN: OnceLock<io::Result<Own>> = OnceLock::new();
 
 /// A folder of its own for one test, gone with its `TempDir`.
 pub fn tempdir() -> io::Result<TempDir> {
-    tempfile::Builder::new().prefix(&own()?.prefix).tempdir()
+    tempfile::Builder::new()
+        .prefix(&own()?.prefix)
+        .tempdir_in(long::temp())
 }
 
 /// A path a test makes and names itself (a CLI's account, a file a child process writes):
@@ -60,7 +63,7 @@ pub fn named(name: &str) -> io::Result<PathBuf> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     // Allocated: the path, once per test.
-    Ok(std::env::temp_dir().join(format!("{}{name}", own()?.prefix)))
+    Ok(long::temp().join(format!("{}{name}", own()?.prefix)))
 }
 
 /// Removes what this process made under its names, for a process that ends on its own (a bench
@@ -69,7 +72,7 @@ pub fn leave() {
     let Some(Ok(own)) = OWN.get() else {
         return;
     };
-    for entry in std::fs::read_dir(std::env::temp_dir())
+    for entry in std::fs::read_dir(long::temp())
         .into_iter()
         .flatten()
         .flatten()
@@ -94,7 +97,8 @@ fn own() -> io::Result<&'static Own> {
 /// Holds this process's file, then sweeps what processes that ended left, on a thread of its
 /// own: the tests never wait on it.
 fn start() -> io::Result<Own> {
-    let temp = std::env::temp_dir();
+    // Owned: the sweep's thread keeps it.
+    let temp = long::temp().clone();
     // Allocated: once per process, as every allocation below.
     let head = format!("{HEAD}{}-", std::process::id());
     let (held, path) = tempfile::Builder::new()
