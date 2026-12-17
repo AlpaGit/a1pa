@@ -328,8 +328,10 @@ fn start_watchdog(job: Handle) -> io::Result<()> {
 /// handed them; once the app has ended, what has no window in the job ends, and only if all that
 /// is left shows a window (with what it started) does the job lose its kill (and let what those
 /// start later run outside it, as if the user had started it); the watchdog then exits. Given
-/// nothing, or a wait that fails: it exits at once, and the job keeps its kill.
-pub(super) fn watch() {
+/// nothing, or a wait that fails: it exits at once, and the job keeps its kill. Answers why, as
+/// the watchdog's exit code: 0 the job lost its kill, 1 nothing handed or the wait failed, 2 more
+/// than windows left in the job, 3 the kill could not be lifted.
+pub(super) fn watch() -> i32 {
     // A program without a window of its own: the busy cursor stops at its first look at its
     // messages, here at once.
     let mut msg = [0u8; 64];
@@ -338,17 +340,17 @@ pub(super) fn watch() {
     // Allocated: one short line, read once.
     let mut line = String::new();
     if std::io::stdin().read_line(&mut line).is_err() {
-        return;
+        return 1;
     }
     let mut values = line.split_whitespace().map(str::parse::<usize>);
     let (Some(Ok(job)), Some(Ok(app))) = (values.next(), values.next()) else {
-        return;
+        return 1;
     };
     let (job, app) = (job as Handle, app as Handle);
     // SAFETY: `app` was duplicated into this process by the app with SYNCHRONIZE access; it is
     // ours, closed when this process ends.
     if unsafe { WaitForSingleObject(app, FOREVER) } != ENDED {
-        return;
+        return 1;
     }
     // SAFETY: as above.
     let app_pid = unsafe { GetProcessId(app) };
@@ -357,8 +359,9 @@ pub(super) fn watch() {
         // Every CLI and agent the app started is ended, whatever window it shows.
         app: (app_pid != 0).then_some(app_pid),
     };
-    if !crate::platform::spare::end_in(job, started) {
-        return;
+    let ended = crate::platform::spare::end_in(job, started);
+    if !crate::platform::spare::only_kept_left(job, started, ended) {
+        return 2;
     }
     let limits = ExtendedLimits {
         basic: BasicLimits {
@@ -377,10 +380,12 @@ pub(super) fn watch() {
             size_of::<ExtendedLimits>() as u32,
         )
     };
-    if cleared != 0 {
-        // What started between the last look and the clearing.
-        crate::platform::spare::end_in(job, started);
+    if cleared == 0 {
+        return 3;
     }
+    // What started between the last look and the clearing.
+    crate::platform::spare::end_in(job, started);
+    0
 }
 
 impl Guard {

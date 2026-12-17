@@ -358,10 +358,13 @@ fn a_rejected_window_is_used_up_until_its_reset() {
     );
 
     // The reset in words, as Claude Code 2.1 says it: the queue waits until then. Tomorrow's
-    // weekday, so that the reset is a day or so ahead whatever the day the test runs.
+    // weekday, so that the reset is a day or so ahead whatever the day the test runs. Without
+    // the zone Claude Code names beside it, the machine's own: here it is read against the
+    // machine's zone, which differs from one machine to the next (reset.rs reads named zones
+    // against a zone of its own).
     let (mut s, mut rx) = stream(false);
     let day = (chrono::Local::now() + chrono::Duration::days(1)).weekday();
-    let words = format!("You've hit your weekly limit \\u00b7 resets {day} 9am (Europe/Paris)");
+    let words = format!("You've hit your weekly limit \\u00b7 resets {day} 9am");
     s.line(&format!(r#"{{"type":"assistant","message":{{"model":"<synthetic>","content":[{{"type":"text","text":"{words}"}}]}},"error":"rate_limit","parent_tool_use_id":null}}"#)).unwrap();
     let out = s
         .line(&format!(

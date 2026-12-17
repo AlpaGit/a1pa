@@ -5,8 +5,9 @@
 //! before asking again on its own (AGENTS.md §3: every blocker repairs itself).
 //!
 //! A time without a date is the next one to come; a named weekday, its next occurrence. The time
-//! is read in the machine's own time zone, the one the CLIs print it in; a zone named beside it
-//! is not looked up. A time of day that comes out most of a day away has most likely just passed
+//! is read in the zone of the clock it is read against: the machine's (`window`), the one the
+//! CLIs print it in. A zone named beside it is only compared with that zone's name, not looked
+//! up. A time of day that comes out most of a day away has most likely just passed
 //! (the CLI's zone ahead of the machine's, a clock off): no reset is said then, and the engine
 //! asks again after its own short wait instead of waiting a whole day.
 
@@ -31,7 +32,9 @@ const WEEK_GONE: i64 = 6 * 86_400 + DAY_AHEAD;
 /// what it binds, when the message says it (`scope`).
 pub(crate) fn window(text: &str) -> Option<Event> {
     let now = Local::now();
-    let at = reset_from(text, now)?;
+    // Owned: the machine's zone name, read once per limit message (rare), compared, then dropped.
+    let zone = iana_time_zone::get_timezone().ok();
+    let at = reset_from(text, now, zone.as_deref())?;
     let now = u64::try_from(now.timestamp()).ok()?;
     let name = scope(text).map_or_else(|| LIMIT.to_string(), |s| format!("{LIMIT}:{s}"));
     Some(Event::Window {
@@ -66,11 +69,16 @@ pub(crate) fn scope(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The reset a message says, in seconds since the epoch, if it says one.
-pub(crate) fn reset_from<Tz: TimeZone>(text: &str, now: DateTime<Tz>) -> Option<u64> {
+/// The reset a message says, in seconds since the epoch, if it says one. A time of day is placed
+/// in `now`'s zone, whose IANA name is `zone` when it is known.
+pub(crate) fn reset_from<Tz: TimeZone>(
+    text: &str,
+    now: DateTime<Tz>,
+    zone: Option<&str>,
+) -> Option<u64> {
     let now_s = u64::try_from(now.timestamp()).ok()?;
     epoch(text)
-        .or_else(|| said(text, now))
+        .or_else(|| said(text, now, zone))
         .filter(|&at| at <= now_s + WEEK_AHEAD)
 }
 
@@ -85,7 +93,7 @@ fn epoch(text: &str) -> Option<u64> {
 }
 
 /// A reset in words: each place that may say one, in the order they come, until one reads.
-fn said<Tz: TimeZone>(text: &str, now: DateTime<Tz>) -> Option<u64> {
+fn said<Tz: TimeZone>(text: &str, now: DateTime<Tz>, zone: Option<&str>) -> Option<u64> {
     let lower = text.to_ascii_lowercase();
     // "reset " covers "will reset at 15:00", "will reset in 5 days, 6 hours" and "will reset on
     // Dec 2, 12:17 UTC" (Antigravity's).
@@ -95,9 +103,9 @@ fn said<Tz: TimeZone>(text: &str, now: DateTime<Tz>) -> Option<u64> {
         .flat_map(|k| lower.match_indices(k).map(|(at, _)| at + k.len()))
         .collect();
     starts.sort_unstable();
-    // A time of day in another zone than the machine's cannot be placed without that zone's
-    // rules: better ask again soon than wait hours too long or too short.
-    let foreign = foreign_zone(&lower);
+    // A time of day in another zone than the clock's cannot be placed without that zone's rules:
+    // better ask again soon than wait hours too long or too short.
+    let foreign = foreign_zone(&lower, zone);
     starts.into_iter().find_map(|start| {
         let rest = &lower[start..];
         match rest.strip_prefix("in ") {
@@ -105,13 +113,13 @@ fn said<Tz: TimeZone>(text: &str, now: DateTime<Tz>) -> Option<u64> {
                 let now = u64::try_from(now.timestamp()).ok()?;
                 span(after).map(|secs| now + secs)
             }
-            None => moment(rest, now.with_timezone(&Local), foreign),
+            None => moment(rest, &now, foreign),
         }
     })
 }
 
-/// Whether the text names a time zone, "(Europe/Paris)", other than the machine's.
-fn foreign_zone(lower: &str) -> bool {
+/// Whether the text names a time zone, "(Europe/Paris)", other than `zone`, the clock's.
+fn foreign_zone(lower: &str, zone: Option<&str>) -> bool {
     let named = lower.split('(').skip(1).find_map(|part| {
         let zone = part.split(')').next()?.trim();
         let looks = zone.contains('/')
@@ -120,8 +128,8 @@ fn foreign_zone(lower: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || "/_-+".contains(c));
         looks.then_some(zone)
     });
-    match (named, iana_time_zone::get_timezone()) {
-        (Some(zone), Ok(local)) => !zone.eq_ignore_ascii_case(&local),
+    match (named, zone) {
+        (Some(named), Some(clock)) => !named.eq_ignore_ascii_case(clock),
         _ => false,
     }
 }
@@ -162,8 +170,8 @@ fn span(text: &str) -> Option<u64> {
 
 /// "3am", "3:30 pm", "15:00", with a weekday ("mon"), "tomorrow" or a date ("nov 9th, 2026",
 /// "2026-11-09") before it; or an ISO 8601 instant ("2026-11-09t03:00:00z"). `foreign`: the
-/// message names another zone than the machine's, so a time of day cannot be placed.
-fn moment(text: &str, now: DateTime<Local>, foreign: bool) -> Option<u64> {
+/// message names another zone than `now`'s, so a time of day cannot be placed.
+fn moment<Tz: TimeZone>(text: &str, now: &DateTime<Tz>, foreign: bool) -> Option<u64> {
     let words: Vec<&str> = text
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter(|w| !w.is_empty())
@@ -239,7 +247,8 @@ fn moment(text: &str, now: DateTime<Local>, foreign: bool) -> Option<u64> {
     };
     let at = match utc {
         true => day.and_time(time).and_utc().timestamp(),
-        false => Local
+        false => now
+            .timezone()
             .from_local_datetime(&day.and_time(time))
             .earliest()?
             .timestamp(),
@@ -315,9 +324,17 @@ fn month_of(word: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
-    /// Tuesday 2026-11-10, 14:00 in the machine's zone.
-    fn now() -> DateTime<Local> {
-        Local
+    /// The zone the tests read in: Paris in November, an hour ahead of UTC, whatever the
+    /// machine's zone.
+    const ZONE: &str = "Europe/Paris";
+
+    fn paris() -> chrono::FixedOffset {
+        chrono::FixedOffset::east_opt(3_600).unwrap()
+    }
+
+    /// Tuesday 2026-11-10, 14:00 in Paris.
+    fn now() -> DateTime<chrono::FixedOffset> {
+        paris()
             .from_local_datetime(&day(2026, 11, 10, 14, 0))
             .earliest()
             .unwrap()
@@ -331,14 +348,14 @@ mod tests {
     }
 
     fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> Option<u64> {
-        let t = Local
+        let t = paris()
             .from_local_datetime(&day(y, mo, d, h, mi))
             .earliest()?;
         u64::try_from(t.timestamp()).ok()
     }
 
     fn read(text: &str) -> Option<u64> {
-        reset_from(text, now())
+        reset_from(text, now(), Some(ZONE))
     }
 
     #[test]
@@ -422,7 +439,7 @@ mod tests {
         // 2026-11-25T23:15:00Z, whatever the machine's zone.
         let late = DateTime::from_timestamp(1_795_648_500, 0).unwrap();
         let said = "Your limit will reset on Nov 25, 23:45 UTC.";
-        assert_eq!(reset_from(said, late), Some(1_795_648_500 + 30 * 60));
+        assert_eq!(reset_from(said, late, None), Some(1_795_648_500 + 30 * 60));
     }
 
     #[test]
@@ -456,12 +473,11 @@ mod tests {
 
     #[test]
     fn another_zone_is_not_placed() {
-        assert!(foreign_zone("resets 3am (mars/olympus_mons)"));
+        assert!(foreign_zone("resets 3am (mars/olympus_mons)", Some(ZONE)));
         assert_eq!(read("resets 3am (Mars/Olympus_Mons)"), None);
-        if let Ok(local) = iana_time_zone::get_timezone() {
-            let said = format!("resets 3am ({local})").to_ascii_lowercase();
-            assert!(!foreign_zone(&said), "{said}");
-        }
+        assert!(!foreign_zone("resets 3am (europe/paris)", Some(ZONE)));
+        // The clock's zone unknown: a named zone is taken for it.
+        assert!(!foreign_zone("resets 3am (mars/olympus_mons)", None));
         // A span needs no zone.
         let n = now().timestamp() as u64;
         assert_eq!(

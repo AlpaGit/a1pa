@@ -36,6 +36,7 @@ unsafe extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
     fn WaitForSingleObject(handle: Handle, ms: u32) -> u32;
     fn TerminateProcess(process: Handle, code: u32) -> i32;
+    fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
     fn CloseHandle(handle: Handle) -> i32;
     fn GetModuleHandleW(name: *const u16) -> Handle;
     fn FreeConsole() -> i32;
@@ -96,9 +97,9 @@ struct Program(Handle);
 
 impl Program {
     fn open(pid: u32) -> Program {
-        // `SYNCHRONIZE | PROCESS_TERMINATE`.
+        // `SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION`.
         // SAFETY: a plain call; checked below.
-        let handle = unsafe { OpenProcess(0x0010_0000 | 0x0001, 0, pid) };
+        let handle = unsafe { OpenProcess(0x0010_0000 | 0x0001 | 0x1000, 0, pid) };
         assert!(!handle.is_null(), "process {pid} opens");
         Program(handle)
     }
@@ -106,6 +107,14 @@ impl Program {
     fn ended_within(&self, ms: u32) -> bool {
         // SAFETY: the handle is live until drop.
         unsafe { WaitForSingleObject(self.0, ms) == 0 }
+    }
+
+    /// Its exit code, once it has ended.
+    fn exit_code(&self) -> Option<u32> {
+        let mut code = 0;
+        // SAFETY: the handle is live until drop, opened with PROCESS_QUERY_LIMITED_INFORMATION;
+        // `code` is ours to write.
+        (unsafe { GetExitCodeProcess(self.0, &mut code) } != 0).then_some(code)
     }
 }
 
@@ -355,6 +364,12 @@ async fn what_shows_a_window_outlives_the_app() {
     );
     // The watchdog done: a job that kept its kill would have ended the window as it exited.
     assert!(watcher.ended_within(10_000), "the watchdog finishes");
+    assert_eq!(
+        watcher.exit_code(),
+        Some(0),
+        "the watchdog lifts the job's kill (1: handed nothing, 2: more than windows left in the \
+         job, 3: the kill not lifted)"
+    );
     assert!(
         !window.ended_within(0),
         "what shows a window outlives the app"

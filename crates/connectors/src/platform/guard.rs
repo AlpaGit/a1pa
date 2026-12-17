@@ -49,10 +49,12 @@ pub fn serve(exe: fn() -> std::io::Result<std::path::PathBuf>) {
 
 /// Runs the watchdog (`ARG`): reads the app's job and the app itself from the app, waits for the
 /// app to end, then ends what has no window in the job and lets the rest run. Elsewhere than on
-/// Windows, nothing to do.
+/// Windows, nothing to do. Its exit code says how it went (`imp::watch`), for the tests: no one
+/// else reads it.
 pub fn watchdog() -> i32 {
     #[cfg(windows)]
-    imp::watch();
+    return imp::watch();
+    #[cfg(not(windows))]
     0
 }
 

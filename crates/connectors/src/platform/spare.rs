@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 
 use super::tree::{self, Opened};
 
@@ -171,20 +172,47 @@ pub(super) struct Started {
     pub(super) app: Option<u32>,
 }
 
+/// How long the processes `end_in` ended are waited for, at most, before a job is read whole:
+/// one ended is still listed in its job until it has exited, a moment after the call (at once on
+/// a fast machine, later on a loaded one).
+const EXITED_MS: u32 = 5_000;
+
+/// What `end_in` ended, held open (each id stays its own), and whether its last look ended
+/// nothing new.
+pub(super) struct Ended {
+    held: Vec<(u32, Opened)>,
+    settled: bool,
+}
+
 /// Ends every process in `job` (its nested jobs too) but those that show a window and all they
-/// started (`kept`), and what the ended ones start meanwhile. Answers whether what is left in the
-/// job is all kept (the list read whole, every process in it opened and kept): only then may the
-/// job lose its kill.
-pub(super) fn end_in(job: Handle, started: Started) -> bool {
+/// started (`kept`), and what the ended ones start meanwhile.
+pub(super) fn end_in(job: Handle, started: Started) -> Ended {
     // Each process ended, held open to the end (its id stays its own): a handful.
-    let mut ended: Vec<(u32, Opened)> = Vec::new();
+    let mut held: Vec<(u32, Opened)> = Vec::new();
     for _ in 0..LOOKS {
-        if end_look(job, started, &mut ended) == 0 {
+        if end_look(job, started, &mut held) == 0 {
             break;
         }
     }
-    // One more look, ending nothing new only if all is kept.
-    end_look(job, started, &mut ended) == 0 && all_kept(job, started)
+    // One more look: only one that ends nothing new may leave the rest kept.
+    let settled = end_look(job, started, &mut held) == 0;
+    Ended { held, settled }
+}
+
+/// Whether all that is left in `job` once `ended` has exited is kept (the list read whole, every
+/// process in it opened and kept): only then may the job lose its kill. Read before they have
+/// exited, the job still lists them, and a window the app's end should leave would die with it.
+pub(super) fn only_kept_left(job: Handle, started: Started, ended: Ended) -> bool {
+    if !ended.settled {
+        return false;
+    }
+    let until = Instant::now() + Duration::from_millis(u64::from(EXITED_MS));
+    let exited = ended.held.iter().all(|(_, o)| {
+        let left = until.saturating_duration_since(Instant::now()).as_millis();
+        // At most EXITED_MS: it fits.
+        o.ended_within(u32::try_from(left).map_or(EXITED_MS, |ms| ms.min(EXITED_MS)))
+    });
+    exited && all_kept(job, started)
 }
 
 /// One look at `job`: ends what is not kept, adds it to `ended`, and answers how many it ended.

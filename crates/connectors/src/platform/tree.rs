@@ -8,8 +8,9 @@ type Handle = *mut c_void;
 
 /// `TH32CS_SNAPPROCESS`.
 const SNAP_PROCESSES: u32 = 0x0000_0002;
-/// `PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION`.
-const ACCESS: u32 = 0x0001 | 0x1000;
+/// `PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE`: ended, read, and
+/// waited for until it has exited (`Opened::ended_within`).
+const ACCESS: u32 = 0x0001 | 0x1000 | 0x0010_0000;
 /// `INVALID_HANDLE_VALUE`.
 const INVALID: isize = -1;
 /// How many times the process list is read at most: each look after the first catches what
@@ -53,6 +54,7 @@ unsafe extern "system" {
         user: *mut FileTime,
     ) -> i32;
     fn TerminateProcess(process: Handle, code: u32) -> i32;
+    fn WaitForSingleObject(handle: Handle, ms: u32) -> u32;
     fn GetSystemTimeAsFileTime(now: *mut FileTime);
     fn CloseHandle(handle: Handle) -> i32;
 }
@@ -86,6 +88,12 @@ impl Opened {
     pub(super) fn end(&self) {
         // SAFETY: `handle` is live and was opened with PROCESS_TERMINATE.
         unsafe { TerminateProcess(self.handle, 1) };
+    }
+
+    /// Whether it has exited, waiting `ms` at most: an ended process stays in its job until then.
+    pub(super) fn ended_within(&self, ms: u32) -> bool {
+        // SAFETY: `handle` is live and was opened with SYNCHRONIZE; `WAIT_OBJECT_0` is 0.
+        unsafe { WaitForSingleObject(self.handle, ms) == 0 }
     }
 
     /// Its handle, live while `self` is.
