@@ -232,49 +232,73 @@ pub fn changed<'a>(roots: impl IntoIterator<Item = &'a Root>, folders: &[PathBuf
             _ => {}
         }
     }
-    let mut left = TURN_MOST;
     // Each call read alone: a file changed twice shows under each of its calls, as it was then.
-    let done = calls.iter().enumerate().flat_map(|(n, call)| {
-        let done = through.get(n).copied().unwrap_or(false);
-        changes::changes([(call.as_str(), done)])
-            .into_iter()
-            .map(move |f| (n, f))
-    });
-    done.map(|(call, f)| {
-        let path = Path::new(&f.path);
-        // From its folder, a new string; outside them, the path itself, moved.
-        let inside = folders
-            .iter()
-            .find_map(|d| path.strip_prefix(d).ok())
-            .map(|p| p.to_string_lossy().into_owned())
-            .filter(|p| !p.is_empty());
-        let take = f.lines.len().min(FILE_MOST).min(left);
-        left -= take;
-        let more = f.lines.len() - take;
-        let mut lines = f.lines;
-        lines.truncate(take);
-        for l in &mut lines {
-            // A tab is four columns, as an editor draws it (a font draws none); a new string
-            // only for a line that has one.
-            if l.text.contains('\t') {
-                l.text = l.text.replace('\t', "    ");
+    // Allocated: the changes, to share the turn's lines among them before any is cut.
+    let done: Vec<(usize, changes::FileChange)> = calls
+        .iter()
+        .enumerate()
+        .flat_map(|(n, call)| {
+            let done = through.get(n).copied().unwrap_or(false);
+            changes::changes([(call.as_str(), done)])
+                .into_iter()
+                .map(move |f| (n, f))
+        })
+        .collect();
+    let shares = shares(done.iter().map(|(_, f)| f.lines.len().min(FILE_MOST)));
+    done.into_iter()
+        .zip(shares)
+        .map(|((call, f), take)| {
+            let path = Path::new(&f.path);
+            // From its folder, a new string; outside them, the path itself, moved.
+            let inside = folders
+                .iter()
+                .find_map(|d| path.strip_prefix(d).ok())
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|p| !p.is_empty());
+            let more = f.lines.len() - take;
+            let mut lines = f.lines;
+            lines.truncate(take);
+            for l in &mut lines {
+                // A tab is four columns, as an editor draws it (a font draws none); a new string
+                // only for a line that has one.
+                if l.text.contains('\t') {
+                    l.text = l.text.replace('\t', "    ");
+                }
+                // Cut in place, marked: no copy of a line kept whole.
+                if let Some((at, _)) = l.text.char_indices().nth(LINE_MOST) {
+                    l.text.truncate(at);
+                    l.text.push('…');
+                }
             }
-            // Cut in place, marked: no copy of a line kept whole.
-            if let Some((at, _)) = l.text.char_indices().nth(LINE_MOST) {
-                l.text.truncate(at);
-                l.text.push('…');
+            Shown {
+                call,
+                path: inside.unwrap_or(f.path),
+                added: f.added,
+                removed: f.removed,
+                lines,
+                more,
             }
-        }
-        Shown {
-            call,
-            path: inside.unwrap_or(f.path),
-            added: f.added,
-            removed: f.removed,
-            lines,
-            more,
-        }
-    })
-    .collect()
+        })
+        .collect()
+}
+
+/// The lines each change shows, out of `wants` (each already within `FILE_MOST`), within the
+/// turn's `TURN_MOST`: shared from the smallest up, so a small change shows whole and only the
+/// largest are cut, each to an even part of what is left, never one emptied because others came
+/// first.
+fn shares(wants: impl ExactSizeIterator<Item = usize>) -> Vec<usize> {
+    // Allocated: one count per change, and their order by size (a turn's few dozen).
+    let wants: Vec<usize> = wants.collect();
+    let mut order: Vec<usize> = (0..wants.len()).collect();
+    order.sort_by_key(|&k| wants[k]);
+    let mut takes = vec![0; wants.len()];
+    let mut left = TURN_MOST;
+    for (done, &k) in order.iter().enumerate() {
+        let even = left / (wants.len() - done);
+        takes[k] = wants[k].min(even);
+        left -= takes[k];
+    }
+    takes
 }
 
 /// The sign a line of a change is drawn with.
@@ -345,6 +369,42 @@ mod tests {
     /// says so; the call still without its result runs, or was cut short; the path shows from the
     /// folder that holds it, a file past its share says how much is left out, a tab is four
     /// columns and a line past its share ends marked.
+    /// A small change after large ones shows whole: the turn's lines go to the smallest first,
+    /// and only the largest are cut, never one emptied because others came before it.
+    #[test]
+    fn a_small_change_after_large_ones_shows_whole() {
+        let write = |n: usize, path: &str| {
+            let body: String = (0..n).map(|k| format!("l{k}\\n")).collect();
+            format!(r#"Write {{"file_path":"{path}","content":"{body}"}}"#)
+        };
+        let (a, b) = (write(FILE_MOST, "/w/a.rs"), write(FILE_MOST, "/w/b.rs"));
+        let small = write(5, "/w/c.rs");
+        let calls = [a, b, small];
+        let roots: Vec<Root> = calls
+            .iter()
+            .enumerate()
+            .flat_map(|(n, call)| {
+                let at = 2 * n as u64;
+                [
+                    root(at, Kind::Tool, call, false),
+                    root(at + 1, Kind::Echo, "ok", false),
+                ]
+            })
+            .collect();
+        let files = changed(&roots, &[]);
+        let shown: Vec<(usize, usize)> = files.iter().map(|f| (f.lines.len(), f.more)).collect();
+        // 400 lines for the turn: the small one whole, the two large ones the rest, evenly.
+        let even = (TURN_MOST - 5) / 2;
+        assert_eq!(
+            shown,
+            [
+                (even, FILE_MOST - even),
+                (TURN_MOST - 5 - even, FILE_MOST - (TURN_MOST - 5 - even)),
+                (5, 0)
+            ]
+        );
+    }
+
     #[test]
     fn a_turns_steps_unfold_into_their_calls_and_changes() {
         let big: String = (0..FILE_MOST + 5).map(|n| format!("l{n}\n")).collect();

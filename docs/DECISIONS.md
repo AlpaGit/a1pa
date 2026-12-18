@@ -1377,6 +1377,10 @@ Voir aussi, dans « Agents de code » : 2026-11-11, « Réponses de l'utilisateu
   GPUI 0.2.2 garde la hauteur d'une ligne hors de la vue et ne la mesure de nouveau qu'une fois la vue placée ; la
   molette sautait alors de tout ce que la ligne avait grandi (reproduit par le scénario `grown-above` : vingt crans
   remontaient au début de la conversation au lieu de 1 200 px).
+- 2026-12-18 : Les 400 lignes d'un tour se partagent entre ses modifications des plus petites aux plus grandes
+  (`unfold::shares`), au lieu de se consommer dans l'ordre des appels. Raison : depuis que chaque modification se
+  montre sous son appel, l'utilisateur voyait des blocs vides (« … 5 more lines ») sous les dernières modifications
+  d'un long tour, les premières ayant tout pris.
 
 ## Liste, palette, volets et pages
 

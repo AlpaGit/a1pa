@@ -180,7 +180,9 @@ Les défauts du moteur comprennent la reprise des sessions et des tours après r
 - **Étapes d'un tour** : une ligne (« 4 fichiers lus, 2 fichiers modifiés, 1 commande ») lue dans les appels
   journalisés (`alpaa_engine::activity`, la même règle pour chaque interface) ; dépliées, une ligne par appel, chacune
   suivie de ce que cet appel a modifié, fichier par fichier, dans l'ordre où c'est arrivé (`alpaa_engine::changes`, lu
-  dans les appels qui écrivent, sans lire un fichier ni lancer git ; 200 lignes par fichier et 400 par tour au plus) :
+  dans les appels qui écrivent, sans lire un fichier ni lancer git ; 200 lignes par fichier et 400 par tour au plus,
+  partagées des plus petites modifications aux plus grandes : une petite se montre entière, seules les grandes sont
+  coupées, et une modification dont aucune ligne ne tient dit seulement combien en sont laissées, sans bloc vide) :
   une commande en cours reste sous les modifications faites avant elle. Le chemin d'un fichier n'est pas répété quand
   la ligne de son appel le nomme déjà. Un refus, un échec ou une interruption se disent ; un chemin se
   coupe par son début.

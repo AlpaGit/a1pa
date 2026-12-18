@@ -32,6 +32,8 @@ pub(super) struct Shown {
     removed: Option<SharedString>,
     /// Its changed lines, drawn by the text that holds what is selected in them.
     lines: Entity<Markdown>,
+    /// None of its lines fit in the turn's share: no block, its counts and what is left out.
+    bare: bool,
     /// What says the lines left out, past the file's or the turn's share.
     more: Option<SharedString>,
 }
@@ -115,6 +117,7 @@ impl ThreadView {
                     removed: (f.removed > 0).then(|| format!("\u{2212}{}", f.removed).into()),
                     more: (f.more > 0)
                         .then(|| s::changes_more().replace("{n}", &f.more.to_string()).into()),
+                    bare: f.lines.is_empty(),
                     lines,
                 }
             })
@@ -184,24 +187,36 @@ impl ThreadView {
                                 div().flex_none().text_color(theme.danger).child(removed)
                             })),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .px(space::S3)
-                            .py(space::S2)
-                            .rounded(radius::SM)
-                            .bg(theme.code_bg)
-                            .font_family(theme.font_mono.clone())
-                            .text_scale(TextSize::Xs)
-                            // A handle to the text that draws the lines, not a copy of them.
-                            .child(f.lines.clone())
-                            .children(f.more.clone().map(|more| {
-                                div().pt(space::S1).text_color(theme.text_faint).child(more)
-                            })),
-                    )
+                    // A change none of whose lines fit says only how many are left out.
+                    .when(f.bare, |d| {
+                        d.children(f.more.clone().map(|more| {
+                            div()
+                                .font_family(theme.font_mono.clone())
+                                .text_scale(TextSize::Xs)
+                                .text_color(theme.text_faint)
+                                .child(more)
+                        }))
+                    })
+                    .when(!f.bare, |d| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .px(space::S3)
+                                .py(space::S2)
+                                .rounded(radius::SM)
+                                .bg(theme.code_bg)
+                                .font_family(theme.font_mono.clone())
+                                .text_scale(TextSize::Xs)
+                                // A handle to the text that draws the lines, not a copy of them.
+                                .child(f.lines.clone())
+                                .children(f.more.clone().map(|more| {
+                                    div().pt(space::S1).text_color(theme.text_faint).child(more)
+                                })),
+                        )
+                    })
             };
         Some(
             div()
