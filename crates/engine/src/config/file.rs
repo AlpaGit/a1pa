@@ -8,6 +8,14 @@ use std::path::Path;
 
 use super::{Config, SwitchConfig, Unknown, unknown};
 
+/// What becomes of a settings file that does not parse, once what still reads of it is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Broken {
+    /// Copied beside itself: the first write goes over it.
+    KeepAside,
+    Leave,
+}
+
 impl Config {
     /// None: missing or unreadable.
     pub fn read(path: &Path) -> Option<Config> {
@@ -41,7 +49,13 @@ impl Config {
     /// aside before anything is written over it, and what still reads of it is kept: each
     /// setting on its own, each connector on its own (a connector or its key is never lost).
     pub fn load(path: &Path) -> Config {
-        Config::load_read(path).0
+        Config::load_read(path, Broken::KeepAside).0
+    }
+
+    /// `load` for who only reads: a file that does not parse is read for what it still says, and
+    /// left alone, with no copy beside it.
+    pub fn peek(path: &Path) -> Config {
+        Config::load_read(path, Broken::Leave).0
     }
 
     /// `load`, the saver told the very bytes it read (`Saver::knew`): the first write merges
@@ -50,7 +64,7 @@ impl Config {
     /// holds by then, and none goes while it still can't be read (`Saver::write`), so the
     /// defaults never take the place of the user's settings.
     pub(crate) fn load_known(path: &Path, saver: &crate::saver::Saver) -> Config {
-        let (config, read) = Config::load_read(path);
+        let (config, read) = Config::load_read(path, Broken::KeepAside);
         if let Some(bytes) = read {
             let _writes = saver.hold();
             // Owned: the saver's book keeps the path of each file it knows.
@@ -60,7 +74,7 @@ impl Config {
     }
 
     /// `load`, and the bytes read (None: no file, or none that could be read).
-    fn load_read(path: &Path) -> (Config, Option<Vec<u8>>) {
+    fn load_read(path: &Path, broken: Broken) -> (Config, Option<Vec<u8>>) {
         let bytes = match crate::saver::read_tried(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Config::default(), None),
@@ -77,7 +91,9 @@ impl Config {
                 Ok(c) => c,
                 Err(e) => {
                     tracing::warn!("config {}: {e}", path.display());
-                    crate::saver::keep_aside(path);
+                    if broken == Broken::KeepAside {
+                        crate::saver::keep_aside(path);
+                    }
                     Config::salvage(&text)
                 }
             }

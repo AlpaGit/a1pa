@@ -120,6 +120,7 @@ Voir aussi, dans « Composer, fil et messages » : 2026-11-09, « Les blocs de c
 - 2026-11-21 : La suite complète tient sous 40 s (somme des « finished in », poste de dev au calme), et non plus 30 s. Raison : mesurée à 36,0 s au mieux et 39,5 s en médiane après les regroupements, avec des planchers que seule une perte de couverture abaisserait : environ 1 400 processus git dans la crate `git` (de 20 à 50 ms chacun sous Windows, créés sous un seul verrou par binaire), environ 30 s de scénarios git du moteur sur 4 places, et le test du cache du §12.2 (4,4 s, qu'on accélère sans l'assouplir). Choix de l'utilisateur.
 - 2026-11-28 : Suite de tests (§9), ce qui la borne et ce qui a été coupé. Mesuré par un journal temporaire des git lancés (retiré) : la crate `git` en lance 1 238 par passe, dont 305 par les tests eux-mêmes et environ 125 par `look()` (le regard du panneau, quatre git) pour une seule assertion ; la bibliothèque du moteur 900, presque tous dans ses 20 scénarios git (17 à 20 s sous charge, le reste de ses 932 tests 3 s), dont 782 par le code testé (`probe_git`, le regard des interfaces après chaque étape d'une opération, à lui seul 201). Sous Windows, `CreateProcessW` d'un `git.exe` coûte environ 12 ms au calme, sous le verrou de la bibliothèque standard, un par processus : un binaire ne crée pas plus de 80 git par seconde, et ces deux binaires suivent leur nombre de git (environ 12,5 ms chacun). Construit : `glance` (l'état en un git, par `quick`) remplace `look()` là où un test ne lit que la branche, le suivi, les changements, les conflits ou l'opération ; `revs` lit plusieurs révisions d'un même dépôt en un git ; un dépôt de départ de plus, `theirs_pushed` (le distant où un autre clone a poussé `theirs.txt`), fait une fois par binaire ; les réglages écrits en fichier plutôt que par `git config` ; `tests_undo` commite d'un `commit --all` après son premier commit ; les distants des tests prennent `receive.autogc = false` (sans quoi chaque push reçu lance un `gc --auto`). De 1 238 à 1 146 git pour la crate `git`, sans test retiré ni assertion affaiblie. Écartés, mesurés : chaque scénario dans un processus de test à lui (un verrou par processus, et le système crée les processus côte à côte, environ 2,6 fois plus par seconde à 16 fils), plus lent sous charge (de 20 à 41 s contre de 12 à 30 s pour la crate `git`), le lancement d'un binaire de test non signé coûtant 52 ms de `CreateProcessW` et chaque processus refaisant ses dépôts de départ ; la file des scénarios lourds servie du plus long au plus court, environ 5 % de la file en simulation. Ce qui reste est au code testé : un regard de quatre git, refait après chaque étape d'une opération, la lecture répétée de HEAD dans une synchronisation, la pesée après chaque action ; le budget de 40 s n'est pas tenable par les seuls tests. Puis, dans le code d'a1pa (demande du coordinateur, rien de ce qu'on voit ne change) : le regard du panneau, relancé toutes les 10 s par dossier quand le panneau est ouvert, passe de quatre git à trois au repos (`status`, `remote`, `for-each-ref`) : les lignes ne se comptent, juste après le `status`, que quand des fichiers suivis ont changé (elles ne servent qu'à eux) ; le message de commit, le début d'un tour et la synchronisation lisent l'index et HEAD par un `status` qui ne cherche pas les fichiers non suivis (un regard et un `rev-parse` avant, cinq git pour le message) ; une synchronisation reprend HEAD de son dernier `status`, le relit juste après une intégration réussie et pousse ce commit par son id : un commit fait pendant le push n'est plus pris pour le sien, et son Annuler ne l'écrase plus (`a_commit_made_while_the_push_runs_stays_the_users`, par un crochet `pre-push`) ; elle ne lit la branche du distant que là où elle sert (la lecture du push lui-même quand il va à la branche suivie), et un push refusé n'est dit refusé qu'une fois rien à intégrer, même quand le fetch de quelqu'un d'autre a apporté des commits avant le push ; la copie intégrée lit ses changements et HEAD par un `status` ; le HEAD d'avant n'est lu, par la référence gardée, que pour des fichiers résolus ; un commit déjà pesé n'est pas relu avant un push. Deux défauts corrigés au passage, chacun avec son test : le HEAD d'un dépôt dont les références sont dans un reftable (son fichier `HEAD` nomme `refs/heads/.invalid`) est demandé à git, sans quoi le travail d'une copie n'y était jamais proposé ; le nettoyage des programmes d'agents décidait au moment de son appel ce qu'il effacerait plus tard, sur un fil à lui, si bien qu'un programme récupéré entre-temps disparaissait (l'échec de `a_presets_missing_program_is_fetched_from_the_registry` à sa lecture du programme) : il décide maintenant sous un verrou que chaque récupération tient de son étape jusqu'à son connecteur réglé. Les deux dépassements de 20 s du même test venaient du journal temporaire des comptes, qui symbolisait une pile d'appels à chaque git (le symboliseur n'a qu'un verrou par processus) : sans lui, le test prend 0,9 s sous charge moyenne et 4,2 s sous quatre binaires du moteur et deux de la crate `git` à la fois. Comptes par passe, depuis 385e8c9 : crate `git` de 1 146 à 1 127 git (deux tests nouveaux compris), bibliothèque du moteur de 904 à 716 (715 ou 717 selon le moment des regards, un test nouveau compris), `engine/tests/it` de 121 à 86. Écartés : garder la liste des branches entre deux regards, comparée à une empreinte des références lue sans processus (essayée, retirée par le coordinateur) ; garder la liste des distants (`git remote` lit toute la config de git, includes et fichier système compris, que seul git sait trouver) ; un seul git pour le relevé d'une intégration arrêtée (`diff-index` et `ls-files -u`, le format écrit dans les notes resterait à prouver octet pour octet) ; sauter la pesée après un push ou un Rafraîchir (le commit inhabituel peut y devenir poussé, les tailles y vieillissent). Mesures au mur inexploitables ce jour-là (un entraînement sur 18 cœurs, un jeu, les builds d'autres agents : la même passe de la crate `git` de 16,7 à 69,7 s). Demande du coordinateur.
 - 2026-12-17 : a1pa est sous double licence MIT ou Apache-2.0, au choix (`LICENSE-MIT`, `LICENSE-APACHE`, `license = "MIT OR Apache-2.0"` dans `[workspace.package]`, hérité par chaque crate). Choix de l'utilisateur, le dépôt étant devenu public le même jour.
+- 2026-12-18 : La ligne d'un plantage garde le message de la double mise à jour d'une entité par GPUI (`entity_map.rs`, « cannot read|update <type> while it is already being updated ») : il ne nomme qu'un type Rust (un chemin sans espace), seul indice de la vue en cause ; tout autre message fait de valeurs reste omis. Raison : le plantage du 2026-12-18 à 03:41:06 (`entity_map.rs:138`, une lecture pendant une mise à jour, dans la procédure de fenêtre, d'où l'arrêt sans déroulement) ne disait pas quelle entité. Il ne venait pas de « Redémarrer » : aucune version plus récente n'était en place à cette heure (le programme installé datait du 2026-12-17 08:12 jusqu'à 04:19), le processus est mort sans écrire ses brouillons ni ses positions de lecture, et le nouveau a1pa a été lancé par un autre processus que lui. Les trois chemins de « Redémarrer » (notice, bouton de la barre de titre, palette), rejoués par script avec un tour, une file et un brouillon, quittent sans plantage et le lancement suivant reprend le tour coupé, la file et le brouillon. Demande du coordinateur.
 
 ## Mémoire, journal et sessions
 
@@ -386,7 +387,49 @@ Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-11, « Les Anal
   texte), et pour Claude Code les sessions qu'aucune méta ne nomme plus, que rien ne distingue de celles de
   l'utilisateur dans le dossier partagé. Demande de l'utilisateur, mise en œuvre de l'agent du stockage.
 - 2026-12-17 : Branches par référence au parent (choix de l'utilisateur, à la question posée pendant le fork) : une branche ne copie plus rien de son parent. Son dossier tient ses seules pages, numérotées à partir de zéro dans son journal, et `base`, la coupe sur 8 octets écrite et rendue durable avant toute page ; ses pages d'avant la coupe se lisent dans le journal de son parent, ouvert avec elle, le verrou de la branche toujours pris avant celui du parent. Une branche faite avant garde sa copie. Un parent supprimé pour de bon qu'une branche qui reste lit encore garde son journal et `past.json` à la place de sa méta, hors de toute liste, jusqu'à ce qu'aucune branche ne le lise. Raison : une branche d'une longue conversation recopiait tout son passé (une conversation de 213,9 Mo de texte en recopiait autant à chaque édition) ; elle coûte maintenant quelques dizaines d'octets. Conséquence : `STORAGE.md` §3.7 et §8, `MEMORY.md` §8 ; `chat::past`, `purge::pasts`, la lecture sans moteur de `a1pa-tui logs` suit le passé d'une branche.
-
+- 2026-12-18 : Une conversation rangée part quel que soit l'état de celle qui l'a lancée (`purge::due`, règle dans `STORAGE.md` §8) ; remplace, dans l'entrée du 2026-12-17 sur la suppression définitive, la règle « une conversation lancée par une autre hors de la corbeille part avec celle-ci, jamais seule ». Une famille rangée et due part, avec ce qu'elle a lancé, tant que rien ne vit en elle ni dans ce qu'elle a lancé, à toute profondeur (un tour au travail ou qui attend l'utilisateur, une question encore posée ou une réponse pas encore transmise, un réveil, un objectif, une file, un envoi, un salon, une épingle, un report) : un enfant vivant garde son arbre, le rapport d'un enfant supprimé reste dans le journal du parent. Les réponses déjà transmises, gardées en lignes discrètes jusqu'au prochain message, ne retiennent plus rien (`questions::pending`). Raison : l'ordre `delete-settled` posé le 2026-12-17 n'a rien supprimé, ses 4 132 conversations rangées étant retenues : 3 539 lancées par une conversation hors de la corbeille (quelques orchestrateurs et tâches planifiées toujours vivants en ont lancé des milliers), 552 par une rangée restée elle-même, 37 par des questions dont 31 déjà répondues et transmises. Mesuré en lecture seule sur les données de l'utilisateur, la nouvelle règle en supprime 4 199 sur 4 281 hors de la corbeille ; 11 rangées restent, tenues par quelque chose de vivant (dont 6 vraies questions sans réponse). L'ordre est reposé pour le démarrage suivant. Demande de l'utilisateur, par le coordinateur.
+- 2026-12-19 : Les fils de Codex qu'aucune conversation ne nomme partent comme les sessions d'agy, et le ramassage des
+  fichiers ne bute plus sur les verrous (`purge::orphans::codex_accounts`, `Erase::Unnamed`,
+  `CodexCli::delete_unnamed_threads`, `purge::sweep` ; règle dans `STORAGE.md` §8). Raison : après l'ordre
+  `delete-settled` du 2026-12-18 à 23:22, les dossiers des comptes ChatGPT (3,66, 1,77 et 1,05 Go) et `files/`
+  (2,6 Go) n'avaient pas bougé. Causes, vues en lecture seule : le ramassage lit chaque fichier du dossier de données,
+  dont `instance.lock`, qu'a1pa tient verrouillé ; Windows refuse sa lecture (os error 33), le ramassage s'arrêtait
+  sans rien retirer et sans rien dire, à chaque suppression depuis qu'il existe (1 362 fichiers sur 1 373, 2,37 Go,
+  gardés depuis plus d'un jour). Pour Codex, les suppressions ont bien eu lieu (quelque 430 `thread/delete` dans
+  `chatgpt-2` à 23:25), mais Codex garde les pages libérées dans sa base au lieu de les rendre au disque (environ
+  1 Go de pages libres dans `chatgpt` comme dans `chatgpt-2`, un quart du fichier) ; `chatgpt-3`, retiré des
+  réglages, n'a rien effacé (« not in the settings ») ; et 394 fils faits par a1pa n'étaient nommés par aucune
+  conversation (87, 251 et 56, environ 1,7 Go d'éléments), hors de toute suppression : agents de passage, sessions
+  remplacées, `codex exec` lancés dans des dossiers temporaires. Le seul fil resté à 23:25 (« archived: false »)
+  n'était vraisemblablement pas dans la base du compte nommé par sa méta (une conversation passée d'un compte à
+  l'autre) : `thread/archive` et `thread/delete` répondent alors tous deux
+  « no rollout found » ; un fil dont seul le rollout manque se refuse à l'archivage mais se supprime (essayé sur un
+  dossier Codex jetable, sans compte, avec Codex 0.177.1). Ce qui change : un fichier vide ne se lit pas ; un
+  ramassage arrêté le dit dans `a1pa.log` ; le ramassage tourne aussi à la première passe après le démarrage, tant
+  qu'aucun n'a abouti depuis ; chaque passe demande au serveur d'application de chaque compte ChatGPT qu'a1pa tient
+  (et de chaque dossier qu'un compte retiré a laissé, un `auth.json` dedans) ses fils (`thread/list` lu dans sa seule
+  base, toutes sortes), et supprime ceux dont l'`originator` est `a1pa`, qu'aucune conversation ne nomme (corbeille
+  comprise), ni eux ni le fil dont l'un est le sous-agent, intouchés depuis un jour. L'`originator` est le seul
+  signe sûr : le dossier du compte partage `sessions/` avec celui de l'utilisateur, et sa liste peut montrer les fils
+  de l'utilisateur. Le refus d'un fil se dit une fois par passe, avec les mots de Codex. Ce qui reste : les pages
+  libres dans les bases de Codex, qu'a1pa ne rend pas lui-même (la règle du 2026-12-17 : jamais d'écriture dans sa
+  base). Demande du coordinateur.
+- 2026-12-19 : a1pa rend au disque les pages libres des bases de Codex dans les dossiers des comptes ChatGPT qu'il
+  tient (`cli::codex_reclaim`, `CodexCli::reclaim_space`, règle dans `STORAGE.md` §8) ; remplace, dans l'entrée du
+  2026-12-17 sur la suppression définitive, « jamais en écrivant dans sa base » pour ce seul point : les fils
+  partent toujours par le serveur d'application. Raison : Codex ne les rendait pas (environ 1 Go libre dans
+  `chatgpt` comme dans `chatgpt-2`). Ses bases sont en `auto_vacuum` incrémental et en WAL (lu sur une copie) :
+  `incremental_vacuum` rend les pages sans toucher au schéma ni aux réglages, là où `VACUUM` réécrirait tout le
+  fichier. Codex fait de même dans son propre entretien (`BEGIN IMMEDIATE`, `incremental_vacuum(N)`, vus dans son
+  binaire), sous `.sqlite-maintenance.lock`, qu'a1pa prend aussi. Garde-fous : aucun appel d'a1pa sur le compte,
+  aucune base du dossier tenue ouverte, le verrou exclusif de SQLite pris sans attendre, sinon rien et nouvel essai
+  à la passe suivante. Mesuré sur des copies faites sur D: (supprimées ensuite) : `chatgpt` de 1 670 078 464 à
+  714 031 104 octets (956 Mo rendus), `chatgpt-2` de 3 681 304 576 à 2 644 070 400 (1,04 Go). Par tranches de
+  64 Mio, une prise du verrou durait jusqu'à 18,7 s, plus qu'un Codex n'attend un verrou ; par tranches de 8 Mio,
+  0,54 s en moyenne et 1,65 s au plus, 61 s en tout pour `chatgpt` ; 4 Mio retenus, les vraies bases étant sur le
+  disque système presque plein. Une base dont le `-wal` n'est pas vide (un Codex mort) attend que Codex le reprenne,
+  et un départ d'a1pa arrête le travail entre deux prises. Choix provisoire de l'utilisateur, par le
+  coordinateur.
 
 ## Connecteurs, comptes et bascule
 
@@ -854,6 +897,33 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   messages de l'agent comme à travers ceux de l'utilisateur vers les étapes dont l'appel tourne encore, sans quoi
   l'étape réussie s'affichait interrompue à côté d'un résultat seul. `usage_update` arrive une fois par étape, après
   ses derniers mots (mesuré sur agy 1.5.19) : il ne coupe pas une réponse en deux.
+- 2026-12-19 : Le rapport d'un travail laissé en arrière-plan par Claude Code ouvre toujours un tour (`claude_jobs`,
+  `subchats::mail`, `docs/CONNECTORS.md` §6.15, `docs/MEMORY.md` §7.2). Deux causes laissaient l'agent sans tour,
+  vues par l'utilisateur comme « parfois » : un travail qui finissait pendant le tour après la dernière requête du
+  modèle (sa notification lue avant le résultat, ou après lui quand l'ensemble l'avait déjà retiré) n'était jamais
+  rapporté, Claude Code gardant cette fin pour une requête qui ne vient pas ; et un Stop de l'utilisateur, aussi un
+  Échap au repos dans le composer, retenait jusqu'à son prochain message tout courrier, rapports de travaux compris,
+  qui se journalisaient sans tour. Désormais une fin lue pendant le tour sans `message_start` du fil principal
+  après elle est rapportée comme une fin après le tour (le processus gardé pour elle, sinon la fin de la sortie lue
+  dans son fichier), jamais deux fois, et pas du tout quand une requête du même tour l'a portée au modèle ; et le
+  rapport d'un travail (`alpaa_core::JOB_REPORT`, « [Background] ») ouvre un tour même après un Stop, qui n'arrête
+  pas ce travail. Restent dits tels quels : un rapport déjà en attente derrière le tour que l'utilisateur arrête
+  attend son prochain message, comme la file ; une conversation terminée pour de bon (`stop_chat` avec `end`) n'en
+  ouvre aucun ; un enfant dont le parent n'a plus de place garde ses rapports pour le message suivant (la règle des
+  sous-conversations). Demande de l'utilisateur.
+- 2026-12-19 : Un `result` réussi et vide de Claude Code, venu sans aucune requête du fil principal depuis la
+  dernière entrée d'a1pa, ne termine plus l'appel (`claude_stream`, `claude_run`, `docs/CONNECTORS.md` §6.15). Le
+  défaut revenait après la correction précédente : le rapport d'un travail fini ouvrait bien un tour, mais Claude
+  Code 2.1.331, en reprenant la session, redonnait d'abord seule la notification de ce travail (le processus gardé
+  avait commencé un tour sur elle, qu'a1pa interrompt), dans un tour à lui qui ne demande rien au modèle ; son
+  résultat vide arrivait 0,4 s après le lancement, a1pa le prenait pour la réponse, fermait l'appel et tuait le
+  processus pendant que la vraie requête partait (lu dans le journal de latence et la transcription de la session :
+  la réponse au rapport n'était jamais lue, rien n'était journalisé, aucun autre tour ne partait). Chaque entrée
+  d'a1pa interroge le modèle (jamais une commande `/`), si bien qu'un tel résultat ne répond à rien d'a1pa ; la
+  lecture continue jusqu'à la réponse, un seul tour, et le rapport n'est ni perdu ni rejoué. Un tour qu'a1pa
+  interrompt pour un message de l'utilisateur finit comme avant. Rejeté : ne plus interrompre le tour que le
+  processus gardé commence sur la notification (ses tours invisibles reviendraient), et marquer les entrées d'un
+  `uuid` pour lire `user_message_uuid` dans le résultat (non vérifiable sans essai réel). Demande de l'utilisateur.
 
 ## Orchestration des agents
 
@@ -1098,7 +1168,17 @@ Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-12, « Réponse
   l'utilisateur l'allume ; un `review = false` déjà écrit reste tel quel). Choix de l'utilisateur. Chaque conversation
   peut toujours l'allumer depuis son menu Agent ou la palette.
 - 2026-12-17 : `fork_chat` (demande de l'utilisateur) : l'agent forke sa propre conversation, avec un titre et une tâche, pour explorer une autre piste en parallèle. Le fork est son enfant comme un `start_chat` : admis d'un seul geste sous les mêmes limites (`admit_subagent`), en Accès complet, sa tâche comme premier courrier (« [Titre] Chat <id> forked this chat for the work below… »), ses rapports par le courrier, montré dans la piste et l'arbre. Offert aux conversations commencées depuis (`Meta::prompt` 19, `FORK_TOOL`), placé après tous les outils d'avant : une conversation commencée avant garde sa liste octet pour octet. Conséquence : `MEMORY.md` §7.2.
+- 2026-12-18 : Un enfant arrêté sur une panne que seul quelqu'un répare (compte déconnecté, clé sans crédit, programme absent, aucun connecteur, refus) ne la rapporte qu'une fois à chacun de ceux à qui il rend compte (`subchats::Book::told`), jusqu'à ce qu'un de ses tours finisse autrement (réponse, Stop de l'utilisateur, autre panne). Cause de la répétition : chaque regard sur les comptes (`check_accounts`, à chaque retour de la fenêtre au premier plan) appelle `reconnected` pour tout compte connecté, qui relance toutes les conversations en attente (`resume_all`) ; l'enfant sur le compte déconnecté réessayait, s'arrêtait de nouveau en 3 ms et refaisait le même rapport (sept en deux minutes pour deux sous-chats, vus dans `a1pa-latency.log` le 2026-12-18 de 03:31 à 03:40). Un nouveau rédacteur (`answer_to`) reçoit encore le rapport. Test : `a_child_signed_out_is_reported_once_however_often_it_tries_again`. Demande du coordinateur.
 
+- 2026-12-19 : Un réveil se met en pause et se reprend (`Wake::paused`, écrit dans la méta, demande de l'utilisateur) :
+  en pause, il ne réveille rien et ne garde pas a1pa ouvert fenêtre fermée ; repris, il repart à sa prochaine heure,
+  sans rattrapage. Un agent qui repose le même nom par `set_wake` le laisse en pause et sa réponse le lui dit (la pause
+  est un geste de l'utilisateur, comme pour les tâches) ; un `/wake` de l'utilisateur le remet en marche. Tout ce qui
+  est planifié se voit dans la section des réglages « Tâches planifiées et réveils », ouverte aussi par la palette sous
+  ce nom, plutôt que dans un nouveau volet : c'est une liste qu'on consulte de temps en temps, et §3 ne veut rien de
+  permanent qui ne mérite sa place ; la page existait déjà pour les tâches et gardait leur édition. Les tâches que les
+  agents de l'utilisateur avaient planifiées y apparaissaient bien (vérifié dans ses fichiers : sept tâches, toutes
+  d'agents) ; ce qui manquait, c'était une entrée qui dise « réveils » et la liste des réveils hors de leur conversation.
 
 ## Un seul moteur, plusieurs interfaces
 
@@ -1131,6 +1211,13 @@ Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-12, « Réponse
   disque ou appeler un fournisseur. Il passe par le canal local existant ; une commande sans moteur ne le démarre
   pas. Raison : diagnostiquer les attentes « Memory… » à partir de l'état réel, sans contrôle de l'interface.
   Demande de l'utilisateur.
+
+- 2026-12-22 : `a1pa-tui export-all <dossier>` écrit tout ce qu'a1pa garde hors corbeille, en lecture seule, dans un
+  format versionné lu en flux (`docs/STORAGE.md` §9, `crates/engine/src/export/all`). Raison : l'utilisateur veut
+  retrouver ses conversations dans son fork de Paseo pendant qu'a1pa reste en service, donc relancer l'export plus
+  tard sans tout réécrire. Le moteur n'est pas demandé : les journaux se lisent sans verrou, et une commande de plus
+  dans le protocole de l'hôte aurait lié l'export à la version qui tourne. Les messages sont en zstd (327 Mo sur le
+  disque pour 1,77 Go de JSON, 911 915 messages). Demande de l'utilisateur.
 
 ## Composer, fil et messages
 
@@ -1381,6 +1468,10 @@ Voir aussi, dans « Agents de code » : 2026-11-11, « Réponses de l'utilisateu
   (`unfold::shares`), au lieu de se consommer dans l'ordre des appels. Raison : depuis que chaque modification se
   montre sous son appel, l'utilisateur voyait des blocs vides (« … 5 more lines ») sous les dernières modifications
   d'un long tour, les premières ayant tout pris.
+- 2026-12-18 : Un appel sans résultat est « en cours » quand il appartient au tour au travail (après le message
+  qui l'a ouvert, `activity::steps_live`), et non plus seulement quand ses étapes sont le dernier élément du fil.
+  Fenêtre et terminal. Raison : une commande que l'agent attend en arrière-plan, suivie de ses mots, s'affichait
+  « interrompue » pendant qu'elle tournait.
 
 ## Liste, palette, volets et pages
 

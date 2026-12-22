@@ -1,6 +1,6 @@
 // A conversation's wake-ups (`wake::said` in the engine, copied faithfully): one quiet line each
-// over the composer, its name, cadence and end, whether it waits for the turn or came late, and
-// a quiet cross that stops it, with an undo.
+// over the composer, its name, cadence and end, whether it is paused, waits for the turn or came
+// late, a quiet pause or resume, and a quiet cross that stops it, with an undo.
 
 import { call } from "./state.js";
 import { el, icon, t } from "./ui.js";
@@ -29,7 +29,8 @@ export function wakeLine(w) {
   if (w.until) s += t("wake_until", { at: moment(w.until) });
   if (w.left === 1) s += t("wake_last");
   else if (w.left) s += t("wake_runs", { n: w.left });
-  if (w.waiting) s += t("wake_waiting");
+  if (w.paused) s += t("wake_paused");
+  else if (w.waiting) s += t("wake_waiting");
   else if (w.late) s += t("wake_late");
   return s;
 }
@@ -45,6 +46,16 @@ export function drawWakes(box, id, m) {
         null,
         icon("bell"),
         el("span.wake-text", { text: wakeLine(w) }),
+        el(
+          "button.icon-btn.small",
+          {
+            type: "button",
+            "aria-label": t(w.paused ? "wake_resume" : "wake_pause"),
+            title: t(w.paused ? "wake_resume" : "wake_pause"),
+            onclick: () => call("pause_wake", { id, name: w.name, paused: !w.paused }),
+          },
+          icon(w.paused ? "play" : "pause"),
+        ),
         // A quiet cross, as in the window: the composer's own Stop stays the strong one.
         el(
           "button.icon-btn.small",

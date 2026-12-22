@@ -204,6 +204,69 @@ pub fn claude(args: &[String], dir: &Path) -> i32 {
                     json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t9", "content": said}]}, "parent_tool_use_id": null}),
                 );
             }
+            "background late" | "background seen" | "background unsaid" => {
+                // A command started in the background ends during the turn: after the model's
+                // last request ("late"), before a request of the same turn ("seen"), or gone from
+                // the set before the result, its notification after it ("unsaid").
+                out(
+                    json!({"type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "t3", "description": "npm test", "task_type": "local_bash", "is_backgrounded": true}),
+                );
+                out(
+                    json!({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "b1", "task_type": "local_bash", "description": "npm test"}]}),
+                );
+                let notification = || {
+                    out(
+                        json!({"type": "system", "subtype": "task_notification", "task_id": "b1", "status": "completed", "summary": "Tests passed", "output_file": "C:/a1pa-none/b1.output"}),
+                    );
+                };
+                let gone = || {
+                    out(
+                        json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []}),
+                    );
+                };
+                match text.as_str() {
+                    "background seen" => {
+                        notification();
+                        gone();
+                        claude_reply("started");
+                    }
+                    "background late" => {
+                        claude_reply("started");
+                        notification();
+                        gone();
+                    }
+                    _ => {
+                        gone();
+                        claude_reply("started");
+                    }
+                }
+                out(
+                    json!({"type": "result", "subtype": "success", "is_error": false, "result": "started"}),
+                );
+                if text == "background unsaid" {
+                    notification();
+                }
+                // The turn of its own Claude Code begins on what the model never read.
+                if text != "background seen" {
+                    out(
+                        json!({"type": "stream_event", "event": {"type": "message_start", "message": {"usage": {"input_tokens": 1}}}, "parent_tool_use_id": null}),
+                    );
+                }
+                while let Some(m) = next(&mut lines) {
+                    if m["type"] != "control_request" {
+                        continue;
+                    }
+                    let output = if m["request"]["subtype"] == "get_task_output" {
+                        json!({"output": "all 3 tests passed\n", "truncated": false})
+                    } else {
+                        json!({})
+                    };
+                    out(
+                        json!({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": output}}),
+                    );
+                }
+                return 0;
+            }
             "background" | "background ends" => {
                 // A command left running in the background (Claude Code 2.1.322's frames), the
                 // turn answered while it runs.
@@ -525,13 +588,52 @@ pub fn app_server(args: &[String], dir: &Path) -> i32 {
                  "hidden": false, "supportedReasoningEfforts": [],
                  "additionalSpeedTiers": ["fast"]}
             ], "nextCursor": null}})),
+            // The account's threads, as the test wrote them (`threads.json`), a page of one at a
+            // time to walk the cursor; each request recorded (`listed.json`, one a line).
+            Some("thread/list") => {
+                let params = &msg["params"];
+                let mut asked =
+                    std::fs::read_to_string(dir.join("listed.json")).unwrap_or_default();
+                asked.push_str(&format!("{params}\n"));
+                let _ = std::fs::write(dir.join("listed.json"), asked);
+                let all: Vec<Value> = std::fs::read_to_string(dir.join("threads.json"))
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                    .unwrap_or_default();
+                let archived = params["archived"] == true;
+                let shown: Vec<&Value> = all
+                    .iter()
+                    .filter(|t| (t["archived"] == true) == archived)
+                    .collect();
+                let at: usize = params["cursor"]
+                    .as_str()
+                    .and_then(|c| c.parse().ok())
+                    .unwrap_or(0);
+                let next = (at + 1 < shown.len()).then(|| (at + 1).to_string());
+                let data: Vec<&Value> = shown.get(at).into_iter().copied().collect();
+                out(json!({"id": id, "result": {"data": data, "nextCursor": next}}));
+            }
             // A thread taken off (a sub-agent's, once its call is over): said in the order asked;
-            // as Codex, `thread/delete` takes only an archived thread.
+            // as Codex, `thread/delete` takes only an archived thread, or one whose rollout file
+            // is gone, which it cannot archive.
             Some(method @ ("thread/archive" | "thread/delete")) => {
                 let thread = msg["params"]["threadId"].as_str().unwrap_or_default();
+                let rolloutless = std::fs::read_to_string(dir.join("threads.json"))
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+                    .is_some_and(|all| {
+                        all.iter()
+                            .any(|t| t["id"] == thread && t["rollout"] == false)
+                    });
+                if method == "thread/archive" && rolloutless {
+                    out(
+                        json!({"id": id, "error": {"code": -32600, "message": format!("no rollout found for thread id {thread}")}}),
+                    );
+                    continue;
+                }
                 let mut said = std::fs::read_to_string(dir.join("tidied.txt")).unwrap_or_default();
                 let archived = said.contains(&format!("thread/archive {thread}\n"));
-                if method == "thread/delete" && !archived {
+                if method == "thread/delete" && !archived && !rolloutless {
                     out(json!({"id": id, "error": {"code": -32600, "message": "not archived"}}));
                     continue;
                 }

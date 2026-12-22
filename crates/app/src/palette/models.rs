@@ -194,9 +194,22 @@ fn add_tasks(entries: &mut Vec<Entry>, model: &Model) {
 /// applied in a line, and the choice saved as one: there even when the conversation's connector
 /// is gone, when a preset helps most.
 fn add_presets(entries: &mut Vec<Entry>, model: &Model) {
-    // The wake-ups of the conversation shown, each stopped in a line (`wake`).
+    // The wake-ups of the conversation shown, each paused or resumed and stopped in a line
+    // (`wake`).
     if let Some(m) = model.current.as_ref().and_then(|id| model.meta(id)) {
+        use alpaa_engine::wake::said;
         for w in &m.wakes {
+            let (icon, words) = match w.paused {
+                true => (IconName::Play, said::wake_resume_entry()),
+                false => (IconName::Pause, said::wake_pause_entry()),
+            };
+            entries.push(entry(
+                icon,
+                words.replace("{name}", &w.name),
+                None,
+                // Owned: the entry keeps the name it pauses or resumes.
+                Does::PauseWake(w.name.clone(), !w.paused),
+            ));
             entries.push(entry(
                 IconName::Bell,
                 alpaa_engine::wake::said::wake_stop_entry().replace("{name}", &w.name),

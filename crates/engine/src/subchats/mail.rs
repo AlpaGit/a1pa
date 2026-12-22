@@ -256,6 +256,8 @@ async fn deliver_now(inner: &Arc<Inner>, to: &str) -> Option<u64> {
             // the user reads it there (`worklists`).
             // A command the user ran opens no turn either, but waits whole for their next
             // message (`bang`).
+            // The end of work the agent left in the background opens one whatever came before:
+            // the user's Stop did not stop that work (`jobs`).
             let quiet: Vec<How> = if ranges.len() == texts.len() {
                 texts
                     .iter()
@@ -265,6 +267,8 @@ async fn deliver_now(inner: &Arc<Inner>, to: &str) -> Option<u64> {
                             || crate::bang::prompt::read(t).is_some()
                         {
                             How::Waits
+                        } else if alpaa_core::is_job_report(t) {
+                            How::Wakes
                         } else {
                             How::Opens
                         }
@@ -358,6 +362,9 @@ fn found_nothing(text: &str) -> bool {
 enum How {
     /// It waits whole for the next turn, and opens one.
     Opens,
+    /// As `Opens`, even after the user's Stop: the end of work the agent left in the background,
+    /// which that Stop left running. A conversation ended for good opens none.
+    Wakes,
     /// It waits whole for the next turn, and opens none.
     Waits,
 }
@@ -365,18 +372,26 @@ enum How {
 /// Hands what was logged to the call at work, else to the next turn; `quiet`, for each, how it
 /// waits for that turn and whether it opens one. After the user's Stop, what would open a turn
 /// waits whole for their next message instead, as a command they ran does: no call takes it,
-/// and a turn that is ending (the one stopped) never gives it back nor drops it.
+/// and a turn that is ending (the one stopped) never gives it back nor drops it. The end of work
+/// left in the background is the exception (`How::Wakes`): the Stop left that work running.
 fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[How]) {
     let Some(&(first, _)) = ranges.first() else {
         return;
     };
     let ended = inner.convs.lock().get(&chat.id).is_some_and(|m| m.ended);
     let held = ended || inner.subchats.held.lock().contains(&chat.id);
+    // Only what opens a turn even after a Stop goes to a call that one opened.
+    let takes_held =
+        !ended && quiet.len() == ranges.len() && quiet.iter().all(|&h| h == How::Wakes);
     // Read before the chat's lock, as a user's message is (`chat::send`): their texts and images
     // are read from the disk.
     let (running, mut reader, call) = {
         let st = chat.st.lock();
-        (st.inbox.is_some() && !held, st.reader, st.calls)
+        (
+            st.inbox.is_some() && (!held || takes_held),
+            st.reader,
+            st.calls,
+        )
     };
     let says: Vec<alpaa_core::Say> = if running && chat.mem.whole(first) == first {
         // Allocated: one message each, handed to the call.
@@ -403,6 +418,7 @@ fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[How])
             });
         let how = match quiet.get(k).copied().unwrap_or(How::Opens) {
             How::Opens if held => How::Waits,
+            How::Wakes if ended => How::Waits,
             how => how,
         };
         if given {

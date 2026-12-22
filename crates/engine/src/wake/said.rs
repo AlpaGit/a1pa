@@ -31,6 +31,7 @@ words! {
     wake_last { fr: ", une dernière fois", en: ", one last time" }
     /// After its line: the one that waits for the turn to end, the one that came late.
     wake_waiting { fr: " (à la fin du tour)", en: " (when the turn ends)" }
+    wake_paused { fr: " (en pause)", en: " (paused)" }
     wake_late { fr: " (manqué pendant la fermeture, parti à la réouverture)", en: " (missed while a1pa was closed, run when it opened)" }
     wake_minutes { fr: "toutes les {n} min", en: "every {n} min" }
     wake_minute { fr: "chaque minute", en: "every minute" }
@@ -45,6 +46,22 @@ words! {
     /// A palette entry: stop wake-up `{name}` of the conversation shown.
     wake_stop_entry { fr: "Arrêter le réveil « {name} »", en: "Stop the wake-up “{name}”" }
     wake_stopped { fr: "Réveil arrêté", en: "Wake-up stopped" }
+    /// Its pause and resume, on its line and in the palettes (`{name}`: the wake-up's).
+    wake_pause { fr: "Mettre en pause le réveil", en: "Pause the wake-up" }
+    wake_resume { fr: "Reprendre le réveil", en: "Resume the wake-up" }
+    wake_pause_entry { fr: "Mettre en pause le réveil « {name} »", en: "Pause the wake-up “{name}”" }
+    wake_resume_entry { fr: "Reprendre le réveil « {name} »", en: "Resume the wake-up “{name}”" }
+    /// The list of every conversation's wake-ups: its title, its empty state, each one's next
+    /// time and its conversation.
+    wakes_title { fr: "Réveils", en: "Wake-ups" }
+    wakes_none { fr: "Aucun réveil", en: "No wake-ups" }
+    wakes_empty {
+        fr: "Un réveil ramène une consigne dans sa conversation à sa cadence, pour suivre une CI ou faire avancer un long travail. Un agent en pose un, ou tape /reveil 10 min et la consigne dans le composer.",
+        en: "A wake-up brings an instruction back to its chat at its cadence, to watch a CI or move a long job on. An agent sets one, or type /wake 10m and the instruction in the composer."
+    }
+    wake_next { fr: ", prochain à {at}", en: ", next at {at}" }
+    wake_in { fr: "dans « {title} »", en: "in “{title}”" }
+    wake_open_chat { fr: "Ouvrir la conversation", en: "Open the chat" }
     wakes_stopped_many { fr: "{n} réveils arrêtés", en: "{n} wake-ups stopped" }
     /// Why one the user asked for (`/wake`) is not set.
     wake_no_name { fr: "Donne un nom au réveil.", en: "Give the wake-up a name." }
@@ -106,6 +123,13 @@ pub fn line(w: &Wake, at: impl Fn(i64) -> String) -> String {
     let mut s = wake_line()
         .replace("{name}", &w.name)
         .replace("{every}", &every(&w.every));
+    push_rest(&mut s, w, &at);
+    s
+}
+
+/// After a wake-up's cadence: its end, then whether it is paused, waits for the turn or came
+/// late.
+fn push_rest(s: &mut String, w: &Wake, at: &impl Fn(i64) -> String) {
     if let Some(u) = w.until {
         s.push_str(&wake_until().replace("{at}", &at(u)));
     }
@@ -114,10 +138,25 @@ pub fn line(w: &Wake, at: impl Fn(i64) -> String) -> String {
         Some(n) => s.push_str(&wake_runs().replace("{n}", &n.to_string())),
         None => {}
     }
-    if w.waiting {
+    if w.paused {
+        s.push_str(wake_paused());
+    } else if w.waiting {
         s.push_str(wake_waiting());
     } else if w.late {
         s.push_str(wake_late());
     }
+}
+
+/// Wake-up `w`'s line in the list of every conversation's, under its name: its cadence, end and
+/// state, when it comes next (not while it is paused or waits for the turn), and the
+/// conversation it wakes, titled `title`. Allocated: drawn where it is made.
+pub fn listed(w: &Wake, at: impl Fn(i64) -> String, title: &str) -> String {
+    let mut s = every(&w.every);
+    push_rest(&mut s, w, &at);
+    if !w.paused && !w.waiting {
+        s.push_str(&wake_next().replace("{at}", &at(w.next)));
+    }
+    s.push_str(", ");
+    s.push_str(&wake_in().replace("{title}", title));
     s
 }

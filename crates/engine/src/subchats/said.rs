@@ -438,6 +438,7 @@ mod tests {
             next: 0,
             waiting: false,
             late: false,
+            paused: false,
         };
         let text = crate::wake::prompt::message(&w);
         let r = read(Kind::Work, &text).unwrap();

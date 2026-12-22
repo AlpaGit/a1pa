@@ -375,6 +375,28 @@ pub(crate) fn end_left_over(path: String, cli: Option<u32>) {
     let _ = (path, cli);
 }
 
+/// Whether some process holds file `path` open: on Windows, where it then cannot be opened
+/// without sharing it (a look of a few microseconds). Elsewhere nothing tells so cheaply: false,
+/// the file's own locks have to say it.
+pub(crate) fn held_open(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        /// `ERROR_SHARING_VIOLATION`.
+        const SHARED: i32 = 32;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .is_err_and(|e| e.raw_os_error() == Some(SHARED))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// A program the user named, as a shell would find it: a path as it is, else the first match
 /// on the PATH. On Windows a name without extension is tried as an executable, then as the
 /// script npm installs a Node CLI as (`gemini.cmd`), which the standard library starts through

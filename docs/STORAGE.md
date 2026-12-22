@@ -297,7 +297,7 @@ abandonnées, son dossier déplacé d'un seul renommage dans `<data>/purging/<id
 plus ; ce qu'un plantage ou un fichier tenu ouvert y laisse part à la passe suivante), puis sa session d'agent effacée
 là où son CLI la garde, si aucune conversation restante ne la nomme : pour Claude Code, `<id>.jsonl` et `<id>/` dans
 les `projects` des comptes ; pour Codex, le fil par son propre serveur d'application (`thread/archive` puis
-`thread/delete`, jamais en écrivant dans sa base : il rend ses pages au disque lui-même par `incremental_vacuum`) ;
+`thread/delete`, jamais en écrivant dans ses fils : seules ses pages libres sont rendues au disque, plus bas) ;
 pour agy, ses fichiers dans le dossier du compte Google, `brain/<id>` compris (ses artefacts appartiennent à la
 conversation supprimée). La source d'une conversation importée est ensuite tenue hors des imports : une entrée
 `"<clé>":18446744073709551615` dans `empty` d'`import.json` (une quarantaine d'octets par source). L'index de recherche
@@ -306,12 +306,44 @@ jamais montrées. Enfin le ramassage des fichiers du magasin : chaque fichier ga
 nomme part, avec ses liens `<id>.<ext>` ; est lu tout ce qui peut nommer un fichier (le journal de chaque
 conversation, ses images et ses textes, les autres fichiers de son dossier, les fils des sous-agents décompressés, les
 fichiers du dossier de données et `worklists/`), et toute suite d'exactement 32 chiffres hexadécimaux compte pour un
-nom (un mot qui y ressemble garde un fichier, jamais l'inverse) ; un fichier illisible arrête le ramassage, qui ne
-retire rien. Le ramassage lit aussi les métas telles que la RAM les tient, après avoir écrit ce qui attendait de
-l'être. Chaque passe efface aussi les sessions d'agy qu'aucune conversation ne nomme (à la corbeille comprises) dans
-les dossiers Google qu'a1pa tient lui-même (`config_dir` absent), une fois leurs fichiers intouchés depuis un jour :
-celles des agents de passage, d'une session remplacée, d'une conversation supprimée avant cette règle. Aucun octet de plus au repos : rien n'est écrit pour une conversation rangée ou à la corbeille, la date
+nom (un mot qui y ressemble garde un fichier, jamais l'inverse) ; un fichier vide ne nomme rien et n'est pas lu (les
+verrous du dossier de données, `instance.lock` et `write.lock`, qu'a1pa tient verrouillés : leur lecture refusée
+arrêtait chaque ramassage) ; un fichier illisible arrête le ramassage, qui ne retire rien et le dit dans `a1pa.log`
+avec le nom du fichier et celui de son dossier. Le ramassage tourne après chaque passe qui supprime, et à la première
+passe après le démarrage (puis à chaque passe) tant qu'aucun n'a abouti depuis le démarrage : ce qu'une suppression
+d'un lancement précédent laisse n'attend pas la suivante. Le ramassage lit aussi les métas telles que la RAM les
+tient, après avoir écrit ce qui attendait de l'être. Chaque passe efface aussi les sessions d'agy qu'aucune
+conversation ne nomme (à la corbeille comprises) dans les dossiers Google qu'a1pa tient lui-même (`config_dir`
+absent), une fois leurs fichiers intouchés depuis un jour : celles des agents de passage, d'une session remplacée,
+d'une conversation supprimée avant cette règle. De même pour les fils de Codex, dans les dossiers des comptes ChatGPT
+qu'a1pa tient lui-même et dans ceux qu'un compte retiré des réglages a laissés (un `auth.json` dedans) : par le
+serveur d'application du compte, `thread/list` lu dans sa seule base (`useStateDbOnly`, toutes les sortes de fils,
+archivés ou non), seuls les fils qu'a1pa a faits (leur `originator` est `a1pa` : le dossier partage les sessions de
+l'utilisateur, et sa liste peut montrer les fils de l'utilisateur), qu'aucune conversation ne nomme, ni eux ni le fil
+dont l'un est le sous-agent, et intouchés depuis un jour (`updatedAt`) ; chacun par `thread/archive` puis
+`thread/delete`, qui prend aussi un fil dont le rollout n'existe plus (Codex refuse de l'archiver : « no rollout
+found »). Codex garde les pages libérées dans ses bases (`thread_history_1.sqlite` surtout) : a1pa les rend au disque
+(`CodexCli::reclaim_space`, après cette suppression, une fois par compte et par passe, dans les mêmes dossiers),
+seulement quand rien n'utilise le dossier et qu'a1pa ne s'arrête pas : aucun tour d'a1pa sur le compte (ses
+autres usages, lecture des fenêtres, suppression, remise, connexion, ne comptent pas), l'entretien de Codex à l'arrêt (son
+`.sqlite-maintenance.lock`, pris sans attendre et tenu jusqu'à la fin), aucun processus qui tient une des bases
+`*.sqlite` du dossier ouverte (sous Windows, un fichier qui ne s'ouvre pas sans partage ; ailleurs, le verrou de
+SQLite seul le dit), le journal `-wal` de la base vide (ce qu'un Codex mort y a laissé, Codex le reprend), tout
+revu avant chaque prise du verrou ; puis le verrou exclusif de SQLite pris sans attendre
+avant toute écriture (`locking_mode=EXCLUSIVE`, réglage de la connexion seule) ; une base occupée reste telle
+quelle, sans un mot, jusqu'à la passe suivante. Seulement une base en `auto_vacuum` incrémental (celles de Codex,
+en WAL), par `incremental_vacuum`, par tranches de 4 Mio, le verrou rendu entre deux (le fichier est coupé au
+point de contrôle qui ferme chaque prise) ; jamais de `VACUUM` complet (le fichier réécrit en entier, deux fois sa
+place sur le disque, sous un verrou de plusieurs minutes), jamais un changement de schéma ni de réglage. Seulement
+quand la place libre vaut la peine (`freelist_count` fois `page_size`) : 64 Mio, ou le quart du fichier et 1 Mio
+au moins. Les liens du dossier (vers `~/.codex`) ne sont jamais suivis. Aucun octet de plus au repos : rien n'est écrit pour une conversation rangée ou à la corbeille, la date
 de son rangement n'étant écrite nulle part (un rangement à la main compte depuis la dernière activité).
+Une famille rangée et due part quel que soit l'état de la conversation qui l'a lancée (le rapport de l'enfant reste
+dans le journal du parent), et emporte toujours ce qu'elle a lancé ; elle reste tant que quelque chose vit en elle ou
+dans ce qu'elle a lancé, à toute profondeur : un tour au travail ou qui attend l'utilisateur, une question encore
+posée ou une réponse pas encore transmise à son agent (les réponses déjà transmises, gardées en lignes discrètes,
+ne retiennent rien), un réveil, un objectif, une file, un envoi, un salon, une épingle, un report. Un enfant vivant
+garde ainsi tout son arbre. La règle vaut pour la mise à la corbeille de l'upkeep, la palette et l'ordre ci-dessous.
 Un ordre d'une fois, `<data>/delete-settled` (un fichier vide), fait supprimer pour de bon toutes les conversations
 rangées au démarrage suivant, sans attente à la corbeille (elles y passent un instant, pour que tout ce qu'elles font
 s'arrête comme pour une mise à la corbeille), avec ce qu'elles ont lancé ; le fichier part une fois la suppression
@@ -972,3 +1004,33 @@ règles (`u16` petit-boutiste), puis pour chaque règle les 8 premiers octets du
 tant que rien n'a été jugé ; seules les règles que le dossier tient encore sont gardées, et un dossier jugé y reste
 (18 octets) ; le chemin est pris sans casse sous Windows ; illisible ou coupé, il se lit vide (ses règles sont jugées
 de nouveau).
+
+## 9. L'export de tout (`export-all`)
+
+`a1pa-tui export-all <dossier>` écrit ce qu'a1pa garde, hors corbeille, pour un autre programme
+(`crates/engine/src/export/all`). Il lit seulement : aucun moteur n'est demandé ni lancé, a1pa peut tourner, et rien
+de ses données n'est écrit, créé, verrouillé ni réparé (le journal se lit vers l'avant, une frame ou un segment brut
+à la fois, `alpaa_memory::store::messages_forth`). Un dossier dans les données d'a1pa est refusé.
+
+- **`export.json`**, écrit en dernier et d'un seul renommage : un dossier qui le tient est entier. `format`
+  (`a1pa-export`), `version` (1, relevée quand un champ change de sens ou part, jamais pour un champ de plus), puis
+  les connecteurs (id, sorte, nom, `home` : le dossier du compte où vivent ses sessions), les projets, les
+  conversations, les tâches planifiées, les préréglages, les agents changés, les réglages et les chantiers (en
+  Markdown). Les moments sont en millisecondes depuis 1970. Une conversation porte son titre, ses dates, ses dossiers
+  et son projet, son modèle et ses changements (`marks`), son mode, son état (`settled`, `pinned`, `snoozed`,
+  `ended`), sa parenté (`branch_of`, `fork_of`, `launched_by`, `carries_on`), sa session native (`session` :
+  connecteur, id, `upto` les pages qu'elle a vues, dossier, `to_copy` pour un fork qui n'a pas encore répondu), ses
+  réveils, ses questions, son objectif, son salon, son brouillon et sa file. `pages` compte les pages de son journal,
+  `file` nomme son fichier quand le dossier l'a.
+- **`messages/<id>.jsonl.zst`** : un message par ligne, ses pages jointes, dans l'ordre : `i` (son identifiant),
+  `kind` (`MEMORY.md` §2.3), `at`, `text` mot pour mot, `images` (des fichiers du dossier `files` de l'en-tête, jamais
+  copiés), `imported`. Des pages illisibles sont dites à leur place : `{"i":…,"lost":n}`. Le fichier d'une branche
+  tient aussi son passé, lu chez son parent. Le n-ième `echo` d'un tour répond à son n-ième `tool`.
+- **Relancé** dans le même dossier, il ne réécrit que les conversations dont le journal a grandi (`pages`, lu à la fin du
+  journal : l'index seul ignore un message que l'arrêt brutal de a1pa a laissé sans entrée). Des réglages illisibles sont
+  lus pour ce qu'ils disent encore, sans copie à côté.
+  `-c <id>`, répétable, n'écrit les messages que de celles-là ; `--header-only`, d'aucune. L'en-tête les liste
+  toujours toutes.
+- **Jamais une clé, un jeton ni une adresse de connexion** : chaque champ de l'en-tête est choisi par son nom. Le nom
+  d'un connecteur qui contient `@` n'est pas dit, un serveur MCP n'est que nommé, et la réponse à une question
+  secrète reste dans a1pa. Ce que l'utilisateur a lui-même écrit dans un message y est, mot pour mot.

@@ -68,6 +68,10 @@ pub const TESTS: &[Test] = &[
         || Box::pin(claude::background_ends()),
     ),
     (
+        "claude: work that ends in its turn unread by the model is reported once",
+        || Box::pin(claude::background_ended_in_turn()),
+    ),
+    (
         "claude: live monitor observations are delivered once and final usage is drained",
         || Box::pin(monitor::observations()),
     ),
@@ -143,6 +147,10 @@ pub const TESTS: &[Test] = &[
     (
         "codex: its own sub-agents' threads are taken off once the call is over",
         || Box::pin(codex::sub_agents_tidied()),
+    ),
+    (
+        "codex: a1pa's threads no conversation names go, the user's and the named stay",
+        || Box::pin(codex::unnamed_threads_go()),
     ),
     (
         "codex: a missing folder is created or skipped so the call still runs",

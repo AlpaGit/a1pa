@@ -243,7 +243,9 @@ Son parent peut lui joindre des éléments de contexte. Les rapports passent par
 - **Travail en arrière-plan d'un agent de code** (`docs/CONNECTORS.md` §6.15) : ce que le CLI a laissé tourner et
   qui finit après le tour revient par ce même courrier, un rapport `work` en anglais qui ouvre un tour :
   « [Background] A command you left running in the background when your turn ended finished: … », avec le résumé
-  du CLI, la fin de la sortie et le fichier où elle est entière. Tant qu'un travail tourne, le tour
+  du CLI, la fin de la sortie et le fichier où elle est entière. Il ouvre un tour même après un Stop de
+  l'utilisateur, qui n'arrête pas ce travail (seul un rapport déjà en attente derrière le tour arrêté attend son
+  prochain message, comme la file). Tant qu'un travail tourne, le tour
   suivant le signale par une ligne (`jobs::still_running`, décision de l'utilisateur du 2026-11-11).
 
 *La ligne de commande* (`alpaa_engine::command_line`, `docs/CONNECTORS.md` §6.13) : depuis le shell d'un agent,
@@ -314,6 +316,12 @@ long travail par petites étapes. Aucun nouveau kind, aucun changement du prompt
   une fois.
 - Gardé dans la méta (`Meta::wakes`), rien d'écrit sans réveil ; une ligne discrète au-dessus du composer, dans le
   dock du terminal, et « Arrêter le réveil » dans les palettes.
+- **En pause** (`Wake::paused`, écrit dans la méta : la pause survit au redémarrage) : l'utilisateur met un réveil
+  en pause et le reprend d'un geste (sa ligne, les palettes, la liste de tous les réveils, le terminal, le téléphone).
+  En pause, il ne part pas, n'arme aucune alarme et ne garde pas a1pa ouvert fenêtre fermée ; repris, il repart à sa
+  prochaine heure depuis la reprise, sans rattraper ce qui est tombé pendant la pause (repris après sa fin, il est
+  terminé). Un agent qui repose le même nom le laisse en pause, et la réponse de `set_wake` le lui dit ; un `/wake`
+  de l'utilisateur le remet en marche. Les outils et leur description ne changent pas.
 - **Une branche** où l'utilisateur continue (un message modifié, une réponse relancée) reprend les réveils de la
   conversation dont elle part, qui ne se réveille plus : c'est là que l'utilisateur va (décision de l'utilisateur,
   2026-11-11). La réponse d'un autre modèle (§8) les laisse où le message a été envoyé.

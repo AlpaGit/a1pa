@@ -291,9 +291,20 @@ impl<P: Port> App<P> {
 
     /// Stops wake-up `name` of the conversation shown; Ctrl+Z brings it back.
     pub(crate) fn stop_wake(&mut self, name: &str) {
-        let Some(id) = self.current.clone() else {
-            return;
-        };
+        if let Some(id) = self.current.clone() {
+            self.stop_wake_of(id, name);
+        }
+    }
+
+    /// Pauses or resumes wake-up `name` of the conversation shown.
+    pub(crate) fn pause_wake(&mut self, name: &str, paused: bool) {
+        if let Some(id) = self.current.as_deref() {
+            self.port.pause_wake(id, name, paused);
+        }
+    }
+
+    /// Stops wake-up `name` of conversation `id`; Ctrl+Z brings it back.
+    pub(crate) fn stop_wake_of(&mut self, id: String, name: &str) {
         let found = self.meta(&id).and_then(|m| {
             let at = m.wakes.iter().position(|w| w.name == name)?;
             // Cloned: kept for the Undo, the list's copy stays as it is.

@@ -30,6 +30,7 @@ mod jobs;
 mod keys;
 mod long_turn;
 pub mod machine;
+mod planned;
 mod procs;
 mod profiles;
 mod providers;
@@ -828,6 +829,7 @@ pub fn seed(engine: &Engine, scenario: &str) {
         "tool-rules" => rules::tool_rules(engine),
         "shell-kept" => shell::shell_kept(engine),
         "jobs" => jobs::jobs(engine),
+        "planned" => planned::planned(engine),
         "todos" => todos::todos(engine, false),
         "cutover" => cutover::cutover(engine, false),
         "cutover-feature" => cutover::cutover(engine, true),

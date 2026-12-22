@@ -1,7 +1,7 @@
 //! The report of a piece of work that ended: the end of its output (its file, else what the
 //! process keeps), as text to read.
 
-use alpaa_core::{JobControl, JobKind};
+use alpaa_core::{JobControl, JobKind, ToolHost};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use super::{Control, Ended, Ending, FILE_TAIL, REPORT_TAIL};
@@ -70,17 +70,27 @@ async fn file_tail(path: &str) -> Option<String> {
     Some(plain(read))
 }
 
-/// The end of a piece of work's output, for its report: its file, else what the process keeps.
-pub(super) async fn tail_of(e: &Ended, control: &Control) -> Option<String> {
+/// The end of a piece of work's output, for its report: its file, else what the process keeps
+/// (`control`: None once it is gone).
+pub(super) async fn tail_of(e: &Ended, control: Option<&Control>) -> Option<String> {
     if let Some(path) = &e.output_file
         && let Some(tail) = file_tail(path).await
     {
         return Some(tail);
     }
-    if e.ending == Ending::Cut {
-        return None;
+    match control {
+        Some(control) if e.ending != Ending::Cut => control.output(&e.id).await,
+        _ => None,
     }
-    control.output(&e.id).await
+}
+
+/// Reports what ended during a turn after its model's last request (`Jobs::take_unseen`), the
+/// turn's process going with its call: the end of each output from its file alone.
+pub(crate) async fn report_unseen(unseen: Vec<Ended>, tools: &dyn ToolHost) {
+    for e in unseen {
+        let tail = tail_of(&e, None).await;
+        tools.job_ended(report(&e, tail.as_deref()));
+    }
 }
 
 /// The report of a piece of work that ended (English: the agent reads it).
@@ -99,7 +109,10 @@ pub(crate) fn report(e: &Ended, tail: Option<&str>) -> String {
         Ending::Cut => "stopped with Claude Code's process",
     };
     // Allocated: the report, written once.
-    let mut out = format!("[Background] {what} in the background when your turn ended {ended}");
+    let mut out = format!(
+        "{}{what} in the background when your turn ended {ended}",
+        alpaa_core::JOB_REPORT
+    );
     match e.what.trim() {
         "" => out.push('.'),
         w => {

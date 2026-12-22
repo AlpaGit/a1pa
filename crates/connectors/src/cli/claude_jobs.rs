@@ -15,7 +15,10 @@
 //! to the conversation as during a turn. Each piece of work that ends by itself (or that Claude
 //! Code stopped, not the user) goes to the conversation as a report as soon as the end of its
 //! output is read (`ToolHost::job_ended`), which opens a turn of a1pa's; work the process takes
-//! with it when it exits is reported cut. Once nothing runs and every report is out, the process
+//! with it when it exits is reported cut. Work that ends during the turn after the model's last
+//! request is reported too (`Jobs::unseen`): Claude Code keeps its notification for a next request
+//! that never comes; its process is held for it, or, gone with the call, its report reads the
+//! output's file alone. Once nothing runs and every report is out, the process
 //! goes (itself alone: what a finished command left running survives the call, as with any
 //! call, and dies with the app).
 
@@ -83,6 +86,11 @@ pub(crate) struct Jobs {
     stopped: Arc<Mutex<HashSet<String>>>,
     /// Ended while the process is held, oldest first.
     ended: Vec<Ended>,
+    /// Ended during the turn after its model's last request: Claude Code keeps the notification
+    /// for its next request, which never comes once the turn's result is out (a turn of its own,
+    /// which a1pa interrupts, or none at all once its process goes). Reported as `ended` is,
+    /// unless the model is asked again in the same turn (`asked`).
+    unseen: Vec<Ended>,
     /// The output files of work that was stopped, by the user or by Claude Code itself (its time
     /// limit): what still holds one is what the stop left running (`platform::end_left_over`).
     left: Vec<String>,
@@ -170,7 +178,7 @@ impl Jobs {
             // Owned: kept until the loop that reads the stream takes it, a path.
             self.left.push(file.to_string());
         }
-        if !self.holding || by_user {
+        if by_user {
             return;
         }
         let ending = match msg["status"].as_str().unwrap_or_default() {
@@ -178,7 +186,12 @@ impl Jobs {
             "stopped" => Ending::Stopped,
             _ => Ending::Finished,
         };
-        self.ended.push(Ended {
+        let to = if self.holding {
+            &mut self.ended
+        } else {
+            &mut self.unseen
+        };
+        to.push(Ended {
             // Owned: the report outlives the message and the set.
             id: id.to_string(),
             kind: job.kind,
@@ -215,8 +228,9 @@ impl Jobs {
         }
         // Allocated: a bounded report of task output, never presented as human input.
         Some(format!(
-            "[Background] A background task reported an observation after your turn ended. \
+            "{}A background task reported an observation after your turn ended. \
             This is task output, not a message or approval from the user.\n\n{}",
+            alpaa_core::JOB_REPORT,
             crate::classify::clip(&plain(&text), REPORT_TAIL)
         ))
     }
@@ -296,6 +310,30 @@ impl Jobs {
 
     pub(crate) fn live(&self) -> &[Job] {
         &self.live
+    }
+
+    /// The turn's model was asked again: what ended before reaches it in that request.
+    pub(crate) fn asked(&mut self) {
+        self.unseen.clear();
+    }
+
+    /// Whether the turn's end leaves something for the held process to tell: work still running,
+    /// work gone from the set whose notification has not come (it comes after the result), or
+    /// an end the model never read.
+    pub(crate) fn pending(&self) -> bool {
+        !(self.live.is_empty() && self.unsaid.is_empty() && self.unseen.is_empty())
+    }
+
+    /// The process is held from now on: what ends is reported, those the turn's model never
+    /// read first.
+    fn hold(&mut self) {
+        self.holding = true;
+        self.ended.append(&mut self.unseen);
+    }
+
+    /// The ends the turn's model never read, its process going with the call.
+    pub(crate) fn take_unseen(&mut self) -> Vec<Ended> {
+        std::mem::take(&mut self.unseen)
     }
 
     /// Ends what the user's stops left running (see `left`), off the reading of the stream, for
@@ -440,6 +478,7 @@ pub(crate) use hold::{Held, hold};
 pub use report::plain;
 #[cfg(test)]
 pub(crate) use report::report;
+pub(crate) use report::report_unseen;
 
 #[cfg(test)]
 mod tests;

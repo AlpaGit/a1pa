@@ -117,6 +117,7 @@ fn a_turn_with_a_tool_call() {
             text: "It says hello.".into(),
             refused: false,
             errors: String::new(),
+            idle: false,
         })
     );
     let events = drain(&mut rx);

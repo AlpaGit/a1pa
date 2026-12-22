@@ -49,6 +49,10 @@ pub struct Wake {
     /// Its last run came late, missed while a1pa was closed: said on its line until the next.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late: bool,
+    /// Paused by the user: it wakes nothing and keeps nothing open until resumed, then goes on
+    /// at its next time from then (nothing missed meanwhile is caught up).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 /// The wake-ups as this version reads them: one of another shape is left out (logged), and the
@@ -122,6 +126,7 @@ pub(crate) fn make(
         next,
         waiting: false,
         late: false,
+        paused: false,
     })
 }
 
@@ -139,17 +144,31 @@ pub fn refusal(words: &str) -> Option<&'static str> {
 }
 
 /// When the soonest wake-up across borrowed metas is due, excluding those waiting for a turn to
-/// end and conversations not `here` (another engine holds them: it wakes them). Checks
-/// `!m.wakes.is_empty()` before calling `here` so idle conversations avoid locking `elsewhere`.
+/// end, those paused, and conversations not `here` (another engine holds them: it wakes them).
+/// Checks `!m.wakes.is_empty()` before calling `here` so idle conversations avoid locking
+/// `elsewhere`.
 pub(crate) fn soonest_iter<'a>(
     list: impl Iterator<Item = &'a Meta>,
     here: impl Fn(&str) -> bool,
 ) -> Option<i64> {
     list.filter(|m| m.trashed.is_none() && !m.wakes.is_empty() && here(&m.id))
         .flat_map(|m| &m.wakes)
-        .filter(|w| !w.waiting)
+        .filter(|w| !w.waiting && !w.paused)
         .map(|w| w.next)
         .min()
+}
+
+/// Every wake-up of `list` but those of conversations in the trash, each with its conversation:
+/// those that run first, the soonest first, then those paused.
+pub fn all(list: &[Meta]) -> Vec<(&Meta, &Wake)> {
+    // Borrowed: the list's own metas, gathered and sorted once per drawing.
+    let mut all: Vec<(&Meta, &Wake)> = list
+        .iter()
+        .filter(|m| m.trashed.is_none())
+        .flat_map(|m| m.wakes.iter().map(move |w| (m, w)))
+        .collect();
+    all.sort_by_key(|(_, w)| (w.paused, w.next));
+    all
 }
 
 #[cfg(test)]
@@ -183,6 +202,31 @@ pub(crate) fn run(
         ..w.clone()
     });
     (text, after)
+}
+
+/// Wake-up `w` paused, or resumed at `now`: resumed, it goes on at its next time from now (what
+/// came due while it was paused is not caught up). False: resumed past its end, it ended.
+pub(crate) fn pause(w: &mut Wake, paused: bool, now: i64, zone: &impl cadence::Zone) -> bool {
+    (w.paused, w.waiting) = (paused, false);
+    if paused {
+        return true;
+    }
+    w.late = false;
+    if w.next <= now {
+        match cadence::after(&w.every, w.next, now, zone) {
+            Some(next) => w.next = next,
+            None => return false,
+        }
+    }
+    w.until.is_none_or(|u| w.next <= u)
+}
+
+/// Who sets a wake-up again under the name of one already there: the user's gesture makes it
+/// run; an agent's leaves the user's pause in place (it says so in its answer).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Setter {
+    User,
+    Agent,
 }
 
 /// The armed wake-up for the soonest wake-up of all, and what cancels it; and when this engine
@@ -245,7 +289,7 @@ impl Inner {
                     m.wakes
                         .iter()
                         // Those that wait are looked at again: their turn may be over.
-                        .filter(|w| w.waiting || w.next <= now)
+                        .filter(|w| !w.paused && (w.waiting || w.next <= now))
                         // Cloned: short conversation id and wake name outlive `convs`'s lock.
                         .map(|w| (m.id.clone(), w.name.clone()))
                 })
@@ -354,13 +398,21 @@ impl Inner {
         self.emit_conversations();
     }
 
-    /// Sets wake-up `asked` on conversation `id`, in the place of one of its name: what it is
-    /// now, or why not.
-    pub(crate) fn set_wake(&self, id: &str, asked: &Asked<'_>) -> Result<Wake, Refused> {
-        let w = make(asked, now_ms(), &cadence::System)?;
+    /// Sets wake-up `asked` on conversation `id`, in the place of one of its name (an agent's
+    /// keeps that one's pause): what it is now, or why not.
+    pub(crate) fn set_wake(
+        &self,
+        id: &str,
+        asked: &Asked<'_>,
+        by: Setter,
+    ) -> Result<Wake, Refused> {
+        let mut w = make(asked, now_ms(), &cadence::System)?;
         let mut found = false;
         self.convs.lock().update(id, |m| {
             found = true;
+            if by == Setter::Agent {
+                w.paused = m.wakes.iter().any(|x| x.name == w.name && x.paused);
+            }
             m.wakes.retain(|x| x.name != w.name);
             // Cloned: the meta and the answer each keep it.
             m.wakes.push(w.clone());
@@ -385,6 +437,25 @@ impl Inner {
         }
         gone
     }
+
+    /// Pauses or resumes wake-up `name` of conversation `id` (one resumed past its end ends):
+    /// whether it was there.
+    pub(crate) fn pause_wake(&self, id: &str, name: &str, paused: bool) -> bool {
+        let now = now_ms();
+        let mut found = false;
+        self.convs.lock().update(id, |m| {
+            if let Some(at) = m.wakes.iter().position(|w| w.name == name) {
+                found = true;
+                if !pause(&mut m.wakes[at], paused, now, &cadence::System) {
+                    m.wakes.remove(at);
+                }
+            }
+        });
+        if found {
+            self.emit_conversations();
+        }
+        found
+    }
 }
 
 impl Engine {
@@ -395,7 +466,7 @@ impl Engine {
             // Owned: the answer travels to the interface.
             return Err(said::wake_bad_cadence().to_string());
         };
-        match self.inner.set_wake(id, &w.asked()) {
+        match self.inner.set_wake(id, &w.asked(), Setter::User) {
             Ok(_) => Ok(()),
             // Owned: the answer travels to the interface.
             Err(why) => Err(said::refused(&why).to_string()),
@@ -405,6 +476,11 @@ impl Engine {
     /// Removes wake-up `name` of conversation `id` (its line's "Stop"): what an undo puts back.
     pub fn remove_wake(&self, id: &str, name: &str) -> Option<(usize, Wake)> {
         self.inner.remove_wake(id, name)
+    }
+
+    /// Pauses wake-up `name` of conversation `id`, or resumes it at its next time from now.
+    pub fn pause_wake(&self, id: &str, name: &str, paused: bool) {
+        self.inner.pause_wake(id, name, paused);
     }
 
     /// Puts back a wake-up removed (an undo) at its place, its next time as it was or, past, the

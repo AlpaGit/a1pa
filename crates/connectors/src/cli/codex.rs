@@ -96,16 +96,51 @@ impl CodexCli {
     /// writing in its database, which the user's Codex may hold open), the account's MCP servers
     /// off: a conversation of a1pa's deleted for good. How many went.
     pub async fn delete_threads(&self, ids: Vec<String>) -> std::io::Result<usize> {
-        let inner = &self.inner;
-        let Some(bin) = inner.bin() else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                ConnectorError::Missing("Codex").to_string(),
-            ));
-        };
-        let config = tokio::fs::read_to_string(inner.home().join("config.toml")).await;
-        let servers = codex_args::their_servers(&config.unwrap_or_default());
-        codex_app::delete_threads(bin, inner.env(), servers, ids).await
+        let (bin, servers) = self.inner.tidier().await?;
+        codex_app::delete_threads(bin, self.inner.env(), servers, ids).await
+    }
+
+    /// Deletes for good the account's threads that a1pa made and that `named` does not name
+    /// (nor the thread one is a sub-agent of), untouched since `before`, through its own app
+    /// server as `delete_threads` does; the user's own threads, which the account's list may
+    /// show through the shared sessions, are never touched. How many went.
+    pub async fn delete_unnamed_threads(
+        &self,
+        named: &std::collections::HashSet<String>,
+        before: std::time::SystemTime,
+    ) -> std::io::Result<usize> {
+        // Codex dates a thread in whole seconds since the epoch.
+        let before = before
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_secs()).ok())
+            .ok_or_else(|| std::io::Error::other("a moment before the epoch"))?;
+        let (bin, servers) = self.inner.tidier().await?;
+        codex_app::delete_unnamed_threads(bin, self.inner.env(), servers, named, before).await
+    }
+
+    /// Gives back to the disk the free pages Codex keeps in the account's databases (the threads
+    /// it deleted), while nothing uses the account's folder (`codex_reclaim`) and `leaving` says
+    /// a1pa stays: once a pass of the upkeep, in a folder a1pa keeps itself. How many bytes went
+    /// back.
+    pub async fn reclaim_space(&self, leaving: impl Fn() -> bool + Send + 'static) -> u64 {
+        // Shared with the blocking task, which looks at the account's calls between two holds.
+        let inner = Arc::clone(&self.inner);
+        let given = tokio::task::spawn_blocking(move || {
+            super::codex_reclaim::reclaim(inner.home(), &|| !leaving() && inner.account.idle())
+        })
+        .await;
+        match given {
+            Ok(0) => 0,
+            Ok(bytes) => {
+                tracing::info!("codex: {bytes} bytes of its databases given back to the disk");
+                bytes
+            }
+            Err(e) => {
+                tracing::warn!("codex: the free pages of its databases stay: {e}");
+                0
+            }
+        }
     }
 
     /// Spends one of the account's banked resets under `key` (one attempt: the same key when
@@ -154,6 +189,20 @@ impl Codex {
             Ok(Err(e)) => tracing::warn!("codex: the user's setup was not all shared: {e}"),
             Err(e) => tracing::warn!("codex: sharing the user's setup stopped: {e}"),
         }
+    }
+
+    /// What an app server that takes threads off is started with: the program, and the
+    /// account's MCP servers to turn off.
+    async fn tidier(&self) -> std::io::Result<(PathBuf, Vec<String>)> {
+        let Some(bin) = self.bin() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                ConnectorError::Missing("Codex").to_string(),
+            ));
+        };
+        let config = tokio::fs::read_to_string(self.home().join("config.toml")).await;
+        // A missing or unreadable `config.toml` names no MCP server: none to turn off.
+        Ok((bin, codex_args::their_servers(&config.unwrap_or_default())))
     }
 
     pub(super) fn bin(&self) -> Option<PathBuf> {

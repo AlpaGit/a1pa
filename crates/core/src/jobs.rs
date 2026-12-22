@@ -4,6 +4,17 @@
 
 use crate::BoxFuture;
 
+/// How every report of background work begins (`ToolHost::job_ended`): the engine knows such a
+/// report by it, and lets it open a turn even after the user's Stop (docs/MEMORY.md §7.2).
+pub const JOB_REPORT: &str = "[Background] ";
+
+/// Whether `text` is a report of background work (`JOB_REPORT`), never a conversation's report
+/// of a child titled so ("[Title] Chat <id> ...").
+pub fn is_job_report(text: &str) -> bool {
+    text.strip_prefix(JOB_REPORT)
+        .is_some_and(|rest| !rest.starts_with("Chat "))
+}
+
 /// What kind of work runs in the background, as the CLI names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

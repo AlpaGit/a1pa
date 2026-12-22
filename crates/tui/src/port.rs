@@ -440,6 +440,7 @@ pub trait Port {
     /// put back (an undo).
     fn set_wake(&self, id: &str, words: &str);
     fn remove_wake(&self, id: &str, name: &str);
+    fn pause_wake(&self, id: &str, name: &str, paused: bool);
     /// The background work of a conversation (`alpaa_engine::jobs`): one job stopped, or every
     /// one (None); a job's output read, told back as `Msg::JobOutput`.
     fn stop_jobs(&self, id: &str, job: Option<&str>);

@@ -167,7 +167,7 @@ fn names_in_conversations(root: &Path, mark: &mut dyn FnMut(&[u8; 32])) -> std::
         })
         .unwrap_or_else(|e| failed = Some(e));
         if let Some(e) = failed {
-            return Err(e);
+            return Err(refused(&dir, e));
         }
         names_in_tree_but_journal(&dir, mark)?;
     }
@@ -232,16 +232,23 @@ fn names_in_folder_files(data: &Path, mark: &mut dyn FnMut(&[u8; 32])) -> std::i
     Ok(())
 }
 
-/// One file's names: unpacked first when it is zstd (a sub-agent's thread).
+/// One file's names: unpacked first when it is zstd (a sub-agent's thread). An empty file names
+/// nothing and is not read: the data folder's lock files are empty, and a1pa holds them locked
+/// (on Windows, a read of a locked file is refused, which would stop every collection).
 fn names_in_file(path: &Path, mark: &mut dyn FnMut(&[u8; 32])) -> std::io::Result<()> {
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
+        Err(e) => return Err(refused(path, e)),
     };
+    if file.metadata().map_err(|e| refused(path, e))?.len() == 0 {
+        return Ok(());
+    }
     // Allocated: one file's bytes at a time, up to the cap.
     let mut bytes = Vec::new();
-    file.take(READ_CAP).read_to_end(&mut bytes)?;
+    file.take(READ_CAP)
+        .read_to_end(&mut bytes)
+        .map_err(|e| refused(path, e))?;
     if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
         let mut out = Vec::new();
         if zstd::stream::read::Decoder::new(&bytes[..])
@@ -253,6 +260,18 @@ fn names_in_file(path: &Path, mark: &mut dyn FnMut(&[u8; 32])) -> std::io::Resul
     }
     names_in(&bytes, mark);
     Ok(())
+}
+
+/// Error `e` reading `path`, said with the file's name and its folder's (a conversation's id),
+/// never the rest of the path (the user's name is in it).
+fn refused(path: &Path, e: std::io::Error) -> std::io::Error {
+    let folder = path.parent().and_then(Path::file_name).unwrap_or_default();
+    let file = path.file_name().unwrap_or_default();
+    // Allocated: the words of an error, once a collection at most.
+    std::io::Error::new(
+        e.kind(),
+        format!("{}/{}: {e}", folder.display(), file.display()),
+    )
 }
 
 #[cfg(test)]
@@ -278,5 +297,29 @@ mod tests {
         );
         assert!(ids(&format!("{a}00")).is_empty());
         assert!(ids("0123456789abcdef").is_empty());
+    }
+
+    /// The data folder's lock, held as a running a1pa holds it, stops nothing: a file of the
+    /// store nothing names goes. Before, the lock's refused read stopped every collection.
+    #[test]
+    fn a_lock_held_in_the_data_folder_does_not_stop_the_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        std::fs::create_dir_all(data.join("files")).unwrap();
+        let unnamed = data.join("files").join("0123456789abcdef0123456789abcdef");
+        std::fs::write(&unnamed, b"named by nothing").unwrap();
+        let lock = std::fs::File::create(data.join("instance.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let later = SystemTime::now() + 2 * GRACE;
+        let swept = sweep(data, later, b"").unwrap();
+        assert_eq!(
+            swept,
+            Swept {
+                files: 1,
+                bytes: 16
+            }
+        );
+        assert!(!unnamed.exists());
+        lock.unlock().unwrap();
     }
 }

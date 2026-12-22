@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use crate::export::all::Which;
+
 /// What a command line asks.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Asked {
@@ -35,6 +37,11 @@ pub enum Asked {
     },
     Stop {
         id: String,
+    },
+    /// Everything written out to a folder (`export::all`), read from the data folder as it is.
+    ExportAll {
+        folder: PathBuf,
+        which: Which,
     },
     /// How to use it all (`help`, `--help`, `-h`, also after a command).
     Help,
@@ -82,7 +89,9 @@ pub fn read(args: impl IntoIterator<Item = String>) -> Result<Line, String> {
     let mut words: Vec<String> = Vec::new();
     let (mut model, mut folders, mut preset) = (None, Vec::new(), None);
     let (mut wait, mut json, mut tail) = (Wait::Default, false, None);
-    let mut conversation: Option<String> = None;
+    // Allocated: the ids named, one but for an export of a few.
+    let mut conversations: Vec<String> = Vec::new();
+    let mut header_only = false;
     // The options given, as typed (said back when one does not go with the command), and how
     // many words came before `--` (an id is never read after it).
     // Allocated: the options' names as typed, a few, once.
@@ -136,8 +145,12 @@ pub fn read(args: impl IntoIterator<Item = String>) -> Result<Line, String> {
                 Opt::New
             }
             "--conversation" | "-c" => {
-                conversation = Some(value(inline, &mut args, &name)?);
+                conversations.push(value(inline, &mut args, &name)?);
                 Opt::Conversation
+            }
+            "--header-only" => {
+                header_only = true;
+                Opt::HeaderOnly
             }
             "--tail" | "-n" => {
                 let v = value(inline, &mut args, &name)?;
@@ -202,7 +215,7 @@ pub fn read(args: impl IntoIterator<Item = String>) -> Result<Line, String> {
         // `send <id> "…"`, `send --conversation <id> "…"`, or `send "…"`: a new conversation, as
         // `run` starts one.
         "send" => {
-            let id = match conversation {
+            let id = match conversations.pop() {
                 Some(id) => Some(id),
                 None if before_dashes > 0 && words.first().is_some_and(|w| is_id(w)) => {
                     Some(words.remove(0))
@@ -256,6 +269,19 @@ pub fn read(args: impl IntoIterator<Item = String>) -> Result<Line, String> {
             };
             (asked, &[][..])
         }
+        "export-all" => {
+            let folder = PathBuf::from(first(&mut words, "folder")?);
+            if let Some(extra) = words.first() {
+                return Err(said(super::said::extra_words(), extra));
+            }
+            let which = match (header_only, conversations.is_empty()) {
+                (true, _) => Which::None,
+                (false, true) => Which::All,
+                (false, false) => Which::These(conversations),
+            };
+            let asked = Asked::ExportAll { folder, which };
+            (asked, &[Opt::Json, Opt::Conversation, Opt::HeaderOnly][..])
+        }
         other => return Err(said(super::said::unknown_command(), other)),
     };
     if let Some((_, name)) = given.iter().find(|(opt, _)| !takes.contains(opt)) {
@@ -273,6 +299,8 @@ enum Opt {
     New,
     Conversation,
     Tail,
+    /// An export's: no message.
+    HeaderOnly,
 }
 
 /// An option's value: written after `=`, else the next word; Err: it has none.

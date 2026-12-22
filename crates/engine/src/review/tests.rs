@@ -85,6 +85,7 @@ fn a_review_follows_a_turn_that_did_work() {
             next: 0,
             waiting: false,
             late: false,
+            paused: false,
         }),
     ] {
         let t = turn(&[

@@ -59,6 +59,7 @@ async fn switching_preserves_the_original_journal_and_forks_a_fresh_runtime() {
             next: i64::MAX,
             waiting: true,
             late: false,
+            paused: false,
         });
     });
     let usual = engine.continue_with_python(&original, false).unwrap();

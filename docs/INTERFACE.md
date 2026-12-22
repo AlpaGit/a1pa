@@ -183,7 +183,9 @@ Les défauts du moteur comprennent la reprise des sessions et des tours après r
   dans les appels qui écrivent, sans lire un fichier ni lancer git ; 200 lignes par fichier et 400 par tour au plus,
   partagées des plus petites modifications aux plus grandes : une petite se montre entière, seules les grandes sont
   coupées, et une modification dont aucune ligne ne tient dit seulement combien en sont laissées, sans bloc vide) :
-  une commande en cours reste sous les modifications faites avant elle. Le chemin d'un fichier n'est pas répété quand
+  une commande en cours reste sous les modifications faites avant elle. Un appel sans résultat du tour au travail
+  est en cours, même quand l'agent a écrit après lui (une commande qu'il attend en arrière-plan) ; un appel resté
+  sans résultat avant ce tour a été interrompu (`activity::steps_live`). Le chemin d'un fichier n'est pas répété quand
   la ligne de son appel le nomme déjà. Un refus, un échec ou une interruption se disent ; un chemin se
   coupe par son début.
   Dans la fenêtre, les lignes d'un fichier modifié se sélectionnent, se copient et se citent comme le texte d'une
@@ -633,6 +635,16 @@ Les défauts du moteur comprennent la reprise des sessions et des tours après r
   parmi les choix du modèle. La réponse ne déplace rien : les mots changent sur place, et la ligne d'effort garde sa
   place (« Aucun » quand ce modèle n'en prend pas).
 
+- **Tâches planifiées et réveils** : tout ce qui est planifié se trouve au même endroit, la section des réglages
+  « Tâches planifiées et réveils », que la palette ouvre aussi sous ce nom : la carte des tâches planifiées (`MEMORY.md`
+  §7.6), puis celle des réveils de toutes les conversations (§7.5), ceux qui partent d'abord, le plus proche en tête,
+  puis ceux en pause. Une ligne par réveil : son nom, puis sa cadence, sa fin, son état, sa prochaine heure et sa
+  conversation ; un clic sur la ligne ouvre cette conversation, et au survol et au focus : l'ouvrir, la pause ou la
+  reprise, l'arrêt (Annuler). La ligne d'une tâche qu'un agent a planifiée ouvre aussi sa conversation. Vide, chaque
+  carte dit en une phrase ce que sont ses objets. Rien de permanent ailleurs : ni volet, ni badge. Un réveil se met en
+  pause et se reprend d'un geste là où il se voit (sa ligne au-dessus du composer, dans les palettes, le dialogue
+  des tâches du terminal, qui liste les réveils sous les tâches, et le téléphone) ; en pause, sa ligne le dit et
+  s'atténue.
 - **Analytics et Usage** : deux pages à elles, ouvertes depuis le pied de la liste et la palette, hors des réglages.
   Tout vient du relevé par jour (`crates/engine/src/tally`, `STORAGE.md` §8) : rien ne quitte la machine, dessiné sur
   des canvas de GPUI sans dépendance de graphiques. Le coût total d'Analytics et celui de chaque modèle valorisent

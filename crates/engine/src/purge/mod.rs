@@ -7,9 +7,9 @@
 //! - `erase`: a conversation deleted for good: its folder (journal, index, sub-agents' threads),
 //!   its place in the list, then its agent's session in its account's folder (`SessionEraser`).
 //! - `sweep`: the files of the store nothing names any more go, a day after they were last kept,
-//!   after each pass that deleted a conversation.
-//! - `orphans`: agy's sessions no conversation names, in the Google folders a1pa keeps, go a day
-//!   after they were last touched.
+//!   after each pass that deleted a conversation, and at the first pass after the start.
+//! - `orphans`: agy's and Codex's sessions no conversation names, in the account folders a1pa
+//!   keeps, go a day after they were last touched.
 //! - `measure`: what takes the room on the disk, by kind, read only.
 //! - `pasts`: a conversation deleted for good whose journal a branch still reads keeps it, until
 //!   no branch reads it.
@@ -25,10 +25,10 @@ mod orphans;
 mod pasts;
 mod sweep;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use alpaa_core::BoxFuture;
 
@@ -49,20 +49,41 @@ const FIRST: Duration = Duration::from_secs(3 * 60);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const DAY_MS: i64 = 86_400_000;
 
-/// Erases an account's sessions `ids` (its agent's own history of conversations deleted for
-/// good) from where its CLI keeps them; the app passes `connect::session_eraser()` (tests pass
-/// fakes). How many went.
+/// Erases sessions of an account (its agent's own history) from where its CLI keeps them, as
+/// `Erase` says; the app passes `connect::session_eraser()` (tests pass fakes). How many went.
 pub type SessionEraser = Arc<
-    dyn Fn(&ConnectorConfig, &Paths, Vec<String>) -> BoxFuture<'static, Result<usize, String>>
+    dyn Fn(&ConnectorConfig, &Paths, Erase) -> BoxFuture<'static, Result<usize, String>>
         + Send
         + Sync,
 >;
 
-/// The eraser once given, and whether a pass runs (one at a time).
+/// What the session eraser erases in an account.
+pub enum Erase {
+    /// These sessions, of conversations deleted for good.
+    Sessions(Vec<String>),
+    /// The sessions a1pa made that no conversation names (`named`: every conversation's, those
+    /// in the trash included), untouched since `before`: an account folder's that a1pa keeps
+    /// itself. Only Codex's are erased so (agy's are, by `orphans`; Claude Code's share the
+    /// user's own folder, where nothing tells a1pa's apart).
+    Unnamed {
+        named: Arc<HashSet<String>>,
+        before: SystemTime,
+        /// Whether a1pa is leaving: work that takes a while (the free pages of Codex's
+        /// databases given back) stops between two steps.
+        leaving: Leaving,
+    },
+}
+
+/// Whether the engine is leaving, asked from any thread.
+pub type Leaving = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The eraser once given, whether a pass runs (one at a time), and whether a collection of the
+/// store's files finished since the start.
 #[derive(Default)]
 pub(crate) struct Purge {
     eraser: std::sync::OnceLock<SessionEraser>,
     running: AtomicBool,
+    swept: AtomicBool,
 }
 
 /// What a pass did: for the log, and the tests.
@@ -77,7 +98,9 @@ pub struct Done {
     /// Files of the store taken away, and their bytes.
     pub files: usize,
     pub file_bytes: u64,
-    /// Agents' sessions no conversation named, erased, and their bytes (`orphans`).
+    /// Agents' sessions no conversation named, erased (agy's and Codex's), and the bytes of
+    /// agy's (`orphans`; Codex's go back with its databases' free pages, logged by
+    /// `CodexCli::reclaim_space`).
     pub orphans: usize,
     pub orphan_bytes: u64,
 }
@@ -196,8 +219,8 @@ async fn delete_settled(inner: &Arc<Inner>) -> Done {
     done
 }
 
-/// One pass: settled conversations to the trash, the trash's oldest deleted for good, then the
-/// files nothing names. Never two at once.
+/// One pass: settled conversations to the trash, the trash's oldest deleted for good, the files
+/// nothing names, then the agents' sessions no conversation names. Never two at once.
 async fn upkeep(inner: &Arc<Inner>, now: i64) -> Done {
     if inner.purge.running.swap(true, Ordering::AcqRel) {
         return Done::default();
@@ -216,13 +239,28 @@ async fn upkeep(inner: &Arc<Inner>, now: i64) -> Done {
     done.sessions = gone.sessions;
     done.files = gone.files;
     done.file_bytes = gone.file_bytes;
+    // No collection finished since the start (none ran, or one stopped): this pass makes one,
+    // nothing deleted or not, so that what an earlier run deleted, or a run cut short before
+    // its collection, does not wait for the next deletion.
+    if gone.deleted == 0
+        && !inner.purge.swept.load(Ordering::Acquire)
+        && !inner.purge.running.swap(true, Ordering::AcqRel)
+    {
+        if let Some(swept) = collect(inner).await {
+            done.files = swept.files;
+            done.file_bytes = swept.bytes;
+        }
+        inner.purge.running.store(false, Ordering::Release);
+    }
     // Shared with the blocking task.
     let held = Arc::clone(inner);
-    if let Ok(erased) =
-        tokio::task::spawn_blocking(move || orphans::google(&held, std::time::SystemTime::now()))
-            .await
-    {
-        done.orphans = erased.sessions;
+    let found = tokio::task::spawn_blocking(move || {
+        let now = SystemTime::now();
+        (orphans::google(&held, now), orphans::codex_accounts(&held))
+    })
+    .await;
+    if let Ok((erased, codex)) = found {
+        done.orphans = erased.sessions + unnamed_sessions(inner, codex).await;
         done.orphan_bytes = erased.bytes;
     }
     done
@@ -246,14 +284,24 @@ async fn delete(inner: &Arc<Inner>, ids: &[String]) -> Done {
         ..Done::default()
     };
     done.sessions = erase_sessions(inner, gone.sessions).await;
-    // The collection reads every journal (seconds over gigabytes): only once something went.
-    if done.deleted == 0 {
-        inner.purge.running.store(false, Ordering::Release);
-        return done;
+    // The collection reads every journal (seconds over gigabytes): once something went (and
+    // once after the start, `upkeep`).
+    if done.deleted > 0
+        && let Some(swept) = collect(inner).await
+    {
+        done.files = swept.files;
+        done.file_bytes = swept.bytes;
     }
+    inner.purge.running.store(false, Ordering::Release);
+    done
+}
+
+/// One collection of the store's files nothing names, off the runtime's threads; the caller
+/// holds the pass. None: it stopped (said in the log), nothing taken away.
+async fn collect(inner: &Arc<Inner>) -> Option<sweep::Swept> {
     // Shared with the blocking task.
     let held = Arc::clone(inner);
-    if let Ok(Ok(swept)) = tokio::task::spawn_blocking(move || {
+    let swept = tokio::task::spawn_blocking(move || {
         // What waits to be written lands first, and the metas are read as RAM holds them too:
         // a file a change names before its meta reaches the disk stays.
         held.saver.flush();
@@ -264,15 +312,23 @@ async fn delete(inner: &Arc<Inner>, ids: &[String]) -> Done {
                 ram.push(b'\n');
             }
         }
-        sweep::sweep(&held.paths.data, std::time::SystemTime::now(), &ram)
+        sweep::sweep(&held.paths.data, SystemTime::now(), &ram)
     })
-    .await
-    {
-        done.files = swept.files;
-        done.file_bytes = swept.bytes;
+    .await;
+    match swept {
+        Ok(Ok(swept)) => {
+            inner.purge.swept.store(true, Ordering::Release);
+            Some(swept)
+        }
+        Ok(Err(e)) => {
+            tracing::warn!("files of the store stay for now: {e}");
+            None
+        }
+        Err(e) => {
+            tracing::warn!("files of the store stay for now: the collection stopped: {e}");
+            None
+        }
     }
-    inner.purge.running.store(false, Ordering::Release);
-    done
 }
 
 /// The sessions `by` connector erased by the eraser the app gave (none: they stay, said in the
@@ -295,9 +351,57 @@ async fn erase_sessions(inner: &Arc<Inner>, by: HashMap<String, Vec<String>>) ->
             );
             continue;
         };
-        match eraser(&config, &inner.paths, ids).await {
+        match eraser(&config, &inner.paths, Erase::Sessions(ids)).await {
             Ok(n) => gone += n,
             Err(e) => tracing::warn!("connector {connector}: its sessions stay: {e}"),
+        }
+    }
+    gone
+}
+
+/// The sessions a1pa made in `accounts` (ChatGPT account folders a1pa keeps) that no
+/// conversation names, untouched for `sweep::GRACE`, erased by the eraser the app gave. How
+/// many went.
+async fn unnamed_sessions(inner: &Arc<Inner>, accounts: Vec<ConnectorConfig>) -> usize {
+    let Some(eraser) = inner.purge.eraser.get() else {
+        return 0;
+    };
+    if accounts.is_empty() {
+        return 0;
+    }
+    let Some(before) = SystemTime::now().checked_sub(sweep::GRACE) else {
+        return 0;
+    };
+    // Shared by the accounts' erasers; owned: the ids outlive the list's lock (a few thousand,
+    // once a pass).
+    let named: Arc<HashSet<String>> = Arc::new(
+        inner
+            .convs
+            .lock()
+            .iter()
+            .filter_map(|m| m.sessions.session.as_ref())
+            .map(|s| s.id.clone())
+            .collect(),
+    );
+    // Weak: the pass holds the engine; the check never keeps it alive.
+    let weak = Arc::downgrade(inner);
+    // Shared by the accounts' erasers, once a pass.
+    let leaving: Leaving = Arc::new(move || weak.upgrade().is_none_or(|i| i.leaving()));
+    let mut gone = 0;
+    for config in &accounts {
+        let named = Arc::clone(&named);
+        let leaving = Arc::clone(&leaving);
+        let erase = Erase::Unnamed {
+            named,
+            before,
+            leaving,
+        };
+        match eraser(config, &inner.paths, erase).await {
+            Ok(n) => gone += n,
+            Err(e) => tracing::warn!(
+                "connector {}: its sessions no conversation names stay: {e}",
+                config.id
+            ),
         }
     }
     gone

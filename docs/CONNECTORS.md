@@ -2088,7 +2088,8 @@ appairé, un réveil, une tâche planifiée compris), plus une minute après la 
 pour la commande suivante ; sans signe que le système prend, il héberge quand même pour la commande. Sinon (un serveur
 joint par SSH, sans programme de fenêtre), c'est ce programme sans écran (`a1pa-tui --a1pa-host --data <dossier>`), qui
 garde le dossier tant qu'un tour, une attente, un travail en arrière-plan ou un service tourne, puis une minute, et le
-laisse à une fenêtre ou un terminal qui le veut. `ls` et `logs` n'en lancent jamais : sans moteur qui tient le dossier
+laisse à une fenêtre ou un terminal qui le veut. `export-all` (`STORAGE.md` §9) lit toujours le dossier lui-même, sans
+rien lancer ni demander. `ls` et `logs` ne lancent jamais d'hôte : sans moteur qui tient le dossier
 (son verrou d'instance demandé en partage, sans rien créer), ou face à une autre version ou à un moteur qui ne répond
 pas, ils lisent le dossier tel qu'il est (`command_line::offline` : les `meta.json`, le journal depuis sa fin sans
 verrou, `STORAGE.md` §8), chaque conversation au repos. `--help` (ou `help`, ou `-h` après une commande) dit tout,
@@ -2285,7 +2286,11 @@ de ce qu'il écrit et un moyen de l'arrêter (`alpaa_engine::jobs`, `alpaa_core:
   de sa sortie est lue (dans son fichier, sinon par `get_task_output`) : un rapport de la conversation (kind `work`,
   par le courrier du `docs/MEMORY.md` §7.2) « [Background] A command you left running in the background when your
   turn ended finished: … », avec le résumé de Claude Code, la fin de sa sortie et le fichier où elle est entière ; il
-  ouvre un tour d'a1pa. Le message qui retire un travail de l'ensemble et sa notification peuvent venir dans l'un ou
+  ouvre un tour d'a1pa, même après un Stop de l'utilisateur, qui n'arrête pas ce travail. Un travail qui finit pendant
+  le tour après la dernière requête du modèle (aucun `message_start` du fil principal après sa notification, ou sa
+  notification venue après le résultat) est rapporté de même : Claude Code garderait cette fin pour une requête qui
+  ne vient pas ; le processus est gardé pour elle, ou, parti avec l'appel, le rapport lit la fin de la sortie dans son
+  fichier. Le message qui retire un travail de l'ensemble et sa notification peuvent venir dans l'un ou
   l'autre ordre (une seconde de grâce). Un processus qui sort avec du travail vivant l'emporte : chacun est rapporté
   « coupé ». Une fois rien en cours et chaque rapport parti, le processus est fermé, lui seul : ce qu'une commande
   finie a laissé tourner survit à l'appel et meurt avec a1pa, comme pour tout appel. Rien de cela n'est écrit sur
@@ -2296,7 +2301,14 @@ de ce qu'il écrit et un moyen de l'arrêter (`alpaa_engine::jobs`, `alpaa_core:
   pendant que la suivante se fait, si bien qu'une interface cliente n'attend jamais le CLI pour ses autres commandes.
 - Le processus gardé tient encore la session native pendant que le tour suivant la reprend
   dans un autre processus : il n'y fait plus de tour (chacun est interrompu), mais Claude Code peut y noter la fin de
-  son travail, et `--resume` pourrait suivre cette branche (à vérifier avec un vrai CLI). Limites dites telles
+  son travail, et `--resume` pourrait suivre cette branche (à vérifier avec un vrai CLI). Vu avec Claude Code
+  2.1.331 : le tour qu'il commence sur la notification d'un travail fini, interrompu par a1pa, ne la porte jamais au
+  modèle ; à la reprise de la session par le tour que le rapport ouvre, Claude Code la redonne d'abord, seule, dans un
+  tour à lui qui ne demande rien au modèle et finit par un `result` réussi et vide, avant la réponse au message
+  d'a1pa. Un résultat réussi, vide, sans requête du fil principal (aucun `stream_event` ni message `assistant`)
+  depuis la dernière entrée d'a1pa ne termine donc pas l'appel : chaque entrée d'a1pa interroge le modèle (jamais
+  une commande `/`), sa réponse vient après ; seul un tour qu'a1pa a interrompu pour un message de l'utilisateur
+  finit comme avant. Limites dites telles
   quelles. Depuis le 2026-11-16, l'observation d'une surveillance est livrée au courrier avant l'interruption
   du tour invisible : un message `user`, `origin.kind = task-notification`, sans `subkind`, dont
   `origin.runId` nomme un `run_id` de Monitor connu et encore vivant. Son `uuid` déduplique la livraison ;

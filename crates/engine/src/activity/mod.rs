@@ -223,10 +223,19 @@ fn head_fields(text: &str, key: &str) -> Vec<String> {
     found
 }
 
-/// Whether a turn's last steps are at work: their calls without a result run (else they were
-/// cut short). The same rule for every interface.
+/// Whether a turn is at work: the calls without a result of its steps run (else they were cut
+/// short). The same rule for every interface.
 pub fn live(turn: Option<&crate::TurnState>) -> bool {
     matches!(turn, Some(crate::TurnState::Running))
+}
+
+/// Whether the steps starting at message `first` belong to the turn at work, opened by message
+/// `opener` (`waiting::at_work`; None: not known, the turn is all there is): their calls without
+/// a result run, even when the agent wrote after them (a command it waits on in the
+/// background). Steps from before the turn that never got their result were cut short. The same
+/// rule for every interface.
+pub fn steps_live(turn: Option<&crate::TurnState>, opener: Option<u64>, first: u64) -> bool {
+    live(turn) && opener.is_none_or(|o| first >= o)
 }
 
 /// Whether `name` is one of the memory's own tools, as the model calls them.
@@ -400,6 +409,20 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The steps of the turn at work run while it works, whatever came after them; those from
+    /// before it, and any once it rests, do not.
+    #[test]
+    fn the_turn_at_works_steps_run_and_no_others() {
+        let running = Some(&crate::TurnState::Running);
+        assert!(steps_live(running, Some(10), 12));
+        assert!(
+            !steps_live(running, Some(10), 3),
+            "before the turn: cut short"
+        );
+        assert!(!steps_live(Some(&crate::TurnState::Idle), Some(10), 12));
+        assert!(steps_live(running, None, 3), "the turn is all there is");
+    }
 
     fn turn(calls: &[(&str, bool)]) -> Activity {
         let mut a = Activity::default();

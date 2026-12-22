@@ -18,7 +18,7 @@ pub use call::{
     Pick, Provider, Say, Stop, ToolHost, ToolSpec, ULTRAFAST, Usage,
 };
 pub use input::{Input, PendingInput};
-pub use jobs::{Job, JobControl, JobKind, Subagent};
+pub use jobs::{JOB_REPORT, Job, JobControl, JobKind, Subagent, is_job_report};
 pub use kind::Kind;
 pub use question::{Answer, Choice, Question, Questions};
 pub use repair::repair_input;

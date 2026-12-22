@@ -1,16 +1,22 @@
-//! agy's sessions that no conversation names, in the Google accounts' folders a1pa keeps itself
-//! (never one the user's settings point at: those hold the user's own sessions). Each of them is
-//! a1pa's: a temporary agent's (a title, a side question) whose files agy left, a session an
-//! account replaced, or one of a conversation deleted before these were erased with it. One
-//! untouched for `GRACE` goes, its files and its artifacts with it (`antigravity::erase`); a
-//! younger one may be a call that has not named its session yet.
+//! Agents' sessions that no conversation names, in the account folders a1pa keeps itself (never
+//! one the user's settings point at: those hold the user's own sessions).
+//!
+//! agy's (`google`): each session in such a Google folder is a1pa's: a temporary agent's (a
+//! title, a side question) whose files agy left, a session an account replaced, or one of a
+//! conversation deleted before these were erased with it. One untouched for `GRACE` goes, its
+//! files and its artifacts with it (`antigravity::erase`); a younger one may be a call that has
+//! not named its session yet.
+//!
+//! Codex's (`codex_accounts`): the ChatGPT account folders where its threads are looked for, the
+//! session eraser keeping to those a1pa made (`Erase::Unnamed`), as its folder shares the user's
+//! Codex sessions.
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::SystemTime;
 
 use crate::Inner;
-use crate::config::ConnectorKind;
+use crate::config::{ConnectorConfig, ConnectorKind};
 
 use super::sweep::GRACE;
 
@@ -51,6 +57,55 @@ pub(super) fn google(inner: &Inner, now: SystemTime) -> Erased {
         erased.bytes += found.bytes;
     }
     erased
+}
+
+/// The ChatGPT account folders a1pa keeps itself: each such account in the settings, and each
+/// folder of `accounts/` an account removed from the settings left behind (a Codex login,
+/// `auth.json`, in it), as an account of that name. Blocking: it lists a folder.
+pub(super) fn codex_accounts(inner: &Inner) -> Vec<ConnectorConfig> {
+    // Owned: the settings outlive the settings' lock (a few accounts).
+    let mut found: Vec<ConnectorConfig> = Vec::new();
+    // Owned: the names of every account in the settings, for the folders left behind.
+    let known: HashSet<String>;
+    {
+        let config = inner.config.read();
+        found.extend(
+            config
+                .connectors
+                .iter()
+                .filter(|c| c.kind == ConnectorKind::ChatgptAccount && c.config_dir.is_none())
+                .cloned(),
+        );
+        known = config.connectors.iter().map(|c| c.id.clone()).collect();
+    }
+    let Ok(entries) = std::fs::read_dir(inner.paths.accounts()) else {
+        return found;
+    };
+    for e in entries.flatten() {
+        let Ok(id) = e.file_name().into_string() else {
+            continue;
+        };
+        // A folder of its own only: a link or a junction leads to a folder a1pa does not keep.
+        if known.contains(&id)
+            || !e.file_type().is_ok_and(|t| t.is_dir())
+            || !e.path().join("auth.json").is_file()
+        {
+            continue;
+        }
+        found.push(ConnectorConfig {
+            name: id.clone(),
+            id,
+            kind: ConnectorKind::ChatgptAccount,
+            key: None,
+            base_url: None,
+            config_dir: None,
+            server: None,
+            agent: None,
+            cli: None,
+            own_models: None,
+        });
+    }
+    found
 }
 
 /// The sessions of account folder `dir` not in `named` and untouched since `before`, erased.

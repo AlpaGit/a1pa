@@ -118,15 +118,15 @@ impl Thread {
         self.mark_live();
     }
 
-    /// The last steps are the turn at work while it runs: their calls without a result run,
-    /// and once it ends, they were cut short.
+    /// The steps of the turn at work run while it runs (`activity::steps_live`), even with the
+    /// agent's words after them; once it ends, their calls without a result were cut short.
     pub(super) fn mark_live(&mut self) {
         // Under a window, the turn at work is past what is loaded.
-        let running = alpaa_engine::activity::live(self.turn.as_ref()) && !self.detached();
-        let last = self.items.len().saturating_sub(1);
-        for (k, item) in self.items.iter_mut().enumerate() {
-            if let items::Item::Steps { live, .. } = item {
-                *live = running && k == last;
+        let turn = self.turn.as_ref().filter(|_| !self.detached());
+        let opener = alpaa_engine::waiting::at_work(self.began, &self.roots).map(|(at, _)| at);
+        for item in &mut self.items {
+            if let items::Item::Steps { first, live, .. } = item {
+                *live = alpaa_engine::activity::steps_live(turn, opener, *first);
             }
         }
     }

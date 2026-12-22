@@ -11,7 +11,7 @@ use alpaa_memory::Root;
 
 use super::{Logged, TAIL_MAX, tail_of};
 use crate::config::Paths;
-use crate::conversations::Meta;
+use crate::conversations::{Meta, Parent};
 
 /// Every conversation's meta on disk, the trash included; one that does not read is left out.
 pub fn conversations(paths: &Paths) -> Vec<Meta> {
@@ -76,7 +76,7 @@ pub fn tail(paths: &Paths, id: &str, n: u64) -> Option<Vec<Logged>> {
             break;
         }
         at = paths.conversations().join(&up);
-        parent = past_parent(&at);
+        parent = past_parent(&at).map(|p| p.id);
         below = cut;
     }
     let count = pages.keys().next_back().map_or(0, |last| last + 1);
@@ -109,9 +109,10 @@ pub fn tail(paths: &Paths, id: &str, n: u64) -> Option<Vec<Logged>> {
     )
 }
 
-/// The parent of the journal in `dir`: its meta's, or what a kept journal says of itself.
-fn past_parent(dir: &Path) -> Option<String> {
-    let parent = match std::fs::read(dir.join("meta.json")) {
+/// The parent of the journal in `dir`, and where it was cut from it: its meta's, or what a kept
+/// journal says of itself.
+pub(crate) fn past_parent(dir: &Path) -> Option<Parent> {
+    match std::fs::read(dir.join("meta.json")) {
         Ok(bytes) => {
             let meta = serde_json::from_slice::<Meta>(&bytes).ok()?;
             meta.parent.or(meta.forked)
@@ -122,6 +123,5 @@ fn past_parent(dir: &Path) -> Option<String> {
                 .ok()?
                 .parent
         }
-    };
-    parent.map(|p| p.id)
+    }
 }

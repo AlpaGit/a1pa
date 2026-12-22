@@ -4,6 +4,7 @@
 //! is said so in its place, never left out. a1pa never keeps a model's thoughts (docs/MEMORY.md
 //! §2): an export has none to give.
 
+pub mod all;
 pub mod said;
 #[cfg(test)]
 mod tests;

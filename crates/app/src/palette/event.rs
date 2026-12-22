@@ -60,6 +60,8 @@ pub enum PaletteEvent {
     SavePreset,
     /// A wake-up of the conversation shown to stop, by its name.
     StopWake(String),
+    /// A wake-up of the conversation shown to pause (true) or resume (false), by its name.
+    PauseWake(String, bool),
     /// A folder opened with the system's file manager.
     Folder(std::path::PathBuf),
     /// The shown conversation's folder opened in an editor.
@@ -131,6 +133,8 @@ pub(super) fn of(does: &Does, typed: &str) -> PaletteEvent {
         Does::Preset(name) => PaletteEvent::Preset(name.clone()),
         Does::SavePreset => PaletteEvent::SavePreset,
         Does::StopWake(name) => PaletteEvent::StopWake(name.clone()),
+        // Owned: the event carries the name past the palette.
+        Does::PauseWake(name, paused) => PaletteEvent::PauseWake(name.clone(), *paused),
         // Owned: the event carries the folder past the palette.
         Does::Folder(path) => PaletteEvent::Folder(path.clone()),
         Does::Editor(editor) => PaletteEvent::Editor(editor),

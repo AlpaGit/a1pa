@@ -256,7 +256,16 @@ impl<P: Port> App<P> {
             }
             Section::Schedules => out.push(line(
                 alpaa_engine::schedules::said::schedules_title(),
-                count(self.schedules.len()),
+                // The tasks and every conversation's wake-ups, which its dialog lists together.
+                count(
+                    self.schedules.len()
+                        + self
+                            .list
+                            .iter()
+                            .filter(|m| m.trashed.is_none())
+                            .map(|m| m.wakes.len())
+                            .sum::<usize>(),
+                ),
                 Some(Act::Action(Action::Tasks)),
             )),
             Section::Agents => {

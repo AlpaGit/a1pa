@@ -191,6 +191,14 @@ impl Account {
         status
     }
 
+    /// Whether no turn of a1pa's runs a CLI on the account now, in the foreground or in the
+    /// background. Its other uses (a read of the windows, a deletion, a reset, a login) are not
+    /// counted.
+    pub(crate) fn idle(&self) -> bool {
+        self.work.load(std::sync::atomic::Ordering::Relaxed) == 0
+            && self.background.available_permits() == BACKGROUND
+    }
+
     /// The account's session failed: the next call reads its status again.
     pub(crate) async fn forget_status(&self) {
         self.status.lock().await.take();

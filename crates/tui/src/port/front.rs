@@ -329,6 +329,11 @@ impl Port for FrontPort {
     fn remove_wake(&self, id: &str, name: &str) {
         self.front.remove_wake(id.to_string(), name.to_string());
     }
+    fn pause_wake(&self, id: &str, name: &str, paused: bool) {
+        // Owned: the command travels to the host.
+        self.front
+            .pause_wake(id.to_string(), name.to_string(), paused);
+    }
     fn stop_jobs(&self, id: &str, job: Option<&str>) {
         // Owned: the command travels to the host.
         self.front

@@ -433,6 +433,7 @@ fn palette<P: Port>(f: &mut Frame, area: Rect, app: &App<P>) -> Shown {
             | Entry::Profile(_, words)
             | Entry::Preset(_, words)
             | Entry::Wake(_, words)
+            | Entry::PauseWake(_, _, words)
             | Entry::Job(_, words)
             | Entry::Script(_, words)
             | Entry::Instance(_, words)

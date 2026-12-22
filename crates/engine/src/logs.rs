@@ -116,17 +116,24 @@ pub fn panicked(info: &PanicHookInfo<'_>) {
     }
 }
 
-/// One line: the thread, where it panicked, and its message when that is a fixed text. A message
-/// made of values (an assertion, a cut in a string) may quote a conversation, which never goes
-/// above `trace` (AGENTS.md §5): only that it was there is said.
+/// One line: the thread, where it panicked, and its message when that is a fixed text, or the UI
+/// framework's double update, which names a type only. Any other message made of values (an
+/// assertion, a cut in a string) may quote a conversation, which never goes above `trace`
+/// (AGENTS.md §5): only that it was there is said.
 fn write_panic(path: &Path, info: &PanicHookInfo<'_>) {
     let thread = std::thread::current();
     let place = info
         .location()
         .map_or_else(String::new, |l| format!(" at {}:{}", l.file(), l.line()));
-    let said = match info.payload().downcast_ref::<&str>() {
-        Some(fixed) => fixed.replace('\n', " "),
-        None => "(its message is left out: it may quote data)".to_string(),
+    let file = info.location().map_or("", |l| l.file());
+    let said = match (
+        info.payload().downcast_ref::<&str>(),
+        info.payload().downcast_ref::<String>(),
+    ) {
+        (Some(fixed), _) => fixed.replace('\n', " "),
+        // Copied: the line is built once per panic, as the other two are.
+        (None, Some(made)) if names_a_type_only(file, made) => made.to_owned(),
+        _ => "(its message is left out: it may quote data)".to_string(),
     };
     // One line for the file and the ring, and its stamped copy for the file: built once per
     // panic, on the way down.
@@ -140,6 +147,25 @@ fn write_panic(path: &Path, info: &PanicHookInfo<'_>) {
     if let Some(mut ring) = ring().try_lock() {
         ring.push(at, text);
     }
+}
+
+/// Whether a panic's message made of values names only a Rust type, never data: the UI
+/// framework's entity updated while it already is ("cannot update a1pa::Workspace while it is
+/// already being updated"), whose type is the one clue to which entity a crash came from.
+fn names_a_type_only(file: &str, message: &str) -> bool {
+    let entity_map = file.contains("gpui") && file.ends_with("entity_map.rs");
+    let named = message
+        .strip_prefix("cannot ")
+        .and_then(|m| m.strip_suffix(" while it is already being updated"))
+        .and_then(|m| m.split_once(' '))
+        // A type's path, with no space: words a user wrote never pass for one.
+        .is_some_and(|(_, ty)| {
+            ty.contains("::")
+                && ty
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_:<>,&'[];".contains(c))
+        });
+    entity_map && named
 }
 
 /// A warning written to the file at once, from the calling thread, for a process about to end

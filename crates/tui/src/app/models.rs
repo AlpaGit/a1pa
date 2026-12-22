@@ -138,9 +138,21 @@ impl<P: Port> App<P> {
             }
         }
         // There even when the conversation's connector is gone, when a preset helps most.
-        // The wake-ups of the conversation shown, each stopped in a line (`wake`).
+        // The wake-ups of the conversation shown, each paused or resumed and stopped in a line
+        // (`wake`).
         if let Some(m) = self.current.as_ref().and_then(|id| self.meta(id)) {
+            use alpaa_engine::wake::said;
             for w in &m.wakes {
+                let words = match w.paused {
+                    true => said::wake_resume_entry(),
+                    false => said::wake_pause_entry(),
+                };
+                // Owned: the entry keeps the name it pauses or resumes and its words.
+                out.push(Entry::PauseWake(
+                    w.name.clone(),
+                    !w.paused,
+                    words.replace("{name}", &w.name),
+                ));
                 // Owned: the entry keeps the name it stops and its words.
                 out.push(Entry::Wake(
                     w.name.clone(),

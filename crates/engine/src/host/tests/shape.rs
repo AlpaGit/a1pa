@@ -22,7 +22,7 @@ use crate::usage::{ConnectorUsage, Window};
 use crate::{ConnectorView, Failure, FailureKind, Link, Root};
 
 /// The print of the protocol's shape as `protocol!()` stands for it.
-const SHAPE: u64 = 0x6ff6_ece5_9c05_6f62;
+const SHAPE: u64 = 0x05e0_c1e8_008d_b1ab;
 
 fn traffic() -> alpaa_core::Traffic {
     alpaa_core::Traffic {
@@ -756,6 +756,11 @@ fn commands() -> Vec<Command> {
             words: s(),
         },
         Command::remove_wake { id: s(), name: s() },
+        Command::pause_wake {
+            id: s(),
+            name: s(),
+            paused: true,
+        },
         Command::put_wake {
             id: s(),
             at: 0,
@@ -768,6 +773,7 @@ fn commands() -> Vec<Command> {
                 next: 4,
                 waiting: true,
                 late: true,
+                paused: true,
             },
         },
         Command::worklist_new {
@@ -1595,6 +1601,7 @@ fn commands() -> Vec<Command> {
             | Command::cli_pick { .. }
             | Command::set_wake { .. }
             | Command::remove_wake { .. }
+            | Command::pause_wake { .. }
             | Command::put_wake { .. }
             | Command::new_schedule { .. }
             | Command::schedule_words { .. }

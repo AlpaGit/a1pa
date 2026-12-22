@@ -86,6 +86,8 @@ impl Settings {
             Section::Schedules => {
                 let card = self.render_tasks(cx);
                 push(Setting::Schedules, card.into_any_element());
+                let card = self.render_wakes(cx);
+                push(Setting::Schedules, card.into_any_element());
             }
             Section::Dictation => {
                 let card = self.render_dictation(config, cx);

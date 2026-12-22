@@ -42,7 +42,11 @@ impl Settings {
                 cx,
             );
             // Allocated: the card's one row, once per frame.
-            return rows::card(None, vec![row.into_any_element()], cx);
+            return rows::card(
+                Some(said::schedules_tasks()),
+                vec![row.into_any_element()],
+                cx,
+            );
         }
         // Allocated: a row per task and the button's, once per frame.
         let mut parts: Vec<AnyElement> = Vec::with_capacity(self.tasks.rows.len() + 1);
@@ -59,7 +63,7 @@ impl Settings {
                 .child(new(ButtonVariant::Ghost, cx))
                 .into_any_element(),
         );
-        rows::card(None, parts, cx)
+        rows::card(Some(said::schedules_tasks()), parts, cx)
     }
 
     /// A task's row: its name and line, its actions; opened, its details under them, measured
@@ -72,6 +76,12 @@ impl Settings {
         let owner = schedules::owner_of(t, &model.list, s::untitled());
         let line = said::line(t, owner);
         let can_run = !t.text.trim().is_empty() && owner != said::Owner::Gone;
+        // An agent's task: the conversation that scheduled it opens from its row, while it is
+        // there. Owned: its handler names it.
+        let by = match owner {
+            said::Owner::Chat(_) => t.by.clone(),
+            _ => None,
+        };
         // Allocated: the ids of its group and its controls, once per drawing.
         let group = SharedString::from(format!("task-{}", t.id));
         let id_of = |what: &str| SharedString::from(format!("task-{what}-{}", t.id));
@@ -117,6 +127,19 @@ impl Settings {
                 // Cloned: each click hands the event its own id.
                 cx.emit(SettingsEvent::RemoveSchedule(remove_id.clone()));
             }));
+        let owner_button = by.map(|by| {
+            IconButton::new(
+                id_of("owner"),
+                IconName::MessageSquare,
+                said::schedule_open_owner(),
+            )
+            .reveal_on_hover(group.clone())
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                // Cloned: each click hands the event its own id.
+                cx.emit(SettingsEvent::Open(by.clone()));
+            }))
+        });
         let (chevron, chevron_label) = match open {
             true => (IconName::ChevronUp, said::schedule_close()),
             false => (IconName::ChevronDown, said::schedule_open()),
@@ -155,6 +178,7 @@ impl Settings {
                             // Cloned: the row's own copy of the name.
                             .child(OneLine::new(t.name.clone())),
                     )
+                    .children(owner_button)
                     .child(run)
                     .child(pause)
                     .child(remove)

@@ -187,3 +187,36 @@ fn an_image_made_shows_its_path_under_the_steps() {
         assert!(has(&lines, &format!("Image : {path}")), "{lines:#?}");
     });
 }
+
+/// A command the agent waits on in the background runs while the turn works, though the agent
+/// wrote after it; a call left without its result before the turn was cut short.
+#[test]
+fn a_command_waited_on_runs_though_the_agent_wrote_after_it() {
+    in_lang(Lang::En, || {
+        let mut a = in_folder();
+        a.apply(EngineEvent::Messages {
+            id: "a".into(),
+            from: 2,
+            roots: vec![
+                root(2, Kind::User, "Build it"),
+                root(3, Kind::Tool, r#"Bash {"command":"make old"}"#),
+                root(4, Kind::Agent, "Stopped there."),
+                root(5, Kind::User, "Run the benchmark"),
+                root(6, Kind::Tool, r#"Bash {"command":"bench --wave 2"}"#),
+                root(7, Kind::Agent, "Wave 2 is running: I wait for its end."),
+            ],
+        });
+        a.apply(EngineEvent::Turn {
+            id: "a".into(),
+            state: TurnState::Running,
+            began: None,
+        });
+        a.input(ctrl('o'));
+        let (lines, _) = draw(&mut a, 80, 40);
+        assert!(
+            has(&lines, "Command: bench --wave 2 (running)"),
+            "{lines:#?}"
+        );
+        assert!(has(&lines, "Command: make old (interrupted)"), "{lines:#?}");
+    });
+}

@@ -171,9 +171,10 @@ commands! {
     /// model named on the line, on that conversation alone.
     fn cli_pick(id: String, preset: Option<String>, pick: Option<Pick>);
     /// A conversation's wake-ups (`wake`): one the user sets (`/wake`), one stopped from its
-    /// line, and one put back (an undo).
+    /// line, one paused or resumed, and one put back (an undo).
     fn set_wake(id: String, words: String);
     fn remove_wake(id: String, name: String);
+    fn pause_wake(id: String, name: String, paused: bool);
     fn put_wake(id: String, at: usize, wake: crate::wake::Wake);
     /// Scheduled tasks (`schedules`): a new one set up from a conversation, one written in words
     /// (`/schedule`), one changed, removed and put back (an undo), one run now (the conversation
@@ -554,6 +555,7 @@ impl Command {
                 | Command::put_preset { .. }
                 | Command::set_wake { .. }
                 | Command::remove_wake { .. }
+                | Command::pause_wake { .. }
                 | Command::put_wake { .. }
                 | Command::new_schedule { .. }
                 | Command::schedule_words { .. }

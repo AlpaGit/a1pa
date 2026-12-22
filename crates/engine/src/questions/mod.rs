@@ -142,6 +142,15 @@ pub fn asks_user(m: &Meta) -> bool {
     open(&m.questions) > 0
 }
 
+/// Whether `sets` still hold something for someone: a question waiting for the user's answer, or
+/// an answer its agent (here, or another conversation's) was not told yet. Answers told stay
+/// only as quiet lines until the user writes: they hold nothing.
+pub fn pending(sets: &[Set]) -> bool {
+    sets.iter()
+        .flat_map(|s| &s.questions)
+        .any(|q| q.answer.as_ref().is_none_or(|t| !t.told))
+}
+
 /// Whether "Always" is offered on question `q` of conversation `m`: answered, in a conversation
 /// tied to a folder (where the rule goes), and not a secret.
 pub fn always_offered(m: &Meta, q: &Asked) -> bool {

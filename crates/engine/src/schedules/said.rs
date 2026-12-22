@@ -9,8 +9,12 @@ use super::when::{Days, day_time};
 use crate::wake::cadence::Zone as _;
 
 crate::texts! {
-    /// The settings' section, and the palette's entry that opens it.
-    schedules_title { fr: "Tâches planifiées", en: "Scheduled tasks" }
+    /// The settings' section and the terminal's dialog, which list the wake-ups too, and the
+    /// palette's entry that opens them; the tasks' own card in it.
+    schedules_title { fr: "Tâches planifiées et réveils", en: "Scheduled tasks and wake-ups" }
+    schedules_tasks { fr: "Tâches planifiées", en: "Scheduled tasks" }
+    /// A task an agent scheduled: its conversation, opened.
+    schedule_open_owner { fr: "Ouvrir la conversation qui l'a planifiée", en: "Open the chat that scheduled it" }
     schedules_empty {
         fr: "Une tâche planifiée ouvre une conversation neuve à son heure, avec sa consigne : un tri des issues chaque matin, un point chaque vendredi. Chaque passage se lit et se continue comme une autre conversation.",
         en: "A scheduled task opens a new chat at its time, with its instruction: the issues sorted each morning, a summary each Friday. Each run reads and goes on like any other chat."

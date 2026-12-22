@@ -62,6 +62,35 @@ pub(crate) struct Book {
     auto: Mutex<std::collections::HashMap<(String, u32), u8>>,
 }
 
+/// Every list under `data` that reads, the oldest first, from its file as it is: nothing is
+/// opened for appends or put aside (an export, with no engine).
+pub(crate) fn read_only(data: &Path) -> Vec<List> {
+    // Allocated: the lists, once per export (a few files of a few kilobytes).
+    let mut lists = Vec::new();
+    let entries = std::fs::read_dir(data.join("worklists"))
+        .into_iter()
+        .flatten();
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.extension().is_none_or(|x| x != "wl") {
+            continue;
+        }
+        let (Some(id), Ok(bytes)) = (path.file_stem(), std::fs::read(&path)) else {
+            continue;
+        };
+        let read = journal::read(&bytes);
+        if read.later || read.foreign {
+            continue;
+        }
+        let mut list = List::new(id.to_string_lossy().into_owned(), 0);
+        for (at, ev) in read.events {
+            list.apply(ev, at);
+        }
+        lists.push(list);
+    }
+    lists.sort_by(|a, b| (a.made, &a.id).cmp(&(b.made, &b.id)));
+    lists
+}
+
 impl Book {
     /// The lists kept in `data`: none without the folder. A file that is not ours from its first
     /// bytes is put aside (`.bad`), never written over.

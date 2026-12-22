@@ -105,6 +105,36 @@ pub fn messages_back(
     })
 }
 
+/// The messages logged in the conversation folder `dir`, the first first, read only as
+/// `messages_back` (no lock, no repair, nothing written), each with its id. A message whose
+/// record does not read is skipped: the ids show the gap. One logged twice is given twice.
+/// Answers how many segments could not be read at all.
+pub fn messages_forth(dir: &Path, mut each: impl FnMut(u64, MsgRecord)) -> std::io::Result<u64> {
+    stream::read_forth(&dir.join("main"), |payload| {
+        // A base record decodes as none.
+        if let Ok((i, rec)) = MsgRecord::decode(payload) {
+            each(i, rec);
+        }
+    })
+}
+
+/// How many messages (pages) the journal in `dir` holds: the id after its last one, read only from
+/// its last segment. The index alone would not say it: a process that stopped between a message
+/// and its entry leaves it short until the next open. It counts all the same where the last
+/// messages are damaged. None: no journal there yet, or none that reads.
+pub fn count_in(dir: &Path) -> Option<u64> {
+    let indexed = fs::metadata(dir.join("main.idx"))
+        .ok()
+        .map(|m| m.len() / index::ENTRY);
+    let mut logged = None;
+    // One that does not read leaves the index to answer.
+    let _ = messages_back(dir, |i, _| {
+        logged = Some(i.saturating_add(1));
+        false
+    });
+    indexed.max(logged)
+}
+
 impl Store {
     /// Opens a conversation's folder, creating it if needed.
     pub fn open(dir: &Path) -> Result<(Store, Option<Saved>, Opening), StoreError> {

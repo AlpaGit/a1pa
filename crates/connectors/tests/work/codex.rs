@@ -422,3 +422,45 @@ pub async fn sub_agents_tidied() {
     assert_eq!(std::fs::read_to_string(&tidied).unwrap_or_default(), want);
     clean(&dirs, &cfg);
 }
+
+/// The account's threads that a1pa made, that no conversation names (nor the thread one is a
+/// sub-agent of) and that nothing touched since the moment asked go, archived ones and one whose
+/// rollout file is gone (Codex refuses to archive it, and deletes it all the same) included; the
+/// user's own threads, the named ones, a named thread's sub-agent and a recent one stay. Every
+/// kind of thread is listed, from Codex's database only.
+pub async fn unnamed_threads_go() {
+    let cfg = config("codex-unnamed");
+    sign_in(&cfg.config_dir, "chatgpt");
+    let thread = |id: &str, originator: &str, updated: i64| serde_json::json!({"id": id, "originator": originator, "updatedAt": updated});
+    let mut threads = vec![
+        thread("th-gone", "a1pa", 100),
+        thread("th-named", "a1pa", 100),
+        thread("th-users", "codex_vscode", 100),
+        thread("th-recent", "a1pa", 300),
+        thread("th-no-rollout", "a1pa", 100),
+        thread("th-archived", "a1pa", 100),
+        thread("th-named-sub", "a1pa", 100),
+    ];
+    threads[4]["rollout"] = false.into();
+    threads[5]["archived"] = true.into();
+    threads[6]["parentThreadId"] = "th-named".into();
+    std::fs::write(
+        cfg.config_dir.join("threads.json"),
+        serde_json::Value::from(threads).to_string(),
+    )
+    .unwrap();
+    let named = std::collections::HashSet::from(["th-named".to_string()]);
+    let before = std::time::UNIX_EPOCH + Duration::from_secs(200);
+    let p = CodexCli::new(cfg.clone());
+    assert_eq!(p.delete_unnamed_threads(&named, before).await.unwrap(), 3);
+    assert_eq!(
+        std::fs::read_to_string(cfg.config_dir.join("tidied.txt")).unwrap(),
+        "thread/archive th-gone\nthread/delete th-gone\nthread/delete th-no-rollout\n\
+         thread/archive th-archived\nthread/delete th-archived\n"
+    );
+    let listed = std::fs::read_to_string(cfg.config_dir.join("listed.json")).unwrap();
+    let first: serde_json::Value = serde_json::from_str(listed.lines().next().unwrap()).unwrap();
+    assert_eq!(first["useStateDbOnly"], true);
+    assert_eq!(first["sourceKinds"].as_array().map(Vec::len), Some(10));
+    clean(&[], &cfg);
+}

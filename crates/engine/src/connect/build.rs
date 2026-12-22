@@ -10,6 +10,7 @@ use alpaa_core::{BoxFuture, Pick, Provider};
 
 use super::{PlanLimits, cli_config};
 use crate::config::{ConnectorConfig, ConnectorKind, Paths};
+use crate::purge::Erase;
 use crate::{Build, Factory, Pricer, demo};
 
 /// Reads an account's plan and windows without a model call (docs/CONNECTORS.md §3); None: not
@@ -103,13 +104,36 @@ pub fn reset_spender() -> crate::resets::ResetSpender {
 /// Each account's CLI erasing the sessions of conversations deleted for good (`purge`): Claude
 /// Code's in the store the Claude accounts share (and an account's own, not joined yet), Codex's
 /// threads through its own app server, agy's in the Google account's folder. Other connectors
-/// keep no session.
+/// keep no session. The sessions no conversation names (`Erase::Unnamed`): Codex's, through its
+/// app server, those a1pa made only (agy's go by the engine's own pass; Claude Code's share the
+/// user's folder, where nothing tells a1pa's apart); then the free pages Codex keeps in that
+/// account's databases go back to the disk (`CodexCli::reclaim_space`).
 pub fn session_eraser() -> crate::purge::SessionEraser {
     Arc::new(
         |c: &ConnectorConfig,
          paths: &Paths,
-         ids: Vec<String>|
+         erase: Erase|
          -> BoxFuture<'static, Result<usize, String>> {
+            let ids = match erase {
+                Erase::Sessions(ids) => ids,
+                Erase::Unnamed {
+                    named,
+                    before,
+                    leaving,
+                } => {
+                    if c.kind != ConnectorKind::ChatgptAccount {
+                        return Box::pin(async { Ok(0) });
+                    }
+                    let cli = CodexCli::new(cli_config(c, paths));
+                    return Box::pin(async move {
+                        let gone = cli.delete_unnamed_threads(&named, before).await;
+                        // Once a pass, its app server gone: the room Codex keeps for what it
+                        // deleted goes back to the disk, whether this deletion went or not.
+                        cli.reclaim_space(move || leaving()).await;
+                        gone.map_err(|e| e.to_string())
+                    });
+                }
+            };
             match c.kind {
                 ConnectorKind::AnthropicAccount => {
                     // Owned: the folders go to the blocking task.

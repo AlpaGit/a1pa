@@ -93,6 +93,10 @@ pub(crate) struct Book {
     delivering: Mutex<HashMap<String, bool>>,
     /// The failure each conversation's last call told: its report says it.
     failed: Mutex<HashMap<String, (FailureKind, String)>>,
+    /// Per conversation whose turn stopped on a failure only someone can repair, that failure
+    /// and those already told it: each try again on the same failure (every look at the
+    /// accounts asks a signed-out one again) is told no more, until a turn ends otherwise.
+    told: Mutex<HashMap<String, (FailureKind, Vec<String>)>>,
     /// Per conversation stopped by another one's agent (`stop_chat`), that one: it is not told
     /// its own stop, the others are told who stopped it.
     stopped_by: Mutex<HashMap<String, String>>,
@@ -168,7 +172,8 @@ impl Inner {
         if done && !stopped && !needs {
             self.archive_finished_child(id);
         }
-        let why = failed.and_then(|(k, _)| prompt::why(k));
+        let failure = failed.and_then(|(k, _)| prompt::why(k).map(|why| (k, why)));
+        let why = failure.map(|(_, why)| why);
         // A reviewer of a work list's item stopped before its review: the item stays done,
         // unreviewed (`worklists`).
         if (stopped || why.is_some()) && self.is_reviewer(id) {
@@ -178,6 +183,31 @@ impl Inner {
             Some(r) => r,
             None => return,
         };
+        match failure.filter(|_| !stopped) {
+            // Those it reports to that know this stop already are not told it again.
+            Some((kind, _)) => {
+                let mut told = self.subchats.told.lock();
+                // Owned: kept until a turn of it ends otherwise.
+                let (was, knew) = told
+                    .entry(id.to_string())
+                    .or_insert_with(|| (kind, Vec::new()));
+                if *was != kind {
+                    (*was, *knew) = (kind, Vec::new());
+                }
+                to.retain(|w| !knew.contains(w));
+                // Copied: each one told is kept beside the report it gets.
+                knew.extend(to.iter().cloned());
+                if to.is_empty() {
+                    return;
+                }
+            }
+            // It went on (or the user stopped it): a later stop is news again.
+            None if stopped || matches!(state, TurnState::Idle) => {
+                self.subchats.told.lock().remove(id);
+            }
+            // It waits to ask again on its own: still the same stop for those told.
+            None => {}
+        }
         let text = if stopped {
             match by {
                 // The one that stopped it knows; the others are told who did.

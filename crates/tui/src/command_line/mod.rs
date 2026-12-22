@@ -36,7 +36,7 @@ use alpaa_engine::host::{Front, LinkState};
 use serde_json::{Value, json};
 
 use names::known;
-use reads::{help, offline, print_logs};
+use reads::{export_all, help, offline, print_logs};
 use wait::Since;
 use watch::{Watch, linked};
 
@@ -76,7 +76,7 @@ pub fn main(args: Vec<String>) -> i32 {
         (Some(_), _) => alpaa_engine::lang::Lang::En,
         (None, Some(tag)) => alpaa_engine::lang::from_tag(&tag),
         (None, None) => {
-            alpaa_engine::lang::resolve(alpaa_engine::config::Config::load(&paths.config).language)
+            alpaa_engine::lang::resolve(alpaa_engine::config::Config::peek(&paths.config).language)
         }
     };
     alpaa_engine::lang::set(lang);
@@ -90,6 +90,9 @@ pub fn main(args: Vec<String>) -> i32 {
     if line.asked == Asked::Help {
         say(&help());
         return 0;
+    }
+    if let Asked::ExportAll { folder, which } = &line.asked {
+        return export_all(&paths, folder, which, line.json);
     }
     let data = &paths.data;
     // `ls` and `logs` with no engine on the folder: read as it is, nothing started or written
@@ -171,7 +174,7 @@ fn run(front: &Front, watch: &Watch, line: Line, caller: Option<&str>) -> i32 {
     let json = line.json;
     match line.asked {
         // Said before any engine is asked.
-        Asked::Help => 0,
+        Asked::Help | Asked::ExportAll { .. } => 0,
         Asked::List => list::list(front, watch, json),
         Asked::Debug => match front.debug_state() {
             Some(state) => {

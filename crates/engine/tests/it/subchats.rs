@@ -6,7 +6,7 @@ use crate::common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use alpaa_core::{Kind, Mode};
+use alpaa_core::{End, Kind, Mode, Stop};
 use alpaa_engine::EngineEvent;
 use alpaa_engine::config::{ConnectorKind, Paths};
 use common::*;
@@ -201,6 +201,39 @@ async fn a_report_after_the_users_stop_waits_for_their_next_message() {
     assert!(
         read[0].contains("done: Do Long.") && read[0].ends_with("Go on"),
         "{read:#?}"
+    );
+    engine.shutdown();
+}
+
+/// The end of work a coding agent left in the background opens a turn even after the user's Stop
+/// (Escape at rest stops too): that Stop never stopped the work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_background_report_after_the_users_stop_still_opens_a_turn() {
+    alpaa_engine::subchats::tests_quiet(QUIET);
+    let dir = tempfile::tempdir().unwrap();
+    let a = family(&[], None);
+    a.works.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("a", ConnectorKind::AnthropicAccount, a.clone())],
+    );
+    let conv = engine.create();
+    engine.send(&conv.id, "Run the tests in the background".into());
+    until(&mut rx, WITHIN, |e| said(e, &conv.id, "noted")).await;
+    until(&mut rx, WITHIN, |e| matches!(e, EngineEvent::Turn { id, state: alpaa_engine::TurnState::Idle, .. } if *id == conv.id)).await;
+    engine.stop(&conv.id);
+    let tools = a.turn_asks()[0].tools.clone().unwrap();
+    let report = "[Background] A command you left running in the background when your turn \
+                  ended finished: npm test.";
+    tools.job_ended(report.into());
+    deliver(&engine, &conv.id, 1).await;
+    until(&mut rx, WITHIN, |e| said(e, &conv.id, "noted")).await;
+    let asks = a.turn_asks();
+    assert_eq!(asks.len(), 2, "one turn for the report");
+    assert!(
+        turn_text(&asks[1]).contains(report),
+        "{}",
+        turn_text(&asks[1])
     );
     engine.shutdown();
 }
@@ -426,5 +459,84 @@ async fn a_turn_that_starts_out_of_usage_says_the_limit() {
     });
     assert!(limit, "the limit is said");
     assert_eq!(acct.calls.load(Ordering::SeqCst), asked, "never asked");
+    engine.shutdown();
+}
+
+/// A child whose connector is signed out stops on it at each try again (every look at the
+/// accounts asks it again): its parent is told once, and hears from it next when it goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_child_signed_out_is_reported_once_however_often_it_tries_again() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    alpaa_engine::subchats::tests_quiet(QUIET);
+    let dir = tempfile::tempdir().unwrap();
+    let online = Arc::new(AtomicBool::new(false));
+    let on = Arc::clone(&online);
+    let acct = Fake::new(move |c: Call| {
+        let on = Arc::clone(&on);
+        async move {
+            let text = turn_text(&c.ask);
+            if text.ends_with("Start them") {
+                let input = json!({ "title": "One", "task": "Do One." });
+                let said = c.ask.tools.unwrap().call("start_chat".into(), input).await;
+                assert!(said.text.starts_with("Started chat "), "{}", said.text);
+                reply(&c.events, "started")
+            } else if !text.contains("launched this chat") {
+                reply(&c.events, "noted")
+            } else if on.load(Ordering::SeqCst) {
+                reply(&c.events, "done")
+            } else {
+                End::failed(Stop::Auth, "Please log in.")
+            }
+        }
+        .boxed()
+    });
+    let (engine, mut rx) = engine(
+        dir.path(),
+        vec![("acct", ConnectorKind::AnthropicApi, acct)],
+    );
+    let parent = engine.create();
+    engine.send(&parent.id, "Start them".into());
+    let child = |e: &EngineEvent| match e {
+        EngineEvent::Failure { id, .. } if *id != parent.id => Some(id.clone()),
+        _ => None,
+    };
+    let seen = until(&mut rx, WITHIN, |e| child(e).is_some()).await;
+    let child = seen.iter().find_map(child).unwrap();
+    let rests = |e: &EngineEvent| matches!(e, EngineEvent::Turn { id, state: alpaa_engine::TurnState::Idle, .. } if *id == child);
+    until(&mut rx, WITHIN, rests).await;
+    // Twice more on the same stop, as two looks at the accounts make it try again.
+    for _ in 0..2 {
+        engine.reconnected("acct");
+        until(
+            &mut rx,
+            WITHIN,
+            |e| matches!(e, EngineEvent::Failure { id, .. } if *id == child),
+        )
+        .await;
+        until(&mut rx, WITHIN, rests).await;
+    }
+    online.store(true, Ordering::SeqCst);
+    engine.reconnected("acct");
+    // Its turns go one after the other: once its answer is reported, every stop before it is.
+    let mail = |engine: &alpaa_engine::Engine| -> Vec<String> {
+        let metas = engine.conversations();
+        let m = metas.iter().find(|m| m.id == parent.id).unwrap();
+        m.mail.iter().map(|x| x.text.clone()).collect()
+    };
+    let end = Instant::now() + WITHIN;
+    while !mail(&engine)
+        .iter()
+        .any(|t| t.contains("finished its turn"))
+    {
+        assert!(
+            Instant::now() < end,
+            "no answer reported: {:?}",
+            mail(&engine)
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mail = mail(&engine);
+    let stops = mail.iter().filter(|t| t.contains("is signed out")).count();
+    assert_eq!((stops, mail.len()), (1, 2), "{mail:#?}");
     engine.shutdown();
 }

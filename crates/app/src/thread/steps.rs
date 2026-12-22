@@ -57,7 +57,7 @@ impl ThreadView {
             .unwrap_or(!activity.memory_calls_only());
         // Calls without their result run only in the turn at work, and only at its end; any
         // other was cut short (a stop, a failure, a crash).
-        let live = self.steps_live(last, cx);
+        let live = self.steps_live(first, cx);
         // As wide as its words, in a row of its own: the keyboard's ring hugs them, not the
         // whole column.
         let line = div()
@@ -168,18 +168,15 @@ impl ThreadView {
         lines
     }
 
-    /// Whether the steps ending at `last` are the turn at work: the conversation's last item,
-    /// while its turn runs.
-    fn steps_live(&self, last: u64, cx: &Context<Self>) -> bool {
+    /// Whether the steps starting at `first` are the turn at work's, while it runs
+    /// (`activity::steps_live`): words the agent wrote after them leave them at work.
+    fn steps_live(&self, first: u64, cx: &Context<Self>) -> bool {
         self.model
             .read(cx)
             .thread_of(self.id.as_deref())
             .is_some_and(|t| {
-                alpaa_engine::activity::live(t.turn.as_ref())
-                    && t.items.last().is_some_and(|i| match i {
-                        Item::Steps { last: end, .. } => *end == last,
-                        _ => false,
-                    })
+                let opener = alpaa_engine::waiting::at_work(t.began, &t.roots).map(|(at, _)| at);
+                alpaa_engine::activity::steps_live(t.turn.as_ref(), opener, first)
             })
     }
 

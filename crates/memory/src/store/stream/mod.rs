@@ -107,11 +107,13 @@ fn open_active(path: &Path) -> io::Result<Active> {
 }
 
 mod back;
+mod forth;
 mod open;
 #[cfg(test)]
 mod tests;
 
 pub use back::read_back;
+pub use forth::read_forth;
 
 impl Stream {
     /// The logical end: where the next record goes.

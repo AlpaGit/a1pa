@@ -47,7 +47,7 @@ pub(crate) fn hold(mut held: Held) {
             mode,
             scratch,
         } = held;
-        jobs.holding = true;
+        jobs.hold();
         let mut asking: Asking<claude_ask::Tag> = Asking::new();
         // The reports on their way, each posted once the end of its output is read: the process
         // stays until they are out (a read may need it).
@@ -67,7 +67,7 @@ pub(crate) fn hold(mut held: Held) {
                 // has it, the host takes the report.
                 let (control, tools) = (Arc::clone(&control), Arc::clone(&tools));
                 reports.push(tokio::spawn(async move {
-                    let tail = tail_of(&e, &control).await;
+                    let tail = tail_of(&e, Some(&control)).await;
                     tools.job_ended(report(&e, tail.as_deref()));
                 }));
             }

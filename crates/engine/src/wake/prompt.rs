@@ -171,7 +171,13 @@ impl Inner {
                     runs,
                     until,
                 };
-                match self.set_wake(id, &asked) {
+                match self.set_wake(id, &asked, super::Setter::Agent) {
+                    // The user paused the one it replaces: it stays so, and the agent knows.
+                    Ok(w) if w.paused => format!(
+                        "Wake-up \"{}\" set, {}, but it stays paused: the user paused it, and it comes back only once they resume it.",
+                        w.name,
+                        cadence_words(&w.every),
+                    ),
                     Ok(w) => format!(
                         "Wake-up \"{}\" set, {}; the next at {}. Its instruction comes back to you as a message starting \"[Wake {}]\": end your turn meanwhile.",
                         w.name,

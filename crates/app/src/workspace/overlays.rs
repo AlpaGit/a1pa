@@ -290,6 +290,12 @@ impl Workspace {
                             this.stop_wake(&id, name, cx);
                         }
                     }
+                    PaletteEvent::PauseWake(name, paused) => {
+                        let model = this.model.read(cx);
+                        if let Some(id) = model.current.as_deref() {
+                            model.engine.pause_wake(id, name, *paused);
+                        }
+                    }
                     // Said in a line that tells, with its name: the settings rename it.
                     PaletteEvent::SavePreset => {
                         let model = this.model.read(cx);

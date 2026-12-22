@@ -5,6 +5,7 @@ use std::io::Write;
 
 use alpaa_engine::command_line::args::{Asked, Line};
 use alpaa_engine::command_line::said;
+use alpaa_engine::export::all::{self, Which};
 use serde_json::json;
 
 use super::{list, missing, out};
@@ -35,6 +36,38 @@ pub(super) fn offline(paths: &alpaa_engine::config::Paths, line: Line) -> i32 {
         },
         _ => list::print(offline::conversations(paths), list::at_rest, line.json),
     }
+}
+
+/// `export-all`: the data folder written out as it is, whether an engine runs or not.
+pub(super) fn export_all(
+    paths: &alpaa_engine::config::Paths,
+    folder: &std::path::Path,
+    which: &Which,
+    json: bool,
+) -> i32 {
+    let done = match all::run(paths, folder, which) {
+        Ok(done) => done,
+        Err(e) => {
+            tell!("{e}");
+            return 1;
+        }
+    };
+    for id in &done.missing {
+        missing(id);
+    }
+    if json {
+        out(&json!(done));
+    } else {
+        // Allocated: the line said, once.
+        super::say(
+            &said::exported()
+                .replace("{folder}", &done.folder.display().to_string())
+                .replace("{all}", &done.conversations.to_string())
+                .replace("{written}", &done.written.to_string())
+                .replace("{messages}", &done.messages.to_string()),
+        );
+    }
+    i32::from(!done.missing.is_empty())
 }
 
 /// The messages `logs` read: one each (`id|kind: text`), or as a list in JSON.

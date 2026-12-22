@@ -1,10 +1,21 @@
-//! The threads of Codex's own sub-agents in a coding turn of a1pa's, taken off once the call is
-//! over (docs/CONNECTORS.md §6.21): each one's rollout and its entry in the account's lists, as
-//! Codex leaves them for a sub-agent when it is used alone. Off the turn's way, in the
-//! background, by Codex's own app server (`thread/archive`, then `thread/delete`, which takes
-//! only an archived thread), never by writing in its database: the user's Codex app may hold it
-//! open. A thread it cannot take off stays as Codex left it, logged, and nothing else waits on it.
+//! Codex's threads a1pa takes off, by Codex's own app server (`thread/archive`, then
+//! `thread/delete`), never by writing in its database: an account's database may be open in
+//! another of a1pa's app servers.
+//!
+//! - The threads of Codex's own sub-agents in a coding turn of a1pa's, once the call is over
+//!   (docs/CONNECTORS.md §6.21): each one's rollout and its entry in the account's lists, as Codex
+//!   leaves them for a sub-agent when it is used alone. Off the turn's way, in the background.
+//! - The thread of a conversation of a1pa's deleted for good (`delete`).
+//! - a1pa's threads no conversation names any more (`delete_unnamed`): those of temporary agents,
+//!   of a session replaced, of a conversation deleted while its thread lived in another account's
+//!   list. Only a thread a1pa made (its originator is a1pa's client name): the account's folder
+//!   shares the user's Codex sessions, and Codex may list the user's own threads there.
+//!
+//! `thread/delete` takes an archived thread, and one whose rollout file is gone (archiving it
+//! fails: "no rollout found"); each is asked in turn. A thread it cannot take off stays as Codex
+//! left it, logged once a run with Codex's own words, and nothing else waits on it.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,6 +31,37 @@ use crate::platform;
 /// thread), and how long it is given to exit once its input closed.
 const ANSWER: Duration = Duration::from_secs(60);
 const EXIT: Duration = Duration::from_secs(10);
+/// The name a1pa gives itself to Codex (`clientInfo`), which Codex records as the originator of
+/// every thread a1pa makes.
+const ORIGINATOR: &str = "a1pa";
+/// The threads listed a page: a few hundred an account.
+const PAGE: u32 = 200;
+/// Every kind of thread: the list gives only the interactive ones by default, and a1pa's are of
+/// several kinds (its app servers', `codex exec`'s, sub-agents').
+const KINDS: [&str; 10] = [
+    "cli",
+    "vscode",
+    "exec",
+    "appServer",
+    "subAgent",
+    "subAgentReview",
+    "subAgentCompact",
+    "subAgentThreadSpawn",
+    "subAgentOther",
+    "unknown",
+];
+
+/// What an app server of its own does.
+enum Job<'a> {
+    /// Deletes these threads.
+    Delete(&'a [String]),
+    /// Deletes the threads a1pa made that `named` does not name (neither them nor the thread a
+    /// sub-agent's belongs to), untouched since `before` (seconds since the epoch).
+    Unnamed {
+        named: &'a HashSet<String>,
+        before: i64,
+    },
+}
 
 /// Takes `threads` off in the background, through an app server of `bin` of its own (never one
 /// the user runs), started with `env` in a steady folder of a1pa's (no project's settings), the
@@ -35,7 +77,7 @@ pub(super) fn spawn(
     }
     tokio::spawn(async move {
         let ran = match crate::cli::steady("codex").await {
-            Ok(cwd) => run(&bin, env, &cwd, &servers, &threads).await,
+            Ok(cwd) => run(&bin, env, &cwd, &servers, Job::Delete(&threads)).await,
             Err(e) => Err(e),
         };
         match ran {
@@ -51,8 +93,7 @@ pub(super) fn spawn(
 }
 
 /// Deletes `threads` for good, through an app server of its own as `spawn` does, and waits for
-/// it: a conversation of a1pa's deleted for good takes its thread with it. How many went (Codex
-/// gives their pages back to the disk on its own, `incremental_vacuum`).
+/// it: a conversation of a1pa's deleted for good takes its thread with it. How many went.
 pub(in crate::cli) async fn delete(
     bin: PathBuf,
     env: Vec<(OsString, OsString)>,
@@ -63,7 +104,21 @@ pub(in crate::cli) async fn delete(
         return Ok(0);
     }
     let cwd = crate::cli::steady("codex").await?;
-    run(&bin, env, &cwd, &servers, &threads).await
+    run(&bin, env, &cwd, &servers, Job::Delete(&threads)).await
+}
+
+/// Deletes for good the threads a1pa made in the account that `named` does not name, untouched
+/// since `before` (seconds since the epoch), through an app server of its own as `delete` does.
+/// How many went.
+pub(in crate::cli) async fn delete_unnamed(
+    bin: PathBuf,
+    env: Vec<(OsString, OsString)>,
+    servers: Vec<String>,
+    named: &HashSet<String>,
+    before: i64,
+) -> std::io::Result<usize> {
+    let cwd = crate::cli::steady("codex").await?;
+    run(&bin, env, &cwd, &servers, Job::Unnamed { named, before }).await
 }
 
 /// The app server's two pipes, and the id of the last request.
@@ -81,8 +136,8 @@ impl Link {
         self.input.flush().await
     }
 
-    /// One request, and whether its answer took it.
-    async fn ask(&mut self, method: &str, params: Value) -> std::io::Result<bool> {
+    /// One request: its result, or the error it answered with.
+    async fn ask(&mut self, method: &str, params: Value) -> std::io::Result<Result<Value, Value>> {
         self.last += 1;
         let id = self.last;
         self.send(json!({"id": id, "method": method, "params": params}))
@@ -94,15 +149,71 @@ impl Link {
             let Some(line) = read? else {
                 return Err(std::io::Error::other("its output closed"));
             };
-            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            let Ok(mut msg) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
             // Its answer, never a request of its own that would carry the same id.
             if msg["id"] == json!(id) && msg.get("method").is_none() {
-                return Ok(msg.get("error").is_none());
+                return Ok(match msg.get_mut("error") {
+                    Some(e) => Err(e.take()),
+                    None => Ok(msg["result"].take()),
+                });
             }
         }
     }
+
+    /// The threads a1pa made that `named` does not name, untouched since `before`: archived or
+    /// not, of every kind, read in the account's own list (its database only: no rollout file is
+    /// read nor brought in from the shared sessions).
+    async fn unnamed(
+        &mut self,
+        named: &HashSet<String>,
+        before: i64,
+    ) -> std::io::Result<Vec<String>> {
+        // Allocated: the threads that go, collected before any goes (a deletion would move the
+        // pages).
+        let mut found = Vec::new();
+        for archived in [false, true] {
+            let mut cursor = Value::Null;
+            loop {
+                let params = json!({
+                    "archived": archived,
+                    "cursor": cursor,
+                    "limit": PAGE,
+                    "sourceKinds": KINDS,
+                    "modelProviders": [],
+                    "useStateDbOnly": true,
+                });
+                let mut page = self
+                    .ask("thread/list", params)
+                    .await?
+                    .map_err(|e| std::io::Error::other(format!("thread/list: {e}")))?;
+                for t in page["data"].as_array().map_or(&[][..], Vec::as_slice) {
+                    if let Some(id) = unnamed(t, named, before) {
+                        // Owned: the id outlives its page.
+                        found.push(id.to_owned());
+                    }
+                }
+                let next = page["nextCursor"].take();
+                // A page that gives the cursor it was asked with would never end.
+                if !next.is_string() || next == cursor {
+                    break;
+                }
+                cursor = next;
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// Thread `t` of a list, if a1pa made it, nothing in `named` names it nor the thread it is a
+/// sub-agent of, and it is untouched since `before`.
+fn unnamed<'t>(t: &'t Value, named: &HashSet<String>, before: i64) -> Option<&'t str> {
+    let id = t["id"].as_str()?;
+    let ours = t["originator"].as_str() == Some(ORIGINATOR);
+    let old = t["updatedAt"].as_i64().is_some_and(|at| at < before);
+    let parent = t["parentThreadId"].as_str();
+    (ours && old && !named.contains(id) && parent.is_none_or(|p| !named.contains(p))).then_some(id)
 }
 
 /// The app server's run: how many threads it took off.
@@ -111,7 +222,7 @@ async fn run(
     env: Vec<(OsString, OsString)>,
     cwd: &Path,
     servers: &[String],
-    threads: &[String],
+    job: Job<'_>,
 ) -> std::io::Result<usize> {
     let mut cmd = platform::command(bin);
     cmd.arg("app-server");
@@ -139,25 +250,42 @@ async fn run(
         last: 0,
     };
     let init = json!({
-        "clientInfo": {"name": "a1pa", "title": "a1pa", "version": env!("CARGO_PKG_VERSION")},
+        "clientInfo": {"name": ORIGINATOR, "title": "a1pa", "version": env!("CARGO_PKG_VERSION")},
         "capabilities": {"experimentalApi": true},
     });
     let mut gone = 0;
     let said = async {
-        if !link.ask("initialize", init).await? {
-            return Ok::<_, std::io::Error>(());
+        if let Err(e) = link.ask("initialize", init).await? {
+            return Err(std::io::Error::other(format!("initialize: {e}")));
         }
         link.send(json!({"method": "initialized"})).await?;
+        // Allocated: the threads found unnamed, once a run (a few hundred at most).
+        let found;
+        let threads = match job {
+            Job::Delete(threads) => threads,
+            Job::Unnamed { named, before } => {
+                found = link.unnamed(named, before).await?;
+                &found[..]
+            }
+        };
+        let mut stays = 0;
+        let mut first = None;
         for thread in threads {
             let params = json!({"threadId": thread});
-            // Archived first, as `thread/delete` asks; one already archived is deleted all the
-            // same. Cloned: the same few words for the second request.
-            let archived = link.ask("thread/archive", params.clone()).await?;
-            if link.ask("thread/delete", params).await? {
-                gone += 1;
-            } else {
-                tracing::warn!("codex: a thread stays (archived: {archived})");
+            // Archived first, as `thread/delete` asks; one already archived, or whose rollout
+            // is gone, is deleted all the same. Cloned: the same few words for the second
+            // request. Its refusal says nothing yet: the deletion's answer tells.
+            let _ = link.ask("thread/archive", params.clone()).await?;
+            match link.ask("thread/delete", params).await? {
+                Ok(_) => gone += 1,
+                Err(e) => {
+                    stays += 1;
+                    first.get_or_insert(e);
+                }
             }
+        }
+        if let Some(e) = first {
+            tracing::warn!("codex: {stays} threads stay, the first refused with: {e}");
         }
         Ok(())
     }

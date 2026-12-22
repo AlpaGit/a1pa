@@ -61,6 +61,8 @@ pub(super) enum Does {
     SavePreset,
     /// A wake-up of the conversation shown to stop, by its name (`alpaa_engine::wake`).
     StopWake(String),
+    /// A wake-up of the conversation shown to pause (true) or resume (false), by its name.
+    PauseWake(String, bool),
     /// A folder opened with the system's file manager (a working copy left behind).
     Folder(std::path::PathBuf),
     /// The shown conversation's folder opened in an editor installed (`alpaa_engine::editors`).

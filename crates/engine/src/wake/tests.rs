@@ -478,3 +478,74 @@ fn wakes_due_rearms_alarm_when_due_wake_is_elsewhere() {
     let armed = inner.wakes.0.lock().as_ref().map(|(at, _)| *at);
     assert_eq!(armed, Some(later));
 }
+
+/// Paused, a wake-up is left out of the soonest and waits for nothing; resumed after its times
+/// went by, it comes at its next time from then, none caught up, never said late; resumed past
+/// its end, it ended.
+#[test]
+fn a_paused_wake_up_resumes_at_its_next_time() {
+    let now = utc(2026, 11, 13, 9, 0);
+    let mut w = Wake {
+        waiting: true,
+        late: true,
+        ..wake("10m", None, Some(now + 3_600_000), now)
+    };
+    assert!(pause(&mut w, true, now, &Paris));
+    assert!(w.paused && !w.waiting);
+    let mut a = crate::conversations::fresh("a".into(), None, None, String::new(), Vec::new());
+    a.wakes.push(w.clone());
+    assert_eq!(soonest(&[a], |_| true), None, "paused: nothing armed");
+    // Three periods and a half later: on the grid after now, not the three missed.
+    let later = now + 35 * 60_000;
+    assert!(pause(&mut w, false, later, &Paris));
+    assert_eq!(
+        (w.paused, w.late, w.next),
+        (false, false, now + 40 * 60_000)
+    );
+    assert!(pause(&mut w, true, later, &Paris));
+    assert!(
+        !pause(&mut w, false, now + 2 * 3_600_000, &Paris),
+        "past its end"
+    );
+}
+
+/// Paused by the user, a wake-up due posts nothing and keeps a1pa open for nothing; its pause is
+/// written with the meta; an agent setting it again by its name leaves it paused and says so,
+/// the user's `/wake` sets it running again.
+#[test]
+fn a_paused_wake_up_wakes_nothing_and_stays_paused() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (e, _rx) = crate::Engine::start_on(
+        rt.handle().clone(),
+        crate::Options {
+            paths: crate::config::Paths::in_dir(dir.path()),
+            factory: Arc::new(|_, _| None),
+            pricer: Arc::new(|_, _| 0),
+        },
+    );
+    e.add_connector(crate::demo::connector());
+    let id = e.create().id;
+    let inner = &e.inner;
+    let set = serde_json::json!({ "name": "ci", "every": "10m", "instruction": "Look." });
+    inner.wake_tool(&id, prompt::SET, &set);
+    assert_eq!(inner.background().wakes, 1);
+    e.pause_wake(&id, "ci", true);
+    inner.convs.lock().update(&id, |m| m.wakes[0].next = 1);
+    inner.wakes_due();
+    let m = inner.convs.lock().get(&id).cloned().unwrap();
+    assert!(m.mail.is_empty(), "{:?}", m.mail);
+    assert_eq!(inner.background().wakes, 0);
+    let written: Wake = serde_json::from_value(serde_json::to_value(&m.wakes[0]).unwrap()).unwrap();
+    assert!(written.paused);
+    let said = inner.wake_tool(&id, prompt::SET, &set);
+    assert!(said.contains("it stays paused"), "{said}");
+    assert!(inner.convs.lock().get(&id).unwrap().wakes[0].paused);
+    e.set_wake(&id, "10m ci").unwrap();
+    let w = inner.convs.lock().get(&id).unwrap().wakes[0].clone();
+    assert!(!w.paused && w.next > now_ms(), "{w:?}");
+}

@@ -120,6 +120,9 @@ pub enum Entry {
     Preset(Option<String>, String),
     /// A wake-up of the conversation shown to stop, by its name, and the palette's words.
     Wake(String, String),
+    /// A wake-up of the conversation shown to pause (true) or resume (false), by its name, and
+    /// the palette's words.
+    PauseWake(String, bool, String),
     /// What to do with the work the conversation shown runs in the background, and the
     /// palette's words.
     Job(super::jobs::JobAct, String),
@@ -264,6 +267,7 @@ impl Palette {
                     | Entry::Profile(_, said)
                     | Entry::Preset(_, said)
                     | Entry::Wake(_, said)
+                    | Entry::PauseWake(_, _, said)
                     | Entry::Job(_, said)
                     | Entry::Script(_, said)
                     | Entry::Instance(_, said)

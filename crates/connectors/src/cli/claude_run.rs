@@ -208,7 +208,7 @@ impl Claude {
                 first_text = true;
                 timing.mark("first_text");
             }
-            if matches!(&read, Ok(Some(_))) {
+            if matches!(&read, Ok(Some(o)) if !o.idle) {
                 timing.mark("result_received");
             }
             if stream.key.is_some() {
@@ -257,6 +257,12 @@ impl Claude {
                     break;
                 }
                 Ok(None) => {}
+                // A turn of its own that asked nothing (a notification it delivers again at a
+                // resume): the answer to a1pa's input comes after it. One a1pa interrupted for the
+                // user's message ends as before: that message goes on after it.
+                Ok(Some(out)) if out.idle && !answering => {
+                    tracing::debug!("claude code ended a turn of its own that asked nothing");
+                }
                 Ok(Some(out)) => {
                     // Taken only while the CLI can still read them: else they stay in the
                     // inbox, and the call gives them back.
@@ -291,6 +297,7 @@ impl Claude {
                             break;
                         }
                         let _ = input.send(claude_session::user(&text, &imgs));
+                        stream.input_sent();
                         continue;
                     }
                     // The turn our refusal stopped, with no message to go on with here (it waits
@@ -308,15 +315,16 @@ impl Claude {
                 }
             }
         }
-        // Answered while work runs in the background: the turn ends now, its process stays with
-        // that work, its input open for the stops (`claude_jobs::hold`).
+        // Answered while work runs in the background, or with an end of it the model never read
+        // or still to come: the turn ends now, its process stays with that work, its input open
+        // for the stops, and tells each end (`claude_jobs::hold`).
         stream.flush_usage();
         let answered = outcome.as_ref().is_some_and(|o| o.ok && !o.refused);
         if answered
             && broken.is_none()
             && exited.is_none()
             && !stop.is_cancelled()
-            && !stream.jobs.live().is_empty()
+            && stream.jobs.pending()
             && let Some(tools) = &ask.tools
         {
             let text = outcome.map(|o| o.text).unwrap_or_default();
@@ -335,6 +343,9 @@ impl Claude {
             return End::ok(text);
         }
         if let Some(tools) = &ask.tools {
+            // What ended after the model's last request is told all the same, its process gone:
+            // never lost with the turn, however it ended.
+            claude_jobs::report_unseen(stream.jobs.take_unseen(), tools.as_ref()).await;
             // Its process goes with the call: so do its subagents still running.
             stream.subagents.cut();
             for told in stream.subagents.take() {

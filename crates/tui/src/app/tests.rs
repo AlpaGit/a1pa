@@ -417,6 +417,9 @@ impl Port for FakePort {
     fn remove_wake(&self, id: &str, name: &str) {
         self.log(format!("unwake {id} {name}"));
     }
+    fn pause_wake(&self, id: &str, name: &str, paused: bool) {
+        self.log(format!("pause wake {id} {name} {paused}"));
+    }
     fn stop_jobs(&self, id: &str, job: Option<&str>) {
         self.log(format!("stop jobs {id} {}", job.unwrap_or("all")));
     }

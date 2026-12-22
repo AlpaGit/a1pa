@@ -31,6 +31,7 @@ mod codex_app_stream;
 mod codex_args;
 mod codex_image;
 pub(crate) mod codex_limits;
+mod codex_reclaim;
 mod elicit;
 pub(crate) mod home;
 pub use home::{Joined, erase_claude_sessions, join_claude_sessions};

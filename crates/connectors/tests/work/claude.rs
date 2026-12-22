@@ -522,6 +522,47 @@ pub async fn background_ends() {
     clean(&dirs, &cfg);
 }
 
+/// Work that ends during its turn: reported once when the model never read its end (told after
+/// its last request, or after the result while gone from the set before it), never when a request
+/// of the same turn carried it to the model.
+pub async fn background_ended_in_turn() {
+    for (case, reported) in [
+        ("background late", true),
+        ("background unsaid", true),
+        ("background seen", false),
+    ] {
+        let name = format!("claude-work-{}", case.replace(' ', "-"));
+        let cfg = config(&name);
+        sign_in(&cfg.config_dir, "claude.ai");
+        let dirs = folders(&name);
+        let p = ClaudeCodeCli::new(cfg.clone());
+        let tools = Coding::new(&dirs, Mode::Full, None);
+        let (end, _) = call(&p, ask_in("opus", case, &tools), |_, _| {}).await;
+        assert!(end.ok, "{case}: {end:?}");
+        if reported {
+            until(case, || !tools.reports().is_empty()).await;
+            until("its process gone", || {
+                tools.jobs().0.last().is_some_and(|s| s.is_empty())
+            })
+            .await;
+            let reports = tools.reports();
+            assert_eq!(reports.len(), 1, "{case}: {reports:?}");
+            let r = &reports[0];
+            assert!(
+                r.starts_with(
+                    "[Background] A command you left running in the background when your turn \
+                     ended finished: npm test. Claude Code's summary: Tests passed"
+                ) && r.contains("all 3 tests passed"),
+                "{case}: {r}"
+            );
+        } else {
+            // No process held: everything it tells is told before the call returns.
+            assert!(tools.reports().is_empty(), "{case}: {:?}", tools.reports());
+        }
+        clean(&dirs, &cfg);
+    }
+}
+
 /// Two commands left running, the tests ending first: their report comes at once, while the dev
 /// server runs on, even though the set that no longer has them came before their notification;
 /// a turn Claude Code then begins on its own is interrupted, never its process killed (its work

@@ -46,13 +46,17 @@ fn main() {
         .enable_all()
         .build()
         .expect("a runtime");
-    let chat: [Test; 23] = [
+    let chat: [Test; 24] = [
         ("claude: a turn with a tool call", || {
             Box::pin(claude_tools())
         }),
         (
             "claude: a message handed mid-call goes on in the same session",
             || Box::pin(claude_queued()),
+        ),
+        (
+            "claude: a turn it takes on its own first never ends the call",
+            || Box::pin(claude_replayed()),
         ),
         (
             "claude: a usage limit is Limit",
@@ -455,6 +459,20 @@ async fn claude_queued() {
     assert_eq!(end.text, "reply 2");
     assert!(end.left.is_empty());
     assert_eq!(entries(&events).len(), 2);
+}
+
+/// A turn Claude Code takes on its own first, asking nothing (the notification of work that ended,
+/// delivered again at a resume): its empty result never ends the call, which answers its input.
+async fn claude_replayed() {
+    let p = ClaudeCodeCli::new(config("claude"));
+    let (end, events) = call(&p, ask("haiku", "replayed", false), |_, _| {}).await;
+    assert!(end.ok, "{end:?}");
+    assert_eq!(end.text, "reply 1");
+    assert_eq!(
+        entries(&events),
+        vec![(Kind::Agent, "reply 1".to_string())],
+        "{events:?}"
+    );
 }
 
 async fn claude_limit() {

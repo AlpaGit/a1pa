@@ -12,6 +12,20 @@ impl ClaudeStream {
         let failed = msg["is_error"] == true;
         let ok = !failed && msg["subtype"] == "success";
         let result = msg["result"].as_str().unwrap_or_default();
+        // A turn of Claude Code's own that asked nothing and said nothing: at a resume, the
+        // notification of work that ended runs first, alone, when the process held for that work
+        // had begun its turn on it (cut by a1pa, `claude_jobs::hold`), and its empty result comes
+        // before the answer to a1pa's input (seen with Claude Code 2.1.331: the answer came 44 s
+        // later, after the call had ended on it). Nothing of it is counted or told.
+        if ok && !self.asked && result.trim().is_empty() {
+            return Outcome {
+                ok,
+                text: String::new(),
+                refused: false,
+                errors: String::new(),
+                idle: true,
+            };
+        }
         // An error result's text is Claude Code's word on the failure, not a reply.
         let mut errors: Vec<&str> = Vec::new();
         if failed && !result.trim().is_empty() {
@@ -89,6 +103,7 @@ impl ClaudeStream {
             text: text.to_string(),
             refused: self.stop_reason == "refusal",
             errors,
+            idle: false,
         };
         self.text.clear();
         self.told = false;

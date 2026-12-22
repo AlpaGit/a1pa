@@ -214,6 +214,17 @@ fn claude(args: &[String]) -> i32 {
                 );
             }
             "queued" => std::thread::sleep(Duration::from_millis(400)),
+            "replayed" => {
+                // At a resume, the notification of work that ended runs first as a turn of its
+                // own that asks nothing (its line kept in the transcript only), as Claude Code
+                // 2.1.331 does: its empty result comes before this input's answer.
+                out(
+                    json!({"type": "user", "message": {"role": "user", "content": "<task-notification>done</task-notification>"}, "origin": {"kind": "task-notification"}, "parent_tool_use_id": null}),
+                );
+                out(
+                    json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0, "result": "", "duration_api_ms": 0}),
+                );
+            }
             _ => {}
         }
         turn += 1;

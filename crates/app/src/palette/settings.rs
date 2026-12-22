@@ -63,6 +63,7 @@ pub(super) fn setting_of(does: &Does) -> Option<Setting> {
         | Does::Preset(_)
         | Does::SavePreset
         | Does::StopWake(_)
+        | Does::PauseWake(..)
         | Does::Folder(_)
         | Does::Editor(_)
         | Does::JobOutput(_)
@@ -468,9 +469,14 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
     out.push(open(s::import_title(), Setting::Import));
     out.push(open(s::phones_title(), Setting::Phone));
     out.push(open(s::dictation_title(), Setting::Dictation));
-    out.push(open(
-        alpaa_engine::schedules::said::schedules_title(),
-        Setting::Schedules,
+    // Every scheduled task and wake-up, together, under their own name: what is planned is
+    // found without knowing it lives in the settings.
+    out.push(entry(
+        IconName::Clock,
+        // Owned: the entry keeps its label.
+        alpaa_engine::schedules::said::schedules_title().to_string(),
+        None,
+        Does::Reveal(Setting::Schedules),
     ));
     out.push(open(
         alpaa_engine::setting_list::said::section_keys(),

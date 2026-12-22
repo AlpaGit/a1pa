@@ -54,10 +54,11 @@ fn a_family_is_due_once_settled_for_its_days() {
     );
 }
 
-/// What is alive stays, however old: pinned, at work, with a wake-up, or a conversation started
-/// by another one out of the trash (it goes with that one); and a family whose child works.
+/// What is alive stays, however old (pinned, at work, a wake-up, a question still asked), and
+/// keeps what started it; a child at rest goes whatever its launcher's state, a wake-up there
+/// included; answers already told hold nothing.
 #[test]
-fn what_is_alive_stays_whatever_its_age() {
+fn what_is_alive_stays_and_keeps_its_tree_a_child_at_rest_goes() {
     let now = 100 * DAY_MS;
     let old = now - 60 * DAY_MS;
     let mut pinned = meta("pinned", old);
@@ -67,24 +68,60 @@ fn what_is_alive_stays_whatever_its_age() {
         r#"[{"name":"ci","every":{"minutes":10},"text":"Look.","next":1789000000000}]"#,
     )
     .unwrap();
-    let parent = meta("parent", old);
-    let mut child = meta("child", old);
-    child.launched_by = Some("parent".into());
+    let mut woken_child = meta("woken-child", old);
+    woken_child.launched_by = Some("woken".into());
+    let mut grandchild = meta("woken-grandchild", old);
+    grandchild.launched_by = Some("woken-child".into());
     let lead = meta("lead", old);
-    let mut busy_child = meta("busy", old);
-    busy_child.launched_by = Some("lead".into());
-    let metas = [pinned, woken, parent, child, lead, busy_child];
-    assert_eq!(ids_due(&metas, 7, When::After(30), now), ["parent"]);
+    let mut middle = meta("middle", old);
+    middle.launched_by = Some("lead".into());
+    let mut busy = meta("busy", old);
+    busy.launched_by = Some("middle".into());
+    let mut asking = meta("asking", old);
+    asking.questions =
+        serde_json::from_str(r#"[{"n":1,"questions":[{"question":{"text":"Which?"}}]}]"#).unwrap();
+    let mut told = meta("told", old);
+    told.questions = serde_json::from_str(
+        r#"[{"n":1,"questions":[{"question":{"text":"Which?"},"answer":{"answer":{"own":"This."},"told":true}}]}]"#,
+    )
+    .unwrap();
+    let metas = [
+        pinned,
+        woken,
+        woken_child,
+        grandchild,
+        lead,
+        middle,
+        busy,
+        asking,
+        told,
+    ];
+    assert_eq!(
+        ids_due(&metas, 7, When::After(30), now),
+        ["told", "woken-child", "woken-grandchild"]
+    );
 }
 
-/// A recording eraser: the sessions it was asked to erase, by connector.
+/// A recording eraser: the sessions it was asked to erase, by connector; for the sessions no
+/// conversation names, `<connector> unnamed` and the names it was given, sorted.
 type Asked = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
 fn eraser(asked: &Asked) -> super::SessionEraser {
     let asked = Arc::clone(asked);
-    Arc::new(move |c: &ConnectorConfig, _: &Paths, ids: Vec<String>| {
-        let n = ids.len();
-        asked.lock().push((c.id.clone(), ids));
+    Arc::new(move |c: &ConnectorConfig, _: &Paths, erase: super::Erase| {
+        let n = match erase {
+            super::Erase::Sessions(ids) => {
+                let n = ids.len();
+                asked.lock().push((c.id.clone(), ids));
+                n
+            }
+            super::Erase::Unnamed { named, .. } => {
+                let mut names: Vec<String> = named.iter().cloned().collect();
+                names.sort();
+                asked.lock().push((format!("{} unnamed", c.id), names));
+                1
+            }
+        };
         Box::pin(async move { Ok(n) })
     })
 }
@@ -178,14 +215,19 @@ fn a_settled_conversation_goes_to_the_trash_then_for_good_with_what_is_only_its(
     }
     e.set_settled(&doomed, true);
     let t0 = now_ms();
+    // The first pass after the start collects the files nothing names, nothing deleted.
     let done = rt.block_on(e.upkeep_at(t0 + 6 * DAY_MS));
-    assert_eq!(done.trashed, 0, "settled for six days only");
+    assert_eq!(
+        (done.trashed, done.files),
+        (0, 1),
+        "settled for six days only"
+    );
     let done = rt.block_on(e.upkeep_at(t0 + 8 * DAY_MS));
     assert_eq!((done.trashed, done.deleted), (1, 0));
     let meta = |id: &str| e.conversations().into_iter().find(|m| m.id == id);
     assert!(meta(&doomed).unwrap().trashed.is_some());
     let done = rt.block_on(e.upkeep_at(t0 + 31 * DAY_MS));
-    assert_eq!((done.deleted, done.sessions, done.files), (1, 1, 2));
+    assert_eq!((done.deleted, done.sessions, done.files), (1, 1, 1));
     assert!(meta(&doomed).is_none());
     assert!(meta(&kept).is_some());
     assert!(!dir.path().join("data/conversations").join(&doomed).exists());
@@ -346,8 +388,17 @@ fn a_parent_deleted_for_good_keeps_its_journal_while_a_branch_reads_it() {
     e.shutdown();
 }
 
+/// Conversation `id` started by `by`, as `start_chat` marks it.
+fn launched(e: &Engine, id: &str, by: &str) {
+    e.inner
+        .convs
+        .lock()
+        .update(id, |m| m.launched_by = Some(by.into()));
+}
+
 /// The order left in the data folder deletes every settled conversation for good at the start,
-/// without waiting in the trash, then goes; an active one stays.
+/// without waiting in the trash, then goes: one an active conversation started too. An active
+/// one stays, and a settled one whose child still asks a question keeps its tree.
 #[test]
 fn the_order_deletes_the_settled_ones_for_good_at_the_start() {
     crate::saver::tests_without_disk_flush();
@@ -369,6 +420,19 @@ fn the_order_deletes_the_settled_ones_for_good_at_the_start() {
     let settled = e.create().id;
     let active = e.create().id;
     e.set_settled(&settled, true);
+    let child = e.create().id;
+    launched(&e, &child, &active);
+    e.set_settled(&child, true);
+    let keeper = e.create().id;
+    let asking = e.create().id;
+    launched(&e, &asking, &keeper);
+    e.inner.convs.lock().update(&asking, |m| {
+        m.questions =
+            serde_json::from_str(r#"[{"n":1,"questions":[{"question":{"text":"Which?"}}]}]"#)
+                .unwrap();
+    });
+    e.set_settled(&keeper, true);
+    e.set_settled(&asking, true);
     let order = dir.path().join("data").join(super::DELETE_SETTLED);
     std::fs::create_dir_all(dir.path().join("data")).unwrap();
     std::fs::write(&order, b"").unwrap();
@@ -382,14 +446,52 @@ fn the_order_deletes_the_settled_ones_for_good_at_the_start() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    let ids: Vec<String> = e.conversations().into_iter().map(|m| m.id).collect();
-    assert_eq!(ids, vec![active]);
-    assert!(
-        !dir.path()
-            .join("data/conversations")
-            .join(&settled)
-            .exists()
+    let mut ids: Vec<String> = e.conversations().into_iter().map(|m| m.id).collect();
+    ids.sort_unstable();
+    let mut stay = vec![active, keeper, asking];
+    stay.sort_unstable();
+    assert_eq!(ids, stay);
+    for gone in [&settled, &child] {
+        assert!(!dir.path().join("data/conversations").join(gone).exists());
+    }
+    e.shutdown();
+}
+
+/// The upkeep takes a settled child to the trash and then for good, though the conversation
+/// that started it is still active.
+#[test]
+fn the_upkeep_takes_a_settled_child_of_an_active_conversation() {
+    crate::saver::tests_without_disk_flush();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (e, _rx) = Engine::start_on(
+        rt.handle().clone(),
+        Options {
+            paths: Paths::in_dir(dir.path()),
+            factory: Arc::new(|_, _| None),
+            pricer: Arc::new(|_, _| 0),
+        },
     );
+    e.inner.search.close();
+    e.set_config(|c| {
+        c.trash_settled_days = Some(7);
+        c.put_away_days = Some(0);
+    });
+    let lead = e.create().id;
+    let child = e.create().id;
+    launched(&e, &child, &lead);
+    e.set_settled(&child, true);
+    let t0 = now_ms();
+    let done = rt.block_on(e.upkeep_at(t0 + 8 * DAY_MS));
+    assert_eq!((done.trashed, done.deleted), (1, 0));
+    let done = rt.block_on(e.upkeep_at(t0 + 39 * DAY_MS));
+    assert_eq!(done.deleted, 1);
+    let ids: Vec<String> = e.conversations().into_iter().map(|m| m.id).collect();
+    assert_eq!(ids, vec![lead]);
     e.shutdown();
 }
 
@@ -441,5 +543,83 @@ fn a_fork_not_opened_yet_keeps_its_originals_journal() {
     assert!(folder(&original).join("main").exists(), "kept for the fork");
     let chat = rt.block_on(e.inner.chat(&fork.id)).expect("the fork opens");
     assert_eq!(chat.mem.message(1).map(|r| r.text).as_deref(), Some("two"));
+    e.shutdown();
+}
+
+/// Each pass asks for the sessions no conversation names in the ChatGPT account folders a1pa
+/// keeps (an account's in the settings, and one a removed account left behind), giving the
+/// sessions every conversation names, those in the trash included; never in a folder the user's
+/// settings point at, nor for another kind of account.
+#[test]
+fn each_pass_asks_for_the_codex_threads_no_conversation_names() {
+    crate::saver::tests_without_disk_flush();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (e, _rx) = Engine::start_on(
+        rt.handle().clone(),
+        Options {
+            paths: Paths::in_dir(dir.path()),
+            factory: Arc::new(|_, _| None),
+            pricer: Arc::new(|_, _| 0),
+        },
+    );
+    e.inner.search.close();
+    let asked: Asked = Arc::default();
+    e.erase_sessions(eraser(&asked));
+    let account = |id: &str, kind: ConnectorKind, dir: Option<std::path::PathBuf>| {
+        let mut c = connector(id);
+        c.kind = kind;
+        c.config_dir = dir;
+        c
+    };
+    e.set_config(|c| {
+        c.connectors
+            .push(account("gpt", ConnectorKind::ChatgptAccount, None));
+        c.connectors.push(account(
+            "gpt-users",
+            ConnectorKind::ChatgptAccount,
+            Some(dir.path().join("users-codex")),
+        ));
+        c.connectors
+            .push(account("other", ConnectorKind::Demo, None));
+    });
+    let accounts = e.inner.paths.accounts();
+    for (id, login) in [
+        ("gpt-old", "auth.json"),
+        ("claude-old", ".credentials.json"),
+    ] {
+        std::fs::create_dir_all(accounts.join(id)).unwrap();
+        std::fs::write(accounts.join(id).join(login), b"{}").unwrap();
+    }
+    let live = e.create().id;
+    let trashed = e.create().id;
+    {
+        let mut convs = e.inner.convs.lock();
+        for (id, session) in [(&live, "s-live"), (&trashed, "s-trashed")] {
+            convs.update(id, |m| {
+                m.sessions.session = Some(Session {
+                    connector: "gpt".into(),
+                    id: session.into(),
+                    upto: 1,
+                    folder: String::new(),
+                });
+            });
+        }
+    }
+    assert!(e.trash(&trashed));
+    let done = rt.block_on(e.upkeep_at(now_ms()));
+    assert_eq!(done.orphans, 2);
+    let names = vec!["s-live".to_string(), "s-trashed".to_string()];
+    assert_eq!(
+        *asked.lock(),
+        vec![
+            ("gpt unnamed".to_string(), names.clone()),
+            ("gpt-old unnamed".to_string(), names),
+        ]
+    );
     e.shutdown();
 }

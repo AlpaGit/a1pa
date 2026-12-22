@@ -17,6 +17,19 @@ use crate::store::segment::{
 
 /// Each readable record of the log in `dir`, the last first, until `each` has enough (false).
 pub fn read_back(dir: &Path, mut each: impl FnMut(&[u8]) -> bool) -> io::Result<()> {
+    for &no in segments(dir)?.iter().rev() {
+        let records = sealed(dir, no).or_else(|| raw(dir, no)).unwrap_or_default();
+        for payload in records.iter().rev() {
+            if !each(payload) {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The numbers of the log's segments, sealed or raw, in order.
+pub(super) fn segments(dir: &Path) -> io::Result<BTreeSet<u32>> {
     // Allocated: the segments' numbers, a few per log, once per read.
     let mut nos = BTreeSet::new();
     for entry in fs::read_dir(dir)? {
@@ -28,15 +41,7 @@ pub fn read_back(dir: &Path, mut each: impl FnMut(&[u8]) -> bool) -> io::Result<
             nos.insert(no);
         }
     }
-    for &no in nos.iter().rev() {
-        let records = sealed(dir, no).or_else(|| raw(dir, no)).unwrap_or_default();
-        for payload in records.iter().rev() {
-            if !each(payload) {
-                return Ok(());
-            }
-        }
-    }
-    Ok(())
+    Ok(nos)
 }
 
 /// A sealed segment's records, in order; None: there is none, or it does not read.

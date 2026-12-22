@@ -18,7 +18,7 @@ mod reply;
 mod rpc;
 mod tidy;
 
-pub(super) use tidy::delete as delete_threads;
+pub(super) use tidy::{delete as delete_threads, delete_unnamed as delete_unnamed_threads};
 
 use std::process::Stdio;
 use std::time::Duration;

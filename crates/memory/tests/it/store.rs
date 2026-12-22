@@ -163,6 +163,50 @@ fn a_second_owner_is_refused_and_a_dead_ones_lock_is_free() {
     assert!(Store::open(dir.path()).is_ok());
 }
 
+/// Messages read from the start with no lock, while the owner still holds the conversation: the
+/// sealed segment, then the raw one, whole and in order; a damaged one leaves a gap in the ids.
+#[test]
+fn messages_read_forth_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let forth = || {
+        let mut read = Vec::new();
+        let unread =
+            alpaa_memory::store::messages_forth(dir.path(), |i, rec| read.push((i, rec))).unwrap();
+        (read, unread)
+    };
+    let (mut s, _, _) = Store::open(dir.path()).unwrap();
+    s.append_messages(&(0..300).map(msg).collect::<Vec<_>>())
+        .unwrap();
+    s.roll(1).unwrap();
+    s.seal_all().unwrap();
+    s.append_messages(&(300..320).map(msg).collect::<Vec<_>>())
+        .unwrap();
+    let all: Vec<_> = (0..320u64).map(|i| (i, msg(i))).collect();
+    assert_eq!(forth(), (all.clone(), 0));
+    let count = || alpaa_memory::store::count_in(dir.path());
+    assert_eq!(count(), Some(320));
+    drop(s);
+    // The process stopped after the last message, before its entry in the index.
+    let index = fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join("main.idx"))
+        .unwrap();
+    index.set_len(319 * 5).unwrap();
+    assert_eq!(count(), Some(320));
+    let raw = fs::read_dir(dir.path().join("main"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "seg"))
+        .unwrap();
+    // One byte of the raw segment's first message goes bad: that message alone is missing.
+    let mut bytes = fs::read(&raw).unwrap();
+    bytes[22 + 12] ^= 1;
+    fs::write(&raw, bytes).unwrap();
+    let (read, unread) = forth();
+    assert_eq!((read.len(), unread), (319, 0));
+    assert!(read.iter().all(|(i, _)| *i != 300));
+}
+
 /// Messages read from the end with no lock, while the owner still holds the conversation:
 /// across a sealed segment and the raw one, the last first, a torn last record skipped, and not
 /// a byte of the folder written.

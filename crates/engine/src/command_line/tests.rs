@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use super::args::{Asked, Line, Wait, read};
 use super::title_of;
+use crate::export::all::Which;
 
 fn line(words: &[&str]) -> Result<Line, String> {
     read(words.iter().map(|w| w.to_string()))
@@ -58,6 +59,19 @@ fn the_command_line_reads_its_commands() {
         })
     );
     assert!(line(&["debug", "extra"]).is_err());
+    let export = |words: &[&str]| match line(words).map(|l| l.asked) {
+        Ok(Asked::ExportAll { which, .. }) => which,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(export(&["export-all", "/out"]), Which::All);
+    assert_eq!(
+        export(&["export-all", "/out", "--header-only"]),
+        Which::None
+    );
+    assert_eq!(
+        export(&["export-all", "/out", "-c", "a", "-c", "b"]),
+        Which::These(vec!["a".into(), "b".into()])
+    );
     // A send names its conversation by its id, first or as an option; without one, a new
     // conversation, as `run` starts one.
     let to = |words: &[&str]| match line(words).map(|l| l.asked) {

@@ -234,6 +234,7 @@ impl<P: Port> App<P> {
                         }
                         Some(Entry::Preset(Some(name), _)) => self.apply_preset(&name),
                         Some(Entry::Wake(name, _)) => self.stop_wake(&name),
+                        Some(Entry::PauseWake(name, paused, _)) => self.pause_wake(&name, paused),
                         Some(Entry::Job(act, _)) => self.job_act(act),
                         Some(Entry::Script(act, _)) => self.script_act(act),
                         Some(Entry::Room(g, _)) => self.room_gesture(g),

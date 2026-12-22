@@ -41,6 +41,9 @@ pub(crate) struct Outcome {
     pub refused: bool,
     /// What Claude Code said went wrong (its error result, its `errors`), when it failed.
     pub errors: String,
+    /// A turn Claude Code took on its own, which asked no model and said nothing since a1pa's
+    /// last input (`ClaudeStream::asked`): never the answer to that input.
+    pub idle: bool,
 }
 
 /// What the stream has read so far.
@@ -58,6 +61,10 @@ pub(crate) struct ClaudeStream {
     model: String,
     told: bool,
     stop_reason: String,
+    /// The main thread asked the model (a request began, or it wrote a message) since a1pa's
+    /// last input. Each input of a1pa's asks it (`words::as_words`: never a slash command), so a
+    /// result before that answers something else (`end::result`).
+    asked: bool,
     /// The API answered: the session works.
     pub began: bool,
     /// At least one nonempty reply text arrived, independent of thoughts and tool events.
@@ -107,6 +114,7 @@ impl ClaudeStream {
             model: String::new(),
             told: false,
             stop_reason: String::new(),
+            asked: false,
             began: false,
             text_received: false,
             error: None,
@@ -134,6 +142,11 @@ impl ClaudeStream {
             self.subagents.usage.main(&self.model, self.usage);
             self.send(Event::Usage(self.usage));
         }
+    }
+
+    /// a1pa wrote another input: its answer is the next result that follows a request.
+    pub(crate) fn input_sent(&mut self) {
+        self.asked = false;
     }
 
     /// What streamed since the last finished message, to log, cut, when the call ends early.
@@ -268,6 +281,8 @@ impl ClaudeStream {
     }
 
     fn event(&mut self, ev: &Value) {
+        // Any event of the main thread's request: the model was asked.
+        self.asked = true;
         if ev["type"] == "content_block_delta"
             && ev["delta"]["type"] == "text_delta"
             && ev["delta"]["text"].as_str().is_some_and(|s| !s.is_empty())
@@ -276,6 +291,8 @@ impl ClaudeStream {
         }
         match ev["type"].as_str().unwrap_or_default() {
             "message_start" => {
+                // Asked again: an end Claude Code was told of reaches the model in this request.
+                self.jobs.asked();
                 self.streamed = true;
                 self.began = true;
                 self.usage = Usage::default();
@@ -303,6 +320,7 @@ impl ClaudeStream {
     }
 
     fn assistant(&mut self, msg: &Value) {
+        self.asked = true;
         if let Some(model) = msg["message"]["model"].as_str() {
             // Owned: a non-streaming response also identifies the model it used.
             model.clone_into(&mut self.model);

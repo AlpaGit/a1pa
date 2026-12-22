@@ -1,4 +1,5 @@
-//! Settings > Scheduled tasks (`alpaa_engine::schedules`): each task a row, its name, when it
+//! Settings > Scheduled tasks and wake-ups (`alpaa_engine::schedules`, `alpaa_engine::wake`): the
+//! tasks' card, then every conversation's wake-ups in theirs (`wakes`). Each task a row, its name, when it
 //! runs and its state in one line, its actions on hover and on the keyboard's focus (run now,
 //! pause or resume, remove with Undo); opened in place, its fields (name, when, instruction, kept
 //! as typed), where its runs work and on what (a folder, a model and its effort, a mode), whether
@@ -8,6 +9,7 @@
 
 mod menus;
 mod view;
+mod wakes;
 
 use std::sync::Arc;
 

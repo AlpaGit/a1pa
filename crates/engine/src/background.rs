@@ -119,7 +119,8 @@ impl Inner {
                 .iter()
                 .filter(|m| m.trashed.is_none())
                 .map(|m| {
-                    b.wakes += m.wakes.len();
+                    // A paused wake-up wakes nothing: it keeps nothing open.
+                    b.wakes += m.wakes.iter().filter(|w| !w.paused).count();
                     Seen {
                         // Owned: looked at past the lock.
                         id: m.id.clone(),

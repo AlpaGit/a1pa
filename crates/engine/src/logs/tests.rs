@@ -127,3 +127,30 @@ fn the_ring_keeps_the_latest_lines_in_its_size() {
     cut(&mut long, LINE_MAX - 1);
     assert!(long.len() < LINE_MAX && long.chars().all(|c| c == 'é'));
 }
+
+/// The UI framework's double update keeps its message, which names the entity's type, the one
+/// clue to which view a crash came from; any other message made of values stays out.
+#[test]
+fn a_double_update_names_its_type_and_nothing_else_is_kept() {
+    let gpui = r"C:\Users\u\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\gpui-0.2.2\src\app\entity_map.rs";
+    let lease = "cannot read a1pa::workspace::Workspace while it is already being updated";
+    assert!(names_a_type_only(gpui, lease));
+    assert!(names_a_type_only(
+        gpui,
+        "cannot update gpui::Entity<a1pa::model::Model> while it is already being updated"
+    ));
+    // The same words elsewhere, or a message that could quote what the user wrote: left out.
+    assert!(!names_a_type_only("crates/app/src/thread/mod.rs", lease));
+    assert!(!names_a_type_only(
+        gpui,
+        "cannot read my \"secret plan\" while it is already being updated"
+    ));
+    assert!(!names_a_type_only(
+        gpui,
+        "cannot read my secret plan while it is already being updated"
+    ));
+    assert!(!names_a_type_only(
+        gpui,
+        "detected over-release of a entity"
+    ));
+}
