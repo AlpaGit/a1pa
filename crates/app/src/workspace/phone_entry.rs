@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use alpaa_engine::Engine;
-use alpaa_engine::config::ENTRY_PHONE;
+use alpaa_engine::config::{ENTRY_MACHINE, ENTRY_PHONE};
 use alpaa_engine::phone::PhonesView;
 use alpaa_ui::{
     ActiveTheme, Button, Icon, IconName, IconSize, MenuEntry, MenuItem, OneLine, PointerMenu,
@@ -43,7 +43,7 @@ impl Workspace {
         self.follow_pairing(cx);
     }
 
-    /// The menu of the foot's phone row (`ENTRY_PHONE`), at the pointer: "Hide".
+    /// The menu of a foot row (`ENTRY_PHONE`, `ENTRY_MACHINE`), at the pointer: "Hide".
     pub(super) fn open_entry_menu(
         &mut self,
         entry: &'static str,
@@ -82,11 +82,11 @@ impl Workspace {
     /// Hides a foot row at once, with Undo; the palette shows it again later.
     pub(super) fn hide_entry(&mut self, entry: &'static str, cx: &mut Context<Self>) {
         self.model.read(cx).engine.hide_entry(entry, true);
-        self.notify(
-            s::entry_hidden_phone_icon(),
-            Some(Undoable::Entry(entry)),
-            cx,
-        );
+        let said = match entry {
+            ENTRY_MACHINE => s::meter_hidden(),
+            _ => s::entry_hidden_phone_icon(),
+        };
+        self.notify(said, Some(Undoable::Entry(entry)), cx);
         // The settings change comes back as an event too; the code goes now.
         self.follow_pairing(cx);
         cx.notify();

@@ -22,5 +22,12 @@ Known traps on Windows. Each one has corrupted files or hidden a failure before.
   deep folders through `\\?\` paths.
 - Before blaming the code, check which runtime a tool picks up (`where java`, `java -version`, `JAVA_HOME`): an old
   one on the PATH can start the build.
-- A server started from an agent's shell dies with the session or under memory pressure. Start it detached, with its
-  logs in a known folder outside the repository root.
+- Never detach a program (WMI, `Start-Process`, `start`, a scheduled task, `pythonw`) nor open a console. What must go
+  on after the command (a server, a build, a training, a sync) goes through `run_background`: it opens no window, for
+  itself or for what it starts, outlives the turn and a1pa itself, and a message tells you when it ends. Your CLI's own
+  background tasks do for what may die with a1pa.
+- Only when you have no such tool: start it with a hidden console, which everything it starts then shares, its logs in
+  a known folder outside the repository. `$s = New-CimInstance Win32_ProcessStartup -ClientOnly -Property
+  @{ShowWindow=[uint16]0}`, then `Invoke-CimMethod Win32_Process Create -Arguments @{CommandLine='...';
+  CurrentDirectory='...'; ProcessStartupInformation=$s}`. Not `pythonw`: with no console to share, each `ssh` or `git`
+  it runs opens a window of its own.

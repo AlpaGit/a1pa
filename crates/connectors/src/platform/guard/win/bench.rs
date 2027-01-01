@@ -4,7 +4,7 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use super::{
-    Call, ENDED, Guard, Handle, IsProcessInJob, PROCESS_IDS, QueryInformationJobObject, WATCH,
+    ENDED, Guard, Handle, IsProcessInJob, Job, PROCESS_IDS, QueryInformationJobObject, WATCH,
     WaitForSingleObject,
 };
 
@@ -68,14 +68,15 @@ impl BenchProcesses {
         }
         Ok(())
     }
-}
 
-impl Call {
-    fn retain_bench_processes(
-        &self,
-        found: &mut BenchProcesses,
-        buffer: &mut Vec<usize>,
-    ) -> io::Result<()> {
+    /// The processes of a background command's job too (`hold`).
+    pub(in crate::platform) fn add(&mut self, job: &Job) -> io::Result<()> {
+        // As in `processes_for`, for one job.
+        self.retain(job.handle(), &mut vec![0usize; HEADER_WORDS + 32])
+    }
+
+    /// The processes in `job` now; `job` is live for the call.
+    fn retain(&mut self, job: Handle, buffer: &mut Vec<usize>) -> io::Result<()> {
         loop {
             let bytes =
                 u32::try_from(buffer.len() * std::mem::size_of::<usize>()).map_err(|_| {
@@ -85,7 +86,7 @@ impl Call {
             // contains its two u32 fields followed by room for pointer-sized process IDs.
             let ok = unsafe {
                 QueryInformationJobObject(
-                    self.job,
+                    job,
                     PROCESS_IDS,
                     buffer.as_mut_ptr().cast(),
                     bytes,
@@ -112,7 +113,7 @@ impl Call {
                 ));
             }
             for &pid in &buffer[HEADER_WORDS..HEADER_WORDS + listed] {
-                found.hold(pid as u32, self.job)?;
+                self.hold(pid as u32, job)?;
             }
             return Ok(());
         }
@@ -130,7 +131,7 @@ impl Guard {
             .iter()
             .filter(|c| c.conversation.as_deref() == Some(owner))
         {
-            call.retain_bench_processes(&mut found, &mut buffer)?;
+            found.retain(call.job, &mut buffer)?;
         }
         Ok(found)
     }

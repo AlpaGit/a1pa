@@ -305,8 +305,8 @@ pub struct Meta {
     /// from, its branch, its base. Not written while none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<crate::copies::WorkCopy>,
-    /// Conversations that wrote to it and get its next report, besides the one that started it
-    /// (`subchats`). Not written while empty.
+    /// Conversations that wrote to it and get the report of its turn, besides the one that started
+    /// it (`subchats`): the turn their message opened, or the one they asked the end of. Not written while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answer_to: Vec<String>,
     /// Reports and messages of other conversations on their way to its journal, kept until they
@@ -387,6 +387,65 @@ pub struct Meta {
         skip_serializing_if = "Option::is_none"
     )]
     pub plan: Option<crate::plus::plan::PlanWait>,
+    /// The last time another app gave this conversation back (`moving`): what it told is done
+    /// once, in the same write as this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub came_back: Option<crate::moving::CameBack>,
+    /// The commands its agent left running, and the last ones that ended (`longrun`). Not written
+    /// while none; one a newer version wrote in another shape is left out.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::longrun::lenient"
+    )]
+    pub background: Vec<crate::longrun::Run>,
+    /// It takes the tools of those commands, though it began before them (as an earlier version
+    /// wrote it; `late_tools` since). Not written while false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_tools: bool,
+    /// The last `Meta::prompt` when a call of its found no cache to read (`Inner::offer_late`): of
+    /// the tools made since it began, it takes those in-progress chats need too
+    /// (`BACKGROUND_TOOLS`, `RENAME_CHAT`), up to that one. Not written while 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub late_tools: u8,
+    /// Who gave its title, when it is not a1pa (its first line, a quick model, the one it started
+    /// with). None in a conversation of before it was kept: not known (`subchats::rename`).
+    #[serde(
+        default,
+        deserialize_with = "lenient_titled",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub titled: Option<Titled>,
+    /// The short names it had in its room under its former titles, the last few: a post that
+    /// still says one reaches it (`rooms`). Not written while none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_as: Vec<String>,
+}
+
+/// Who gave a conversation its title. Copied: a tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Titled {
+    /// The user, by hand or by asking an agent for it: no one else changes it.
+    User,
+    /// An agent (`rename_chat`).
+    Agent,
+}
+
+/// Who gave a title, or none for one this version does not know.
+fn lenient_titled<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Titled>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).ok())
+}
+
+impl Meta {
+    /// Conversation `id` waits for the report of this one's turn.
+    pub(crate) fn awaited_by(&mut self, id: &str) {
+        if !self.answer_to.iter().any(|w| w == id) {
+            // Owned: the meta keeps who waits for its report.
+            self.answer_to.push(id.to_string());
+        }
+    }
 }
 
 /// The system prompt and the tools a new conversation begins with: 7, the sub-agents paragraph
@@ -398,8 +457,22 @@ pub struct Meta {
 /// 11, `generate_image` from an image (`IMAGE_FROM`), 12, `start_chat`'s `agent`
 /// (`AGENT_PARAM`), 13, the browser's three tools (`BROWSER_TOOLS`), 14, an explicit
 /// durable end of a child (`END_CHILD`), 16, the bench's (`BENCH_TOOLS`), 17, `show_image`
-/// (`SHOW_IMAGE`), 18, `discord` (`DISCORD_TOOL`), and 19, `fork_chat` (`FORK_TOOL`).
-pub const PROMPT: u8 = 19;
+/// (`SHOW_IMAGE`), 18, `discord` (`DISCORD_TOOL`), 19, `fork_chat` (`FORK_TOOL`), 20, the
+/// background commands' two (`BACKGROUND_TOOLS`) and `message_chat`'s `when_done` (`WHEN_DONE`),
+/// and 21, `rename_chat` (`RENAME_CHAT`).
+pub const PROMPT: u8 = 21;
+/// The first `Meta::prompt` whose tools take `rename_chat` (`subchats::rename`), wherever they are
+/// served. One that began before takes it as the background commands' (`Meta::late_tools`). Since
+/// then too, `Meta::titled` says each title the user gave.
+pub const RENAME_CHAT: u8 = 21;
+/// The first `Meta::prompt` whose tools take the background commands' (`longrun`), wherever they
+/// are served. One that began before takes them once a call of its finds no cache to read
+/// (`Meta::late_tools`): chats go on for weeks, and need them as much.
+pub const BACKGROUND_TOOLS: u8 = 20;
+/// The first `Meta::prompt` whose `message_chat` takes `when_done` and says what comes back of a
+/// message (`subchats`), wherever it is served: one that began before keeps its words, and reads
+/// the same in the tool's answer.
+pub const WHEN_DONE: u8 = 20;
 /// The first `Meta::prompt` whose tools take `fork_chat` (`subchats::fork`: its agent forks its
 /// own conversation), wherever they are served (a1pa's own loop and the local MCP server): one
 /// that began before keeps the tools it began with, its cache whole.

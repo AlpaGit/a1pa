@@ -40,7 +40,8 @@ fn setup(rt: &tokio::runtime::Runtime, dir: &std::path::Path, connector: bool) -
             NewMsg::new(Kind::Agent, "Un exécuteur dédié garde l'interface fluide."),
         ],
     );
-    e.rename(&id, title_from(FIRST));
+    let first_line = |m: &mut crate::conversations::Meta| m.title = title_from(FIRST);
+    e.inner.convs.lock().update(&id, first_line);
     // Seeded on the engine's runtime: the exchange is there once the conversation holds it
     // (in milliseconds; the bound is for a machine under load).
     let seeded = (0..1000).any(|_| {
@@ -100,6 +101,26 @@ fn a_title_given_by_the_user_stays() {
     let said = rt.block_on(e.regenerate_title(&id));
     assert!(matches!(said, Retitled::Titled(_)), "{said:?}");
     assert_ne!(settled(&e, &id, "Mon sujet"), "Mon sujet");
+}
+
+/// A title an agent gave stays: no model is asked for one after it, and one asked before comes
+/// too late. So does the first line's, once the user wrote it themselves.
+#[test]
+fn a_title_given_by_an_agent_stays() {
+    let rt = rt();
+    let dir = tempfile::tempdir().unwrap();
+    let (e, id) = setup(&rt, dir.path(), true);
+    let input = serde_json::json!({ "title": "Interface figée" });
+    let said = rt.block_on(e.inner.subchat_tool(&id, "rename_chat", &input));
+    assert!(said.contains("is now called \"Interface figée\""), "{said}");
+    let asked = || tried().lock().unwrap().contains(&id);
+    title_if_first_line(&e.inner, &id);
+    set_if_unchanged(&e.inner, &id, &title_from(FIRST), "Du modèle".into());
+    assert!(!asked());
+    assert_eq!(title(&e, &id), "Interface figée");
+    e.rename(&id, title_from(FIRST));
+    title_if_first_line(&e.inner, &id);
+    assert!(!asked());
 }
 
 /// Without a connector, the first line stays.

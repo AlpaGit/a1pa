@@ -126,6 +126,11 @@ pub(super) fn kill_group(pid: u32, below: &[(u32, u32)]) {
     }
 }
 
+/// Ends the group `pid` led, its leader gone already (`hold`).
+pub(super) fn end_group(pid: u32) {
+    signal(pid, true);
+}
+
 /// Ends `root`'s group and all that is below it, now, on the calling thread (one that may wait for
 /// the process list).
 pub(super) fn end_now(root: u32) {

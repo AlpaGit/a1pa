@@ -275,6 +275,10 @@ impl Inner {
     /// conversation works waits for its turn to end.
     fn wakes_due(self: &Arc<Self>) {
         *self.wakes.0.lock() = None;
+        // Held for a move: they stay due, for whoever takes them.
+        if self.holds() {
+            return;
+        }
         let now = now_ms();
         // Allocated: only the due `(id, name)` pairs, collected from borrowed metas without
         // cloning the full conversation list.

@@ -177,7 +177,9 @@ pub(crate) fn merge_meta(base: Option<&Meta>, ours: &Meta, disk: &Meta) -> Merge
     let empty = Vec::new();
     let (draft, extra) = merge_draft(base.map_or("", |b| &b.draft), &ours.draft, &disk.draft);
     let mut m = ours.clone();
-    m.title = pick(base.map(|b| &b.title), &ours.title, &disk.title);
+    // A title and who gave it go together. Cloned: the merged meta owns its own.
+    let named = |m: &Meta| (m.title.clone(), m.titled, m.known_as.clone());
+    (m.title, m.titled, m.known_as) = pick(base.map(named).as_ref(), &named(ours), &named(disk));
     m.created = pick(base.map(|b| &b.created), &ours.created, &disk.created);
     m.updated = ours.updated.max(disk.updated);
     m.pick = pick(base.map(|b| &b.pick), &ours.pick, &disk.pick);
@@ -218,6 +220,13 @@ pub(crate) fn merge_meta(base: Option<&Meta>, ours: &Meta, disk: &Meta) -> Merge
     m.sessions = pick(base.map(|b| &b.sessions), &ours.sessions, &disk.sessions);
     m.review = pick(base.map(|b| &b.review), &ours.review, &disk.review);
     m.prompt = pick(base.map(|b| &b.prompt), &ours.prompt, &disk.prompt);
+    m.background = pick(
+        base.map(|b| &b.background),
+        &ours.background,
+        &disk.background,
+    );
+    m.background_tools |= disk.background_tools;
+    m.late_tools = ours.late_tools.max(disk.late_tools);
     m.run = pick(base.map(|b| &b.run), &ours.run, &disk.run);
     m.questions = merge_sets(
         base.map(|b| b.questions.as_slice()),

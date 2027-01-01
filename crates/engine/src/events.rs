@@ -162,6 +162,9 @@ pub enum EngineEvent {
         set: Vec<Meta>,
         gone: Vec<String>,
     },
+    /// Another app has a1pa's work: the front end that hosts quits (`moving`).
+    #[serde(skip)]
+    MovedOut,
     /// The list's projects changed: a folder's was found, the user said something of one.
     Projects(crate::projects::Projects),
     /// A judgment of the rules a project keeps in one tool only ended (`tool_rules::judge`): what
@@ -378,7 +381,10 @@ impl EngineEvent {
     /// Whether it travels to the front ends a host serves (`Git` and `Phones` stay with the
     /// front end that hosts).
     pub fn travels(&self) -> bool {
-        !matches!(self, EngineEvent::Git { .. } | EngineEvent::Phones(_))
+        !matches!(
+            self,
+            EngineEvent::Git { .. } | EngineEvent::Phones(_) | EngineEvent::MovedOut
+        )
     }
 
     /// Borrowed slice of conversations carried by a full snapshot (`Conversations`) or an

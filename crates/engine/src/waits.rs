@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::Inner;
 use crate::saver::Saver;
 
+/// Its file in the data folder.
+const FILE: &str = "waits.json";
+
 /// Pages `[id, end)` logged as one message (`chat::Range`).
 type Range = (u64, u64);
 
@@ -32,6 +35,14 @@ pub(crate) struct Left {
     /// Without their input: no front end shows it, and it may hold a whole file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<Approval>,
+}
+
+/// What the last engine left, read as it is (`export::all`): empty when nothing waits.
+pub(crate) fn left(data: &Path) -> BTreeMap<String, Left> {
+    std::fs::read(data.join(FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
 /// Lock order: `map`, then `earlier`.
@@ -52,7 +63,7 @@ pub(crate) struct Waits {
 impl Waits {
     /// What an earlier engine left (a small file, read at start like the settings).
     pub(crate) fn load(data: &Path) -> Waits {
-        let path = data.join("waits.json");
+        let path = data.join(FILE);
         // Absent: nothing waits. Unreadable (a torn write): said, and nothing is resumed.
         let earlier = match std::fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
@@ -105,6 +116,15 @@ impl Waits {
         };
         self.write(&map, &earlier, saver);
         taken
+    }
+
+    /// What an earlier engine left for `id` was done elsewhere: forgotten (`moving`).
+    pub(crate) fn done(&self, id: &str, saver: &Arc<Saver>) {
+        let map = self.map.lock();
+        let mut earlier = self.earlier.lock();
+        if earlier.remove(id).is_some() {
+            self.write(&map, &earlier, saver);
+        }
     }
 
     /// A call of `id` is under way: a crash from now on leaves it cut, for the next engine to
@@ -187,6 +207,12 @@ impl Waits {
             map.insert(id.to_string(), now);
         }
         self.write(&map, &self.earlier.lock(), saver);
+    }
+
+    /// Whether what is told so far is on the disk, written now if it was not (`moving`).
+    pub(crate) fn flush(&self, saver: &Saver) -> bool {
+        let _ = saver.flush_path(&self.path);
+        saver.settled(&self.path)
     }
 
     /// The messages still waiting in each conversation, as the engine lets the folder go; a

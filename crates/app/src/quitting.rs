@@ -57,16 +57,24 @@ pub fn request(cx: &mut App) {
     }
     cx.spawn(async move |cx| {
         loop {
-            // Only a confirmed empty private desktop permits shutdown. A failed enumeration
+            // Only a confirmed empty private desktop permits a normal shutdown. A failed enumeration
             // keeps the engine and its guard alive, without blocking the UI or opening a bench.
             let occupied = cx
                 .background_spawn(async { alpaa_engine::bench::has_windows() })
                 .await;
-            if cx.update(|_| crate::background::quit_pending()).ok() != Some(true) {
+            // The work goes to another app now, by the user's word: no window keeps it here, nor
+            // a1pa reopened meanwhile, whose data folder that app waits for.
+            let at_once = cx
+                .update(|cx| {
+                    cx.try_global::<Preparation>()
+                        .is_some_and(|p| p.0.leaves_at_once())
+                })
+                .unwrap_or(false);
+            if !at_once && cx.update(|_| crate::background::quit_pending()).ok() != Some(true) {
                 REQUESTING.store(false, Ordering::Release);
                 return;
             }
-            if matches!(occupied, Ok(false)) {
+            if at_once || matches!(occupied, Ok(false)) {
                 REQUESTING.store(false, Ordering::Release);
                 let receive = cx.update(start).ok().flatten();
                 if let Some(receive) = receive {

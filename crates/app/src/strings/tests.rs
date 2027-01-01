@@ -86,6 +86,7 @@ fn both_languages_carry_the_same_placeholders() {
         .chain(agent::ALL)
         .chain(dictation::ALL)
         .chain(phone::ALL)
+        .chain(meter::ALL)
         .chain(servers::ALL)
         .chain(welcome::ALL)
         .chain(git::ALL)

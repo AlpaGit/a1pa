@@ -1005,6 +1005,19 @@ tant que rien n'a été jugé ; seules les règles que le dossier tient encore s
 (18 octets) ; le chemin est pris sans casse sous Windows ; illisible ou coupé, il se lit vide (ses règles sont jugées
 de nouveau).
 
+**Les commandes laissées en arrière-plan** (`CONNECTORS.md` §6.15, `crates/engine/src/longrun`) : un dossier par commande,
+`<data>/background/<id>`, nommé par la conversation qui l'a lancée (`Meta::background`, de 150 à 500 octets par commande
+selon sa longueur, coupée à 300 caractères ; rien sans commande).
+
+- Pendant qu'elle tourne, son gardien y tient de petits fichiers (la ligne pour le shell, des verrous vides, `ready.json`,
+  puis `end.json`), retirés une fois sa fin écrite dans la méta et ses fenêtres fermées. `spec.json`, qui porte ses variables, part dès que le gardien l'a lu.
+- **Le journal est borné à 12 Mio par commande**, en texte simple que l'agent lit par son chemin : `output.log` jusqu'à
+  4 Mio, qui devient alors `output.first.log` (le début, gardé), puis chaque morceau suivant `output.before.log` à la
+  place du précédent. Les octets laissés au milieu sont comptés et dits. Un disque plein perd des lignes, il ne retient
+  jamais la commande.
+- **Les 20 dernières commandes finies** d'une conversation gardent leur journal ; il part avec elle. Un dossier qu'aucune
+  conversation ne nomme part au démarrage, sa commande finie d'abord si elle tournait encore.
+
 ## 9. L'export de tout (`export-all`)
 
 `a1pa-tui export-all <dossier>` écrit ce qu'a1pa garde, hors corbeille, pour un autre programme
@@ -1020,7 +1033,9 @@ de ses données n'est écrit, créé, verrouillé ni réparé (le journal se lit
   et son projet, son modèle et ses changements (`marks`), son mode, son état (`settled`, `pinned`, `snoozed`,
   `ended`), sa parenté (`branch_of`, `fork_of`, `launched_by`, `carries_on`), sa session native (`session` :
   connecteur, id, `upto` les pages qu'elle a vues, dossier, `to_copy` pour un fork qui n'a pas encore répondu), ses
-  réveils, ses questions, son objectif, son salon, son brouillon et sa file. `pages` compte les pages de son journal,
+  réveils, ses questions, son objectif, son salon, son brouillon et sa file. Ce que le prochain démarrage reprendrait y
+  est aussi (`waits.json`, `sending`, `mail`) : un tour coupé (`cut`), les messages sans réponse (`waiting`, leurs `i`),
+  ceux partis mais pas encore au journal (`unsent`, avant la file) et les rapports pas encore remis (`reports`). `pages` compte les pages de son journal,
   `file` nomme son fichier quand le dossier l'a.
 - **`messages/<id>.jsonl.zst`** : un message par ligne, ses pages jointes, dans l'ordre : `i` (son identifiant),
   `kind` (`MEMORY.md` §2.3), `at`, `text` mot pour mot, `images` (des fichiers du dossier `files` de l'en-tête, jamais
@@ -1034,3 +1049,45 @@ de ses données n'est écrit, créé, verrouillé ni réparé (le journal se lit
 - **Jamais une clé, un jeton ni une adresse de connexion** : chaque champ de l'en-tête est choisi par son nom. Le nom
   d'un connecteur qui contient `@` n'est pas dit, un serveur MCP n'est que nommé, et la réponse à une question
   secrète reste dans a1pa. Ce que l'utilisateur a lui-même écrit dans un message y est, mot pour mot.
+
+## 10. Le travail confié à une autre application (`hand-over`)
+
+`a1pa-tui hand-over` confie le travail d'a1pa à une autre application de cet ordinateur (Paseo, qui le demande d'un
+geste de l'utilisateur), et `a1pa-tui take-back` le reprend (`crates/engine/src/moving.rs`). Jamais les deux au travail
+en même temps, quoi qui s'arrête entre deux étapes :
+
+- **Tenu** (`hold`) : aucun tour, file, rapport, réveil, tâche ni relecture d'objectif ne commence (une relecture en
+  cours s'arrête : celui qui reprend relit) ; ce qui tourne va au bout, ce qui arrive est gardé où une fermeture le garde. La tenue dure 30 s et se redemande : si l'autre application
+  meurt, a1pa continue seul. `--cancel` l'arrête tout de suite. Un message arrivé pendant la
+  tenue est noté dans `waits.json` avant que son reçu parte ; si cette écriture échoue, le reçu reste. Un message du
+  journal qu'aucun tour n'a pris est demandé au démarrage suivant. Chaque changement est dit en une ligne JSON : les tours
+  en cours, ce que les agents ont laissé tourner (une commande, un script, un service : il s'arrête avec a1pa, sauf `goes_on`, une
+  commande de `run_background`, qui continue sans lui et n'est pas attendue), les fenêtres de
+  leur bureau. a1pa part une fois les deux premiers finis, puis ces fenêtres fermées, ou tout de suite avec `--now`, les
+  fenêtres se fermant alors avec lui ; `--look` les dit sans rien
+  retenir.
+- **Parti** : `<data>/moved.json` (`at`, `open` : le programme qui montre l'autre application, `back` : celui qui lui
+  redemande le travail), écrit et rendu durable
+  par celui qui tient le dossier, puis a1pa se ferme comme à toute fermeture (`waits.json`, files, échéances restent).
+  Tant que la marque est là, personne n'héberge le dossier (`Claim::Moved`, regardé une fois le verrou pris) ; a1pa
+  lancé par habitude montre l'autre application. L'autre ne commence rien avant d'avoir vu la marque et le verrou libre.
+  Une marque illisible compte.
+- **Le verrou du travail** : `<data>/moved.lock.db`, une base SQLite vide dont la transaction exclusive est tenue par qui
+  a le travail parti, ou le rend, tant que son processus vit (`lock_work`). L'autre application le prend une fois a1pa
+  parti, ne lit la marque que sous lui, et le garde jusqu'à ce qu'a1pa ait repris.
+- **Revenu** : un seul chemin, l'autre application rend le travail une fois arrêtée (`take-back --went-on <fichier>`).
+  Tapée sans fichier, la commande lance le programme que la marque nomme (`back`), qui la démarre au besoin, pour cela
+  seulement, et attend : il finit par 0 une fois la marque partie. Sinon a1pa le dit et ne reprend pas. `--without-paseo`
+  reste pour une application qui ne démarre plus : a1pa reprend de ce qu'il a gardé, s'il obtient le verrou, et dit que ce
+  qui s'est fait là-bas manquera ou sera refait. Le fichier devient `back.json`, puis la marque part. Le démarrage
+  suivant le lit avant toute reprise :
+  - `went_on` : les conversations où elle a travaillé. Leur tour coupé, leurs messages en attente, leur file et leurs
+    rapports ne sont pas refaits, et une note le dit dans chacune ;
+  - `to_send` : ce qui restait à demander là-bas, mis dans la file, derrière la note. Les anciennes attentes sont
+    oubliées sur le disque avant que la conversation dise avoir pris sa part ;
+  - `wakes` et `tasks` : la prochaine échéance et les passages restants de chaque réveil et de chaque tâche. Une tâche
+    ne revient jamais à une échéance déjà passée là-bas.
+
+  Ce que reçoit une conversation et la preuve qu'elle l'a reçu (`came_back` dans son `meta.json`, au nom du retour,
+  `id`) sont une seule écriture, et `back.json` ne part qu'une fois tout sur le disque : coupé n'importe où, le
+  démarrage suivant finit le reste, et rien n'est fait deux fois.

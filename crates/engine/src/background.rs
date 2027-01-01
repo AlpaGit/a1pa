@@ -24,7 +24,7 @@ pub struct Background {
     /// Scheduled tasks that will run.
     pub tasks: usize,
     /// Conversations whose coding agent runs work in the background (a command left running,
-    /// `jobs`): it lives as long as a1pa does.
+    /// `jobs`): it lives as long as a1pa does, or is told of only while it runs (`longrun`).
     pub jobs: usize,
     /// A project's services at work (`scripts`): a dev server lives as long as a1pa does.
     pub services: usize,

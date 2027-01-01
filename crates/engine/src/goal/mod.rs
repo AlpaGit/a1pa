@@ -297,7 +297,8 @@ impl Inner {
     }
 
     /// The engine lets the folder go (`leave`): the reviewer stops; its verdict would act on a
-    /// conversation the next engine holds, which reviews again when it opens it.
+    /// conversation the next engine holds, which reviews again when it opens it. The same while the
+    /// work is held for a move (`moving`).
     pub(crate) fn goal_leave(&self, chat: &Chat) {
         judge::cancel(chat);
     }

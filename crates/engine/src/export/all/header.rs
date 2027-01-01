@@ -129,6 +129,17 @@ struct Conversation<'a> {
     draft_files: &'a [Attachment],
     #[serde(skip_serializing_if = "Vec::is_empty")]
     queue: Vec<Waiting<'a>>,
+    /// What a1pa was in the middle of when it let its folder go, as its next start would take it
+    /// up: a turn cut; the messages (by their ids) still without an answer; those sent and not in
+    /// the journal yet, before the queue; the reports of other conversations not handed on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cut: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    waiting: Vec<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unsent: Vec<Waiting<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    reports: Vec<&'a str>,
     #[serde(skip_serializing_if = "<[crate::wake::Wake]>::is_empty")]
     wakes: &'a [crate::wake::Wake],
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -186,8 +197,27 @@ struct Waiting<'a> {
 /// A question its agent asked. A secret one's answer is not said, only that it has one.
 #[derive(Serialize)]
 struct Asked<'a> {
+    /// Those of one call share it: their answers leave together, with the last one.
+    set: u32,
     question: &'a Question,
     answered: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<&'a alpaa_core::Answer>,
+    /// Its agent read that answer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    told: bool,
+    /// The answer its agent read before the user changed it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    was: Option<&'a str>,
+    /// Its answer goes to another conversation, which asked it through a list of points.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    elsewhere: bool,
+    /// A CLI's own tool asked it, whose call ends with its turn.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
+    /// What the agent said it would do next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -213,11 +243,12 @@ pub(super) fn build(
         keys.entry(folder)
             .or_insert_with(|| crate::sections::project_key(folder));
     }
+    let left = crate::waits::left(&paths.data);
     let project = |m: &Meta| Some(keys.get(m.folders.first()?.as_path())?.as_path());
     let conversations = metas
         .iter()
         .zip(held)
-        .map(|(m, (pages, file))| value(&conversation(m, pages, file, project(m))))
+        .map(|(m, (pages, file))| value(&conversation(m, pages, file, project(m), left.get(&m.id))))
         .collect();
     let (schedules, schedules_unread) = schedules(&paths.data);
     Header {
@@ -258,7 +289,7 @@ pub(super) fn build(
                 })
             })
             .collect(),
-        settings: settings(&config),
+        settings: settings(&config, paths),
         work_lists: work_lists(&paths.data),
     }
 }
@@ -292,7 +323,10 @@ fn conversation<'a>(
     pages: Option<u64>,
     file: Option<File>,
     project: Option<&'a Path>,
+    left: Option<&crate::waits::Left>,
 ) -> Conversation<'a> {
+    // In the journal already: placed before its end (`Meta::sending`, `Meta::mail`).
+    let logged = |at: Option<u64>| at.is_some_and(|at| pages.is_some_and(|n| at < n));
     Conversation {
         id: &m.id,
         title: &m.title,
@@ -342,6 +376,26 @@ fn conversation<'a>(
                 files: &q.files,
             })
             .collect(),
+        cut: left.is_some_and(|l| l.cut),
+        // Allocated: what waits, a few messages at most, as are the two after.
+        waiting: left
+            .map(|l| l.wait.iter().map(|r| r.0).collect())
+            .unwrap_or_default(),
+        unsent: m
+            .sending
+            .iter()
+            .filter(|s| !s.returned && !logged(s.at))
+            .map(|s| Waiting {
+                text: &s.out.text,
+                files: &s.out.files,
+            })
+            .collect(),
+        reports: m
+            .mail
+            .iter()
+            .filter(|x| !logged(x.at))
+            .map(|x| x.text.as_str())
+            .collect(),
         wakes: &m.wakes,
         questions: m.questions.iter().flat_map(asked).collect(),
         goal: m.goal.as_ref(),
@@ -355,8 +409,19 @@ fn conversation<'a>(
 
 fn asked(set: &Set) -> impl Iterator<Item = Asked<'_>> {
     set.questions.iter().map(|q| Asked {
+        set: set.n,
         question: &q.question,
         answered: q.answer.is_some(),
+        answer: q
+            .answer
+            .as_ref()
+            .filter(|_| !q.question.secret)
+            .map(|t| &t.answer),
+        told: q.answer.as_ref().is_some_and(|t| t.told),
+        was: q.was.as_deref().filter(|_| !q.question.secret),
+        elsewhere: set.from.is_some(),
+        held: set.cli,
+        next: set.next.as_deref(),
     })
 }
 
@@ -418,13 +483,16 @@ fn schedules(data: &Path) -> (Vec<serde_json::Value>, usize) {
     (known, unread)
 }
 
-fn settings(c: &Config) -> serde_json::Value {
+fn settings(c: &Config, paths: &Paths) -> serde_json::Value {
     // The names alone: a server's command, addresses and variables may hold a key.
     let servers: BTreeSet<&str> = c.mcp.keys().map(String::as_str).collect();
     serde_json::json!({
         "rules": c.rules,
         "language": c.language,
         "theme": c.theme,
+        "signature": c.signature,
+        "text_scale": c.text_scale,
+        "dictation_language": c.dictation.language,
         "default_pick": c.default_pick,
         "default_mode": c.default_mode,
         "review": c.review(),
@@ -450,9 +518,11 @@ fn settings(c: &Config) -> serde_json::Value {
             "strategy": c.switch.strategy,
             "short_line": c.switch.short_line,
             "week_line": c.switch.week_line,
+            "window": c.switch.window,
             "return_to_preferred": c.switch.return_to_preferred,
         },
         "skills": c.skills,
+        "skills_folder": crate::skills::own_folder(&paths.config),
         "mcp_servers": servers,
     })
 }

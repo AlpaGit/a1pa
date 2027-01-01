@@ -17,6 +17,13 @@ use crate::{EngineEvent, Failure, FailureKind, Inner};
 /// How long entries a disk error kept back wait before they are logged again.
 const RELOG: Duration = Duration::from_secs(5);
 
+/// Held for a move, no turn tells what waits in `chat`: it is told here, so that a crash leaves it to
+/// be asked. The message's own receipt goes only once this is on the disk (`send`).
+fn tell_held(inner: &Inner, chat: &Chat, st: &super::ChatState) {
+    inner.waits.waiting(&chat.id, &st.wait, &inner.saver);
+    inner.waits.flush(&inner.saver);
+}
+
 /// Starts the turns if messages wait and none runs. A wake-up armed meanwhile is void: the
 /// turns ask now.
 pub(crate) fn kick(inner: &Arc<Inner>, chat: &Arc<Chat>) {
@@ -60,7 +67,11 @@ pub(crate) fn kick(inner: &Arc<Inner>, chat: &Arc<Chat>) {
     }
     {
         let st = chat.st.lock();
-        if st.busy || st.wait.is_empty() || inner.leaving() || st.asking.is_some() {
+        if st.busy || st.wait.is_empty() || st.asking.is_some() {
+            return;
+        }
+        if inner.holds() {
+            tell_held(inner, chat, &st);
             return;
         }
     }
@@ -108,7 +119,12 @@ pub(crate) fn kick(inner: &Arc<Inner>, chat: &Arc<Chat>) {
         let mut st = chat.st.lock();
         // Letting the folder go: what waits is the next engine's to ask (`leave`).
         // Approvals of a cut turn asked again: the turn waits for their answers.
-        if st.busy || st.wait.is_empty() || inner.leaving() || st.asking.is_some() {
+        if st.busy || st.wait.is_empty() || st.asking.is_some() {
+            return;
+        }
+        // Held since the first look.
+        if inner.holds() {
+            tell_held(inner, chat, &st);
             return;
         }
         st.busy = true;
@@ -166,8 +182,7 @@ async fn turns(inner: &Arc<Inner>, chat: &Arc<Chat>, mut halt: CancellationToken
             Recheck::Limits => matches!(next, Next::Wait { limit: true, .. }),
             Recheck::None => false,
         };
-        if !halted && !inner.leaving() && (matches!(next, Next::Go) || again) && !st.wait.is_empty()
-        {
+        if !halted && !inner.holds() && (matches!(next, Next::Go) || again) && !st.wait.is_empty() {
             halt = CancellationToken::new();
             st.halt = Some(halt.clone());
             continue;

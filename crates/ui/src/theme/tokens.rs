@@ -180,6 +180,9 @@ pub mod size {
     /// The dictation's level meter: each bar's width, and the loudest bar's height.
     pub const METER_BAR: Pixels = px(2.);
     pub const METER: Pixels = px(12.);
+    /// A small live curve (the machine's, at the foot of the list): its height, its line.
+    pub const SPARK: Pixels = px(20.);
+    pub const SPARK_LINE: Pixels = px(1.5);
 }
 
 /// Opacities with a meaning, shared by every control.
@@ -214,6 +217,19 @@ pub mod motion {
     pub fn until_pulse_step() -> Duration {
         let (_, until) = pulse_clock();
         until
+    }
+
+    /// How long until the pulse's next step that is a multiple of `of`: what changes less often
+    /// than the marks move wakes with one of their steps, in the frame they draw anyway.
+    pub fn until_pulse_multiple(of: u32) -> Duration {
+        let (step, until) = pulse_clock();
+        let of = of.max(1);
+        until + pulse_steps(of - 1 - step % of)
+    }
+
+    /// The time of `n` steps of the pulse.
+    pub fn pulse_steps(n: u32) -> Duration {
+        PULSE / PULSE_STEPS * n
     }
 
     fn pulse_clock() -> (u32, Duration) {

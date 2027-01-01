@@ -16,9 +16,10 @@ mod launch;
 pub(super) use capture::capture;
 pub(super) use input::act;
 pub(super) use inventory::{has_windows, windowed};
-pub(super) use launch::launch;
+pub(crate) use launch::Started;
 #[cfg(test)]
 pub(crate) use launch::tied;
+pub(super) use launch::{launch, start_apart};
 
 type Handle = *mut c_void;
 
@@ -111,42 +112,66 @@ fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain(Some(0)).collect()
 }
 
-pub(super) fn command(program: &Path, _owner: &str) -> io::Result<tokio::process::Command> {
+/// The desktop's name, made at the first program that needs it.
+pub(super) fn named() -> io::Result<String> {
     let mut held = desktop().lock().unwrap_or_else(|e| e.into_inner());
     if held.is_none() {
         // Allocated once, at the first actual agent launch, with no OS resource per owner.
-        let name = format!("a1pa-bench-{}", std::process::id());
-        let wide = wide(OsStr::new(&name));
-        // SAFETY: a NUL-terminated name, no device/mode/security, desktop rights only. It is
-        // never switched to the input desktop, nor marked inheritable.
-        let handle = unsafe {
-            CreateDesktopW(
-                wide.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-                0x1ff,
-                std::ptr::null(),
-            )
-        };
-        if handle.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        *held = Some(Desktop {
-            handle: handle as usize,
-            name,
-        });
+        *held = Some(made(format!("{NAME}{}", std::process::id()))?);
     }
-    let desktop = held
-        .as_ref()
-        .ok_or_else(|| io::Error::other("The bench desktop was not retained."))?;
+    held.as_ref()
+        // Owned: said past the lock, once per program started.
+        .map(|d| d.name.clone())
+        .ok_or_else(|| io::Error::other("The bench desktop was not retained."))
+}
+
+/// `name`, an earlier run's, is this process's desktop, which has none yet.
+pub(super) fn adopt(name: &str) {
+    let mut held = desktop().lock().unwrap_or_else(|e| e.into_inner());
+    if held.is_none() && name.starts_with(NAME) {
+        // Owned: kept as long as this process.
+        *held = made(name.to_owned())
+            .inspect_err(|e| tracing::warn!("{name} is not reached: {e}"))
+            .ok();
+    }
+}
+
+/// What every desktop of a1pa's is named, then the process that made it.
+const NAME: &str = "a1pa-bench-";
+
+/// The desktop of that name: the one a program still runs on, else a new one.
+fn made(name: String) -> io::Result<Desktop> {
+    let wide = wide(OsStr::new(&name));
+    // SAFETY: a NUL-terminated name, no device/mode/security, desktop rights only. It is
+    // never switched to the input desktop, nor marked inheritable.
+    let handle = unsafe {
+        CreateDesktopW(
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            0x1ff,
+            std::ptr::null(),
+        )
+    };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Desktop {
+        handle: handle as usize,
+        name,
+    })
+}
+
+pub(super) fn command(program: &Path, _owner: &str) -> io::Result<tokio::process::Command> {
+    let desktop = named()?;
     // The helper is the running program, which implements the ARG entry point before its UI.
     // Current exe still names its loaded image after an installation moved it aside.
     let executable = super::LAUNCHER
         .get()
         .ok_or_else(|| io::Error::other("The application bench launcher is not registered."))?;
     let mut cmd = crate::platform::command(&executable()?);
-    cmd.arg(super::ARG).arg(&desktop.name).arg(program);
+    cmd.arg(super::ARG).arg(&desktop).arg(program);
     Ok(cmd)
 }
 

@@ -287,7 +287,7 @@ pub(crate) fn listed(served: crate::tools::kit::Served) -> std::sync::Arc<[alpaa
     crate::tools::kit::specs(crate::tools::kit::Kit::Served(served))
 }
 
-async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
+pub(crate) async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
     let id = msg.get("id").cloned()?;
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
@@ -327,6 +327,11 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
                     agents,
                     browser,
                     fork: began >= crate::conversations::FORK_TOOL,
+                    runs: inner.upgrade().is_some_and(|i| i.runs_offered(conv)),
+                    done: began >= crate::conversations::WHEN_DONE,
+                    rename: inner
+                        .upgrade()
+                        .is_some_and(|i| i.late_offered(conv, crate::conversations::RENAME_CHAT)),
                 })
             };
             // Each tool marked to load at once where a client defers MCP tools until searched:
@@ -424,6 +429,10 @@ async fn one(inner: &Weak<Inner>, conv: &str, msg: Value) -> Option<Value> {
                 }
                 Some((_, i)) if crate::worklists::prompt::is_ours(&name) => {
                     let text = i.worklist_tool(conv, &name, &args).await;
+                    json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+                }
+                Some((_, i)) if crate::longrun::prompt::is_ours(&name) => {
+                    let text = i.run_tool(conv, &name, &args).await;
                     json!({ "content": [{ "type": "text", "text": text }], "isError": false })
                 }
                 Some((_, i)) if crate::scripts::prompt::is_ours(&name) => {
@@ -636,7 +645,11 @@ mod tests {
         };
         assert!(image(&new) && !image(&old));
         // And the two differ: the new words are not the old ones.
-        for name in [crate::worklists::prompt::NEXT, crate::image_gen::TOOL] {
+        for name in [
+            crate::worklists::prompt::NEXT,
+            crate::image_gen::TOOL,
+            crate::subchats::prompt::MESSAGE,
+        ] {
             assert_ne!(words(&new, name), words(&old, name), "{name}");
         }
         // The browser's tools, only for one that began with them.
@@ -650,6 +663,11 @@ mod tests {
             tools.iter().any(|t| t["name"] == crate::bench::tools::LIST)
         };
         assert!(bench(&new) && !bench(&old));
+        let renames = |tools: &[serde_json::Value]| {
+            let name = crate::subchats::prompt::RENAME;
+            tools.iter().any(|t| t["name"] == name)
+        };
+        assert!(renames(&new) && !renames(&old));
         engine.shutdown();
     }
 }

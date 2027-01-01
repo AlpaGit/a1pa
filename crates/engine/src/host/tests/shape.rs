@@ -22,7 +22,7 @@ use crate::usage::{ConnectorUsage, Window};
 use crate::{ConnectorView, Failure, FailureKind, Link, Root};
 
 /// The print of the protocol's shape as `protocol!()` stands for it.
-const SHAPE: u64 = 0x05e0_c1e8_008d_b1ab;
+const SHAPE: u64 = 0xb443_9d7e_02ae_8fbc;
 
 fn traffic() -> alpaa_core::Traffic {
     alpaa_core::Traffic {
@@ -109,6 +109,9 @@ fn meta() -> Meta {
         "snoozed": 6, "settled": true, "back": 7,
         "launched_by": "p", "reviewer": true, "answer_to": ["q"], "mail": [[1, "m"], [null, "n", [7, 5]]], "ran": [[7, 6]], "prompt": 1,
         "run": ["r", 5, true], "carries_on": "o", "plan": ["edits", 3],
+        "background": [{"id": "b", "what": "w", "command": "c", "since": 1, "watched": true, "stopped": true,
+            "ended": {"at": 2, "code": 3, "cut": true, "windows": true}}], "background_tools": true,
+        "late_tools": 20, "titled": "agent", "known_as": ["w"],
     }))
     .expect("a meta");
     m.pick = Some(pick());
@@ -629,6 +632,14 @@ fn views() -> Vec<ConnectorView> {
 fn commands() -> Vec<Command> {
     let all = vec![
         Command::debug_state {},
+        Command::working {},
+        Command::hold {},
+        Command::release {},
+        Command::move_out {
+            open: vec![s()],
+            back: vec![s()],
+            leave: crate::moving::Leave::AtOnce,
+        },
         Command::open { id: s() },
         Command::load {
             id: s(),
@@ -1548,6 +1559,10 @@ fn commands() -> Vec<Command> {
     for c in &all {
         match c {
             Command::debug_state { .. }
+            | Command::working { .. }
+            | Command::hold { .. }
+            | Command::release { .. }
+            | Command::move_out { .. }
             | Command::open { .. }
             | Command::load { .. }
             | Command::create_as { .. }
@@ -2370,7 +2385,8 @@ fn events() -> Vec<EngineEvent> {
             | EngineEvent::Requests(_)
             | EngineEvent::RequestsArrived(_)
             | EngineEvent::RequestRephrase { .. }
-            // Never travel inside Out::Event (Metas travels as Out::Metas; Git/Phones stay local).
+            // Never travel inside Out::Event (Metas travels as Out::Metas; the others stay local).
+            | EngineEvent::MovedOut
             | EngineEvent::Metas { .. }
             | EngineEvent::Git { .. }
             | EngineEvent::Phones(_) => {}

@@ -3,8 +3,10 @@
 //! started (`alpaa_connectors::machine`: the CLI, the servers, builds and shells it left
 //! running), each with the memory it holds and the share of a processor it took since the last
 //! look; the machine's memory load, said only from `PRESSED` up. Read when an interface asks,
-//! never on a timer of the engine's: nothing runs while nobody looks.
+//! never on a timer of the engine's: nothing runs while nobody looks. The machine at a glance
+//! (`meter`) follows the same rules.
 
+pub mod meter;
 pub mod said;
 
 use std::collections::HashMap;
@@ -116,7 +118,7 @@ pub fn load() -> Option<u8> {
     if let Some(m) = PRETEND.lock().as_ref() {
         return m.load;
     }
-    alpaa_connectors::machine::memory_load()
+    crate::demo::meter::load().or_else(alpaa_connectors::machine::memory_load)
 }
 
 /// What a scenario pretends the machine runs (`demo`), read in place of the system: a capture
@@ -193,7 +195,7 @@ pub fn read() -> Machine {
     }
     Machine {
         conversations,
-        load: alpaa_connectors::machine::memory_load(),
+        load: load(),
     }
 }
 

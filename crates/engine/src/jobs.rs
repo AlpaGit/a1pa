@@ -1,7 +1,8 @@
 //! The work a conversation's coding agent runs in the background (docs/CONNECTORS.md §6.15): a
 //! command left running, a watch, a subagent of the CLI's own, as the CLI tells it during a turn
 //! and after it while its process holds that work (`ToolHost::jobs`). Kept in RAM only: it lives
-//! as long as the CLI's process, which dies with the app. Every front end shows it near the
+//! as long as the CLI's process, which dies with the app. The commands left to a1pa itself, which
+//! outlive it, are told here too (`longrun`). Every front end shows it near the
 //! composer, with the end of each output and a stop (`Engine::stop_jobs`); what ended by itself
 //! after its turn reaches the agent as a report (`ToolHost::job_ended`, through the mail of
 //! `subchats`), which opens a turn.
@@ -76,7 +77,16 @@ impl Jobs {
             .map(|held| {
                 held.iter()
                     .filter(|h| h.source != crate::bang::SOURCE)
-                    .flat_map(|h| h.jobs.iter().cloned())
+                    .flat_map(|h| {
+                        h.jobs.iter().map(|j| match h.source {
+                            // Its agent reads it and stops it by its id (`background_runs`).
+                            crate::longrun::SOURCE => Job {
+                                what: format!("{} ({})", j.what, j.id),
+                                ..j.clone()
+                            },
+                            _ => j.clone(),
+                        })
+                    })
                     .collect()
             })
             .unwrap_or_default()
@@ -121,6 +131,25 @@ impl Jobs {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// Everything that runs in the background, with its conversation, and whether it goes on
+    /// without a1pa (`moving`).
+    pub(crate) fn all(&self) -> Vec<(String, Job, bool)> {
+        // Cloned: said past the lock, a few short strings a job, once per look.
+        self.held
+            .lock()
+            .iter()
+            .flat_map(|(id, held)| {
+                held.iter()
+                    .flat_map(|h| {
+                        h.jobs
+                            .iter()
+                            .map(|j| (j, h.source == crate::longrun::SOURCE))
+                    })
+                    .map(|(j, goes_on)| (id.clone(), j.clone(), goes_on))
+            })
+            .collect()
     }
 
     /// How many conversations run work in the background.

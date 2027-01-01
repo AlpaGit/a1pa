@@ -193,7 +193,7 @@ fn ending_a_descendant_is_durable_preserves_unsent_words_and_prevents_agent_rest
     assert_eq!(e.subagent_status(&root).total_active, 0);
     assert!(
         e.inner
-            .mail_chat(&root, &a, "Start again")
+            .mail_chat(&root, &a, "Start again", false)
             .unwrap_err()
             .contains("Only a new message from the user")
     );

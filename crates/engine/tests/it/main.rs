@@ -1,6 +1,7 @@
 //! The engine's integration tests, in one binary: each file directly under `tests/` would be
 //! one more binary to link.
 
+mod asks;
 mod bang;
 mod began;
 mod coding;
@@ -19,6 +20,7 @@ mod limits;
 mod marks;
 mod mcp;
 mod memory;
+mod moving;
 mod native;
 mod optimize;
 mod questions;

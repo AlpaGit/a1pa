@@ -196,7 +196,55 @@ fn missed(owner: Option<&str>) {
 #[cfg(windows)]
 pub(crate) use imp::BenchProcesses;
 #[cfg(windows)]
+pub use imp::Hold;
+#[cfg(windows)]
+pub(super) use imp::Job;
+#[cfg(windows)]
 pub(crate) use imp::tie;
+
+/// The background commands (`hold`) whose windows show on the bench: their conversation and
+/// their job's name. They are in no job of the app's.
+#[cfg(windows)]
+static HELD: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// The windows of the background command held as `name` are conversation `owner`'s on the bench.
+pub fn bench_held(owner: &str, name: &str) {
+    #[cfg(windows)]
+    {
+        let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
+        held.retain(|(_, n)| n != name);
+        // Owned: kept as long as the command runs, two short names.
+        held.push((owner.to_owned(), name.to_owned()));
+    }
+    #[cfg(not(windows))]
+    let _ = (owner, name);
+}
+
+/// Whether the windows of the one held as `name` are conversation `owner`'s there. Elsewhere than
+/// on Windows there is no bench: always.
+pub fn bench_holds(owner: &str, name: &str) -> bool {
+    #[cfg(windows)]
+    return HELD
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .any(|(o, n)| o == owner && n == name);
+    #[cfg(not(windows))]
+    {
+        let _ = (owner, name);
+        true
+    }
+}
+
+/// The background command held as `name` ended, and the windows it left closed.
+pub fn bench_let_go(name: &str) {
+    #[cfg(windows)]
+    HELD.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .retain(|(_, n)| n != name);
+    #[cfg(not(windows))]
+    let _ = name;
+}
 
 #[cfg(windows)]
 pub(crate) fn bench_processes(owner: &str) -> std::io::Result<BenchProcesses> {
@@ -210,11 +258,18 @@ pub(crate) fn bench_processes(owner: &str) -> std::io::Result<BenchProcesses> {
             "Windows could not attribute this conversation's application processes. Its bench windows cannot be listed.",
         ));
     }
-    with(|guard| {
+    let mut found = with(|guard| {
         guard.prune_empty();
         guard.processes_for(owner)
     })
-    .unwrap_or_else(|| Ok(BenchProcesses::default()))
+    .unwrap_or_else(|| Ok(BenchProcesses::default()))?;
+    let held = HELD.lock().unwrap_or_else(|p| p.into_inner());
+    for (_, name) in held.iter().filter(|(o, _)| o == owner) {
+        if let Some(job) = Job::open(name) {
+            found.add(&job)?;
+        }
+    }
+    Ok(found)
 }
 
 /// A process to guard: its handle on Windows, the group it leads elsewhere. None: it has

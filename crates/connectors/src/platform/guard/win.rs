@@ -7,6 +7,10 @@ use std::io;
 #[path = "win/bench.rs"]
 mod bench;
 pub(crate) use bench::BenchProcesses;
+#[path = "win/hold.rs"]
+mod hold;
+pub use hold::Hold;
+pub(in crate::platform) use hold::Job;
 #[path = "win/tie.rs"]
 mod tie;
 pub(crate) use tie::tie;

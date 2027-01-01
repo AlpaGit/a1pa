@@ -2142,7 +2142,8 @@ commande, quand il est à côté de celui qui tourne) : un `run` tapé dans son 
 par le chemin de `start_chat` (ses dossiers, jamais un mode plus libre, l'agent ou le préréglage nommé par `-p`,
 un agent masqué aux agents refusé, et le modèle nommé par `-m`, qui l'emporte et garde l'effort et la vitesse du
 préréglage comme pour une personne), rend aussitôt l'id de l'enfant et dit sur la sortie d'erreur, dans les mots de
-l'outil, que son rapport lui reviendra comme celui de tout enfant ; un `send` part comme `message_chat` et le dit de même ; un
+l'outil, que son rapport lui reviendra comme celui de tout enfant ; un `send` part comme `message_chat` et dit de même ce
+qui en reviendra (`MEMORY.md` §7.2) ; un
 `stop` arrête une autre conversation comme `stop_chat` (pas la sienne ; celle qu'il arrête le rapporte à sa parente en
 nommant qui l'a arrêtée). Un chat n'a ni l'un ni l'autre. Depuis le shell d'un agent, tout est dit en anglais, comme
 ses outils le disent ; une commande n'y lance jamais d'hôte (son bac à sable pourrait lui cacher celui qui l'a lancé,
@@ -2258,6 +2259,58 @@ Un agent de code peut laisser tourner du travail en arrière-plan : une commande
 surveillance de sa sortie, un sous-agent à lui. a1pa le montre près du composer, dans les trois interfaces, avec la fin
 de ce qu'il écrit et un moyen de l'arrêter (`alpaa_engine::jobs`, `alpaa_core::Job`).
 
+**La règle, dite à chaque agent** (la description de l'outil, les skills `windows-shell` et `quiet-windows`) : ne jamais
+détacher un programme (`&`, `nohup`, `start`, `Start-Process`, WMI, une tâche planifiée, `pythonw`) ni ouvrir de console.
+Ce qui doit continuer après la commande passe par `run_background` ; les tâches de fond propres à Claude Code restent
+bonnes pour ce qui peut mourir avec a1pa.
+
+- **Les commandes laissées à a1pa** (`alpaa_engine::longrun`, demande de l'utilisateur du 2026-12-28), la même voie pour
+  tous : Claude Code, Codex, `agy`, les agents ACP (par le serveur MCP local) et la boucle d'a1pa pour les API.
+  - *Deux outils.* `run_background` (`command`, `what` : quelques mots pour l'utilisateur, `folder`, `tell_when` : un
+    texte, ou plusieurs séparés par `|`, sans casse) répond aussitôt avec un identifiant (`b3f2a1`) et le chemin du
+    journal. `background_runs` liste celles de la conversation ; avec `id`, la fin de la sortie ; avec `stop`, l'arrêt.
+    Le shell est celui des agents (`bang::shell`), les variables celles d'une commande d'agent (`A1PA_CLI` compris),
+    et `PYTHONUNBUFFERED=1` : sans cela Python garde ce qu'il écrit, et le journal reste vide des minutes.
+  - *Un gardien par commande* (`longrun::keeper`) : le programme d'a1pa relancé avec `--a1pa-keep <dossier>`, sans
+    fenêtre ni moteur (3 Mo de mémoire privée mesurés, aucun réveil au repos). Il lance la commande suspendue, le temps
+    qu'elle entre dans son job (Git Bash lance son vrai shell en quelques microsecondes), écrit son journal et note sa fin. a1pa le lance hors de son job (il n'y entre pas, et `CREATE_BREAKAWAY_FROM_JOB` le sort d'un job où
+    a1pa serait lui-même), sans lui passer aucun handle ; ailleurs, dans une session à lui, dont le gardien Unix ne sait
+    rien. Il survit donc au tour, au CLI et à a1pa quitté, mis à jour (une installation renomme le programme qui tourne)
+    ou tué. La commande est dans un job à elle, nommé, que son gardien seul tient : lui mort, elle meurt.
+  - *Aucune fenêtre.* Le shell reçoit une console cachée (`CREATE_NO_WINDOW`) que tout ce qu'il lance partage ; le
+    tout sur le bureau privé des agents (§6.24), où s'ouvrent aussi les fenêtres d'un programme sans console
+    (`pythonw`) et de ses enfants. Avec `agent_apps_on_desktop`, ce dernier cas ouvre ses consoles chez l'utilisateur.
+    Ses fenêtres comptent parmi celles de la conversation sur le banc, et un nouvel a1pa reprend le bureau d'une commande
+    qui tourne encore. Une fenêtre laissée ouverte par une commande finie reste à la conversation jusqu'à sa fermeture,
+    après un redémarrage aussi : le gardien vit jusque-là pour tenir le job qui la nomme (verrou `windows`,
+    `Ended::windows`).
+  - *Suivie sans sonder.* Le gardien tient un verrou de fichier (`alive`) jusqu'à la fin de sa commande ou la sienne, un
+    second (`watch`) jusqu'à la ligne demandée ; un fil d'a1pa attend sur ce verrou, que le système rend quelle que soit
+    la fin du gardien, puis récolte ce gardien (ailleurs que sous Windows, il resterait zombie).
+  - *Arrêtée sans numéro de processus.* Aucun n'est gardé : il pourrait être devenu celui d'un autre. Sous Windows,
+    l'arrêt vise le job par son nom ; ailleurs, il est demandé au gardien par un tube nommé (`ask`), qui seul finit le
+    groupe, toujours avant d'en récolter le chef. Gardien ou job introuvable : rien n'est tué, l'agent l'apprend, la
+    commande continue et sa fin sera dite.
+  - *Sa fin est dite une fois.* `Meta::background` nomme la commande, sur le disque, avant qu'elle parte (une écriture
+    refusée : elle ne part pas, l'outil le dit), et dit sa fin dans la même
+    écriture que le rapport (`Meta::mail`). Au démarrage, chacune est retrouvée : encore en marche, elle se montre ;
+    finie entre-temps, son rapport part ; sans fin notée (la machine a redémarré, un gardien tué), elle est dite coupée.
+    Le rapport, « [Background] The command you left running ended with exit code 0: <what> (<id>), after 2 h 05 min. »,
+    porte la fin de la sortie, le chemin du journal et ce qu'elle avait laissé tourner ; il ouvre un tour, même après un
+    Stop. La ligne demandée par `tell_when` est dite de même, la première seulement.
+  - *Ce qui l'arrête.* L'utilisateur (« Arrêter ») ou un agent (`stop`) : elle finit avec tout ce qu'elle a lancé, sauf
+    ce qui montre une fenêtre, et rien n'est rapporté. Le Stop de la conversation et son rangement ne l'arrêtent pas.
+    À la corbeille, elle s'arrête une minute après y être entrée, le temps d'un Annuler, redémarrage compris ; revenue
+    puis remise, elle a de nouveau sa minute. Terminée par sa parente, tout de suite. Supprimée pour de bon, elle est
+    d'abord marquée à finir sur le disque (`stop`) : le démarrage suivant finit ce qu'un arrêt d'a1pa a coupé, et finit
+    aussi celle qu'aucune conversation ne nomme plus (sauf si une conversation n'a pas pu se lire). Une branche où
+    l'utilisateur continue reprend celles d'avant sa coupe : inscrites chez elle, sur le disque, avant de quitter
+    l'originale ; nommées par les deux après une coupure, elles sont à la plus récente (`longrun::owner`).
+    La commande finie, ce qu'elle a laissé tourner finit avec elle (deux secondes pour finir d'écrire) : rien ne reste
+    que personne ne voit.
+  - *Le journal* : `STORAGE.md` §8. *Les conversations déjà commencées* : `MEMORY.md` §7.17.
+  - *Limites.* Fermer la session de Windows finit la commande. Hors de Windows, un gardien tué seul laisse sa commande
+    tourner sans elle ; et ce qu'elle a lancé dans une session à lui lui échappe.
 - **Claude Code** (lu dans son flux `stream-json` et dans le binaire de la 2.1.322) : `system`/`background_tasks_changed`
   donne à chaque changement l'ensemble vivant (`task_type` : `local_bash` pour une commande, avec `shell_kind`
   `monitor` pour une surveillance ; `monitor_ws` et `monitor_mcp` pour d'autres surveillances ; `local_agent` et
@@ -2293,8 +2346,8 @@ de ce qu'il écrit et un moyen de l'arrêter (`alpaa_engine::jobs`, `alpaa_core:
   fichier. Le message qui retire un travail de l'ensemble et sa notification peuvent venir dans l'un ou
   l'autre ordre (une seconde de grâce). Un processus qui sort avec du travail vivant l'emporte : chacun est rapporté
   « coupé ». Une fois rien en cours et chaque rapport parti, le processus est fermé, lui seul : ce qu'une commande
-  finie a laissé tourner survit à l'appel et meurt avec a1pa, comme pour tout appel. Rien de cela n'est écrit sur
-  disque ; tant qu'il tourne, fermer la fenêtre laisse a1pa travailler en arrière-plan.
+  finie a laissé tourner survit à l'appel et meurt avec a1pa, comme pour tout appel. Rien de ce travail-là n'est écrit
+  sur disque ; tant qu'il tourne, fermer la fenêtre laisse a1pa travailler en arrière-plan.
 - **L'identifiant d'un travail** n'est unique que dans son processus : le moteur le donne aux interfaces précédé du
   numéro de son processus. La fin d'une sortie, relue chaque seconde tant qu'elle se montre, est lue par le moteur et
   gardée : la première lecture attend le CLI (5 s au plus), les suivantes répondent tout de suite avec la dernière

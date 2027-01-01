@@ -29,6 +29,7 @@ mod joining;
 mod list_moves;
 mod machine;
 mod made_theme;
+mod meter;
 mod model;
 mod notify;
 mod opening;
@@ -115,6 +116,12 @@ fn claim(paths: &Paths, scripted: bool) -> Option<Claimed> {
     match instance::claim(&paths.data) {
         instance::Claim::First(first) => Some(Claimed::Now(Some(first))),
         instance::Claim::HandedOver => None,
+        instance::Claim::Moved => {
+            if let Some(moved) = alpaa_engine::moving::moved(&paths.data) {
+                alpaa_engine::moving::show(&moved);
+            }
+            None
+        }
         instance::Claim::Alone => Some(Claimed::Now(None)),
         instance::Claim::Busy(knocking) => Some(Claimed::Later(knocking)),
     }
@@ -166,6 +173,14 @@ fn main() {
     {
         std::process::exit(alpaa_engine::guard::watchdog());
     }
+    // Run by a1pa itself as the keeper of a command an agent left running: no window, no engine.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == alpaa_engine::longrun::keeper::ARG)
+    {
+        std::process::exit(alpaa_engine::longrun::keeper::main());
+    }
+    alpaa_engine::longrun::serve();
     // The CLIs this run starts get the watchdog.
     alpaa_engine::bench::serve();
     alpaa_engine::guard::serve();

@@ -163,7 +163,10 @@ fn no_secret_leaves() {
         "questions": [{"n": 1, "questions": [{
             "question": {"text": "Password?", "secret": true},
             "answer": {"answer": {"own": "SECRET-6"}},
-        }]}],
+        }, {
+            "question": {"text": "Color?", "choices": [{"label": "Blue"}, {"label": "Gray"}]},
+            "answer": {"answer": {"picked": [1]}, "told": true},
+        }], "next": "Paint it"}],
     }))
     .unwrap();
     save(&paths, &meta);
@@ -172,7 +175,16 @@ fn no_secret_leaves() {
     let text = std::fs::read_to_string(to.join(HEADER)).unwrap();
     assert!(!text.contains("SECRET"), "{text}");
     let said = header(&to);
-    assert_eq!(said["conversations"][0]["questions"][0]["answered"], true);
+    let asked = &said["conversations"][0]["questions"];
+    assert_eq!(asked[0]["answered"], true);
+    assert_eq!(asked[0].get("answer"), None);
+    // One call's answers leave together: what was given is said, and which call it is of.
+    assert_eq!(
+        (&asked[1]["set"], &asked[1]["told"]),
+        (&json!(1), &json!(true))
+    );
+    assert_eq!(asked[1]["answer"], json!({"picked": [1]}));
+    assert_eq!(asked[1]["next"], "Paint it");
     assert_eq!(said["settings"]["rules"], "Be brief");
     assert_eq!(said["settings"]["mcp_servers"], json!(["search"]));
     let connectors = said["connectors"].as_array().unwrap();
@@ -255,4 +267,39 @@ fn broken_settings_are_left_alone() {
         after.iter().map(|(p, _)| p).collect::<Vec<_>>()
     );
     assert_eq!(header(out.path())["settings"]["rules"], "Be brief");
+}
+
+/// What the next a1pa would take up is said, each thing once: what its journal holds already is
+/// among the messages.
+#[test]
+fn what_was_under_way_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::in_dir(dir.path());
+    filled(&paths).close();
+    let file = paths.conversations().join(ID).join("meta.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let pages = 1_000;
+    meta["sending"] = json!([[0, "logged"], [pages, "placed"], [null, "sent"]]);
+    meta["mail"] = json!([[0, "[A] told"], [null, "[B] to tell"]]);
+    meta["queue"] = json!(["queued"]);
+    std::fs::write(&file, serde_json::to_vec(&meta).unwrap()).unwrap();
+    std::fs::write(
+        paths.data.join("waits.json"),
+        serde_json::to_vec(&json!({ID: {"wait": [[4, 5]], "cut": true}})).unwrap(),
+    )
+    .unwrap();
+    let to = dir.path().join("out");
+    run(&paths, &to, &Which::None).unwrap();
+    let said = &header(&to)["conversations"][0];
+    assert_eq!(
+        (&said["cut"], &said["waiting"]),
+        (&json!(true), &json!([4]))
+    );
+    assert_eq!(
+        said["unsent"],
+        json!([{"text": "placed"}, {"text": "sent"}])
+    );
+    assert_eq!(said["reports"], json!(["[B] to tell"]));
+    assert_eq!(said["queue"], json!([{"text": "queued"}]));
 }

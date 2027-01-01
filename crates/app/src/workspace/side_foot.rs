@@ -3,9 +3,10 @@
 //! `import_open`, and never hides), Analytics and Usage (`side_spend`), the phone (its page, where
 //! the code shows; hidden with a right click, "Hide" with Undo, the palette shows it again), then
 //! Settings at the row's end. A page open marks its icon as the open conversation is marked in
-//! the list. Above the row, the card of a phone waiting for the user's answer.
+//! the list. Above the row, the machine's processors and memory (`crate::meter`, hidden the same
+//! way), and over them the card of a phone waiting for the user's answer.
 
-use alpaa_engine::config::ENTRY_PHONE;
+use alpaa_engine::config::{ENTRY_MACHINE, ENTRY_PHONE};
 use alpaa_ui::{IconButton, IconName, size, space};
 use gpui::{
     Context, InteractiveElement, MouseButton, ParentElement, SharedString, Styled, div,
@@ -50,6 +51,18 @@ impl Workspace {
             .flex()
             .flex_col()
             .children(self.render_phone_asking(cx))
+            .when(self.meter_kept(cx), |d| {
+                d.child(
+                    div()
+                        .id("machine-row")
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            self.entry_menu_listener(ENTRY_MACHINE, cx),
+                        )
+                        // Shared: the meter's entity, drawn here.
+                        .child(self.meter.clone()),
+                )
+            })
             .child(
                 div()
                     .flex_none()

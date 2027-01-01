@@ -212,7 +212,7 @@ async fn send(
             // Owned: the blocking task that syncs it outlives the lock.
             let meta = inner.convs.lock().dir(id).join("meta.json");
             let _ = tokio::task::spawn_blocking(move || {
-                saver.flush_path(&meta);
+                let _ = saver.flush_path(&meta);
                 // Not only in the system's cache: a machine that stops still has it.
                 if let Err(e) = crate::saver::sync(&meta) {
                     tracing::warn!("{}: {e}", meta.display());
@@ -370,6 +370,11 @@ async fn send(
     let (waiting, id_owned) = (Arc::clone(inner), id.to_string());
     inner.rt.spawn(async move {
         flushed.await;
+        // Held for a move, what waits is written in a file of its own (`waits`): until it is, this
+        // receipt is all that says the message was never asked (`unsent`).
+        if waiting.holds() && !waiting.waits.flush(&waiting.saver) {
+            return;
+        }
         waiting.convs.lock().update(&id_owned, |m| {
             if let Some(from) = arrived(m, at, &out) {
                 waiting.logged_calls.lock().add(from);
@@ -400,17 +405,19 @@ fn arrived(m: &mut crate::conversations::Meta, at: Option<u64>, out: &Out) -> Op
 impl Inner {
     /// What a run that stopped (a crash) left on its way to `id`'s journal: those the journal
     /// holds are done, the others go again, in order, once. `mem`: its journal.
-    /// Leftover sending receipts from a prior run: returns the messages still to log, plus
-    /// whether `Meta::sending` changed in `convs` (e.g., already-logged or returned receipts
-    /// cleared on recovery).
-    pub(crate) fn unsent(&self, id: &str, mem: &Memory) -> (Vec<Out>, bool) {
+    /// Leftover sending receipts from a prior run: returns the messages still to log, those the
+    /// journal holds that no turn answered, plus whether `Meta::sending` changed in `convs` (e.g.,
+    /// already-logged or returned receipts cleared on recovery).
+    pub(crate) fn unsent(&self, id: &str, mem: &Memory) -> (Vec<Out>, Vec<Range>, bool) {
         // Those this run posted since are on their way here, behind them.
         let left = self.waits.take_sending(id);
         if left == 0 {
-            return (Vec::new(), false);
+            return (Vec::new(), Vec::new(), false);
         }
         // Allocated: messages that still need logging after crash recovery.
         let mut unsent = Vec::new();
+        // Allocated only for a message no turn took.
+        let mut unasked = Vec::new();
         let mut changed = false;
         self.convs.lock().update(id, |m| {
             let left = left.min(m.sending.len());
@@ -426,9 +433,13 @@ impl Inner {
                     }
                     continue;
                 }
-                if s.at.is_some_and(|at| {
+                let logged = s.at.and_then(|at| {
                     logged_since(mem, at, &crate::attach::logged(&self.files, &s.out))
-                }) {
+                });
+                if let Some(range) = logged {
+                    if !answered_after(mem, range.1) {
+                        unasked.push(range);
+                    }
                     // Logged: a client's call that sent it, asked again here, runs no more.
                     if let Some(from) = s.from {
                         self.logged_calls.lock().add(from);
@@ -450,18 +461,24 @@ impl Inner {
         if !unsent.is_empty() {
             tracing::info!("conversation {id}: {} messages sent again", unsent.len());
         }
-        (unsent, changed)
+        (unsent, unasked, changed)
     }
 }
 
-/// Whether `text` was logged from `at` on: the first message of the user there is it, whole
+/// Whether a turn left anything in the journal from `end` on.
+fn answered_after(mem: &Memory, end: u64) -> bool {
+    (end..mem.count()).any(|i| {
+        mem.message(i)
+            .is_some_and(|r| !matches!(r.kind, Kind::User | Kind::Work | Kind::Note))
+    })
+}
+
+/// Where `text` was logged from `at` on: the first message of the user there is it, whole
 /// (one lane logs them, one at a time, in order; a call's entries may come between).
-fn logged_since(mem: &Memory, at: u64, text: &str) -> bool {
+fn logged_since(mem: &Memory, at: u64, text: &str) -> Option<Range> {
     let count = mem.count();
     for i in at..count {
-        let Some(r) = mem.message(i) else {
-            return false;
-        };
+        let r = mem.message(i)?;
         if r.kind != Kind::User || r.imported {
             continue;
         }
@@ -470,9 +487,9 @@ fn logged_since(mem: &Memory, at: u64, text: &str) -> bool {
             end += 1;
         }
         // Its pages joined (a few at most, read once at a start after a crash).
-        return mem.say(i, end).0 == text;
+        return (mem.say(i, end).0 == text).then_some((i, end));
     }
-    false
+    None
 }
 
 /// A message logged: to the running call if nothing waits before it and it goes whole beside

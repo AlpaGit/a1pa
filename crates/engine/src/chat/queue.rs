@@ -96,7 +96,7 @@ impl Inner {
     pub(crate) fn release_queue(self: &Arc<Self>, id: &str) -> bool {
         // Held by another a1pa process: the queue waits for it (or for this one to open it).
         // Letting the folder go: the next engine sends it.
-        if self.shared.is_elsewhere(id) || self.leaving() {
+        if self.shared.is_elsewhere(id) || self.holds() {
             return false;
         }
         let (ended, settle_questions) = {

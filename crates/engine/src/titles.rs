@@ -90,7 +90,8 @@ fn title_if_first_line(inner: &Arc<Inner>, id: &str) {
     let Some((user, reply)) = first_exchange(inner, id) else {
         return;
     };
-    if meta.title != title_from(&user) {
+    // One the user or an agent gave stays, even the first line's own words.
+    if meta.titled.is_some() || meta.title != title_from(&user) {
         return;
     }
     let fresh = tried().lock().is_ok_and(|mut t| t.insert(id.to_string()));
@@ -153,20 +154,21 @@ async fn retitle(
 
 /// The title goes in, unless the conversation was renamed while it was written.
 fn set_if_unchanged(inner: &Arc<Inner>, id: &str, was: &str, title: String) {
-    let mut changed = false;
-    inner.convs.lock().update(id, |m| {
-        if m.title == was {
-            m.title = title;
-            changed = true;
-        }
-    });
-    if changed {
+    let kept = |m: &crate::conversations::Meta| m.title == was;
+    if inner.convs.lock().get(id).is_some_and(kept) {
+        inner.retitle(&[id], &title, None);
         inner.emit_conversations();
     }
 }
 
 /// The first message of the user and the first reply after it, if both are there.
 fn first_exchange(inner: &Inner, id: &str) -> Option<(String, String)> {
+    let (user, reply) = opening(inner, id)?;
+    Some((user, reply?))
+}
+
+/// The first message of the user, and the first reply after it, if there.
+pub(crate) fn opening(inner: &Inner, id: &str) -> Option<(String, Option<String>)> {
     let chat = inner.chats.lock().get(id).cloned()?;
     let count = chat.mem.count();
     let mut user: Option<String> = None;
@@ -174,11 +176,11 @@ fn first_exchange(inner: &Inner, id: &str) -> Option<(String, String)> {
         let root = chat.mem.message(i)?;
         match (root.kind, &user) {
             (Kind::User, None) => user = Some(root.text),
-            (Kind::Agent, Some(u)) => return Some((u.clone(), root.text)),
+            (Kind::Agent, Some(_)) => return Some((user?, Some(root.text))),
             _ => {}
         }
     }
-    None
+    Some((user?, None))
 }
 
 /// What the model reads: the first exchange, each message cut to a budget, then the words that
@@ -210,11 +212,19 @@ pub(crate) fn clean(answer: &str) -> String {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("");
+    of_line(line)
+}
+
+/// A line as a title goes in the list: no quotes around it, no final period, 80 characters at
+/// most.
+pub(crate) fn of_line(line: &str) -> String {
     let line = line
         .trim_matches(|c| matches!(c, '"' | '\'' | '«' | '»' | '“' | '”' | '*' | '#'))
         .trim();
     let line = line.strip_suffix('.').unwrap_or(line).trim();
-    line.chars().take(80).collect()
+    let cut: String = line.chars().take(80).collect();
+    // Owned: cut on a space, it ends with none.
+    cut.trim_end().to_string()
 }
 
 #[cfg(test)]

@@ -301,6 +301,7 @@ pub(crate) fn listed() -> Vec<Group> {
                 a(ConnectPhone, s::connect_phone()),
                 a(ShowEntries, s::entries_show()),
                 a(HidePhoneEntry, s::entry_hide_phone()),
+                a(ToggleMachineMeter, s::meter_toggle()),
                 a(EditKeys, s::edit_keys()),
                 a(CopyDiagnostic, s::copy_diagnostic()),
                 a(CleanupReport, s::cleanup_report()),

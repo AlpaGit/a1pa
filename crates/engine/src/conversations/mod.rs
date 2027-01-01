@@ -126,6 +126,12 @@ pub fn fresh(
         carries_on: None,
         forked: None,
         plan: None,
+        came_back: None,
+        background: Vec::new(),
+        background_tools: false,
+        late_tools: 0,
+        titled: None,
+        known_as: Vec::new(),
     }
 }
 
@@ -394,6 +400,16 @@ impl Conversations {
         Some(merged)
     }
 
+    /// Whether a meta there at the start never read: what it names is not known.
+    pub(crate) fn any_unread(&self) -> bool {
+        !self.unread.is_empty()
+    }
+
+    /// Whether `id`'s meta is written at all (`unread`).
+    pub(crate) fn is_written(&self, id: &str) -> bool {
+        !self.unread.contains(id)
+    }
+
     pub fn dir(&self, id: &str) -> PathBuf {
         self.root.join(id)
     }
@@ -464,6 +480,10 @@ impl Conversations {
         // carries on from where its parent does (a fresh start's note is in its past too).
         if let Some(p) = m.parent.as_ref().and_then(|p| self.metas.get(&p.id)) {
             m.prompt = p.prompt;
+            m.background_tools = p.background_tools;
+            m.late_tools = p.late_tools;
+            // Its title is its parent's.
+            m.titled = p.titled;
             // Copied: the link names the conversation by its id.
             m.carries_on = p.carries_on.clone();
         }

@@ -186,6 +186,9 @@ fn new_conversations_are_offered_it_and_older_ones_keep_their_tools() {
             agents: true,
             browser: true,
             fork: false,
+            runs: false,
+            done: false,
+            rename: false,
         })
     };
     let turn = |show| {
@@ -206,6 +209,9 @@ fn new_conversations_are_offered_it_and_older_ones_keep_their_tools() {
                 show,
                 discord: false,
                 fork: false,
+                runs: false,
+                done: false,
+                rename: false,
             }),
         }))
     };

@@ -74,6 +74,8 @@ pub enum LinkState {
     /// the link and not at work now ended meanwhile; on another run, the former one cut it, and
     /// the new one resumes it or says so.
     CaughtUp { same_run: bool },
+    /// Another app has a1pa's work (`moving`): no engine runs here, and this front end ends.
+    Moved,
     /// The front end that runs the engine is another build of a1pa: this one waits until it
     /// quits (it then takes its place) or is the same build.
     OtherBuild { theirs: String },
@@ -142,6 +144,9 @@ impl Front {
         match claim {
             Claim::Host(seat) => link.host(Some(seat)),
             Claim::Alone => link.host(None),
+            Claim::Moved => {
+                link.new_link(LinkState::Moved);
+            }
             Claim::Client | Claim::Shown => {
                 if link.connect() != Reach::Linked {
                     link.clone().relink_in_background();

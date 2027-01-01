@@ -63,10 +63,12 @@ impl Inner {
         static SPECS: OnceLock<Vec<ToolSpec>> = OnceLock::new();
         // Mended against its schema first: the local MCP server's calls come here as sent.
         let input = match SPECS
-            // The schema with `agent`, read only where it is passed, and `fork_chat`'s.
+            // The schema with `agent`, read only where it is passed, `fork_chat`'s and
+            // `rename_chat`'s.
             .get_or_init(|| {
-                let mut specs = prompt::specs_with_end(true, true);
+                let mut specs = prompt::specs_with_end(true, true, true);
                 specs.push(prompt::fork_spec());
+                specs.push(prompt::rename_spec());
                 specs
             })
             .iter()
@@ -84,6 +86,7 @@ impl Inner {
             STOP => self.stop_chat(caller, &input),
             MODELS => self.list_models(caller),
             prompt::FORK => self.fork_chat(caller, &input).await,
+            prompt::RENAME => self.rename_chat(caller, &input).await,
             _ => prompt::no_chat(name),
         }
     }
@@ -303,21 +306,30 @@ impl Inner {
         let (Some(id), Some(text)) = (field(input, "id"), field(input, "text")) else {
             return prompt::NEEDS_TEXT.into();
         };
-        match self.mail_chat(caller, id, text) {
-            Ok(title) => prompt::sent(id, &title),
+        let done = input.get("when_done").and_then(Value::as_bool) == Some(true);
+        match self.mail_chat(caller, id, text, done) {
+            Ok((title, told)) => prompt::sent(id, &title, told),
             Err(said) => said,
         }
     }
 
     /// Conversation `caller`'s words `text` to conversation `id`, as `message_chat` sends them
-    /// (the tool, or a command line its agent typed): the title of the one written to; Err: what
-    /// to answer instead.
+    /// (the tool, or a command line its agent typed): the title of the one written to, and whether
+    /// the end of its turn is told to `caller`; Err: what to answer instead.
+    ///
+    /// Told: a child's always, else that of the turn that takes the message, `id` being at rest.
+    /// That wait begins when a call takes it, never before (`asked_in`): a turn opened meanwhile
+    /// by something else ends without it. A turn at work is about something else: its agent
+    /// answers by a message, unless that turn ends without having read it. An answer to what `id`
+    /// asked closes that wait, and asks nothing. `done`: `caller` wants the end of that turn all
+    /// the same.
     pub(crate) fn mail_chat(
         self: &Arc<Self>,
         caller: &str,
         id: &str,
         text: &str,
-    ) -> Result<String, String> {
+        done: bool,
+    ) -> Result<(String, bool), String> {
         if id == caller {
             return Err(prompt::NOT_SELF.into());
         }
@@ -361,26 +373,42 @@ impl Inner {
             }
             let to = convs.get(id).filter(|m| m.trashed.is_none()).map(|m| {
                 let child = m.launched_by.as_deref() == Some(caller);
-                (m.title.clone(), child || above)
+                (m.title.clone(), child, above)
             });
             (from, to)
         };
-        let Some((title, reports_anyway)) = to else {
+        let Some((title, child, above)) = to else {
             return Err(prompt::no_chat(id));
         };
-        if !self.post_mail(id, prompt::wrote(&from_title, caller, text)) {
+        let kin = child || above;
+        let answers = self.answered(caller, id);
+        let busy = self.in_a_turn(id);
+        let (head, told) = if kin {
+            let head = if answers {
+                prompt::ANSWERS
+            } else {
+                prompt::WRITES
+            };
+            (head, child)
+        } else if !busy && (done || !answers) {
+            (prompt::TOLD, true)
+        } else if answers {
+            (prompt::ANSWERS, done)
+        } else {
+            (prompt::ASKS, done)
+        };
+        // Before it is posted: a turn may take it at once.
+        if head == prompt::ASKS {
+            self.subchats.asks(id, caller);
+        }
+        if !self.post_mail(id, prompt::wrote(&from_title, caller, head, text)) {
             return Err(prompt::no_chat(id));
         }
-        // Its next report comes back to the one that wrote, but where reports go the other way.
-        if !reports_anyway {
-            self.convs.lock().update(id, |m| {
-                if !m.answer_to.iter().any(|w| w == caller) {
-                    // Owned: the meta keeps who waits for its report.
-                    m.answer_to.push(caller.to_string());
-                }
-            });
+        // The end of the turn at work now.
+        if busy && done && !kin {
+            self.convs.lock().update(id, |m| m.awaited_by(caller));
         }
-        Ok(title)
+        Ok((title, told))
     }
 
     fn stop_chat(self: &Arc<Self>, caller: &str, input: &Value) -> String {

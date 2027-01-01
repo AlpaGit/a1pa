@@ -245,18 +245,29 @@ impl Saver {
 
     /// Writes what is pending for `path` now, on the caller's thread, after any batch on its
     /// way; the other files wait for the next batch. A message's receipt waits for its own file
-    /// only (`chat::send`).
-    pub fn flush_path(&self, path: &Path) {
+    /// only (`chat::send`). The error, said here already: the disk does not hold it, for what must
+    /// not go on without it.
+    pub fn flush_path(&self, path: &Path) -> std::io::Result<()> {
         let _writing = self.writing.lock();
-        let Some(entry) = self.pending.lock().files.remove(path) else {
-            return;
+        let entry = {
+            let mut p = self.pending.lock();
+            match p.files.remove(path) {
+                Some(entry) => entry,
+                // What came since was dropped.
+                None if p.closed => return Err(std::io::Error::other("a1pa is closing")),
+                None => return Ok(()),
+            }
         };
         match self.write(path, &entry) {
-            Ok(()) => self.went(path),
+            Ok(()) => {
+                self.went(path);
+                Ok(())
+            }
             Err(e) => {
                 self.said(path, &e);
                 // Owned: the pending map keeps it until the next batch.
                 self.keep(path.to_path_buf(), entry);
+                Err(e)
             }
         }
     }
@@ -282,6 +293,11 @@ impl Saver {
         if !failing.is_empty() {
             failing.remove(path);
         }
+    }
+
+    /// Whether nothing of `path` waits to be written, or could not be: the disk holds it.
+    pub fn settled(&self, path: &Path) -> bool {
+        !self.pending.lock().files.contains_key(path) && !self.failing.lock().contains(path)
     }
 
     /// Whether a write of `path` would read the base given with it: never once this process

@@ -924,6 +924,30 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   interrompt pour un message de l'utilisateur finit comme avant. Rejeté : ne plus interrompre le tour que le
   processus gardé commence sur la notification (ses tours invisibles reviendraient), et marquer les entrées d'un
   `uuid` pour lire `user_message_uuid` dans le résultat (non vérifiable sans essai réel). Demande de l'utilisateur.
+- 2026-12-28 : Ce qu'un agent laisse tourner passe par a1pa, `run_background` et `background_runs`, pour tous les agents
+  (`crates/engine/src/longrun`, `docs/CONNECTORS.md` §6.15, `docs/MEMORY.md` §7.17, `docs/STORAGE.md` §8). Les agents
+  détachaient eux-mêmes leurs longs programmes (WMI, `Start-Process`, tâches planifiées, `pythonw`), parce que les
+  terminaux de Codex meurent avec l'appel et les tâches de Claude Code avec a1pa : des consoles s'ouvraient chez
+  l'utilisateur, a1pa ne les voyait pas, et personne ne disait leur fin. Chaque commande a un gardien, le programme
+  d'a1pa relancé hors de son job, qui survit à a1pa ; c'est la seule exception à « ce que lancent les CLI meurt avec
+  l'app » (2026-11-08), et elle est visible, arrêtable et rapportée une fois. Le gardien se suit par un verrou de fichier
+  que le système rend à sa mort : ni sondage, ni numéro de processus relu. Écartés : lancer par WMI (un service de plus
+  entre les deux, une console montrée par défaut, aucun code de fin) ; écrire la sortie droit dans un fichier sans
+  gardien (sans borne, et le code de fin perdu quand a1pa est fermé) ; laisser vivre ce qu'une commande finie a laissé
+  derrière elle (personne ne le verrait plus) ; attendre la fin de tout ce qu'elle a lancé (le démon d'un outil de build
+  retarderait son rapport de plusieurs heures) ; une expression régulière pour `tell_when` (une dépendance de plus).
+  Les conversations en cours prennent les outils à leur premier appel sans cache à relire. La règle « ne jamais
+  détacher » est dans la description de l'outil et dans les skills `windows-shell` et `quiet-windows`, la console cachée
+  n'y restant que pour qui n'a pas l'outil. Essai sous Windows, sans compte : `ssh`, `git`, `cmd` et `pythonw` lancés par
+  un script Python, les fenêtres visibles du bureau relues toutes les 3 ms, aucune nouvelle (un témoin d'un pixel était
+  bien vu) ; a1pa tué, la commande finie sans lui et rapportée par le suivant. Demande de l'utilisateur.
+- 2026-12-28 : Commandes laissées en arrière-plan, après revue (neuf défauts trouvés, tous corrigés avec la question entre
+  conversations, « Orchestration des agents »). Un arrêt ne vise plus jamais un numéro de processus gardé : le job par
+  son nom, ou le gardien à qui on le demande, sinon rien n'est tué et l'agent l'apprend. Le gardien reste tant qu'une
+  fenêtre de sa commande est ouverte sur le bureau privé, plutôt que de laisser une fenêtre que personne ne retrouve et
+  qui empêche a1pa de quitter : 3 Mo le temps de cette fenêtre. Ce qui change de propriétaire s'écrit d'abord chez le
+  nouveau, ce qui part se marque d'abord à finir : une coupure laisse un doublon ou une marque, que le démarrage règle,
+  jamais une commande sans personne. Une commande qu'aucune conversation ne nomme finit donc au démarrage.
 
 ## Orchestration des agents
 
@@ -1179,6 +1203,27 @@ Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-12, « Réponse
   permanent qui ne mérite sa place ; la page existait déjà pour les tâches et gardait leur édition. Les tâches que les
   agents de l'utilisateur avaient planifiées y apparaissaient bien (vérifié dans ses fichiers : sept tâches, toutes
   d'agents) ; ce qui manquait, c'était une entrée qui dise « réveils » et la liste des réveils hors de leur conversation.
+- 2026-12-28 : Une conversation n'apprend plus la fin d'un tour d'une autre que si ce tour lui répond (`subchats`,
+  `docs/MEMORY.md` §7.2). Avant, tout message par `message_chat` abonnait celle qui écrivait au prochain rapport de
+  l'autre, quoi que ce tour ait fait, et la réponse abonnait dans l'autre sens : deux conversations se réveillaient pour
+  rien, leurs tours finissant par « rien à faire de notre côté » (capture de l'utilisateur). Désormais une conversation
+  au repos rapporte la fin du tour que le message ouvre ; une conversation au travail répond par un message s'il y a
+  lieu ; une réponse clôt l'attente sans en ouvrir ; qui veut vraiment la fin d'un tour en cours la demande
+  (`when_done`). Les enfants rapportent à leur parente comme avant. La question lue pendant un tour est retenue en
+  mémoire jusqu'à la fin de ce tour seulement : une réponse envoyée plus tard compte comme une question neuve, un rapport
+  de trop au pire, là où une mémoire sans fin aurait fait taire une vraie question. Écarté : décider à l'envoi seul (un
+  message que le tour n'a pas lu en ouvre un autre, dont la fin serait perdue ; un tour ouvert par autre chose pendant
+  les deux secondes du courrier aurait répondu à la place de la question) : l'attente s'inscrit quand un appel la prend. La règle vaut pour toutes les
+  conversations ; seules celles commencées depuis reçoivent le paramètre et la description, les autres gardant leur
+  cache. Demande de l'utilisateur.
+- 2026-12-28 : Un agent peut renommer sa conversation et celles de ses sous-agents (`rename_chat`,
+  `docs/MEMORY.md` §7.2), jamais une autre, et jamais un titre que l'utilisateur a écrit sans qu'il le demande. a1pa retient
+  donc qui a donné chaque titre. Pour les anciennes conversations, où rien ne le dit, seul un titre que ni la création, ni
+  la première ligne, ni le modèle de titres n'ont pu donner est tenu pour celui de l'utilisateur : protéger tous les autres
+  aurait rendu l'outil inutile là où les titres ne disent rien. L'ancien nom court d'un salon reste à qui le portait :
+  sans cela, « @worker » se serait perdu, ou aurait atteint un autre agent. Aucun rappel hors de la description, pour
+  qu'un titre ne change pas à chaque tour. Le mode Plan ne le refuse pas : aucun des outils de conversations ne l'est, et
+  il ne touche à aucun fichier. Demande de l'utilisateur.
 
 ## Un seul moteur, plusieurs interfaces
 
@@ -1198,6 +1243,8 @@ Voir aussi, dans « Liste, palette, volets et pages » : 2026-11-12, « Réponse
 - 2026-11-13 : `a1pa-tui run -p` nomme aussi un agent tout fait (`explorer`, `planner`, `reviewer`, `worker`), dans l'ordre de `start_chat` : le préréglage du nom exact, puis l'agent, puis le préréglage sans la casse. Depuis le shell d'un agent, le nom va à `start_chat` comme son paramètre `agent` (un agent masqué aux agents refusé) ; pour une personne, l'agent (même masqué : il ne l'est qu'aux agents) est résolu par l'hôte sur le choix de la conversation neuve, dans son mode, sans changer le modèle des nouvelles conversations (`apply_agent`) ; un modèle donné par `-m` l'emporte, avec son propre effort, comme à côté du paramètre `agent` de `start_chat`. Un nom qui n'est ni l'un ni l'autre est dit avec les agents et les préréglages ; `--help` le dit. Laissé du point 27, demande du coordinateur.
 - 2026-11-13 : Aucune commande de la ligne de commande (`a1pa-tui run -m`, `run -p`, ni une autre) ne change le modèle des nouvelles conversations de la fenêtre : un lancement depuis un shell est ponctuel, et il vaut pour la conversation qu'il crée. Choix de l'utilisateur, sur la recommandation du vingt-troisième agent de la liste tirée de Paseo. Construit : `Engine::set_pick` se fait en deux pas, le choix de la conversation (`pick_alone`) puis le défaut ; une commande de l'hôte, `cli_pick` (protocole 118), pose sur la conversation neuve d'un `run` le préréglage de `-p` (son choix, son mode) et le modèle de `-m` (qui garde l'effort et la vitesse du préréglage sur son connecteur, là où ce modèle les prend), là où `run` passait par `apply_preset` et `set_pick`, qui changent aussi le défaut comme un choix fait dans la fenêtre ; un agent tout fait passait déjà par `apply_agent`. `send`, `wait`, `stop`, `ls` et `logs` ne choisissent aucun modèle.
 - 2026-11-13 : `run -p <préréglage> -m <modèle>` garde la même chose du préréglage, qu'une personne le tape ou qu'un agent le lance depuis son shell (par `start_chat`) : l'effort et la vitesse du préréglage, là où le modèle de `-m` les prend. Une même commande ne doit pas donner deux conversations différentes selon qui la tape. Choix de l'utilisateur, sur la recommandation du vingt-sixième agent de la liste tirée de Paseo. Construit : une seule règle dans le moteur (`Inner::beside`), que prennent `cli_pick` pour une personne et `start_chat` pour un préréglage nommé par `agent`, qu'un agent l'appelle ou qu'il tape `run -p` ; le `run` d'un agent passe le nom du préréglage à `start_chat` au lieu de recopier ses valeurs (qui perdaient sa vitesse, même sans `-m`), et le préréglage tourne comme pour une personne (un modèle que son connecteur n'offre plus passe à celui qui le remplace là) ; l'effort et la vitesse gardés du préréglage passent par le seul filtre des modèles (`Offering::taken`), ce qui est passé à côté reste tel quel, comme partout.
+- 2026-12-23 : a1pa confie son travail à une autre application d'un geste de l'utilisateur (`a1pa-tui hand-over`, `take-back`, STORAGE.md §10 ; `crates/engine/src/moving.rs`). Le point exact où il a lâché est une marque dans son dossier (`moved.json`) et le verrou libre : tant qu'elle est là, aucune interface n'héberge le dossier, si bien que les deux applications ne travaillent jamais ensemble, quoi qui s'arrête entre deux étapes. Avant de partir, il retient ce qui est nouveau et laisse finir les tours (`hold`), 30 s à la fois et redemandé, pour qu'une application morte ne le laisse pas muet ; une relecture d'objectif en cours s'arrête, puisqu'elle peut attendre des heures un service en panne et que celui qui reprend relit. Le départ est celui de toute fermeture (`waits.json`, files, échéances), que l'export dit désormais (`cut`, `waiting`, `unsent`, `reports`) : aucun second format de ce qui était en cours. Au retour, que l'autre application rend une fois arrêtée (a1pa le lui redemande, et elle démarre au besoin pour cela seul), elle dit où elle a travaillé, ce qui restait à y demander et où en sont les échéances (`back.json`) ; chaque conversation note dans la même écriture qu'elle a pris sa part (`came_back`), si bien qu'un arrêt au milieu ne refait rien. a1pa lancé par habitude pendant ce temps montre l'autre application. Qui a le travail tient un verrou du système, qu'un processus mort rend : les deux ne le reprennent jamais ensemble. Écarté : une reprise par a1pa seul dès que l'autre application est arrêtée, qui devinait ce qui avait été fait là-bas et perdait ce qui y attendait (elle ne reste que demandée, `--without-paseo`) ; un signal au processus ou l'arrêt de force, qui auraient coupé des tours sans le dire ; un réglage « démarrage désactivé », qu'une ligne de commande ou un réveil aurait contourné. Demande de l'utilisateur, menée depuis le fork de Paseo.
+- 2026-12-27 : `hand-over --now` n'attend pas les fenêtres que les agents ont ouvertes sur leur bureau : elles se ferment avec a1pa (`moving::Leave`). Le premier vrai passage est resté bloqué dix minutes : la fenêtre d'a1pa posait la marque puis différait sa fermeture tant qu'une de ces fenêtres vivait, comme pour Quitter, et ses tours continuaient, cachés. Quitter garde sa règle ; « Maintenant » est la parole de l'utilisateur que ce qui tourne s'arrête. `take-back` libère aussi un a1pa qui n'avait pas encore quitté : la marque retirée, il restait tenu un jour.
 
 Voir aussi, dans « Orchestration des agents » : 2026-11-11, « Réponses de l'utilisateur sur les points 7, 8, 11 et 12 de la liste… »
 
@@ -1853,6 +1900,20 @@ Voir aussi, dans « Produit, principes et règles de travail » : 2026-11-11, «
   se fait donc au démarrage suivant d'une version qui la connaît, par un ordre d'une fois dans le dossier de données
   (`delete-settled`, `docs/STORAGE.md` §8), lu par le moteur qui tient le dossier, puis retiré.
 - 2026-12-17 : Forker une conversation (demande de l'utilisateur) : « Forker la conversation » dans la palette et le menu d'une conversation de la liste, « Forker jusqu'à ce message » dans le menu d'un message, la palette du terminal ; le fork s'ouvre sur sa propre ligne, titré « Fork : Titre » sans appel de modèle, le brouillon vide, avec la notice « Conversation forkée » et Annuler 5 s (le fork à la corbeille, l'originale de retour). Raison : un geste, aucune question ; une ligne à part pour ne pas cacher le fork dans la famille. Conséquence : `INTERFACE.md` §4, commande `fork` de l'hôte (protocole 144).
+- 2026-12-28 : La machine en direct au pied de la liste (demande de l'utilisateur : « voir l'usage processeur et RAM »,
+  avec un peu de style ; `INTERFACE.md` §4, « Machine en direct »). Deux petites courbes, « CPU » et « RAM », plutôt
+  que « Processeur » et « Mémoire » : ces noms tiennent à 200 px de large et au plus grand texte, sans changer avec la
+  largeur ; la carte du survol dit les mots entiers et les Go. Le réglage reste dans `hidden_entries`, comme l'icône
+  du téléphone : aucune clé de plus, le même clic droit, le même Annuler. Mesuré en release, 1200 par 800 à 150 %,
+  poste de 32 cœurs logiques très chargé par d'autres builds : GPUI redessine toute la fenêtre à chaque image, en 3 ms
+  environ, et la vue en ajoute une cinquantaine par minute, soit 0,2 à 0,3 % d'un cœur ; la différence du processus
+  entier se perd dans le bruit (3,2 et 4,7 % d'un cœur sans elle, 3,8 % avec). Fenêtre réduite, aucune différence. Une
+  lecture prend 0,5 à 1,4 ms sous Windows (`GetSystemTimes` interroge chaque processeur ; la mémoire, 1 µs) et 0,05 ms
+  sous Linux, hors du fil de la fenêtre. Trois images par mesure d'abord, puis deux : rien de visible en moins. Écarté :
+  un défilement continu (toute la fenêtre à 60 images par seconde), un `Path` de GPUI (une texture de la taille de la
+  fenêtre effacée et résolue à chaque image), une vue racine en cache sous la courbe (un modèle lu sans être observé
+  ne redessinerait plus rien). La charge mémoire a désormais une seule lecture
+  (`alpaa_connectors::machine::counters`) ; sous macOS, elle ne lance plus `sysctl` toutes les 5 s.
 
 
 ## Apparence et composants

@@ -250,12 +250,14 @@ impl Engine {
     /// title since then, it is the answer, and none is made twice.
     pub fn cli_child_again(&self, parent: &str, text: &str, since: i64) -> Option<Started> {
         let title = title_of(text);
+        let handle = crate::rooms::handle_of(&title);
         let convs = self.inner.convs.lock();
         let m = convs.iter().find(|m| {
             m.launched_by.as_deref() == Some(parent)
                 && m.trashed.is_none()
                 && m.created >= since
-                && m.title == title
+                // Its agent may have renamed it since.
+                && (m.title == title || m.known_as.iter().any(|k| k.starts_with(&handle)))
         })?;
         let (connector, model) = m
             .pick
@@ -279,8 +281,8 @@ impl Engine {
     /// Conversation `from`'s words to conversation `to`, from a `send` its agent typed, as
     /// `message_chat` sends them: what the agent reads; Err: why not.
     pub fn cli_mail(&self, from: &str, to: &str, text: &str) -> Result<String, String> {
-        let title = self.inner.mail_chat(from, to, text)?;
-        Ok(crate::subchats::prompt::sent(to, &title))
+        let (title, told) = self.inner.mail_chat(from, to, text, false)?;
+        Ok(crate::subchats::prompt::sent(to, &title, told))
     }
 
     /// A `stop` typed in a shell: from an agent's (`from`, its conversation), as `stop_chat`

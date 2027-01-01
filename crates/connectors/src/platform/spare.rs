@@ -100,7 +100,7 @@ pub(super) fn windowed() -> std::io::Result<HashSet<u32>> {
 
 /// The ids of the processes in `job` and the jobs nested in it, and whether that is all of them.
 /// A list the system does not give: None.
-fn in_job(job: Handle) -> Option<(Vec<u32>, bool)> {
+pub(super) fn in_job(job: Handle) -> Option<(Vec<u32>, bool)> {
     // Boxed: 8 KiB, kept on the heap rather than on the stack of whoever ends a job.
     let mut list = Box::new(IdList {
         _assigned: 0,
@@ -182,6 +182,14 @@ const EXITED_MS: u32 = 5_000;
 pub(super) struct Ended {
     held: Vec<(u32, Opened)>,
     settled: bool,
+}
+
+impl Ended {
+    /// The processes ended.
+    pub(super) fn ids(&self) -> Vec<u32> {
+        // Allocated: a handful, once per job ended.
+        self.held.iter().map(|(pid, _)| *pid).collect()
+    }
 }
 
 /// Ends every process in `job` (its nested jobs too) but those that show a window and all they

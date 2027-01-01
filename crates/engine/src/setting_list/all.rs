@@ -143,6 +143,13 @@ pub const ALL: &[About] = &[
         true,
     ),
     about(
+        Setting::MachineMeter,
+        "processeur memoire cpu ram processor memory machine courbe curve bas de la liste foot jauge gauge",
+        &["hidden_entries"],
+        true,
+        false,
+    ),
+    about(
         Setting::PutAway,
         "conversations inactives inactive ranger put away jours days anciennes old",
         &["put_away_days"],
@@ -325,10 +332,6 @@ pub const NOT_SETTINGS: &[(&str, &str)] = &[
     ),
     ("prices", "the user's own prices, written by hand"),
     ("favorite_models", "starred in the model picker"),
-    (
-        "hidden_entries",
-        "rows of the list's foot hidden by a right click; the notice and the palette show them again",
-    ),
     (
         "handoff",
         "written by hand: the bytes of earlier messages a new session gets",

@@ -226,3 +226,34 @@ fn both_languages_carry_the_same_placeholders() {
         assert_eq!(holes(fr), holes(en), "{name}: placeholders differ");
     }
 }
+
+/// Renamed, a member is still reached by the short name it had, and no other takes it.
+#[test]
+fn a_member_renamed_keeps_the_name_it_was_called_by() {
+    let mut first = meta("a", "Worker", Some("C:/work/app"));
+    let second = meta("b", "Worker", Some("C:/work/app"));
+    let projects = Projects::default();
+    let salon = room(
+        "r",
+        Room {
+            projects: vec!["C:/work/app".into()],
+            ..Room::default()
+        },
+    );
+    first.title = "Parser".into();
+    first.known_as = vec!["worker".into()];
+    let list = [&first, &second, &salon];
+    let found = members(&list, &salon, &projects);
+    let names: Vec<&str> = found.iter().map(|m| m.handle.as_str()).collect();
+    assert_eq!(names, ["parser", "worker-2"]);
+    let reached = |text: &str| -> Vec<&str> {
+        let named = mentioned(text, &found);
+        named.iter().map(|m| m.meta.id.as_str()).collect()
+    };
+    assert_eq!(reached("@worker look"), ["a"]);
+    assert_eq!(reached("@parser and @worker-2"), ["a", "b"]);
+    assert_eq!(
+        handle_in_room(&list, &second, &projects).unwrap(),
+        "worker-2"
+    );
+}

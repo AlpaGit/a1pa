@@ -26,6 +26,8 @@ pub enum Claim {
     HandedOver,
     /// The lock could not even be taken (a folder that can't be written): run all the same.
     Alone,
+    /// Another app has a1pa's work: it is shown instead, and this run quits.
+    Moved,
     /// The running a1pa does not answer yet: the window shows a calm state at once, and the
     /// knocking goes on (`Knocking::wait`) until it hosts or the other comes forward.
     Busy(Knocking),
@@ -42,6 +44,7 @@ pub fn claim(data: &Path) -> Claim {
         WindowClaim::Decided(host::Claim::Host(seat)) => Claim::First(First::of(seat)),
         WindowClaim::Decided(host::Claim::Shown | host::Claim::Client) => Claim::HandedOver,
         WindowClaim::Decided(host::Claim::Alone) => Claim::Alone,
+        WindowClaim::Decided(host::Claim::Moved) => Claim::Moved,
         WindowClaim::Busy(knocking) => Claim::Busy(knocking),
     }
 }
@@ -128,7 +131,7 @@ mod tests {
                     Ok(host::Claim::Shown)
                 )
             }
-            Claim::First(_) | Claim::Alone => false,
+            Claim::First(_) | Claim::Alone | Claim::Moved => false,
         };
         assert!(handed_over, "a second launch hands over");
         let start = Instant::now();

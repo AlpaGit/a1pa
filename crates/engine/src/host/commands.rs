@@ -24,6 +24,7 @@ use crate::config::{Config, ConnectorConfig, ConnectorKind};
 use crate::conversations::{Attachment, Meta, Out};
 use crate::drafts::{LOCAL, Writer};
 use crate::files::Bytes;
+use crate::moving::Leave;
 use crate::projects::ProjectState;
 use crate::search::Found;
 use crate::{ConnectorView, Engine, Going};
@@ -70,6 +71,12 @@ macro_rules! commands {
 commands! {
     /// Numeric live state, with no messages or provider calls (`debug_state`).
     fn debug_state() -> crate::debug_state::State;
+    /// Another app takes the work (`moving`): what works; the same with nothing new beginning,
+    /// for as long as it is asked again; given up; the mark put, then a1pa quits.
+    fn working() -> crate::moving::Working;
+    fn hold() -> crate::moving::Working;
+    fn release();
+    fn move_out(open: Vec<String>, back: Vec<String>, leave: Leave) -> Result<(), String>;
     /// Answers the draft as the front end has it from then on.
     fn open(id: String) -> String, own;
     fn load(id: String, from: u64, to: u64);

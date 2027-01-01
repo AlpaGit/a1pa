@@ -82,10 +82,12 @@ mod limits;
 pub mod login_env;
 pub mod logs;
 pub mod long_path;
+pub mod longrun;
 pub mod machine;
 pub mod marks;
 pub mod mcp;
 pub mod motion;
+pub mod moving;
 pub mod notify;
 pub mod optimize;
 pub mod outside;
@@ -371,6 +373,10 @@ pub(crate) struct Inner {
     pub plan_late: Mutex<std::collections::HashSet<String>>,
     /// The engine lets its data folder go (`leave`).
     pub leaving: AtomicBool,
+    /// Nothing new begins until then, asked again while another app takes the work (`moving`).
+    pub held_until: Mutex<Option<std::time::Instant>>,
+    /// The quit of a move waits for no window (`moving::Leave::AtOnce`).
+    pub leaves_at_once: AtomicBool,
     /// Settings changed quietly (`set_config_quiet`) since the last broadcast: ensures `host::hub`
     /// still sends `Out::Config` even if no conversation metadata changed alongside it.
     pub(crate) config_dirty: AtomicBool,
@@ -617,6 +623,8 @@ impl Engine {
             briefs: fresh::Briefs::default(),
             plan_late: Mutex::default(),
             leaving: AtomicBool::new(false),
+            held_until: Mutex::new(None),
+            leaves_at_once: AtomicBool::new(false),
             config_dirty: AtomicBool::new(false),
             calls: host::Calls::default(),
             update: Default::default(),
@@ -678,7 +686,11 @@ impl Engine {
         // The sets of skills older than an hour, pruned off the start's path while gating
         // `skills::materialize` until the prune finishes. Cloned: data folder path owned by task.
         skills::prune_in_background(inner.paths.data.clone(), &inner.rt);
+        // What went on in another app before a1pa came back is not done again.
+        inner.take_back();
         inner.resume_queues();
+        // The commands left running go on being followed; what ended meanwhile is said.
+        inner.runs_at_start();
         // An import cut short goes on (one engine, so one importer, per data folder).
         import::resume(&inner);
         // What a crash left half written beside the files, away (off the start's path). Copied:
@@ -865,7 +877,14 @@ impl Engine {
     }
 
     pub fn rename(&self, id: &str, title: String) {
-        self.inner.convs.lock().update(id, |m| m.title = title);
+        // A field opened, then left as it was, names nothing.
+        let same = |m: &Meta| m.title == title;
+        if self.inner.convs.lock().get(id).is_none_or(same) {
+            return;
+        }
+        // Renamed to nothing, it has no title of the user's.
+        let by = (!title.trim().is_empty()).then_some(conversations::Titled::User);
+        self.inner.retitle(&[id], &title, by);
         self.inner.emit_conversations();
     }
 
@@ -1098,6 +1117,8 @@ impl Inner {
         self.emit_conversations();
         // The items they held go back to the work lists: another chat takes them on.
         worklists::foreman::trashed(self, gone.iter().copied());
+        // What they left running stops a while later (`longrun`).
+        self.runs_trashed(&gone);
         // The copies no conversation alive works in any more go (`copies`).
         self.copies_trashed(&gone);
         true
@@ -1148,6 +1169,25 @@ impl Inner {
     /// tools keep.
     pub(crate) fn began(&self, id: &str) -> u8 {
         self.convs.lock().get(id).map_or(0, |m| m.prompt)
+    }
+
+    /// Whether conversation `id` takes the tools made at `Meta::prompt` `since`, that chats begun
+    /// before need too: one that began with them, or took them since (`offer_late`).
+    pub(crate) fn late_offered(&self, id: &str, since: u8) -> bool {
+        self.convs
+            .lock()
+            .get(id)
+            .is_some_and(|m| m.prompt.max(m.late_tools) >= since)
+    }
+
+    /// Conversation `id`'s next call finds no cache to read (`cold`): it takes from now on the
+    /// tools made since it began that chats in progress need too. Offered to a warm one, they
+    /// would have it all read again.
+    pub(crate) fn offer_late(&self, id: &str, cold: bool) {
+        if cold && !self.late_offered(id, conversations::PROMPT) && !self.python_only(id) {
+            let update = |m: &mut Meta| m.late_tools = conversations::PROMPT;
+            self.convs.lock().update(id, update);
+        }
     }
 
     /// Whether conversation `id`'s turns take the browser's tools (`browser::tools`), in a1pa's

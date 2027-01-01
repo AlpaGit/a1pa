@@ -5,7 +5,7 @@ use crate::{
     conversations::{Conversations, Meta},
 };
 
-fn branch_root<'a>(convs: &'a Conversations, id: &'a str) -> Option<&'a Meta> {
+pub(super) fn branch_root<'a>(convs: &'a Conversations, id: &'a str) -> Option<&'a Meta> {
     let parent = |id| convs.get(id)?.parent.as_ref().map(|p| p.id.as_str());
     let (mut at, mut fast) = (Some(id), Some(id));
     while let Some(id) = at {
@@ -22,7 +22,7 @@ fn branch_root<'a>(convs: &'a Conversations, id: &'a str) -> Option<&'a Meta> {
     None
 }
 
-fn reaches(convs: &Conversations, id: &str, ancestor: &str, launches: bool) -> bool {
+pub(super) fn reaches(convs: &Conversations, id: &str, ancestor: &str, launches: bool) -> bool {
     let parent = |id| {
         let m = convs.get(id)?;
         m.parent

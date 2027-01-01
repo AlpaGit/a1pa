@@ -335,6 +335,9 @@ fn tool_is_offered_only_when_bridge_is_live_and_older_conversations_keep_their_p
             agents: true,
             browser: true,
             fork: false,
+            runs: false,
+            done: false,
+            rename: false,
         })
     };
     let turn = |discord| {
@@ -355,6 +358,9 @@ fn tool_is_offered_only_when_bridge_is_live_and_older_conversations_keep_their_p
                 show: true,
                 discord,
                 fork: false,
+                runs: false,
+                done: false,
+                rename: false,
             }),
         }))
     };

@@ -272,6 +272,7 @@ impl Inner {
             chats.insert(id.to_string(), Arc::clone(&chat));
         }
         gate.urgent.store(false, Ordering::Release);
+        self.say_went_on(&chat);
         // Messages an earlier engine left waiting for their answer are asked first, before the
         // messages it was logging and its queue (`waits`); what its log does not hold (cut since)
         // is not. Taken under the chat's lock: `leave` keeps them again from there, never between
@@ -302,7 +303,19 @@ impl Inner {
         // Messages an earlier run was logging when it stopped: those its journal does not hold
         // go again (behind any this run sent before it opened), the others are done
         // (`Meta::sending`).
-        let (unsent, mut meta_changed) = self.unsent(id, &chat.mem);
+        let (unsent, unasked, mut meta_changed) = self.unsent(id, &chat.mem);
+        // One logged, and the engine gone before a turn took it or its wait was written: asked now.
+        if !cut && !unasked.is_empty() {
+            let mut st = chat.st.lock();
+            for range in unasked {
+                if !st.wait.contains(&range) {
+                    st.wait.push(range);
+                }
+            }
+            st.wait.sort_unstable();
+            drop(st);
+            super::kick(self, &chat);
+        }
         for text in unsent {
             self.lane(id, text, Vec::new());
         }

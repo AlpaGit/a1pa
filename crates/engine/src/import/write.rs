@@ -341,6 +341,12 @@ impl<'a> Writer<'a> {
             carries_on: None,
             forked: None,
             plan: None,
+            came_back: None,
+            background: Vec::new(),
+            background_tools: false,
+            late_tools: 0,
+            titled: None,
+            known_as: Vec::new(),
         };
         let id = meta.id.clone();
         self.inner.convs.lock().insert(meta);

@@ -398,7 +398,7 @@ Les défauts du moteur comprennent la reprise des sessions et des tours après r
   curseur, sans prendre le focus. L'icône d'un projet est celle choisie (réduite à 64 px au moment du choix, un SVG
   gardé tel quel ; `STORAGE.md`), sinon celle de son dossier, sinon son initiale. Le pied de la liste est une rangée d'icônes (Importer, Analytics, Usage,
   Téléphone, Réglages) ; Importer ne se masque jamais (choix de l'utilisateur), et le code du téléphone ne vit que sur
-  sa page. Dans la fenêtre, la liste se redimensionne par son bord droit, de 200 à 480 px (jamais au point de
+  sa page. Juste au-dessus, le processeur et la mémoire de la machine (« Machine en direct », plus bas). Dans la fenêtre, la liste se redimensionne par son bord droit, de 200 à 480 px (jamais au point de
   retirer à la page sa largeur minimale et, dans une fenêtre étroite, jamais au-delà de sa largeur d'origine), un
   double clic lui rend sa largeur ; Élargir et Rétrécir la liste sont dans la palette. La largeur demandée est
   gardée dans les réglages, pas celle qu'une fenêtre étroite lui laisse (`list_width`, rien d'écrit à sa largeur
@@ -684,6 +684,24 @@ Les défauts du moteur comprennent la reprise des sessions et des tours après r
   sous Windows, ce qui montre une fenêtre reste. La mémoire de la machine, lue toutes les 5 s (fenêtre active), n'est
   dite sous le composer et sur la ligne d'état du terminal qu'à partir de 90 % (`machine::PRESSED`), après ce que la
   conversation dit d'elle-même ; un clic ouvre la page. Jamais un processus qu'a1pa n'a pas lancé pour une conversation.
+- **Machine en direct** (`crates/app/src/meter`, `alpaa_engine::machine::meter` ; pour l'utilisateur seul : rien n'en
+  va à un agent) : au pied de la liste, au-dessus de ses icônes, « CPU » et « RAM » côte à côte, chacun avec son
+  pourcentage et une petite courbe des deux dernières minutes au plus, dans la couleur de signature (le gris discret
+  sans signature) sur un fond très léger. À partir de 90 % (`machine::PRESSED`), le chiffre passe dans la couleur du
+  texte et en gras moyen, jamais en rouge : la mémoire tout de suite, le processeur après trois mesures de suite. Le
+  survol (500 ms) ou le focus clavier montre une carte : cœurs logiques, mémoire utilisée et totale (en Go de 2^30
+  octets, comme le système), part des agents d'a1pa ; un clic ouvre la page des processus. Affiché par défaut ; il se
+  masque par le clic droit (avec Annuler), la palette ou les réglages (Conversations), gardé dans `hidden_entries`
+  (`config::ENTRY_MACHINE`).
+  Règles de coût : GPUI 0.2.2 redessine toute la fenêtre à chaque changement, si petite que soit la vue. Une mesure
+  toutes les 1,8 s, donc, hors du fil de la fenêtre, et un glissement d'environ un pixel du thème par image (deux
+  images par mesure à la largeur d'origine de la liste, quatre au plus, une seule quand la fenêtre n'est pas devant ou
+  quand les animations sont réduites), calé sur l'horloge des marques au travail (`motion`) pour partager leurs images.
+  Aucun minuteur ne tourne quand la fenêtre est réduite ou cachée (sous Windows : ailleurs, GPUI ne le dit pas), la
+  liste repliée, les réglages ouverts ou la vue masquée ; ce temps laisse un trou dans la courbe, jamais une moyenne.
+  La courbe se peint en rectangles, jamais en `Path` : GPUI efface et résout alors une texture de la taille de la
+  fenêtre à chaque image. Le terminal et le téléphone ne l'ont pas : le premier vit à côté des outils du système, le
+  second ne montre pas le PC, et rien ne le demande.
 - **Dossiers suggérés** : lus par le moteur au plus une fois par minute, dits à toutes les interfaces ; une démo ne
   lit jamais les sessions de l'utilisateur.
 
@@ -898,7 +916,8 @@ garde a1pa actif. Sans icône acceptée ni instance joignable par un second lanc
 principale revient au lieu de rester cachée ; l'échec d'ouverture se réessaie sans arrêter le banc.
 Réouvrir sa fenêtre annule le départ en attente ; fermer ensuite une fenêtre du
 banc ne coupe donc pas la conversation reprise. Aucun budget ni message d'économie n'est ajouté
-aux agents pour cette attente.
+aux agents pour cette attente. Seul « Maintenant », quand l'utilisateur passe son travail à une
+autre application (STORAGE.md §10), n'attend pas ces fenêtres : elles se ferment avec a1pa.
 
 Le terminal hôte garde lui aussi son processus tant qu'une fenêtre du banc reste ouverte.
 Après Quitter, il rend son écran et dit comment revenir avec `a1pa-tui` dans un autre terminal
@@ -931,8 +950,8 @@ ne peut viser une fenêtre d'une autre conversation, même en donnant son identi
   (`#rrggbb`) ou « Aucune ». Chacune à 3:1 au moins sur chaque surface où elle se dessine (une valeur libre garde sa
   teinte et déplace sa luminosité juste assez) ; sur les couleurs nommées d'un terminal, la couleur claire la plus
   proche, jamais celle d'un état. Placements gardés : le trait du bord haut du composer, toujours visible, qui
-  s'efface sous l'échec affiché juste au-dessus ; la marque de la conversation ouverte dans la liste ; le « 1 » du nom
-  et du logo ; les deux textes du §4 d'`AGENTS.md`. Essayés puis retirés, à ne pas remettre : le curseur de texte, le
+  s'efface sous l'échec affiché juste au-dessus ; la marque de la conversation ouverte dans la liste ; les deux
+  courbes de la machine au pied de la liste ; le « 1 » du nom et du logo ; les deux textes du §4 d'`AGENTS.md`. Essayés puis retirés, à ne pas remettre : le curseur de texte, le
   pouls « au travail », la barre du composer du terminal. Un changement se fond en 160 ms dans la fenêtre (tout de
   suite si les animations sont réduites) ; une valeur d'une version plus récente est gardée telle quelle et dessinée
   comme le défaut.

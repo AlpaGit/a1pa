@@ -20,7 +20,8 @@ use crate::Inner;
 use crate::conversations::Out;
 use crate::drafts::Writer;
 
-pub(crate) use run::Shells;
+pub(crate) use prompt::longest_run;
+pub(crate) use run::{Interpreter, Shells, command, shell};
 
 /// The source the user's commands are told to the background work under (`jobs`): no CLI's
 /// process number, which counts up from 1.

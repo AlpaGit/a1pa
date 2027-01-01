@@ -18,7 +18,7 @@ const PURGING: &str = "purging";
 /// What a deletion did: how many went, and their agents' sessions by connector (none still
 /// named by a conversation that stays).
 #[derive(Debug, Default)]
-pub(super) struct Gone {
+pub(crate) struct Gone {
     pub deleted: usize,
     pub sessions: HashMap<String, Vec<String>>,
 }
@@ -26,7 +26,7 @@ pub(super) struct Gone {
 impl Inner {
     /// Deletes conversations `ids` for good: those in the trash and at rest; the others stay.
     /// On a blocking thread: it moves folders.
-    pub(super) fn delete_for_good(self: &Arc<Self>, ids: &[String]) -> Gone {
+    pub(crate) fn delete_for_good(self: &Arc<Self>, ids: &[String]) -> Gone {
         let purging = self.paths.data.join(PURGING);
         clear(&purging);
         let mut gone = Gone::default();
@@ -44,6 +44,8 @@ impl Inner {
                     .is_some_and(|m| m.trashed.is_some())
                     && !self.at_work(id)
             })
+            // The commands they left running must end, whatever stops a1pa from here on.
+            .filter(|id| self.runs_condemned(id))
             .collect();
         // A journal a branch that stays reads its past in is kept for it (`pasts`).
         let leaving: HashSet<&str> = ready.iter().map(|id| id.as_str()).collect();
@@ -56,6 +58,7 @@ impl Inner {
                 // Nothing queued for its meta is written after it went.
                 self.saver
                     .forget_under(&self.paths.conversations().join(id));
+                self.runs_deleted(&meta);
                 self.keep_past(id, meta.parent.or(meta.forked));
                 self.approvals.forget(id);
                 gone.deleted += 1;
@@ -91,6 +94,7 @@ impl Inner {
                 // deleted by a later pass.
                 tracing::warn!("conversation {id}: its folder stays for now: {e}");
             }
+            self.runs_deleted(&meta);
             self.approvals.forget(id);
             gone.deleted += 1;
             if let Some(src) = meta.src {

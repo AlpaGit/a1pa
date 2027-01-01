@@ -114,6 +114,11 @@ impl Inner {
     }
 }
 
+/// Delivers `to`'s mail after the quiet every report waits for.
+pub(crate) fn arm_quiet(inner: &Arc<Inner>, to: &str) {
+    arm(inner, to, quiet());
+}
+
 /// Delivers `to`'s mail once `after` passed with no other mail for it.
 pub(crate) fn arm(inner: &Arc<Inner>, to: &str, after: Duration) {
     let n = inner.subchats.next.fetch_add(1, Ordering::Relaxed);
@@ -139,7 +144,7 @@ pub(crate) fn arm(inner: &Arc<Inner>, to: &str, after: Duration) {
 
 /// Logs what waits in `to`'s mail and hands it to its turns.
 async fn deliver(inner: &Arc<Inner>, to: &str) {
-    if inner.leaving() {
+    if inner.holds() {
         return;
     }
     {
@@ -198,7 +203,7 @@ async fn deliver_now(inner: &Arc<Inner>, to: &str) -> Option<u64> {
         arm(inner, to, REOPEN);
         return None;
     };
-    if inner.leaving() {
+    if inner.holds() {
         return None;
     }
     // Where they go, on disk for good before they go there (`Meta::mail`); none for a
@@ -327,7 +332,7 @@ async fn sync_meta(inner: &Arc<Inner>, id: &str) {
     // Owned: the blocking task that syncs it outlives the lock.
     let meta = inner.convs.lock().dir(id).join("meta.json");
     let _ = tokio::task::spawn_blocking(move || {
-        saver.flush_path(&meta);
+        let _ = saver.flush_path(&meta);
         if let Err(e) = crate::saver::sync(&meta) {
             tracing::warn!("{}: {e}", meta.display());
         }
@@ -405,6 +410,13 @@ fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[How])
     } else {
         Vec::new()
     };
+    // Those told the end of the turn that reads them. Allocated: most often, nothing in it.
+    let promised: Vec<Option<String>> = ranges
+        .iter()
+        .map(|&r| inner.asker_of(chat, r).and_then(|(by, p)| p.then_some(by)))
+        .collect();
+    // Both at once: the call that takes one never ends before its writer waits for it.
+    let mut convs = inner.convs.lock();
     let mut st = chat.st.lock();
     let mut waits = false;
     let takes = !says.is_empty() && st.wait.is_empty() && st.calls == call;
@@ -423,6 +435,9 @@ fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[How])
         };
         if given {
             st.sent.push(range);
+            if let Some(Some(by)) = promised.get(k) {
+                convs.update(&chat.id, |m| m.awaited_by(by));
+            }
         } else if how == How::Waits {
             // Whole with the next call, whatever starts it; it starts none itself.
             st.carry.push(range);
@@ -434,6 +449,7 @@ fn hand(inner: &Arc<Inner>, chat: &Arc<Chat>, ranges: Vec<Range>, quiet: &[How])
         }
     }
     drop(st);
+    drop(convs);
     if waits {
         kick(inner, chat);
     }

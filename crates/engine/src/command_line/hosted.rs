@@ -70,6 +70,24 @@ pub fn paths() -> Paths {
     paths
 }
 
+/// Opens a1pa's window, as its icon does, where its program sits beside this one (never on a
+/// throwaway folder, where a test runs this program alone). Whether it started.
+pub fn open() -> bool {
+    if std::env::var_os("A1PA_DATA").is_some_and(|d| !d.is_empty()) {
+        return false;
+    }
+    window_program().is_some_and(|window| {
+        std::process::Command::new(window)
+            .env_remove(crate::command_line::CONVERSATION)
+            .env_remove("A1PA_CLI")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+    })
+}
+
 /// Starts the command line's host for the data folder `data`: a1pa's background mode where it can
 /// show its sign, else this program with no screen. Whether it started.
 pub fn start(data: &Path) -> bool {
@@ -152,7 +170,7 @@ pub fn start(data: &Path) -> bool {
 /// agent's, `$(…)`) would stay open in the host, and the shell would wait for the host to end.
 /// The command ends right after: nothing else of it starts a child.
 #[cfg(windows)]
-fn own_handles() {
+pub(crate) fn own_handles() {
     use std::os::windows::io::AsRawHandle;
     unsafe extern "system" {
         fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
@@ -198,6 +216,10 @@ pub fn main() -> i32 {
     let mut checked = false;
     loop {
         std::thread::sleep(LOOK);
+        // Another app has the work: this host quits, whatever its turns do.
+        if crate::moving::moved(&data).is_some() {
+            break;
+        }
         let bench = !matches!(crate::bench::has_windows(), Ok(false));
         let keeps = match front.engine() {
             // Another front end runs the engine (a window took it over, or ran it already): it

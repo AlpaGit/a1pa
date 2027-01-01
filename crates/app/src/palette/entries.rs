@@ -374,6 +374,15 @@ fn moment(entries: &mut Vec<Entry>, model: &Model, undoable: bool, versions: (bo
             HidePhoneEntry,
         ));
     }
+    // The machine's processors and memory at the foot of the list, one way or the other.
+    let (icon, label) = match engine.entry_hidden(alpaa_engine::config::ENTRY_MACHINE) {
+        true => (IconName::Eye, s::meter_show()),
+        false => (IconName::EyeOff, s::meter_hide()),
+    };
+    entries.push(found_by(
+        action(icon, label, None, ToggleMachineMeter),
+        s::METER_FOUND_BY,
+    ));
     if !model.queue().is_empty() {
         entries.push(action(
             IconName::Pencil,

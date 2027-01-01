@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
-use alpaa_engine::config::{Config, ThemeChoice};
+use alpaa_engine::config::{Config, ENTRY_MACHINE, ThemeChoice};
 use alpaa_engine::lang::LanguageChoice;
 use alpaa_engine::sections::Grouping;
 use alpaa_engine::setting_list::{Change, Setting, words};
 use alpaa_ui::theme::{TEXT_SCALES, text_scale};
-use alpaa_ui::{Dropdown, MenuEntry, MenuItem, Segmented, ThemeMode};
+use alpaa_ui::{Dropdown, MenuEntry, MenuItem, Segmented, Switch, ThemeMode};
 use gpui::{AnyElement, App, Context, Div, Entity, IntoElement, SharedString};
 
 use super::{Settings, rows};
@@ -179,8 +179,8 @@ impl Settings {
         )
     }
 
-    /// The conversations' card: the list's layout, when it puts conversations away, the
-    /// system's notifications.
+    /// The conversations' card: the list's layout, the machine at its foot, when it puts
+    /// conversations away, the system's notifications.
     pub(super) fn render_conversations(&self, config: &Config, cx: &mut Context<Self>) -> Div {
         let at = match config.list_grouping() {
             Grouping::Projects => 0,
@@ -267,9 +267,21 @@ impl Settings {
             put_away,
             cx,
         );
-        // Allocated: the card's four rows, once per frame.
+        // A share of the model, for the switch's handler (a count).
+        let model = self.model.clone();
+        let meter_on = !config.entry_hidden(ENTRY_MACHINE);
+        let meter = Switch::new("machine-meter-setting", meter_on).on_toggle(cx.listener(
+            move |_, _: &bool, _, cx| {
+                model.read(cx).engine.hide_entry(ENTRY_MACHINE, meter_on);
+                cx.notify();
+            },
+        ));
+        let meter_row = rows::row(s::meter_setting(), Some(s::meter_setting_body()), meter, cx);
+        // Allocated: the card's five rows, once per frame.
         let parts = vec![
             self.tagged(Setting::ListGrouping, grouping_row)
+                .into_any_element(),
+            self.tagged(Setting::MachineMeter, meter_row)
                 .into_any_element(),
             self.tagged(Setting::PutAway, put_away_row)
                 .into_any_element(),

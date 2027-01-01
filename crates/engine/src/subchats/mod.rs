@@ -10,7 +10,8 @@
 //!
 //! When a child's turn ends, fails, waits for the user's approval or is stopped, its parent gets a
 //! `work` message "[Title] …" (no new kind): its last reply whole, or the reason, in a1pa's words
-//! for the model. A chat that wrote to another gets its next report too (`Meta::answer_to`).
+//! for the model. A chat that wrote to another gets the report of the turn that takes its message
+//! (`Meta::answer_to`), never of one about something else (`Inner::mail_chat`).
 //! Reports and messages to one conversation gather for a moment of quiet, then go together
 //! (`mail`). The parent never waits nor polls: the tools say so.
 //!
@@ -37,12 +38,16 @@ macro_rules! words {
 }
 
 mod archive;
+mod asks;
 mod fork;
 pub mod limits;
 pub(crate) mod mail;
 pub mod prompt;
 mod reads;
+mod rename;
 pub mod said;
+#[cfg(test)]
+mod tests;
 pub(crate) use reads::turn_start;
 mod tools;
 pub mod track;
@@ -97,6 +102,9 @@ pub(crate) struct Book {
     /// and those already told it: each try again on the same failure (every look at the
     /// accounts asks a signed-out one again) is told no more, until a turn ends otherwise.
     told: Mutex<HashMap<String, (FailureKind, Vec<String>)>>,
+    /// Per conversation at work, those that wrote to it meanwhile and have no answer yet: what
+    /// it writes to them is that answer (`Inner::answered`). Until its turn ends.
+    asked: Mutex<HashMap<String, HashSet<String>>>,
     /// Per conversation stopped by another one's agent (`stop_chat`), that one: it is not told
     /// its own stop, the others are told who stopped it.
     stopped_by: Mutex<HashMap<String, String>>,
@@ -160,6 +168,10 @@ impl Inner {
         }
         // A verdict an earlier turn waited for is not this one's.
         self.subchats.judging.lock().remove(id);
+        // What it was asked at work and did not answer calls for nothing more.
+        if matches!(state, TurnState::Idle) || stopped {
+            self.subchats.asked.lock().remove(id);
+        }
         let failed = self.subchats.failed.lock().remove(id);
         let by = self.subchats.stopped_by.lock().remove(id);
         // A run of a scheduled task goes with the settled ones once its turn ended well: never
@@ -326,6 +338,17 @@ impl Inner {
         let reporting: Vec<String> = {
             let convs = self.convs.lock();
             if convs.get(id).is_some_and(|m| !m.mail.is_empty()) {
+                return true;
+            }
+            // One that will take a question of its, and tell it that turn's end.
+            let asked = |m: &crate::conversations::Meta| {
+                !m.ended
+                    && m.mail
+                        .iter()
+                        .any(|x| said::asker(Kind::Work, &x.text) == Some((id, true)))
+                    && !self.subchats.held.lock().contains(&m.id)
+            };
+            if convs.iter().any(|m| m.trashed.is_none() && asked(m)) {
                 return true;
             }
             convs

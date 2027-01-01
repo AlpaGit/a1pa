@@ -349,6 +349,7 @@ impl<P: Port> App<P> {
                 }
             },
             EngineEvent::GitBash(state) => self.git_bash = state,
+            EngineEvent::MovedOut => self.quit = true,
             // Only a newer version in place is said here (one line, `view::status`).
             EngineEvent::Update(state) => self.update_ready = state.ready(),
             // This terminal hosts the engine: its own view of the phones; else the host's word,
@@ -428,6 +429,8 @@ impl<P: Port> App<P> {
     pub fn linked(&mut self, state: LinkState) {
         match state {
             LinkState::OtherBuild { theirs } => self.other_build = Some(theirs),
+            // Another app has the work: said where the shell takes over (`main`).
+            LinkState::Moved => self.quit = true,
             // What streamed at the welcome has come: what worked before the link and does not
             // now ended while it was down.
             LinkState::CaughtUp { same_run: true } => {

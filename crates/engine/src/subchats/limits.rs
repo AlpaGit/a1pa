@@ -317,6 +317,7 @@ impl Inner {
             self.draft_back(&id, text);
         }
         for id in ended {
+            self.stop_runs(&id);
             self.subchats.hold(&id);
             // Shared: stop uses the running conversation handle outside the map's lock.
             let chat = self.chats.lock().get(&id).map(Arc::clone);

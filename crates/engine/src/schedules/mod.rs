@@ -297,6 +297,32 @@ impl Book {
         })
     }
 
+    /// The tasks go on from where another app left them (`moving`), never back to a run already
+    /// done: told twice, it changes nothing more. The file written, if any changed.
+    pub(crate) fn go_on_from(
+        &self,
+        progress: &std::collections::BTreeMap<String, crate::moving::Progress>,
+    ) -> Option<PathBuf> {
+        let changed = self.change(|list| {
+            let mut changed = false;
+            for s in list.iter_mut() {
+                let Some(p) = progress.get(&s.id) else {
+                    continue;
+                };
+                if p.paused {
+                    changed |= !s.paused;
+                    s.paused = true;
+                } else if s.next.is_some_and(|next| p.next.is_none_or(|n| n > next)) {
+                    (s.next, s.left) = (p.next, p.left);
+                    changed = true;
+                }
+            }
+            (changed, changed)
+        });
+        // Owned: the caller asks later whether it is written.
+        changed.then(|| self.path.clone())
+    }
+
     /// Changes the tasks by `f`, written off the caller's thread when it says they changed; the
     /// file gone when none is left.
     fn change<R>(&self, f: impl FnOnce(&mut Vec<Schedule>) -> (bool, R)) -> R {
@@ -382,7 +408,7 @@ impl Inner {
     fn schedules_due(self: &Arc<Self>) {
         let _running = self.schedules.running.lock();
         *self.schedules.alarm.lock() = None;
-        if self.leaving.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.holds() {
             return;
         }
         let now = now_ms();

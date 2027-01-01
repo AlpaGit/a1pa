@@ -247,6 +247,10 @@ impl Link {
                 self.host(Some(seat));
                 return;
             }
+            if crate::moving::moved(&self.data).is_some() && !seat::held(&self.data) {
+                self.new_link(LinkState::Moved);
+                return;
+            }
             match self.connect() {
                 Reach::Linked => return,
                 Reach::OtherBuild => std::thread::sleep(OTHER_AGAIN),

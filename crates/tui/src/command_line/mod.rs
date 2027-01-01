@@ -21,6 +21,7 @@ macro_rules! tell {
 }
 
 mod list;
+mod moving;
 mod names;
 mod reads;
 mod wait;
@@ -95,11 +96,25 @@ pub fn main(args: Vec<String>) -> i32 {
         return export_all(&paths, folder, which, line.json);
     }
     let data = &paths.data;
+    match line.asked {
+        Asked::HandOver { how, open, back } => {
+            return moving::hand_over(data, how, (open, back), line.json);
+        }
+        Asked::TakeBack { went_on, alone } => {
+            return moving::take_back(data, went_on, alone, line.json);
+        }
+        _ => {}
+    }
     // `ls` and `logs` with no engine on the folder: read as it is, nothing started or written
     // (not even a log line).
     let reads = matches!(line.asked, Asked::List | Asked::Logs { .. } | Asked::Debug);
     if reads && !alpaa_engine::host::held(data) {
         return offline(&paths, line);
+    }
+    // Another app has a1pa's work: nothing is asked here, and no host is started for it.
+    if alpaa_engine::moving::moved(data).is_some() {
+        tell!("{}", said::moved());
+        return 1;
     }
     // Warnings to the data folder, the rest in memory: the output is the command's answer.
     alpaa_engine::logs::install(data, false);
@@ -174,7 +189,9 @@ fn run(front: &Front, watch: &Watch, line: Line, caller: Option<&str>) -> i32 {
     let json = line.json;
     match line.asked {
         // Said before any engine is asked.
-        Asked::Help | Asked::ExportAll { .. } => 0,
+        Asked::Help | Asked::ExportAll { .. } | Asked::HandOver { .. } | Asked::TakeBack { .. } => {
+            0
+        }
         Asked::List => list::list(front, watch, json),
         Asked::Debug => match front.debug_state() {
             Some(state) => {
@@ -379,7 +396,7 @@ fn send(
             match front.cli_mail_read(from.to_string(), id.clone(), text) {
                 Some(Ok(said)) => {
                     if !waits {
-                        // The agent reads that the next report comes back to it.
+                        // The agent reads what comes back to it.
                         tell!("{said}");
                     }
                 }

@@ -73,12 +73,13 @@ pub use models::{ANTHROPIC, CLAUDE_CODE, CODEX, EFFORTS, Model, OPENAI};
 pub use openai::OpenAiApi;
 pub use opencode::{OpenCodeAgent, is_local as opencode_is_local, read_opencode};
 pub use pi::{PiAgent, read_pi};
+pub use platform::hold::{Apart, Finished, Hold, end_held, start_apart};
 pub use platform::machine;
 pub use platform::program as find_program;
 pub use platform::{
-    GUARD_ARG, add_deep_root, adopt_process_group, deep_env, end_guarded_process, end_tree,
-    env_var, guard_process, guard_process_for, guard_watchdog, login_env, release_process,
-    serve_guard, set_login_env, vars_os as env_vars,
+    GUARD_ARG, a1pa_env, add_deep_root, adopt_process_group, bench_held, bench_holds, bench_let_go,
+    deep_env, end_guarded_process, end_tree, env_var, guard_process, guard_process_for,
+    guard_watchdog, login_env, release_process, serve_guard, set_login_env, vars_os as env_vars,
 };
 pub use price::{
     Day, Rate, UnitRate, cost, price_day, rate, resolve_model, searches_cost, speed_times,

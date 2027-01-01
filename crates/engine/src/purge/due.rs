@@ -73,6 +73,7 @@ fn due_in(inner: &Inner, when: When, now: i64) -> Vec<String> {
 fn alive(m: &Meta) -> bool {
     m.room.is_some()
         || !m.wakes.is_empty()
+        || crate::longrun::runs(m)
         || m.goal.is_some()
         || crate::questions::pending(&m.questions)
         || !m.queue.is_empty()

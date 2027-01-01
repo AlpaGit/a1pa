@@ -417,6 +417,24 @@ impl Workspace {
         self.machine.update(cx, |m, cx| m.shown(shown, cx));
     }
 
+    /// The machine's meter runs only while it is drawn: the list shows (not the settings' index
+    /// in its place) and the user did not hide it. Called at each change the window is told of.
+    pub(super) fn follow_meter(&mut self, cx: &mut Context<Self>) {
+        let shown = crate::meter::Shown {
+            drawn: self.list_open() && self.page != Page::Settings && self.meter_kept(cx),
+            // A capture stands for the user's window.
+            front: self.window_active || crate::screen::capture(),
+            open: self.page == Page::Machine,
+        };
+        self.meter.update(cx, |m, cx| m.follow(shown, cx));
+    }
+
+    /// Whether the user keeps the machine's meter at the foot of the list.
+    pub(super) fn meter_kept(&self, cx: &gpui::App) -> bool {
+        let engine = &self.model.read(cx).engine;
+        !engine.entry_hidden(alpaa_engine::config::ENTRY_MACHINE)
+    }
+
     /// The machine's memory in use read every few seconds while the window is active (a capture's
     /// too), off the window's thread, for the line under the composer; nothing read otherwise.
     pub(super) fn follow_load(&mut self, active: bool, cx: &mut Context<Self>) {

@@ -197,7 +197,7 @@ fn find_line(text: &str, fence: &str) -> Option<usize> {
 }
 
 /// The longest run of backticks in `text`.
-fn longest_run(text: &str) -> usize {
+pub(crate) fn longest_run(text: &str) -> usize {
     let (mut best, mut run) = (0, 0);
     for c in text.chars() {
         run = if c == '`' { run + 1 } else { 0 };

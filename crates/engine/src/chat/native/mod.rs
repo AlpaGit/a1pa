@@ -154,6 +154,12 @@ pub(super) async fn ask(
         chat.st.lock().agents_told = cut_told;
         (context, with_goal(news))
     };
+    // Nothing of its request waits in a cache: a new session, or a long rest.
+    let cold = match &context.native {
+        Some(native) => native.resume.is_none(),
+        None => context.past.is_empty(),
+    } || rested(chat, first);
+    inner.offer_late(&chat.id, cold);
     let mcp = account
         .then(|| crate::mcp::url_for(inner, &chat.id))
         .flatten();
@@ -237,6 +243,14 @@ pub(super) async fn ask(
         foreground: true,
     };
     (ask, context, each)
+}
+
+/// Whether the last message before `first` is older than any cache of a request lives for: an hour,
+/// the longest a CLI or an API keeps one it is not paid to keep longer.
+fn rested(chat: &Chat, first: u64) -> bool {
+    const CACHE: i64 = 60 * 60 * 1000;
+    let last = first.checked_sub(1).and_then(|at| chat.mem.message(at));
+    last.is_none_or(|m| crate::conversations::now_ms() - m.date > CACHE)
 }
 
 /// The system prompt a session's call adds to the agent's own (

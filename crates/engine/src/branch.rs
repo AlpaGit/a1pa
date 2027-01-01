@@ -275,6 +275,10 @@ impl Inner {
         let tasks_moved = self.handoff_schedules(from, to);
         drop(launch);
         drop(running);
+        // After the locks: it waits for the disk.
+        if let Some(before) = cut_before {
+            self.runs_moved(from, to, before);
+        }
         // Told after the locks: telling needs neither, and a run waiting on them goes on sooner.
         if kids_moved {
             self.emit_conversations();

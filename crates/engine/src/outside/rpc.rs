@@ -64,6 +64,13 @@ impl Linked {
                         "The a1pa running on this computer is another version ({theirs}): its conversations are reachable once it restarts on this one."
                     ));
                 }
+                Some(LinkState::Moved) => {
+                    // Allocated: the tool's short answer.
+                    return Some(
+                        "a1pa's conversations moved to Paseo on this computer: ask Paseo's own tools."
+                            .into(),
+                    );
+                }
                 None => {}
             }
             if self.changed.wait_until(&mut state, end).timed_out() {

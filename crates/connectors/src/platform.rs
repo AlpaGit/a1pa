@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use tokio::process::{Child, Command};
 
 mod guard;
+pub mod hold;
 #[cfg(windows)]
 mod holders;
 pub mod machine;
@@ -23,6 +24,7 @@ use unix_tree::{below, kill_group};
 pub use guard::{ARG as GUARD_ARG, serve as serve_guard, watchdog as guard_watchdog};
 #[cfg(windows)]
 pub(crate) use guard::{BenchProcesses, bench_processes, tie};
+pub use guard::{bench_held, bench_holds, bench_let_go};
 pub(crate) use guard::{guard, guard_for};
 pub use guard::{guard_process, guard_process_for, release_process};
 

@@ -80,7 +80,7 @@ pub(crate) fn review_after(inner: &Arc<Inner>, chat: &Arc<Chat>) {
     let Some(goal) = inner.goal_of(id) else {
         return;
     };
-    if goal.state != GoalState::On || inner.leaving() {
+    if goal.state != GoalState::On || inner.holds() {
         return;
     }
     if inner

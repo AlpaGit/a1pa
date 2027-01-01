@@ -53,6 +53,17 @@ pub enum Claim {
     Client,
     /// The lock could not even be taken (a folder that can't be written): run all the same.
     Alone,
+    /// Another app has a1pa's work (`moving`): no one hosts, however free the folder.
+    Moved,
+}
+
+/// The folder just locked: held, unless another app has the work. Looked at under the lock: the
+/// mark is put by whoever holds it, before it lets go.
+fn taken(data: &Path, lock: File) -> Claim {
+    match crate::moving::moved(data) {
+        Some(_) => Claim::Moved,
+        None => Claim::Host(seat(data, lock)),
+    }
 }
 
 /// The folder held: the lock lives as long as this file stays open.
@@ -81,7 +92,7 @@ pub fn claim(data: &Path, who: Who) -> Claim {
         return Claim::Alone;
     };
     match lock.try_lock() {
-        Ok(()) => return Claim::Host(seat(data, lock)),
+        Ok(()) => return taken(data, lock),
         Err(TryLockError::WouldBlock) => {}
         Err(TryLockError::Error(e)) => {
             tracing::warn!("host: {}: {e}", data.display());
@@ -149,7 +160,7 @@ pub fn claim_window(data: &Path, patience: Duration) -> WindowClaim {
         return WindowClaim::Decided(Claim::Alone);
     };
     match lock.try_lock() {
-        Ok(()) => return WindowClaim::Decided(Claim::Host(seat(data, lock))),
+        Ok(()) => return WindowClaim::Decided(taken(data, lock)),
         Err(TryLockError::WouldBlock) => {}
         Err(TryLockError::Error(e)) => {
             tracing::warn!("host: {}: {e}", data.display());
@@ -173,7 +184,10 @@ pub fn claim_window(data: &Path, patience: Duration) -> WindowClaim {
 pub fn try_take(data: &Path) -> Option<Seat> {
     let lock = open_lock(data)?;
     lock.try_lock().ok()?;
-    Some(seat(data, lock))
+    match taken(data, lock) {
+        Claim::Host(seat) => Some(seat),
+        _ => None,
+    }
 }
 
 /// Whether a front end holds the data folder `data` (its instance's lock taken), asked read only:
@@ -251,7 +265,7 @@ fn window_knocks(
     loop {
         // The host may have quit, or let the folder go for this window.
         if lock.try_lock().is_ok() {
-            return Ok(Claim::Host(seat(data, lock)));
+            return Ok(taken(data, lock));
         }
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {

@@ -77,7 +77,7 @@ impl Inner {
             (m.review, m.launched_by.is_some())
         };
         let review = review.unwrap_or_else(|| self.config.read().review());
-        if !review || child {
+        if !review || child || self.holds() {
             return;
         }
         // The queue sent what waited behind it: one review for both, once it rests.

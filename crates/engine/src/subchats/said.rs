@@ -130,7 +130,10 @@ pub(crate) const HEADS: &[(&str, Said)] = &[
         "started you on this task; when your turn ends, your last reply goes back to it as your report:\n\n",
         Said::Task,
     ),
-    ("writes to you:\n\n", Said::Wrote),
+    (prompt::WRITES, Said::Wrote),
+    (prompt::TOLD, Said::Wrote),
+    (prompt::ASKS, Said::Wrote),
+    (prompt::ANSWERS, Said::Wrote),
     ("finished its turn. Its last reply:\n\n", Said::Finished),
     ("finished its turn without a reply.", Said::Silent),
     ("stopped: ", Said::Failed),
@@ -194,6 +197,16 @@ pub fn read(kind: Kind, text: &str) -> Option<Report<'_>> {
         from += at + 1;
     }
     None
+}
+
+/// The conversation that asks something by `text`, and whether it was promised the end of the turn
+/// that reads it (`prompt::TOLD`) or wrote to one at work (`prompt::ASKS`); None: any other
+/// message.
+pub(crate) fn asker(kind: Kind, text: &str) -> Option<(&str, bool)> {
+    let r = read(kind, text).filter(|r| r.said == Said::Wrote)?;
+    let head = &text[..text.len() - r.body.len()];
+    let promised = head.ends_with(prompt::TOLD);
+    (promised || head.ends_with(prompt::ASKS)).then_some((r.id, promised))
 }
 
 /// The message a conversation's own wake-up brought back: its name, its instruction.

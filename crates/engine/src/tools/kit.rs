@@ -54,6 +54,12 @@ pub(crate) struct Ours {
     pub discord: bool,
     /// `fork_chat`.
     pub fork: bool,
+    /// The background commands' (`longrun`).
+    pub runs: bool,
+    /// `message_chat` takes `when_done`.
+    pub done: bool,
+    /// `rename_chat`.
+    pub rename: bool,
 }
 
 /// What the local MCP server lists for a conversation (`mcp::listed` says what each switch
@@ -70,6 +76,9 @@ pub(crate) struct Served {
     pub agents: bool,
     pub browser: bool,
     pub fork: bool,
+    pub runs: bool,
+    pub done: bool,
+    pub rename: bool,
 }
 
 /// Each kit met so far and its list: a handful in a process (a few `Meta::prompt` versions, a
@@ -101,7 +110,9 @@ fn of_turn(kit: Turn) -> Vec<ToolSpec> {
     }
     if let Some(o) = kit.ours {
         specs.push(crate::skills::turn::spec());
-        specs.extend(crate::subchats::prompt::specs_with_end(o.agents, o.end));
+        specs.extend(crate::subchats::prompt::specs_with_end(
+            o.agents, o.end, o.done,
+        ));
         // Only for a conversation that began with them: one that began before keeps its tools.
         if o.timed {
             specs.extend(crate::wake::prompt::specs());
@@ -138,6 +149,12 @@ fn of_turn(kit: Turn) -> Vec<ToolSpec> {
         if o.fork {
             specs.push(crate::subchats::prompt::fork_spec());
         }
+        if o.runs {
+            specs.extend(crate::longrun::prompt::specs());
+        }
+        if o.rename {
+            specs.push(crate::subchats::prompt::rename_spec());
+        }
     }
     specs
 }
@@ -147,7 +164,9 @@ fn of_server(kit: Served) -> Vec<ToolSpec> {
     let mut specs = super::specs();
     specs.push(crate::goal::prompt::spec());
     specs.push(crate::skills::turn::spec());
-    specs.extend(crate::subchats::prompt::specs_with_end(kit.agents, kit.end));
+    specs.extend(crate::subchats::prompt::specs_with_end(
+        kit.agents, kit.end, kit.done,
+    ));
     specs.extend(crate::wake::prompt::specs());
     specs.push(crate::questions::prompt::spec());
     specs.extend(crate::rooms::prompt::specs());
@@ -179,6 +198,12 @@ fn of_server(kit: Served) -> Vec<ToolSpec> {
     // After every tool a conversation that began before had: its list stays whole.
     if kit.fork {
         specs.push(crate::subchats::prompt::fork_spec());
+    }
+    if kit.runs {
+        specs.extend(crate::longrun::prompt::specs());
+    }
+    if kit.rename {
+        specs.push(crate::subchats::prompt::rename_spec());
     }
     specs
 }

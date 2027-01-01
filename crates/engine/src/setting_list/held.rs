@@ -35,6 +35,7 @@ pub fn held(section: Section) -> &'static [&'static [Setting]] {
         ],
         Section::Conversations => &[&[
             Setting::ListGrouping,
+            Setting::MachineMeter,
             Setting::PutAway,
             Setting::TrashSettled,
             Setting::Notifications,

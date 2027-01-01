@@ -139,6 +139,8 @@ pub struct Workspace {
     trash: Entity<TrashView>,
     /// The agents' processes (`crate::machine`): read only while it shows.
     machine: Entity<crate::machine::MachineView>,
+    /// The machine's processors and memory at the foot of the list (`crate::meter`).
+    meter: Entity<crate::meter::MachineMeter>,
     phone: Entity<PhonePage>,
     /// The Analytics and Usage pages, opened from the foot of the list.
     spend: Entity<Spend>,
@@ -301,6 +303,8 @@ impl Workspace {
         let trash = cx.new(|cx| TrashView::new(model.clone(), cx));
         // A handle to the model (a count), as each page holds one.
         let machine = cx.new(|_| crate::machine::MachineView::new(model.clone()));
+        // A share of the model, for its card's reads.
+        let meter = cx.new(|cx| crate::meter::MachineMeter::new(model.clone(), window, cx));
         let phone = cx.new(|cx| PhonePage::new(model.clone(), cx));
         let spend = cx.new(|cx| Spend::new(model.clone(), cx));
         let git_open = model.read(cx).engine.config().git_panel;
@@ -740,6 +744,7 @@ impl Workspace {
             cx.observe(&me, |this: &mut Workspace, _, cx| {
                 this.follow_diff(cx);
                 this.follow_machine(cx);
+                this.follow_meter(cx);
                 this.follow_tabs(cx);
             }),
             // The user's keys file left lines out: said once, with the file a click away.
@@ -762,6 +767,8 @@ impl Workspace {
                 this.follow_pairing(cx);
                 // The machine's memory in use is read only while the window is active.
                 this.follow_load(active, cx);
+                this.follow_meter(cx);
+                this.meter.update(cx, |m, cx| m.back(cx));
                 // Back to the window: the conversation shown is seen (`side_marks`), and the
                 // taskbar's badge follows.
                 this.follow_looking(cx);
@@ -824,6 +831,9 @@ impl Workspace {
                 }
                 // Narrow or wide, short or tall: the foot's code shows or not (`phone_entry`).
                 this.follow_pairing(cx);
+                // Minimized windows come back by a change of size, in front or not.
+                this.follow_meter(cx);
+                this.meter.update(cx, |m, cx| m.back(cx));
             }),
             cx.on_focus(&side_focus, window, |this: &mut Workspace, _, cx| {
                 this.side_focus_in(cx)
@@ -857,6 +867,7 @@ impl Workspace {
 
             trash,
             machine,
+            meter,
             phone,
             spend,
             pairing: false,
@@ -947,6 +958,8 @@ impl Workspace {
             this.composer.read(cx).focus(window, cx);
             // The window as it starts: whether the user looks at the conversation shown.
             this.follow_looking(cx);
+            this.follow_meter(cx);
+            this.meter.update(cx, |m, cx| m.first(cx));
             // The account CLIs and the folders worked in, once the first frame is on its way,
             // never before (AGENTS.md §8).
             this.model.update(cx, |m, cx| {

@@ -104,8 +104,9 @@ impl Inner {
             ready: None,
         });
         // Copied: a few plain values.
-        let (prompt, mode, review, web, unreleased, answers, subagents, python, by_hand) = (
+        let (prompt, late, mode, review, web, unreleased, answers, subagents, python, by_hand) = (
             parent.prompt,
+            (parent.background_tools, parent.late_tools),
             parent.mode,
             parent.review,
             parent.web,
@@ -124,6 +125,7 @@ impl Inner {
             });
             // Its tools as its original's: its first turn reads the same cache.
             m.prompt = prompt;
+            (m.background_tools, m.late_tools) = late;
             m.mode = mode;
             m.plan = plan;
             m.review = review;

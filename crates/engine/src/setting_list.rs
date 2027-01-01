@@ -34,6 +34,9 @@ pub enum Setting {
     /// After how many days among the settled ones a conversation goes to the trash (`purge`).
     TrashSettled,
     ListGrouping,
+    /// The machine's processors and memory at the foot of the window's list
+    /// (`config::ENTRY_MACHINE`).
+    MachineMeter,
     /// How a thread shows its turns: whole, or finished turns folded (`fold`).
     ThreadView,
     Language,
@@ -151,6 +154,7 @@ pub fn section_of(setting: Setting) -> Section {
         | Setting::Language
         | Setting::TerminalTheme => Section::Appearance,
         Setting::ListGrouping
+        | Setting::MachineMeter
         | Setting::PutAway
         | Setting::TrashSettled
         | Setting::Notifications => Section::Conversations,

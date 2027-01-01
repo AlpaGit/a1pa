@@ -101,7 +101,7 @@ pub enum Undoable {
         key: std::path::PathBuf,
         state: alpaa_engine::projects::ProjectState,
     },
-    /// A row of the list's foot hidden (`config::ENTRY_PHONE`): shown again.
+    /// A row of the list's foot hidden (`config::ENTRY_PHONE`, `ENTRY_MACHINE`): shown again.
     Entry(&'static str),
     /// A banked reset of this ChatGPT account, spent once the notice goes unused (its time up,
     /// or closed): undone, nothing is spent (AGENTS.md §3.7, `reset`).

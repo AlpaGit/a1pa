@@ -149,12 +149,15 @@ pub const DEFAULT_PUT_AWAY_DAYS: u32 = 7;
 /// (`purge`): the user's choice of 2026-12-17.
 pub const DEFAULT_TRASH_SETTLED_DAYS: u32 = 7;
 /// The foot of the window's list: "Connect your phone" (or the phone icon once one is paired),
-/// the one row the user can hide (`Config::hidden_entries`); "Import conversations" always shows
+/// a row the user can hide (`Config::hidden_entries`); "Import conversations" always shows
 /// (the user's choice), an "import" an older build wrote there is kept and read as nothing.
 pub const ENTRY_PHONE: &str = "phone";
+/// The machine's processors and memory, live, above that row (`machine::meter`): shown unless the
+/// user hid it (a right click, the palette, the settings).
+pub const ENTRY_MACHINE: &str = "machine";
 
 impl Config {
-    /// Whether the user hid the foot's row `entry` (`ENTRY_PHONE`).
+    /// Whether the user hid the foot's row `entry` (`ENTRY_PHONE`, `ENTRY_MACHINE`).
     pub fn entry_hidden(&self, entry: &str) -> bool {
         self.hidden_entries.iter().any(|e| e == entry)
     }
@@ -369,7 +372,8 @@ pub struct Config {
     /// Models hidden from the picker, as `connector/model`; the settings show them again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_models: Vec<String>,
-    /// The rows at the foot of the window's list the user hid (`ENTRY_PHONE`);
+    /// The rows at the foot of the window's list the user hid (`ENTRY_PHONE`,
+    /// `ENTRY_MACHINE`);
     /// a name a newer version wrote is kept as it is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_entries: Vec<String>,

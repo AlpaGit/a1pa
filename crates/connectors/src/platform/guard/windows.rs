@@ -400,3 +400,48 @@ async fn a_cli_ends_with_the_launcher_that_tied_it() {
     assert!(cli.ended_within(10_000), "the CLI ends with its launcher");
     assert!(!quiet.ended_within(0), "what the CLI started stays");
 }
+
+/// A background command that opened a window and ended: the window goes on, still known as the
+/// command's conversation's, until it closes; what had no window went with the command.
+#[test]
+fn a_window_a_background_command_left_is_its_conversations_until_it_closes() {
+    play_roles();
+    let test = "platform::guard::windows::a_window_a_background_command_left_is_its_conversations_until_it_closes";
+    let exe = std::env::current_exe().unwrap();
+    let run = format!(
+        "\"{}\" --exact {test} --nocapture --test-threads=1",
+        exe.display()
+    );
+    let mut cmd = std::process::Command::new("cmd.exe");
+    std::os::windows::process::CommandExt::raw_arg(
+        &mut cmd,
+        format!("/S /C \"set {WINDOW}=1& start /B \"\" {run} & set /P x=\""),
+    );
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let name = format!("a1pa-test-window-{}", std::process::id());
+    let mut hold = Hold::start(&mut cmd, &name, std::path::Path::new("")).unwrap();
+    let mut out = std::io::BufReader::new(hold.child().stdout.take().unwrap());
+    let mut line = String::new();
+    let pid: u32 = loop {
+        line.clear();
+        assert!(std::io::BufRead::read_line(&mut out, &mut line).unwrap() > 0);
+        if let Some(pid) = line.split(WINDOW_PID).nth(1) {
+            break pid.trim().parse().unwrap();
+        }
+    };
+    let window = Program::open(pid);
+    // Its shell reads a line, then ends.
+    hold.wait().unwrap();
+    let done = hold.finish();
+    assert!(done.windows, "{:?}", done.left);
+    assert!(!window.ended_within(0));
+    bench_held("a", &name);
+    let of = |owner: &str| bench_processes(owner).unwrap().contains(pid);
+    assert!(of("a") && !of("b"));
+    drop(window);
+    hold.windows_closed();
+    assert!(!of("a"));
+    bench_let_go(&name);
+}

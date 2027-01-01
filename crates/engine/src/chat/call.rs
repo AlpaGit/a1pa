@@ -54,9 +54,13 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
             st.wait.insert(at, r);
         }
     }
-    if chat.st.lock().wait.is_empty() {
+    // Copied: a few pairs, looked at out of the chat's lock.
+    let waiting = chat.st.lock().wait.clone();
+    if waiting.is_empty() {
         return Next::Go;
     }
+    // Before it looks for a connector: those that ask learn that none can answer too.
+    inner.asked_in(chat, &waiting);
     let Some(mut pick) = switch::choose_pick(inner, &id) else {
         failure(inner, &id, FailureKind::NoConnector, String::new(), None);
         return Next::Park;
@@ -120,6 +124,7 @@ pub(super) async fn call(inner: &Arc<Inner>, chat: &Arc<Chat>, halt: &Cancellati
         st.sent = msgs.clone();
         msgs
     };
+    inner.asked_in(chat, &msgs);
     let skills = inner
         .skills_for_call(&id, &pick, provider.as_ref(), halt)
         .await;

@@ -216,11 +216,13 @@ pub fn members<'a>(list: &[&'a Meta], room: &Meta, projects: &Projects) -> Vec<M
     found.sort_by_key(|m| (m.created, m.id.as_str()));
     // Allocated: the members, with their names, once per call.
     let mut out: Vec<Member<'a>> = Vec::with_capacity(found.len());
-    for m in found {
+    for &m in &found {
         let base = handle_of(&m.title);
         let mut handle = base.clone();
         let mut n = 2;
-        while out.iter().any(|o| o.handle == handle) {
+        // One another member had under a former title still names that one (`known_as`).
+        let former = |h: &String| found.iter().any(|o| o.id != m.id && o.known_as.contains(h));
+        while out.iter().any(|o| o.handle == handle) || former(&handle) {
             // Allocated: a name taken already gets a number.
             handle = format!("{base}-{n}");
             n += 1;
@@ -254,7 +256,16 @@ pub fn handle_of(title: &str) -> String {
     out
 }
 
-/// The members `text` names with `@`: by their short name or their id, each once, in order.
+/// The short name conversation `m` has in its room; None: it is in none.
+pub(crate) fn handle_in_room(list: &[&Meta], m: &Meta, projects: &Projects) -> Option<String> {
+    let room = room_of(list, m, projects)?;
+    members(list, room, projects)
+        .into_iter()
+        .find(|x| x.meta.id == m.id)
+        .map(|x| x.handle)
+}
+
+/// The members `text` names with `@`: by their short name (a former one too) or their id, each once, in order.
 pub fn mentioned<'a, 'm>(text: &str, members: &'a [Member<'m>]) -> Vec<&'a Member<'m>> {
     // Borrowed: the members named, a few, once per post.
     let mut out: Vec<&'a Member<'m>> = Vec::new();
@@ -283,7 +294,12 @@ pub fn mentioned<'a, 'm>(text: &str, members: &'a [Member<'m>]) -> Vec<&'a Membe
         }
         let found = members
             .iter()
-            .find(|m| m.handle.eq_ignore_ascii_case(name) || m.meta.id == name);
+            .find(|m| m.handle.eq_ignore_ascii_case(name) || m.meta.id == name)
+            // A name it had before it was renamed.
+            .or_else(|| {
+                let had = |k: &String| k.eq_ignore_ascii_case(name);
+                members.iter().find(|m| m.meta.known_as.iter().any(had))
+            });
         if let Some(m) = found
             && !out.iter().any(|o| o.meta.id == m.meta.id)
         {

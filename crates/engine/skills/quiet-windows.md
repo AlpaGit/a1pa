@@ -13,6 +13,8 @@ The user keeps working on this computer while you work. What you run must stay o
   without a taskbar button when you control the app's window.
 - Never take the user's focus, move their mouse, or send keys or clicks through the system. Play input inside the app
   under test (its test hooks, a script it reads).
+- No console window either: never detach a program nor open a console. What must go on after the command goes through
+  `run_background` when you have it (on Windows, the `windows-shell` skill says what to do without it).
 - Group the runs that open windows instead of opening one per small check, and close every window and process you
   started as soon as you have what you need, also when something fails.
 - If something can only run in a visible window, run it anyway and say so in one line.

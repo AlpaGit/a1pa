@@ -14,10 +14,14 @@ pub const READ: &str = "read_chat";
 pub const STOP: &str = "stop_chat";
 pub const MODELS: &str = "list_models";
 pub const FORK: &str = "fork_chat";
+pub const RENAME: &str = "rename_chat";
 
 /// Whether `name` is one of these tools.
 pub fn is_ours(name: &str) -> bool {
-    matches!(name, START | MESSAGE | LIST | READ | STOP | MODELS | FORK)
+    matches!(
+        name,
+        START | MESSAGE | LIST | READ | STOP | MODELS | FORK | RENAME
+    )
 }
 
 /// `fork_chat`, for a conversation that began with it (`conversations::FORK_TOOL`): its agent
@@ -38,6 +42,24 @@ pub fn fork_spec() -> ToolSpec {
     }
 }
 
+/// `rename_chat` (`subchats::rename`), for a conversation that takes it (`RENAME_CHAT`).
+pub fn rename_spec() -> ToolSpec {
+    ToolSpec {
+        name: RENAME.into(),
+        description: "Rename this chat, or one your subagents work in. Only when its title says nothing of the work, or the subject has really changed: never at every turn.".into(),
+        schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "title": { "type": "string", "description": "A few words, in the user's language." },
+                "id": { "type": "string", "description": "A subagent's chat; this one by default." },
+                "asked": { "type": "boolean", "description": "The user asked for this new title: without it, one they wrote stays." }
+            },
+            "required": ["title"]
+        }),
+    }
+}
+
 /// `start_chat` as a conversation that began before `agent` reads it (`AGENT_PARAM`), byte for
 /// byte.
 const START_ABOUT: &str = "Start another chat on a task, working in the background: a whole chat of its own, with its own memory and tools, in your folders unless you pass others. Returns its id at once. When that chat's turn ends, fails, is stopped or waits for the user's approval, its report reaches you as a message starting \"[title]\": never wait or poll for it; go on with your work, or end your turn and tell the user what runs. Leave connector, model, effort and mode out to run as you do; list_models gives the others.";
@@ -48,11 +70,12 @@ const START_AGENT_ABOUT: &str = "Start another chat on a task, working in the ba
 /// The tools, in a fixed order: the same bytes in every prefix (docs/MEMORY.md §6). `agents`:
 /// `start_chat` takes `agent` (a conversation that began with it, `AGENT_PARAM`).
 pub fn specs(agents: bool) -> Vec<ToolSpec> {
-    specs_with_end(agents, false)
+    specs_with_end(agents, false, false)
 }
 
-/// The explicit durable end is only offered to conversations that began with its schema.
-pub fn specs_with_end(agents: bool, end: bool) -> Vec<ToolSpec> {
+/// The explicit durable end is only offered to conversations that began with its schema; so is
+/// `message_chat` with `when_done` (`done`, `conversations::WHEN_DONE`).
+pub fn specs_with_end(agents: bool, end: bool, done: bool) -> Vec<ToolSpec> {
     let id = json!({ "type": "string", "description": "A chat's id." });
     let mut start = json!({
         "type": "object",
@@ -132,8 +155,15 @@ pub fn specs_with_end(agents: bool, end: bool) -> Vec<ToolSpec> {
         stop.description.push_str(" Pass end: true to permanently end a chat you started or one of its descendants: stop its turn, wake-ups and goal; only a new message from the user restarts it. Its thread and the user's unsent messages are kept.");
         stop.schema["properties"]["end"] = json!({ "type": "boolean" });
     }
+    if done && let Some(message) = tools.iter_mut().find(|s| s.name == MESSAGE) {
+        message.description = MESSAGE_ABOUT.into();
+        message.schema["properties"]["when_done"] = json!({ "type": "boolean", "description": "At work: also tell you when its turn ends." });
+    }
     tools
 }
+
+/// `message_chat` with `when_done`: what comes back of a message, at rest and at work.
+const MESSAGE_ABOUT: &str = "Write to a chat by its id, one you started or any other. At rest, your message starts its turn, whose report reaches you as a message starting \"[title]\". At work, it reads your message between its tool calls and writes back if there is something to answer. Never wait or poll for it.";
 
 /// A chat's name in a message: its title, or words that say it has none.
 pub fn name(title: &str) -> &str {
@@ -173,8 +203,15 @@ pub fn forked(id: &str, title: &str, connector: &str, model: &str) -> String {
     )
 }
 
-pub fn sent(id: &str, title: &str) -> String {
+/// What a message sent answers its writer; `told`: the end of that chat's turn reaches it.
+pub fn sent(id: &str, title: &str, told: bool) -> String {
     let t = name(title);
+    if !told {
+        // Allocated: the answer, once per call.
+        return format!(
+            "Sent to chat {id} (\"{t}\"). You are not told when its turn ends: it writes back if there is something to answer, as a message starting \"[{t}]\". Don't wait or poll for it."
+        );
+    }
     // Allocated: the answer, once per call.
     format!(
         "Sent to chat {id} (\"{t}\"). Its next report reaches you as a message starting \"[{t}]\": don't wait or poll for it."
@@ -189,6 +226,27 @@ pub fn no_chat(id: &str) -> String {
 pub fn a_room(id: &str) -> String {
     // Allocated: the answer, once per call.
     format!("Chat {id} is a room: its members post in it with room_post.")
+}
+
+pub const NEEDS_TITLE: &str = "rename_chat takes a title: nothing changed.";
+pub const NOT_YOURS: &str =
+    "Only this chat and those of your subagents can be renamed: nothing changed.";
+
+pub fn renamed(id: &str, title: &str) -> String {
+    // Allocated: the answer, once per call.
+    format!("Chat {id} is now called \"{title}\".")
+}
+
+pub fn same_title(title: &str) -> String {
+    // Allocated: the answer, once per call.
+    format!("It is already called \"{title}\".")
+}
+
+pub fn users_title(title: &str) -> String {
+    // Allocated: the answer, once per call.
+    format!(
+        "The user called it \"{title}\": it stays so, unless they ask you for another title (asked: true)."
+    )
 }
 
 pub const NOT_SELF: &str = "That is this chat's own id: write in your reply instead.";
@@ -253,13 +311,20 @@ pub fn task(from_title: &str, from: &str, task: &str, context: Option<&str>) -> 
     text
 }
 
-pub fn wrote(from_title: &str, from: &str, words: &str) -> String {
+/// A message from the reader's own parent or child.
+pub const WRITES: &str = "writes to you:\n\n";
+/// A message to a chat at rest: the end of the turn that reads it is told to its writer
+/// (`Meta::answer_to`).
+pub const TOLD: &str = "writes to you; your last reply of this turn goes back to it:\n\n";
+/// The same to a chat at work: the end of that turn is not told, its answer is a message.
+pub const ASKS: &str = "writes to you while you work; if there is something to answer, send it with message_chat to that id:\n\n";
+/// The answer to what the reader asked: nothing is told back of it.
+pub const ANSWERS: &str = "answers you:\n\n";
+
+/// Chat `from`'s `words`, under one of the heads above.
+pub fn wrote(from_title: &str, from: &str, head: &str, words: &str) -> String {
     // Allocated: the logged text, once.
-    format!(
-        "[{}] Chat {from} writes to you:\n\n{}",
-        name(from_title),
-        words.trim()
-    )
+    format!("[{}] Chat {from} {head}{}", name(from_title), words.trim())
 }
 
 pub fn finished(title: &str, id: &str, reply: &str) -> String {

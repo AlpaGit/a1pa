@@ -28,6 +28,27 @@ pub fn configured() -> bool {
     available() && LAUNCHER.get().is_some()
 }
 
+/// The private desktop's name, made if need be: where a program that outlives the app shows its
+/// windows. None where agents' programs have no such desktop.
+pub fn desktop() -> Option<String> {
+    #[cfg(windows)]
+    if configured() {
+        return windows::named()
+            .inspect_err(|e| tracing::warn!("the bench's desktop could not be made: {e}"))
+            .ok();
+    }
+    None
+}
+
+/// The desktop an earlier run of the app made, where a program it left still shows its windows,
+/// is this one's too, unless it has made its own already.
+pub fn adopt(desktop: &str) {
+    #[cfg(windows)]
+    windows::adopt(desktop);
+    #[cfg(not(windows))]
+    let _ = desktop;
+}
+
 /// Owned at the interface boundary: text survives its callback and reaches the engine runtime.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Command {
@@ -69,6 +90,20 @@ pub fn has_windows() -> io::Result<bool> {
     return windows::has_windows();
     #[cfg(not(windows))]
     Ok(false)
+}
+
+#[cfg(windows)]
+pub(crate) use windows::Started;
+
+/// Starts `program` apart from the app (`platform::hold`), on the private desktop `desktop`, if any.
+#[cfg(windows)]
+pub(crate) fn start_apart(
+    program: &Path,
+    args: &[&str],
+    dir: &Path,
+    desktop: Option<&str>,
+) -> io::Result<Started> {
+    windows::start_apart(program, args, dir, desktop)
 }
 
 #[cfg(windows)]

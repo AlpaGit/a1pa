@@ -4,8 +4,8 @@
 crate::texts! {
     /// How to use it, after a line not taken.
     usage {
-        fr: "Usage :\n  a1pa-tui run \"message\" [-m connecteur/modèle] [-f dossier]... [-p agent|préréglage] [--no-wait | --wait] [--json]\n      Une nouvelle conversation dans le dossier courant (ou ceux de -f), puis sa réponse.\n  a1pa-tui send [<id> | -c <id>] \"message\" [--no-wait | --wait] [--json]\n      Un message à une conversation, puis sa réponse ; sans id, comme run.\n  a1pa-tui ls [--json]\n      Les conversations, la plus récente d'abord.\n  a1pa-tui wait <id> [--json]\n      Attend que la conversation soit au repos, puis sa dernière réponse.\n  a1pa-tui logs <id> [-n nombre] [--json]\n      Ses derniers messages (20 sans -n).\n  a1pa-tui debug [--json]\n      État numérique du moteur en cours, sans contenu des messages ni lancement.\n  a1pa-tui stop <id>\n      Arrête son tour.\n  a1pa-tui export-all <dossier> [-c <id>]... [--header-only] [--json]\n      Tout ce qu'a1pa garde, hors corbeille, écrit dans ce dossier pour un autre programme ; relancé, il n'écrit que ce qui a changé.\nUn message qui commence par un tiret suit --. Noms longs : --model, --folder, --preset, --conversation, --tail.",
-        en: "Usage:\n  a1pa-tui run \"message\" [-m connector/model] [-f folder]... [-p agent|preset] [--no-wait | --wait] [--json]\n      A new conversation in the current folder (or those of -f), then its reply.\n  a1pa-tui send [<id> | -c <id>] \"message\" [--no-wait | --wait] [--json]\n      A message to a conversation, then its reply; without an id, as run.\n  a1pa-tui ls [--json]\n      The conversations, the most recent first.\n  a1pa-tui wait <id> [--json]\n      Waits for the conversation to rest, then its last reply.\n  a1pa-tui logs <id> [-n count] [--json]\n      Its last messages (20 without -n).\n  a1pa-tui debug [--json]\n      Numeric state of the running engine, without message content or starting it.\n  a1pa-tui stop <id>\n      Stops its turn.\n  a1pa-tui export-all <folder> [-c <id>]... [--header-only] [--json]\n      All that a1pa keeps, out of the trash, written to this folder for another program; run again, it writes only what changed.\nA message that starts with a dash goes after --. Long names: --model, --folder, --preset, --conversation, --tail.",
+        fr: "Usage :\n  a1pa-tui run \"message\" [-m connecteur/modèle] [-f dossier]... [-p agent|préréglage] [--no-wait | --wait] [--json]\n      Une nouvelle conversation dans le dossier courant (ou ceux de -f), puis sa réponse.\n  a1pa-tui send [<id> | -c <id>] \"message\" [--no-wait | --wait] [--json]\n      Un message à une conversation, puis sa réponse ; sans id, comme run.\n  a1pa-tui ls [--json]\n      Les conversations, la plus récente d'abord.\n  a1pa-tui wait <id> [--json]\n      Attend que la conversation soit au repos, puis sa dernière réponse.\n  a1pa-tui logs <id> [-n nombre] [--json]\n      Ses derniers messages (20 sans -n).\n  a1pa-tui debug [--json]\n      État numérique du moteur en cours, sans contenu des messages ni lancement.\n  a1pa-tui stop <id>\n      Arrête son tour.\n  a1pa-tui export-all <dossier> [-c <id>]... [--header-only] [--json]\n      Tout ce qu'a1pa garde, hors corbeille, écrit dans ce dossier pour un autre programme ; relancé, il n'écrit que ce qui a changé.\n  a1pa-tui hand-over [--now | --cancel | --look] [--open programme]... [--back programme]... [--json]\n      Confie le travail d'a1pa à une autre application : rien de neuf ne commence, ce qui travaille finit (--now : s'arrête), puis a1pa se ferme et le reste. --look dit ce qui travaille, sans rien retenir.\n  a1pa-tui take-back [--went-on fichier | --without-paseo] [--json]\n      Le redemande à l'autre application, démarrée pour cela si besoin, puis rouvre a1pa. --went-on : elle s'est arrêtée, voici ce qu'elle a fait. --without-paseo : elle ne démarre plus ; ce qu'elle a fait depuis manquera ici, ou sera refait.\nUn message qui commence par un tiret suit --. Noms longs : --model, --folder, --preset, --conversation, --tail.",
+        en: "Usage:\n  a1pa-tui run \"message\" [-m connector/model] [-f folder]... [-p agent|preset] [--no-wait | --wait] [--json]\n      A new conversation in the current folder (or those of -f), then its reply.\n  a1pa-tui send [<id> | -c <id>] \"message\" [--no-wait | --wait] [--json]\n      A message to a conversation, then its reply; without an id, as run.\n  a1pa-tui ls [--json]\n      The conversations, the most recent first.\n  a1pa-tui wait <id> [--json]\n      Waits for the conversation to rest, then its last reply.\n  a1pa-tui logs <id> [-n count] [--json]\n      Its last messages (20 without -n).\n  a1pa-tui debug [--json]\n      Numeric state of the running engine, without message content or starting it.\n  a1pa-tui stop <id>\n      Stops its turn.\n  a1pa-tui export-all <folder> [-c <id>]... [--header-only] [--json]\n      All that a1pa keeps, out of the trash, written to this folder for another program; run again, it writes only what changed.\n  a1pa-tui hand-over [--now | --cancel | --look] [--open program]... [--back program]... [--json]\n      Gives a1pa's work to another app: nothing new begins, what works ends (--now: stops), then a1pa quits and stays closed. --look says what works, holding nothing.\n  a1pa-tui take-back [--went-on file | --without-paseo] [--json]\n      Asks the other app for it, started for that if need be, then opens a1pa. --went-on: it stopped, here is what it did. --without-paseo: it no longer starts; what it did since is missing here, or done again.\nA message that starts with a dash goes after --. Long names: --model, --folder, --preset, --conversation, --tail.",
     }
     /// `--help`, after the usage: what the commands do with no a1pa running, Ctrl+C, and from an
     /// agent's shell.
@@ -19,6 +19,30 @@ crate::texts! {
         fr: "{folder} : {all} conversations, {written} écrites maintenant ({messages} messages).",
         en: "{folder}: {all} conversations, {written} written now ({messages} messages).",
     }
+    /// Another app has the work (`hand-over`), or a1pa was started while it does.
+    moved {
+        fr: "Le travail d'a1pa se fait maintenant dans une autre application. a1pa-tui take-back le lui redemande.",
+        en: "a1pa's work is done in another app now. a1pa-tui take-back asks it for the work back.",
+    }
+    /// The other app was asked for the work, and did not give it.
+    back_from_there {
+        fr: "Paseo n'a pas pu rendre le travail. Démarre-le et regarde ce qu'il dit (Passer d'a1pa à Paseo). S'il ne démarre plus : a1pa-tui take-back --without-paseo. Ce qu'il a fait depuis manquera alors ici, ou sera refait.",
+        en: "Paseo could not give the work back. Start it and see what it says (Move from a1pa to Paseo). If it no longer starts: a1pa-tui take-back --without-paseo. What it did since is then missing here, or done again.",
+    }
+    back_held {
+        fr: "Paseo travaille, ou rend le travail en ce moment : a1pa ne peut pas reprendre sans lui.",
+        en: "Paseo is at work, or giving the work back right now: a1pa cannot take it without Paseo.",
+    }
+    back_alone {
+        fr: "a1pa a repris son travail sans Paseo. Ce qui s'est dit là-bas n'est pas ici, et ce qui y a été fait peut être refait : vérifie avant de relancer une action importante.",
+        en: "a1pa took its work back without Paseo. What was said there is not here, and what was done there may be done again: check before an action that matters runs again.",
+    }
+    still_leaving {
+        fr: "a1pa ne commence plus rien, et se fermera une fois les fenêtres de ses agents fermées.",
+        en: "a1pa begins nothing more, and quits once its agents' windows are closed.",
+    }
+    released { fr: "a1pa continue comme avant.", en: "a1pa goes on as before." }
+    back { fr: "a1pa a repris son travail.", en: "a1pa took its work back." }
     unknown_command { fr: "Commande inconnue : {arg}", en: "Unknown command: {arg}" }
     unknown_option { fr: "Option inconnue : {arg}", en: "Unknown option: {arg}" }
     needs { fr: "Il manque : {arg}", en: "Missing: {arg}" }

@@ -72,6 +72,13 @@ fn main() {
     {
         std::process::exit(alpaa_engine::guard::watchdog());
     }
+    // Run by a1pa itself as the keeper of a command an agent left running: no screen, no engine.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == alpaa_engine::longrun::keeper::ARG)
+    {
+        std::process::exit(alpaa_engine::longrun::keeper::main());
+    }
     // A command from a shell (`run`, `send`, `ls`, `wait`, `logs`, `stop`): a client of the
     // engine with no screen, that prints its answer and ends (`command_line`).
     // Owned: each argument, read once (one that is not Unicode reads as best it can).
@@ -86,6 +93,7 @@ fn main() {
     {
         std::process::exit(alpaa_tui::command_line::main(words));
     }
+    alpaa_engine::longrun::serve();
     // The CLIs this run starts get the watchdog.
     alpaa_engine::bench::serve();
     alpaa_engine::guard::serve();
@@ -127,6 +135,14 @@ fn main() {
     let paths = data_paths(scenario.is_some());
     let data = paths.data.clone();
     logs();
+    // Another app has a1pa's work: said, and how to take it back.
+    if alpaa_engine::moving::moved(&data).is_some() {
+        lang::set(lang::resolve(
+            alpaa_engine::config::Config::peek(&paths.config).language,
+        ));
+        println!("{}", alpaa_engine::command_line::said::moved());
+        std::process::exit(alpaa_engine::versions::on_purpose(0));
+    }
     let on_demo = scenario.is_some();
     let scenario_none = scenario.is_none();
     let options = move || Options {
@@ -259,7 +275,7 @@ fn main() {
     drop(tx);
     term::give_back();
     if result.is_ok() {
-        keep_private_bench();
+        keep_private_bench(&front);
     }
     // The user's own quit (its keys), unless a panic ended the run: a command that waits on
     // this host stops there (`Out::QuitByUser`).
@@ -270,6 +286,10 @@ fn main() {
     let Ok(result) = result else {
         std::process::exit(101);
     };
+    if alpaa_engine::moving::moved(&data).is_some() {
+        println!("{}", alpaa_engine::command_line::said::moved());
+        std::process::exit(0);
+    }
     // The conversation shown, and how to come back to it, where the shell takes over (never for
     // a demo's throwaway folder; a stdout gone takes nothing down).
     if let Some(line) = epilogue {
@@ -289,9 +309,12 @@ fn main() {
 
 /// A terminal host owns its private desktop and jobs for this whole process. A new terminal
 /// or the phone can still reach this Front while the original terminal waits after Quit.
-fn keep_private_bench() {
+/// Not where the user moves the work to another app now: the windows close with it.
+fn keep_private_bench(front: &Front) {
     let mut told = false;
-    while !matches!(alpaa_engine::bench::has_windows(), Ok(false)) {
+    while !front.engine().is_some_and(|e| e.leaves_at_once())
+        && !matches!(alpaa_engine::bench::has_windows(), Ok(false))
+    {
         if !std::mem::replace(&mut told, true) {
             use std::io::Write;
             let _ = writeln!(

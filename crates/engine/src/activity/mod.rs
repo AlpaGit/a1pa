@@ -66,7 +66,9 @@ pub fn act(call: &str) -> Act {
         "Read" => Act::Read(field("file_path")),
         "Write" | "Edit" | "MultiEdit" => Act::Change(vec![field("file_path")]),
         "NotebookEdit" => Act::Change(vec![field("notebook_path")]),
-        "Bash" | "PowerShell" | "commandExecution" => Act::Command(field("command")),
+        "Bash" | "PowerShell" | "commandExecution" | crate::longrun::prompt::RUN => {
+            Act::Command(field("command"))
+        }
         crate::python::NAME => {
             // A cell can call functions with arbitrary full-access effects. Treat execution as
             // a command for the existing review preference; never pretend it only read files.

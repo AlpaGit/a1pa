@@ -83,6 +83,9 @@ fn two_windows_racing_for_a_terminals_folder_never_run_two_engines() {
             Claim::Client => {
                 let _ = tx.send("client");
             }
+            Claim::Moved => {
+                let _ = tx.send("moved");
+            }
             Claim::Alone => {
                 let _ = tx.send("alone");
             }

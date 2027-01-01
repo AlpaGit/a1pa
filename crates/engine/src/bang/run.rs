@@ -176,7 +176,7 @@ pub(super) fn start(inner: &Arc<Inner>, id: &str, command: &str, from: Option<(u
         // nothing twice (`chat::again`).
         inner.convs.lock().update(id, |m| m.ran.push(call));
         let meta = inner.convs.lock().dir(id).join("meta.json");
-        inner.saver.flush_path(&meta);
+        let _ = inner.saver.flush_path(&meta);
     }
     // Initial display directory (pure, no I/O) in case the run is stopped before resolution ends.
     let initial_dir = inner
@@ -309,14 +309,15 @@ pub(super) fn start(inner: &Arc<Inner>, id: &str, command: &str, from: Option<(u
 
 /// The shell a command runs in: on Windows the agents' (Git Bash unless the user picked
 /// PowerShell; `cmd` while Git Bash is not there yet), elsewhere the user's own (`$SHELL`, else
-/// `/bin/sh`).
-enum Interpreter {
+/// `/bin/sh`). Written for the keeper of a background command (`longrun`), which runs it so too.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) enum Interpreter {
     Posix(PathBuf),
     Cmd,
     PowerShell,
 }
 
-fn shell(inner: &Inner) -> Interpreter {
+pub(crate) fn shell(inner: &Inner) -> Interpreter {
     if cfg!(windows) {
         if inner.config.read().agent_shell == crate::config::AgentShell::PowerShell {
             return Interpreter::PowerShell;
@@ -333,16 +334,15 @@ fn shell(inner: &Inner) -> Interpreter {
     Interpreter::Posix(own.unwrap_or_else(|| "/bin/sh".into()))
 }
 
-/// Its process: the line in its shell, in its folder, with the login shell's variables.
+/// A line in its shell, in its folder, reading nothing and showing no window.
 /// script: a long line written to a file, which the shell reads (Git Bash breaks a command
 /// line past a few kilobytes).
-fn spawn(
+pub(crate) fn command(
     shell: &Interpreter,
     line: &str,
     script: Option<&Path>,
     dir: &Path,
-) -> std::io::Result<std::process::Child> {
-    use std::process::Stdio;
+) -> std::process::Command {
     let mut cmd = match shell {
         Interpreter::Posix(sh) => {
             let mut cmd = std::process::Command::new(sh);
@@ -375,19 +375,30 @@ fn spawn(
             cmd
         }
     };
-    cmd.current_dir(dir)
-        .envs(alpaa_connectors::login_env().iter().map(|(k, v)| (k, v)))
-        // Git fails in its own words rather than wait on a prompt nobody sees.
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.current_dir(dir).stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: no console flashes for it.
+        // CREATE_NO_WINDOW: a hidden console of its own, which all it starts shares.
         cmd.creation_flags(0x0800_0000);
     }
+    cmd
+}
+
+/// The user's command started, with the login shell's variables.
+fn spawn(
+    shell: &Interpreter,
+    line: &str,
+    script: Option<&Path>,
+    dir: &Path,
+) -> std::io::Result<std::process::Child> {
+    use std::process::Stdio;
+    let mut cmd = command(shell, line, script, dir);
+    cmd.envs(alpaa_connectors::login_env().iter().map(|(k, v)| (k, v)))
+        // Git fails in its own words rather than wait on a prompt nobody sees.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

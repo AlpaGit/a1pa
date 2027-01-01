@@ -51,6 +51,8 @@ actions!(
         ShowEntries,
         /// Hides the phone's row (or icon) at the foot of the list, as its right click does.
         HidePhoneEntry,
+        /// The machine's processors and memory at the foot of the list, shown or hidden.
+        ToggleMachineMeter,
         /// The next conversation of the list whose turn ended while the user looked elsewhere.
         NextUnseen,
         /// The conversation shown marked unread: its mark back, until it is opened again.

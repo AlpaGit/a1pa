@@ -43,8 +43,36 @@ pub enum Asked {
         folder: PathBuf,
         which: Which,
     },
+    /// Another app takes a1pa's work (`moving`).
+    HandOver {
+        how: HandOver,
+        /// The program and its arguments that show the other app.
+        open: Vec<String>,
+        /// Those that have it give the work back.
+        back: Vec<String>,
+    },
+    /// a1pa takes it back; the file names what went on in the other app.
+    TakeBack {
+        went_on: Option<PathBuf>,
+        /// Not asked of the other app, which cannot start: what it did is not known.
+        alone: bool,
+    },
     /// How to use it all (`help`, `--help`, `-h`, also after a command).
     Help,
+}
+
+/// How another app takes a1pa's work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HandOver {
+    /// Once nothing works any more, nothing new beginning meanwhile.
+    #[default]
+    AtRest,
+    /// At once: what works stops.
+    Now,
+    /// Not after all.
+    Cancel,
+    /// Not yet: what works is said.
+    Look,
 }
 
 /// Whether a command waits for the turn it starts to end.
@@ -92,6 +120,9 @@ pub fn read(args: impl IntoIterator<Item = String>) -> Result<Line, String> {
     // Allocated: the ids named, one but for an export of a few.
     let mut conversations: Vec<String> = Vec::new();
     let mut header_only = false;
+    let (mut how, mut went_on, mut without) = (HandOver::default(), None, false);
+    // Allocated: a program and its few arguments, once.
+    let (mut open, mut back): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     // The options given, as typed (said back when one does not go with the command), and how
     // many words came before `--` (an id is never read after it).
     // Allocated: the options' names as typed, a few, once.
@@ -151,6 +182,34 @@ pub fn read(args: impl IntoIterator<Item = String>) -> Result<Line, String> {
             "--header-only" => {
                 header_only = true;
                 Opt::HeaderOnly
+            }
+            "--now" => {
+                how = HandOver::Now;
+                Opt::Move
+            }
+            "--cancel" => {
+                how = HandOver::Cancel;
+                Opt::Move
+            }
+            "--look" => {
+                how = HandOver::Look;
+                Opt::Move
+            }
+            "--open" => {
+                open.push(value(inline, &mut args, &name)?);
+                Opt::Move
+            }
+            "--back" => {
+                back.push(value(inline, &mut args, &name)?);
+                Opt::Move
+            }
+            "--without-paseo" => {
+                without = true;
+                Opt::Back
+            }
+            "--went-on" => {
+                went_on = Some(PathBuf::from(value(inline, &mut args, &name)?));
+                Opt::Back
             }
             "--tail" | "-n" => {
                 let v = value(inline, &mut args, &name)?;
@@ -269,6 +328,25 @@ pub fn read(args: impl IntoIterator<Item = String>) -> Result<Line, String> {
             };
             (asked, &[][..])
         }
+        "hand-over" => {
+            if let Some(extra) = words.first() {
+                return Err(said(super::said::extra_words(), extra));
+            }
+            let asked = Asked::HandOver { how, open, back };
+            (asked, &[Opt::Json, Opt::Move][..])
+        }
+        "take-back" => {
+            if let Some(extra) = words.first() {
+                return Err(said(super::said::extra_words(), extra));
+            }
+            (
+                Asked::TakeBack {
+                    went_on,
+                    alone: without,
+                },
+                &[Opt::Json, Opt::Back][..],
+            )
+        }
         "export-all" => {
             let folder = PathBuf::from(first(&mut words, "folder")?);
             if let Some(extra) = words.first() {
@@ -301,6 +379,9 @@ enum Opt {
     Tail,
     /// An export's: no message.
     HeaderOnly,
+    /// A move to another app's, and the way back's.
+    Move,
+    Back,
 }
 
 /// An option's value: written after `=`, else the next word; Err: it has none.

@@ -215,6 +215,7 @@ pub(super) fn setting_entries(cfg: &Config) -> Vec<Entry> {
             Does::TextScale(percent),
         ));
     }
+    out.push(open(s::meter_setting(), Setting::MachineMeter));
     for days in [3u32, 7, 30, 0] {
         let label = match days {
             0 => s::inactive_never().to_string(),

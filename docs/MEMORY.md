@@ -173,7 +173,8 @@ Son parent peut lui joindre des éléments de contexte. Les rapports passent par
   conversation, puis les connecteurs, leurs modèles et leurs efforts, puis les préréglages de l'utilisateur avec sa
   note « quand l'utiliser »), `fork_chat` (un titre et la tâche : l'agent forke sa propre conversation, §8, pour
   explorer une autre piste ; le fork est son enfant comme un `start_chat`, admis sous les mêmes limites, rend compte
-  et s'affiche de même ; aux conversations commencées depuis le 2026-12-17, `Meta::prompt` 19, `FORK_TOOL`).
+  et s'affiche de même ; aux conversations commencées depuis le 2026-12-17, `Meta::prompt` 19, `FORK_TOOL`),
+  `rename_chat` (plus bas).
   Offerts dès le premier tour de chaque conversation, fixes :
   par le serveur MCP local aux CLI et aux agents ACP, par notre boucle aux API dont le modèle prend des outils.
   Sur un compte, lequel des comptes de ce fournisseur fait tourner l'enfant est le choix d'a1pa, pas de l'agent
@@ -214,9 +215,47 @@ Son parent peut lui joindre des éléments de contexte. Les rapports passent par
   absent, aucun connecteur ; une panne ou une limite d'usage, réessayées seules, ne disent rien), une demande
   d'accord (seul l'utilisateur y répond, sur sa carte : aucun message d'une conversation ne la donne), un Stop de l'utilisateur ou d'une autre conversation (nommée, et pas dit à celle qui l'a fait). Un
   enfant dont l'objectif est en cours rend compte au verdict de son relecteur, pas à chaque tour ; le relecteur
-  d'un parent attend les rapports de ses enfants au travail, qui ouvrent un tour, au lieu de le relancer. Une
-  conversation qui écrit à une autre reçoit aussi son rapport suivant (`Meta::answer_to`), sauf quand c'est l'un
-  de ceux qui l'ont lancée (un rapport y va déjà : ils ne se réveilleraient plus l'un l'autre).
+  d'un parent attend les rapports de ses enfants au travail, qui ouvrent un tour, au lieu de le relancer.
+- **Renommer** (`rename_chat`, `subchats::rename`, demande de l'utilisateur du 2026-12-28) : `title`, `id` (la sienne par
+  défaut), `asked` (l'utilisateur l'a demandé). Un agent renomme sa conversation, avec ses branches comme le fait
+  l'utilisateur, et celles de ses sous-agents à toute profondeur (`fork_chat` compris), jamais une autre.
+  - *Le titre de l'utilisateur reste*, sauf `asked` ; donné à sa demande, il devient le sien. `Meta::titled` dit qui a
+    donné un titre (`user`, `agent` ; rien : a1pa). Dans une conversation d'avant ce champ (`Meta::prompt` sous 21), n'est
+    tenu pour le sien qu'un titre que rien d'autre n'a pu donner : ni la première ligne, ni celui reçu à la création (un
+    enfant, une branche, un fork, une suite, un passage planifié, un import), ni une forme que le modèle de titres
+    écrit (une ligne, 80 caractères au plus, sans guillemets autour ni point final) s'il y a eu un échange à nommer.
+  - *Le modèle de titres* n'écrit jamais par-dessus un titre donné par l'utilisateur ou un agent ; « Régénérer le titre »
+    reste un geste de l'utilisateur, qui remplace tout.
+  - Le titre est une ligne, passée par `words::plain`, coupée à 80 caractères ; vide ou identique, rien ne change.
+  - *Le nom court d'un salon* vient du titre : l'ancien atteint toujours la conversation et n'est pas redonné à une autre
+    (`Meta::known_as`, les quatre derniers), quel que soit celui qui renomme.
+  - Offert aux conversations commencées depuis (`Meta::prompt` 21, `RENAME_CHAT`), et aux autres à leur premier appel
+    sans cache à relire (§7.17). Un seul rappel : sa description, qui le réserve à un titre qui ne dit rien du travail ou
+    à un sujet qui a vraiment changé.
+- **Entre deux conversations dont aucune n'a lancé l'autre** (`Inner::mail_chat`, choix de l'utilisateur du
+  2026-12-28), une conversation n'apprend que la fin d'un tour qui la concerne (`Meta::answer_to`), jamais celle d'un
+  tour sur autre chose. `a1pa-tui send`, tapé par un agent, suit les mêmes règles ; les mentions d'un salon (§7.8) ont leur
+  propre chemin et n'abonnent personne.
+  - *Au repos*, la fin du tour qui prend le message est la réponse : elle est rapportée, une fois. L'attente s'inscrit
+    quand un appel prend la question (`asked_in`, `mail::hand`, lue dans le journal, donc aussi après un redémarrage),
+    jamais à l'envoi : un tour ouvert entre-temps par autre chose et fini sans elle ne la consomme pas ; encore en
+    cours, il la prend et sa fin est dite. Le message le dit : « writes to you; your last reply of this turn goes back
+    to it ».
+  - *Au travail* (un tour, ou ce qui suit encore le dernier : son rapport, son juge), aucun rapport : elle lit le
+    message entre deux appels d'outils, sous « writes to you while you work; if there is something to answer, send it
+    with message_chat to that id », et l'outil dit à celle qui écrit « You are not told when its turn ends ». Si ce
+    tour finit sans l'avoir lu, l'appel qui le prend ensuite est le premier cas. Chaque question d'un appel compte,
+    quels que soient les messages autour. Une branche qui répond de nouveau n'abonne personne.
+  - *Une réponse n'est pas une question* : écrire à une conversation qui attend ce rapport, ou qui a écrit pendant ce
+    même tour (`Book::asked`, en mémoire, jusqu'à sa fin), clôt l'attente et n'en ouvre aucune dans l'autre sens. Elle
+    arrive sous « answers you: ».
+  - `when_done: true` demande la fin d'un tour déjà au travail. Le paramètre et la description qui dit ces règles vont
+    aux conversations commencées depuis (`Meta::prompt` 20, `WHEN_DONE`) ; les règles valent pour toutes, puisque la
+    réponse de l'outil et le message remis les disent.
+  - Une demande d'accord et l'attente du juge d'un objectif (`awaits_reports`) suivent le même abonnement : seules
+    celles à qui un rapport viendra vraiment sont prévenues, ou attendues (une question encore en route vers une
+    conversation au repos compte déjà).
+  - Écrire à sa parente, ou plus haut, n'a jamais rapporté : l'outil le dit désormais.
 - **Livraison** : ce qui va à une conversation attend dans sa méta (`Meta::mail`) 2 s de calme, chaque nouveau
   rapport relançant l'attente, puis part ensemble, journalisé comme le reçu d'un message de l'utilisateur (la
   place dans le journal écrite sur disque avant, le journal comme reçu après un plantage : jamais perdu, jamais deux
@@ -708,6 +747,20 @@ image, celui-ci en montre une qui existe.
   commencées depuis le 2026-11-21 (`Meta::prompt` 17, `SHOW_IMAGE`), le dernier de leurs listes ; une conversation
   commencée avant garde ses outils, octet pour octet. En Plan aussi : montrer ne change aucun fichier de
   l'utilisateur.
+
+### 7.17 Commandes laissées en arrière-plan (*écart demandé*)
+
+Deux outils, `run_background` et `background_runs` (`crates/engine/src/longrun`, `docs/CONNECTORS.md` §6.15), servis par
+le serveur MCP local et par notre boucle, derniers de leurs listes. Leurs rapports sont ceux du §7.2 (« [Background] »).
+
+- Les conversations commencées depuis le 2026-12-28 les ont dès leur premier tour (`Meta::prompt` 20,
+  `BACKGROUND_TOOLS`).
+- **Une conversation d'avant les prend à son premier appel sans cache à relire** : une session native neuve, ou plus
+  d'une heure depuis son dernier message (la plus longue vie d'un cache qu'on ne paie pas pour garder). Tout son préfixe
+  est alors écrit de nouveau quoi qu'il arrive : les outils n'y coûtent que leurs octets. `Meta::late_tools` retient
+  jusqu'où elle est allée (`Inner::offer_late`, pour tout outil dont les conversations en cours ont besoin aussi,
+  `rename_chat` compris ; `background_tools` d'abord), ses branches et ses forks le reprennent ; avant cet appel, sa liste reste la même à l'octet près.
+- L'état du tour nomme celles qui tournent avec leur identifiant (`jobs::still_running`).
 
 ## 8. Branches (*amélioration a1pa*)
 

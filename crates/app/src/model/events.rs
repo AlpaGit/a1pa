@@ -420,6 +420,8 @@ impl Model {
             }
             // The settings read it from the engine as they draw.
             EngineEvent::GitBash(_) => cx.emit(Change::GitBash),
+            // Another app has the work: it said whether to wait, nothing is asked here.
+            EngineEvent::MovedOut => crate::background::quit(cx),
             EngineEvent::Update(_) => cx.emit(Change::Update),
             // The window hosts: its own view says the same (`Phones`).
             EngineEvent::Pairing(_) => {}

@@ -5,6 +5,8 @@
 //! processes, as a Stop's (under Windows, what shows a window stays; elsewhere its groups end
 //! whole). Read only when asked: nothing runs while nobody looks.
 
+pub mod counters;
+
 /// A process a conversation's agent started, as read now.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Proc {
@@ -33,7 +35,10 @@ pub fn end_conversation(id: &str) {
 
 /// The share of the machine's memory in use, from 0 to 100. None: the system did not say.
 pub fn memory_load() -> Option<u8> {
-    imp::memory_load()
+    let memory = counters::memory()?;
+    // Rounded down, as the system's own figure: never said full a moment early.
+    let share = u128::from(memory.used) * 100 / u128::from(memory.total).max(1);
+    u8::try_from(share.min(100)).ok()
 }
 
 #[cfg(windows)]
@@ -65,21 +70,6 @@ mod imp {
         peak_pagefile: usize,
     }
 
-    /// `MEMORYSTATUSEX`.
-    #[repr(C)]
-    #[derive(Default)]
-    struct Status {
-        size: u32,
-        load: u32,
-        total: u64,
-        free: u64,
-        total_page: u64,
-        free_page: u64,
-        total_virtual: u64,
-        free_virtual: u64,
-        free_extended: u64,
-    }
-
     /// `FILETIME`.
     #[repr(C)]
     #[derive(Default)]
@@ -99,7 +89,6 @@ mod imp {
             kernel: *mut FileTime,
             user: *mut FileTime,
         ) -> i32;
-        fn GlobalMemoryStatusEx(status: *mut Status) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
         fn GetSystemTimeAsFileTime(now: *mut FileTime);
     }
@@ -202,16 +191,6 @@ mod imp {
             // conversation attribution until its last survivor exits.
             guard::with(|guard| guard.keep_survivors(call));
         }
-    }
-
-    pub(super) fn memory_load() -> Option<u8> {
-        let mut status = Status {
-            size: size_of::<Status>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: `status` is a MEMORYSTATUSEX of ours, its size set.
-        let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
-        (ok != 0).then(|| status.load.min(100) as u8)
     }
 }
 
@@ -480,32 +459,6 @@ mod imp {
                     unsafe { kill(pid, 9) };
                 }
             }
-        }
-    }
-
-    pub(super) fn memory_load() -> Option<u8> {
-        #[cfg(target_os = "linux")]
-        {
-            let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-            let kib = |key: &str| -> Option<u64> {
-                let line = info.lines().find(|l| l.starts_with(key))?;
-                line.split_whitespace().nth(1)?.parse().ok()
-            };
-            let (total, free) = (kib("MemTotal:")?, kib("MemAvailable:")?);
-            (total > 0).then(|| (100 - free.min(total) * 100 / total) as u8)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            // macOS: the share of memory the kernel says is free (`kern.memorystatus_level`, what
-            // `memory_pressure` prints as "System-wide memory free percentage").
-            let out = std::process::Command::new("sysctl")
-                .args(["-n", "kern.memorystatus_level"])
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output()
-                .ok()?;
-            let free: u8 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
-            Some(100 - free.min(100))
         }
     }
 }

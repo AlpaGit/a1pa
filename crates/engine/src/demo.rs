@@ -30,6 +30,7 @@ mod jobs;
 mod keys;
 mod long_turn;
 pub mod machine;
+pub(crate) mod meter;
 mod planned;
 mod procs;
 mod profiles;
@@ -590,6 +591,7 @@ enabled = false
 pub fn seed(engine: &Engine, scenario: &str) {
     // Whatever the scenario, the machine is the one it pretends: no CLI of the user's starts.
     engine.pretend(machine::Machine::from_env());
+    meter::play(scenario);
     // Nor are the user's own sessions read for the folders worked in: a capture shows these.
     // Allocated: two paths, once per scenario.
     let worked: Vec<std::path::PathBuf> = if cfg!(windows) {

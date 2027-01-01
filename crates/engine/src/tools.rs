@@ -119,6 +119,9 @@ impl MemoryTools {
                 show: inner.show_tool_offered(id),
                 discord: inner.discord_tool_offered(id),
                 fork: inner.began(id) >= crate::conversations::FORK_TOOL,
+                runs: inner.runs_offered(id),
+                done: inner.began(id) >= crate::conversations::WHEN_DONE,
+                rename: inner.late_offered(id, crate::conversations::RENAME_CHAT),
             }),
         })
     }
@@ -207,6 +210,14 @@ impl ToolHost for MemoryTools {
                     imgs: Vec::new(),
                 }
             });
+        }
+        if let Some((inner, id)) = &self.ours
+            && crate::longrun::prompt::is_ours(&name)
+            && inner.runs_offered(id)
+        {
+            // Shared with the answer, which starts the command; the id copied for it.
+            let (inner, id) = (std::sync::Arc::clone(inner), id.clone());
+            return Box::pin(async move { Say::text(inner.run_tool(&id, &name, &input).await) });
         }
         if let Some((inner, id)) = &self.ours
             && crate::rooms::prompt::is_ours(&name)

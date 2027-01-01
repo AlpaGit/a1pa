@@ -268,6 +268,15 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &HidePhoneEntry, _, cx| {
             this.hide_entry(alpaa_engine::config::ENTRY_PHONE, cx)
         }))
+        .on_action(cx.listener(|this, _: &ToggleMachineMeter, _, cx| {
+            let entry = alpaa_engine::config::ENTRY_MACHINE;
+            if this.meter_kept(cx) {
+                this.hide_entry(entry, cx);
+            } else {
+                this.model.read(cx).engine.hide_entry(entry, false);
+                cx.notify();
+            }
+        }))
         .on_action(cx.listener(|this, _: &ShowEntries, _, cx| {
             this.model
                 .read(cx)

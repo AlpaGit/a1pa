@@ -110,6 +110,93 @@ pub(crate) fn tied(mut command: std::process::Command) -> io::Result<i32> {
     Ok(child.wait()?.code().unwrap_or(1))
 }
 
+/// `DETACHED_PROCESS`: no console of its own nor of ours. `CREATE_BREAKAWAY_FROM_JOB`: out of a
+/// job the app may be in (a terminal's, a launcher's), when that job allows it.
+const DETACHED: u32 = 0x0000_0008;
+const BREAKAWAY: u32 = 0x0100_0000;
+/// `STARTF_FORCEOFFFEEDBACK`: the pointer does not turn busy for a program with no window.
+const NO_FEEDBACK: u32 = 0x80;
+
+/// A process started apart (`start_apart`).
+pub(crate) struct Started(Handle);
+
+impl Started {
+    pub(crate) fn ended(&self) -> bool {
+        // SAFETY: the handle is live until drop; a zero wait only looks.
+        unsafe { WaitForSingleObject(self.0, 0) == 0 }
+    }
+
+    pub(crate) fn kill(&self) {
+        // SAFETY: the handle is live until drop, with every access (its creator's).
+        unsafe { TerminateProcess(self.0, 1) };
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        // SAFETY: returned by CreateProcessW, closed only here.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+// SAFETY: a process handle is a kernel object handle, usable from any thread.
+unsafe impl Send for Started {}
+
+/// Starts `program` with `args` in `dir`, sharing nothing with the app: none of its handles, its
+/// job nor its console. The process lives as long as it wants, whatever becomes of the app.
+pub(in crate::bench) fn start_apart(
+    program: &std::path::Path,
+    args: &[&str],
+    dir: &std::path::Path,
+    desktop: Option<&str>,
+) -> io::Result<Started> {
+    // Owned buffers, as in `run`: once per command left running.
+    let mut desktop = desktop.map(|name| wide(OsStr::new(name)));
+    let app = wide(program.as_os_str());
+    let dir = wide(dir.as_os_str());
+    let mut line = Vec::new();
+    quote(&mut line, program.as_os_str());
+    for arg in args {
+        line.push(b' ' as u16);
+        quote(&mut line, OsStr::new(arg));
+    }
+    line.push(0);
+    let startup = Startup {
+        size: std::mem::size_of::<Startup>() as u32,
+        desktop: desktop
+            .as_mut()
+            .map_or(std::ptr::null_mut(), |d| d.as_mut_ptr()),
+        flags: NO_FEEDBACK,
+        ..Startup::default()
+    };
+    let mut process = Process::default();
+    let mut create = |flags: u32| {
+        // SAFETY: NUL-terminated program, folder and desktop, a mutable line, the inherited
+        // environment, a writable result; no handle is inherited.
+        unsafe {
+            CreateProcessW(
+                app.as_ptr(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                flags,
+                std::ptr::null(),
+                dir.as_ptr(),
+                &startup,
+                &mut process,
+            ) != 0
+        }
+    };
+    // Inside a job that lets nothing out, it goes with that job.
+    if !create(DETACHED | BREAKAWAY) && !create(DETACHED) {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: both handles were returned by CreateProcessW; the process's is `Started`'s now.
+    unsafe { CloseHandle(process.thread) };
+    Ok(Started(process.process))
+}
+
 fn run() -> io::Result<i32> {
     let mut args = std::env::args_os().skip(2);
     let desktop = args
